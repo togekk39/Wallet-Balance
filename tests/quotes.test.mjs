@@ -1,0 +1,203 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {canonicalId, getQuote, refreshPrices, refreshHistory, mergePriceFile} from '../app/src/main/assets/quotes.js'
+
+const coin = {symbol:'SOL', coingecko:'solana'}
+const stock = {symbol:'NVDAx', coingecko:'nvdax'}
+const minute = 60_000
+const hour = 60 * minute
+const day = 24 * hour
+const now = Date.UTC(2025, 5, 11, 12)
+const missing = {price:null, change:null, time:null, series:[]}
+
+test('CLI aliases share a price without changing the original YAML fields', async t => {
+  t.mock.method(Date,'now',() => now)
+  const cache = {}
+  const urls = []
+  const get = async url => {
+    urls.push(url)
+    return {
+      'nvidia-xstock':{usd:123.45, usd_24h_change:2.75, last_updated_at:now/1000},
+      solana:{usd:55, usd_24h_change:0, last_updated_at:now/1000 - 5}
+    }
+  }
+  const assets = [stock, {coingecko:'nvidia-xstock'}, {
+    ...coin, symbol:'SECRET_TICKER', endpoint:'https://invalid.test', addresses:['HIDDEN']
+  }]
+  assert.equal(await refreshPrices(assets,'usd',cache,get), 2)
+  assert.equal(await refreshPrices(assets,'USD',cache,get), 2)
+  assert.deepEqual(urls, [
+    'https://api.coingecko.com/api/v3/simple/price?ids=nvidia-xstock,solana&vs_currencies=usd&include_24hr_change=true&include_last_updated_at=true&precision=full'
+  ])
+  assert.equal(stock.coingecko, 'nvdax')
+  assert.equal(canonicalId('  AaPlX  '),'apple-xstock')
+  assert.equal(canonicalId('NVDAon'),'nvidia-ondo-tokenized-stock')
+  assert.deepEqual(getQuote(stock,'USD',cache),{
+    price:123.45, change:2.75, time:now, series:[[now,123.45]]
+  })
+  assert.equal(getQuote(coin,'USD',cache).change,0)
+  assert.equal(getQuote(coin,'USD',cache).time, now - 5000)
+  assert.deepEqual(getQuote(stock,'TWD',cache),missing)
+})
+
+test('address and URL inputs never enter public market requests', async () => {
+  const cache = {}
+  const urls = []
+  const get = async url => { urls.push(url); return {} }
+  const assets = [undefined, null, 123, {}, 'solana&address=123', 's\nol', 'https://evil.test',
+    'solana,bitcoin', 'solana#abc', 'sol/../wallet', '__proto__','constructor',
+    '11111111111111111111111111111111', '0x' + 'a'.repeat(40),
+    'solana-' + 'b'.repeat(42), 'secret1'+'q'.repeat(38), '0x12345678'
+  ].map(coingecko => ({symbol:'SOL', coingecko}))
+  assert.equal(await refreshPrices(assets,'USD',cache,get),0)
+  assert.equal(await refreshPrices([stock],'usd&wallet=1',cache,get),0)
+  for (const asset of assets) assert.equal(await refreshHistory(asset,'USD',cache,get),0)
+  assert.deepEqual(urls,[])
+  assert.deepEqual(cache,{})
+})
+
+test('partial price failures fall back only for unambiguous coin IDs', async t => {
+  t.mock.method(Date,'now',() => now)
+  const cache = {}
+  const urls = []
+  const get = async url => {
+    urls.push(url)
+    if (url.includes('coingecko')) return {solana:{twd:-1}, ethereum:{twd:56000}}
+    return {SOL:{TWD:1234.56}}
+  }
+  assert.equal(await refreshPrices([{...coin, symbol:'IGNORE'}, {coingecko:'ethereum'}, stock], 'TWD',cache,get),2)
+  assert.equal(urls[1],'https://min-api.cryptocompare.com/data/pricemulti?fsyms=SOL&tsyms=TWD')
+  assert.deepEqual(getQuote(coin,'TWD',cache),{
+    price:1234.56,time:now,series:[[now,1234.56]],change:null
+  })
+  assert.equal(getQuote({coingecko:'ethereum'},'TWD',cache).price,56000)
+  assert.deepEqual(getQuote(stock,'TWD',cache),missing)
+})
+
+test('stale quote, rate limit and offline mode preserve the last successful quote', async t => {
+  let time = now
+  t.mock.method(Date,'now',() => time)
+  const cache = {}
+  const price = ts => ({'nvidia-xstock':{usd:23, last_updated_at:ts/1000}})
+  await refreshPrices([stock],'USD',cache,async () => price(now))
+  const saved = getQuote(stock,'USD',cache)
+  time += 2 * minute
+  assert.equal(await refreshPrices([stock],'USD',cache,async () => price(now - minute)),0)
+  const calls = []
+  const unavailable = async url => { calls.push(url); throw Error('HTTP 429') }
+  assert.equal(await refreshPrices([stock],'USD',cache,unavailable),0)
+  assert.equal(await refreshHistory(stock,'USD',cache,unavailable),0)
+  assert.equal(calls.length,1)
+  time += 2 * minute
+  assert.equal(await refreshHistory(stock,'USD',cache,unavailable),0)
+  assert.equal(calls.length,2)
+  assert.deepEqual(getQuote(stock,'USD',JSON.parse(JSON.stringify(cache))),saved)
+})
+
+test('history is ordered, validated, deduplicated and merged with a parallel spot refresh', async t => {
+  t.mock.method(Date,'now',() => now)
+  const cache = {}
+  const get = async url => {
+    assert.equal(url,'https://api.coingecko.com/api/v3/coins/nvidia-xstock/market_chart?vs_currency=usd&days=1')
+    await refreshPrices([stock],'USD',cache,async () => ({'nvidia-xstock':{usd:110}}))
+    return {prices:[
+      [now - hour,95], [now - day,88], [now - 3 * hour,-2], null, [now + hour,900],
+      [now - 2 * hour,0], [now - day,100], [now - hour,97], [now - 4 * hour,NaN]
+    ]}
+  }
+  assert.equal(await refreshHistory(stock,'USD',cache,get,1),1)
+  const result = getQuote(stock,'USD',cache)
+  assert.equal(result.price,110)
+  assert.equal(result.time,now)
+  assert.ok(Math.abs(result.change - 10) < 1e-10)
+  assert.deepEqual(result.series,[[now - day,100],[now - hour,97],[now,110]])
+})
+
+test('cache distinguishes chart resolutions, reuses compatible history, updates only recent data', async t => {
+  let time = now
+  t.mock.method(Date,'now',() => time)
+  const cache = {}
+  const calls = []
+  const get = async url => {
+    calls.push(new URL(url).searchParams.get('days'))
+    return {prices:[[time - hour,50],[time,52]]}
+  }
+  for (const days of [365,30,7,1,30,1]) await refreshHistory(coin,'USD',cache,get,days)
+  assert.deepEqual(calls,['365','30','1'])
+  time += day + hour
+  const persisted = JSON.parse(JSON.stringify(cache))
+  await refreshHistory(coin,'USD',persisted,get,30)
+  assert.deepEqual(calls,['365','30','1','2'])
+  assert.deepEqual(getQuote(coin,'USD',persisted).series,[
+    [now - hour,50],[now,52],[now + day,50],[now + day + hour,52]
+  ])
+  assert.equal(await refreshHistory(coin,'EUR',persisted,get,30),1)
+  assert.equal(calls.at(-1),'30')
+})
+
+test('CryptoCompare fallback timestamps closes at the end of the candle', async t => {
+  t.mock.method(Date,'now',() => now)
+  const cache = {}
+  const urls = []
+  const get = async url => {
+    urls.push(url)
+    if (url.includes('coingecko')) throw Error('offline')
+    return {Data:{Data:[{time:(now - hour)/1000,close:100},{time:now/1000,close:101}]}}
+  }
+  assert.equal(await refreshHistory(coin,'USD',cache,get,30),1)
+  assert.equal(urls[1],'https://min-api.cryptocompare.com/data/v2/histohour?fsym=SOL&tsym=USD&limit=720&aggregate=1')
+  assert.deepEqual(getQuote(coin,'USD',cache).series,[[now,101]])
+})
+
+test('limits memory per chart and bounds the number of cached currency pairs', async t => {
+  t.mock.method(Date,'now',() => now)
+  const cache = {}
+  const prices = Array.from({length:110000},(_,i) => [now - 5 * minute * i,100 + i])
+  await refreshHistory(coin,'USD',cache,async () => ({prices}),365)
+  const result = getQuote(coin,'USD',cache)
+  assert.ok(result.series.length < 1250)
+  assert.equal(result.time,now)
+  assert.ok(result.series[0][0] >= now - 367 * day)
+  const assets = Array.from({length:150},(_,i) => ({coingecko:'coin-' + i}))
+  const get = async url => {
+    const ids = new URL(url).searchParams.get('ids').split(',')
+    assert.ok(ids.length <= 24)
+    return Object.fromEntries(ids.map(id => [id,{usd:2}]))
+  }
+  await refreshPrices(assets,'USD',cache,get)
+  assert.equal(Object.keys(cache.entries).length,128)
+  assert.equal(getQuote(assets.at(-1),'USD',cache).price,2)
+})
+
+test('import local prices atomically, honoring aliases and keeping previous samples', async t => {
+  t.mock.method(Date,'now',() => now)
+  const cache = {}
+  await refreshPrices([stock],'USD',cache,async () => ({
+    'nvidia-xstock':{usd:104, usd_24h_change:9.5}
+  }))
+  const raw = prices => JSON.stringify({currency:'USD',prices})
+  const valid = {nvdax:[[now,120],[now-day,100]], solana:[[now - hour,50]]}
+  assert.equal(mergePriceFile('\uFEFF'+raw(valid), cache),2)
+  assert.equal(mergePriceFile(raw(valid), cache),2)
+  assert.deepEqual(getQuote(stock,'USD',cache).series,[[now-day,100],[now,120]])
+  assert.equal(getQuote(coin,'USD',cache).price,50)
+  assert.ok(Math.abs(getQuote(stock,'USD',cache).change - 20) < 1e-9)
+  assert.deepEqual(getQuote(coin,'EUR',cache),missing)
+  const copy = JSON.stringify(cache)
+  for (const bad of ['{', 'null', '{}', raw({}), raw({...valid,'nvidia-xstock':[[now,9]]}),
+    raw({solana:[[now,123]], ['0x'+'a'.repeat(40)]:[[now,7]]}),
+    ...[[], [[now,0]], [[now,'5']], [[now/1000,10]], [[now+hour,1]], [[now-day*368,5]]]
+      .map(rows => raw({solana:[[now,123]],nvdax:rows}))]) {
+    assert.throws(() => mergePriceFile(bad,cache))
+    assert.equal(JSON.stringify(cache),copy)
+  }
+})
+
+test('bundled JSON example can be imported at its observation date', async t => {
+  const {readFile} = await import('node:fs/promises')
+  const text = await readFile(new URL('../examples/prices.json',import.meta.url),'utf8')
+  t.mock.method(Date,'now',() => 1797375156000)
+  const cache = {}
+  assert.equal(mergePriceFile(text,cache),1)
+  assert.equal(getQuote(stock,'USD',cache).series.length,6)
+})

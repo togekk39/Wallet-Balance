@@ -1,0 +1,58 @@
+package app.luma.wallet;
+
+import java.io.IOException;
+import java.net.*;
+import java.util.*;
+import javax.net.ssl.HttpsURLConnection;
+
+/** Transport for public price data only. No RPCs, custom hosts, POSTs, cookies or redirects. */
+final class Markets {
+    static final class HttpError extends IOException { HttpError(int code) { super(Integer.toString(code)); } }
+    private static final String ID = "(?!0x[0-9a-f]{20})(?![a-z0-9-]*[a-z0-9]{32})[a-z0-9][a-z0-9-]{0,79}";
+    private static boolean allowed(URI u) {
+        if (!"https".equals(u.getScheme()) || u.getRawFragment()!=null || u.getRawQuery()==null) return false;
+        String p = u.getRawPath();
+        String q = u.getRawQuery().replace("%2C",",").replace("%2c",",");
+        if (q.length()>2600 || !q.matches("[A-Za-z0-9_,=&-]+")) return false;
+        Map<String,String> args = new HashMap<>();
+        for (String s : q.split("&")) {
+            String[] pair = s.split("=");
+            if (pair.length!=2 || args.put(pair[0],pair[1])!=null) return false;
+        }
+        if ("api.coingecko.com".equals(u.getRawAuthority())) {
+            if (!args.getOrDefault(p.endsWith("/price") ? "vs_currencies" : "vs_currency","").matches("[a-z]{3,5}")) return false;
+            if ("/api/v3/simple/price".equals(p)) {
+                if (!args.keySet().equals(new HashSet<>(Arrays.asList("vs_currencies","ids","include_24hr_change","include_last_updated_at","precision")))) return false;
+                String[] ids = args.get("ids").split(",");
+                if (ids.length>24) return false;
+                for (String id : ids) if (!id.matches(ID)) return false;
+                return "true".equals(args.get("include_24hr_change")) && "true".equals(args.get("include_last_updated_at")) && "full".equals(args.get("precision"));
+            }
+            return p.matches("/api/v3/coins/"+ID+"/market_chart") && args.size()==2 &&
+                args.getOrDefault("days","").matches("[1-9][0-9]{0,2}");
+        }
+        if (!"min-api.cryptocompare.com".equals(u.getRawAuthority())) return false;
+        if (p.equals("/data/pricemulti")) return args.size()==2 &&
+            args.getOrDefault("fsyms","").matches("[A-Z0-9]{1,10}(,[A-Z0-9]{1,10}){0,23}") &&
+            args.getOrDefault("tsyms","").matches("[A-Z]{3,5}");
+        return p.matches("/data/v2/histo(hour|day)") && args.size()==4 &&
+            args.getOrDefault("fsym","").matches("[A-Z0-9]{1,10}") &&
+            args.getOrDefault("tsym","").matches("[A-Z]{3,5}") &&
+            args.getOrDefault("limit","").matches("[0-9]{1,4}") &&
+            args.getOrDefault("aggregate","").matches("[0-9]{1,2}");
+    }
+    static String download(String url) throws Exception {
+        URI u = new URI(url);
+        if (!allowed(u)) throw new IOException();
+        HttpsURLConnection c = (HttpsURLConnection) u.toURL().openConnection();
+        try {
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(16000);
+            c.setUseCaches(false);
+            c.setInstanceFollowRedirects(false);
+            c.setRequestProperty("Accept", "application/json");
+            int status=c.getResponseCode(); if (status!=200) throw new HttpError(status);
+            return MainActivity.text(c.getInputStream(),4*1024*1024);
+        } finally { c.disconnect(); }
+    }
+}

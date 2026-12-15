@@ -1,0 +1,183 @@
+// Read-only queries. The caller chooses the approved node and commits only a
+// completed chain. No previous balance is mutated if a request fails.
+import osmosisDecimals from './vendor/osmosis.js'
+
+const nativeDenom = {tia:'utia', sei:'usei', osmosis:'uosmo', ux:'uumee'}
+const evmAddress = /^0x[0-9a-fA-F]{40}$/
+const owns = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key)
+
+function check(ok, message = '節點回傳的餘額資料不完整，已保留先前的紀錄。') {
+  if (!ok) throw new Error(message)
+}
+
+function denom(key) {
+  check(typeof key === 'string' && key.length > 0 && key.length <= 512
+    && !/[\x00-\x20]/.test(key) && !['@native','__proto__','prototype','constructor'].includes(key))
+  return key
+}
+
+function exponent(n) {
+  check((Number.isInteger(n) || (typeof n === 'string' && /^\d{1,3}$/.test(n))) && n >= 0 && n <= 255)
+  return Number(n)
+}
+
+// Net debts and deposits in integer units before converting to display values.
+// Distribution rewards can contain fractional micro-units.
+function accumulator(chain) {
+  const totals = new Map([['@native', [0n, 0]]])
+  function add(key, value, decimals, sign = 1n) {
+    const mint = key === nativeDenom[chain] ? '@native' : key
+    check(typeof value === 'string' || (Number.isSafeInteger(value) && value >= 0))
+    const parts = /^(\d{1,100})(?:\.(\d{1,36}))?$/.exec(value)
+    check(parts)
+    const fraction = parts[2] || ''
+    const units = BigInt(parts[1] + fraction) * sign
+    const scale = exponent(decimals) + fraction.length
+    const [old, previous] = totals.get(mint) || [0n, 0]
+    const digits = Math.max(scale, previous)
+    totals.set(mint, [old * 10n ** BigInt(digits - previous) + units * 10n ** BigInt(digits - scale), digits])
+  }
+  function balances() {
+    const result = {}
+    for (const [mint, [units, digits]] of totals) {
+      const amount = Number(units.toString() + 'e-' + digits)
+      check(Number.isFinite(amount))
+      result[mint] = amount
+    }
+    return result
+  }
+  return {add, balances}
+}
+
+async function evm(cfg, owners, url, request, add) {
+  const tokens = Object.entries(cfg.tokens || {})
+  const unique = new Set()
+  for (const [contract, rule] of tokens) {
+    check(evmAddress.test(contract), 'ERC-20 合約地址格式有誤。')
+    check(!unique.has(contract.toLowerCase()), 'ERC-20 合約地址重複，請檢查大小寫。')
+    unique.add(contract.toLowerCase())
+    exponent(rule.decimals ?? 18)
+  }
+  let id = 0
+  async function rpc(method, params) {
+    const body = {jsonrpc:'2.0', id:++id, method, params}
+    const reply = await request(url, body)
+    check(reply && reply.error == null && (reply.id === undefined || reply.id === body.id)
+      && typeof reply.result === 'string' && /^0x[0-9a-fA-F]{1,64}$/.test(reply.result),
+      'EVM 節點未回傳有效餘額，請確認網路與合約地址。')
+    return BigInt(reply.result).toString()
+  }
+  for (const owner of owners) {
+    add('@native', await rpc('eth_getBalance', [owner, 'latest']), 18)
+    const data = '0x70a08231' + owner.slice(2).padStart(64,'0')
+    for (const [to, rule] of tokens) {
+      add(to, await rpc('eth_call', [{to, data}, 'latest']), rule.decimals ?? 18)
+    }
+  }
+}
+
+function restClient(url, request) {
+  return async function get(route, query = {}) {
+    const target = new URL(url)
+    target.pathname = target.pathname.replace(/\/$/, '') + route
+    for (const [key, value] of Object.entries(query)) target.searchParams.set(key, value)
+    const reply = await request(target.href)
+    check(reply && typeof reply === 'object' && !Array.isArray(reply) && !reply.error && !reply.code)
+    return reply
+  }
+}
+
+async function pages(get, path, field, visit) {
+  const query = {'pagination.limit':'500'}
+  const seen = new Set()
+  for (;;) {
+    const reply = await get(path, query)
+    check(Array.isArray(reply[field]))
+    for (const item of reply[field]) visit(item)
+    const key = reply.pagination?.next_key ?? reply.pagination?.nextKey
+    if (key == null || key === '') return
+    check(typeof key === 'string' && /^[a-zA-Z0-9+/=_-]{1,2048}$/.test(key)
+      && !seen.has(key) && seen.size < 100, '分頁資料無效或重複，已停止查詢。')
+    seen.add(key)
+    query['pagination.key'] = key
+  }
+}
+
+async function warn(options, message) {
+  check(typeof options.onWarning === 'function', message)
+  await options.onWarning(message)
+}
+
+async function cosmos(chain, cfg, owners, get, add, options) {
+  const native = nativeDenom[chain]
+  const missing = new Set()
+  function coin(row) {
+    const key = denom(row?.denom)
+    const known = chain === 'osmosis' && owns(osmosisDecimals, key) ? osmosisDecimals[key] : null
+    const decimals = key === native ? 6 : (cfg.tokens?.[key]?.decimals ?? known)
+    // Unknown IBC assets can have 18 decimals. Assuming 6 would overstate
+    // their display amount by a trillion.
+    if (chain === 'osmosis' && decimals == null) {
+      missing.add(key)
+      return
+    }
+    add(key, row.amount, decimals ?? 6)
+  }
+  for (const owner of owners) {
+    await pages(get, '/cosmos/bank/v1beta1/balances/' + owner, 'balances', coin)
+    await pages(get, '/cosmos/staking/v1beta1/delegations/' + owner, 'delegation_responses', row => {
+      check(row?.balance?.denom === native)
+      coin(row.balance)
+    })
+    const unbonding = '/cosmos/staking/v1beta1/delegators/' + owner + '/unbonding_delegations'
+    await pages(get, unbonding, 'unbonding_responses', row => {
+      check(Array.isArray(row?.entries))
+      for (const entry of row.entries) add(native, entry?.balance, 6)
+    })
+    const rewards = await get('/cosmos/distribution/v1beta1/delegators/' + owner + '/rewards')
+    check(Array.isArray(rewards.total))
+    for (const reward of rewards.total) coin(reward)
+  }
+  if (missing.size) await warn(options, `Osmosis 有 ${missing.size} 種代幣缺少小數位資訊，未計入餘額。請設定 decimals。`)
+}
+
+async function leverage(cfg, owners, get, add, options) {
+  const base = '/umee/leverage/v1/'
+  const metadata = new Map()
+  const registry = await get(base + 'registered_tokens')
+  check(Array.isArray(registry.registry))
+  for (const row of registry.registry) {
+    if (row?.exponent != null) metadata.set(denom(row.base_denom), exponent(row.exponent))
+  }
+  let assumed = false
+  for (const address of owners) {
+    const wallet = await get(base + 'account_balances', {address})
+    check(Array.isArray(wallet.collateral) && Array.isArray(wallet.borrowed))
+    for (const [side, sign] of [['collateral', 1n], ['borrowed', -1n]]) {
+      for (const coin of wallet[side]) {
+        const key = denom(coin?.denom)
+        const asset = side === 'collateral' ? denom(key.replace(/^u\//, '')) : key
+        const decimals = metadata.get(asset) ?? cfg.tokens?.[asset]?.decimals
+        if (decimals == null) assumed = true
+        add(asset, coin.amount, decimals ?? 6, sign)
+      }
+    }
+  }
+  if (assumed) await warn(options, 'UX 部分代幣缺少小數位資訊，依 CLI 預設採用 6 位。')
+}
+
+export async function readOther(config, chain, url, owners, request, options = {}) {
+  const isEvm = chain === 'ethereum' || chain === 'arbitrum'
+  check(isEvm || owns(nativeDenom, chain), '不支援此網路。')
+  check(Array.isArray(owners) && owners.length && owners.every(owner =>
+    typeof owner === 'string' && (isEvm ? evmAddress : /^[a-zA-Z0-9]{1,128}$/).test(owner)), '錢包地址格式有誤。')
+  const endpoint = new URL(url)
+  check(endpoint.protocol === 'https:' && !endpoint.username && !endpoint.password && !endpoint.hash,
+    '請使用 HTTPS 節點。')
+  const cfg = config[chain] || {}
+  const {add, balances} = accumulator(chain)
+  if (isEvm) await evm(cfg, owners, url, request, add)
+  else if (chain === 'ux') await leverage(cfg, owners, restClient(url, request), add, options)
+  else await cosmos(chain, cfg, owners, restClient(url, request), add, options)
+  return balances()
+}

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Run with a JDK and a test-only implementation of Android's org.json API.
+set -euo pipefail
+cd "$(dirname "$0")"
+: "${ANDROID_JSON_JAR:?Specify the absolute path of the Android JSON jar.}"
+work="$(mktemp -d)"
+code=../../app/src/main/java/app/luma/wallet
+javac -cp "$ANDROID_JSON_JAR" -d "$work" MainActivity.java "$code/Markets.java" "$code/NodeReader.java" MarketsTest.java NodeSpec.java
+java -ea -cp "$work:$ANDROID_JSON_JAR" app.luma.wallet.NodeSpec
+java -ea -cp "$work:$ANDROID_JSON_JAR" app.luma.wallet.MarketsTest

@@ -1,0 +1,76 @@
+package app.luma.wallet;
+import java.util.*;
+import java.net.*;
+import java.security.cert.Certificate;
+import java.io.*;
+import javax.net.ssl.HttpsURLConnection;
+import static java.nio.charset.StandardCharsets.UTF_8;
+class NodeSpec {
+  static class Fake extends HttpsURLConnection {
+    ByteArrayOutputStream payload = new ByteArrayOutputStream();
+    boolean closed;
+    Fake(URL url) { super(url); }
+    public void connect() {}
+    public void disconnect() { closed = true; }
+    public boolean usingProxy() { return false; }
+    public String getCipherSuite() { return ""; }
+    public Certificate[] getLocalCertificates() { return new Certificate[0]; }
+    public Certificate[] getServerCertificates() { return new Certificate[0]; }
+    public int getResponseCode(){ return status; }
+    public OutputStream getOutputStream() { return payload; }
+    public InputStream getInputStream(){ return new ByteArrayInputStream(reply); }
+  }
+  static Fake opened;
+  static String base="https://node.example:8443/key.test/secret?api-key=abc%2B123";
+  static String url="https://node.example:8443/key.test/secret/";
+  static String query="?api-key=abc%2B123";
+  static String owner="11111111111111111111111111111111";
+  static String evm="0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  static String path="cosmos/bank/v1beta1/balances/osmo1example";
+  static int status=200, count=0;
+  static byte[] reply="{}".getBytes(UTF_8);
+  static void check(boolean ok){ if (!ok) throw new AssertionError(); }
+  static String body(String method, String params){ return "{\"jsonrpc\":\"2.0\",\"method\":\""+method+"\",\"params\":["+params+"],\"id\":1}"; }
+  static void accept(String target, String payload) throws Exception {
+    opened=null; String answer=NodeReader.request(base,target,payload);
+    check(opened!=null && opened.closed && answer.equals("{}") && !opened.getInstanceFollowRedirects() && !opened.getUseCaches());
+    check(opened.getReadTimeout()>0 && opened.getConnectTimeout()>0 && opened.getRequestProperty("Cookie")==null);
+    if(payload.isEmpty()) { check(opened.getRequestMethod().equals("GET") && opened.payload.size()==0); }
+    else { check(opened.getRequestMethod().equals("POST") && opened.payload.size()>0); }
+    count++;
+  }
+  static void reject(String target, String payload) throws Exception {
+    opened=null; try { NodeReader.request(base,target,payload); throw new AssertionError(target); }
+    catch(Exception expected) { check(opened==null); count++; }
+  }
+  public static void main(String[] args) throws Exception {
+    URL.setURLStreamHandlerFactory(protocol -> !protocol.equals("https") ? null : new URLStreamHandler() {
+      protected URLConnection openConnection(URL url) { opened=new Fake(url); return opened; }
+    });
+    for (String method : Arrays.asList("getBalance","getTokenAccountsByOwner","getProgramAccounts","getSignaturesForAddress")) {
+      accept(base,body(method,"\""+owner+"\",{\"commitment\":\"finalized\"}"));
+    }
+    accept(base,body("getTransaction", "\""+owner+owner+"\""));
+    accept(base, body("eth_getBalance","\""+evm+"\",\"latest\""));
+    accept(base,body("eth_call","{\"to\":\""+evm+"\",\"data\":\"0x70a08231000000000000000000000000"+evm.substring(2)+"\"},\"latest\""));
+    for(String p : Arrays.asList(path, "cosmos/staking/v1beta1/delegations/sei1test","cosmos/staking/v1beta1/delegators/sei1test/unbonding_delegations","cosmos/distribution/v1beta1/delegators/celestia1test/rewards")) {
+      accept(url+p+query+"&pagination.limit=500&pagination.key=bA%2F%2B%3D","");
+    }
+    accept(url+"umee/leverage/v1/account_balances"+query+"&address=umee1test","");
+    accept(url+"umee/leverage/v1/registered_tokens"+query,"");
+    String valid=body("getBalance","\""+owner+"\"");
+    for(String target : Arrays.asList(base.replace("https","http"), base.replace("node.example","node.example.evil"), base.replace("node.example","user@node.example"), base.replace("node.example","node.example@evil.example"),base.replace(":8443",""), base.replace(":8443",":8444"),base.replace("secret","secret42"),base+"#fragment",base+"&x=1",base+"&api-key=other",base.replace("%2B123","%2B124"),base.replace("secret","%2e%2e"),base.replace("secret","../secret"))) reject(target,valid);
+    for(String p : Arrays.asList("../"+path,"%2e%2e/"+path,"umee/leverage/v1/account_balances","api/v1/account/nada", "cosmos/sign", "cosmos/bank/v1beta1/balances/secret1example", path+"/../secret")) reject(url+p+query,"");
+    reject(url+path+query+"&pagination.limit=500&unsafe=x","");
+    for(String payload : Arrays.asList("["+valid+"]",body("sendTransaction","\""+owner+"\""),body("eth_sendRawTransaction","\""+evm+"\""),body("getBalance","\"secret\""),body("eth_call","{\"to\":\""+evm+"\",\"data\":\"0xdeadbeef\"}"))) reject(base,payload);
+    CookieHandler.setDefault(new CookieManager()); reject(base,valid); CookieHandler.setDefault(null);
+    status=302;
+    try { NodeReader.request(base,base,valid); throw new AssertionError(); }
+    catch (Markets.HttpError e) { check(e.getMessage().equals("302")&&opened.closed); count++; }
+    status=200;
+    reply=new byte[8*1024*1024+1];
+    try { NodeReader.request(base,base,valid); throw new AssertionError(); }
+    catch(IOException e) { check(opened.closed); count++; }
+    System.out.println(count+" NodeReader mock transport tests passed");
+  }
+}

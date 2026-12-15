@@ -1,0 +1,260 @@
+// Read-only public prices. This module has no access to the wallet or RPC client.
+// Only the public CoinGecko ID and display currency enter the URL builder.
+const CG = 'https://api.coingecko.com/api/v3'
+const CC = 'https://min-api.cryptocompare.com/data'
+const MIN = 60_000
+const HOUR = 60 * MIN
+const DAY = 24 * HOUR
+const MAX_ENTRIES = 128
+const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key)
+const positive = value => Number.isFinite(value) && value > 0
+
+// The CLI sample has both ticker shorthand and canonical IDs for the same assets.
+// Normalize lookups only, leaving the imported configuration unchanged.
+const stockIds = {
+  nvdax:'nvidia-xstock', aaplx:'apple-xstock', intcx:'intel-xstock',
+  asmlx:'asml-xstock', tslax:'tesla-xstock', amdx:'amd-xstock',
+  tsmx:'tsmc-xstock', msftx:'microsoft-xstock', metax:'meta-xstock',
+  googlx:'alphabet-xstock', avgox:'broadcom-xstock', amznx:'amazon-xstock',
+  pltrx:'palantir-xstock', coinx:'coinbase-xstock', mstrx:'microstrategy-xstock',
+  hoodx:'robinhood-xstock', crclx:'circle-xstock', nflxx:'netflix-xstock',
+  gldx:'gold-xstock', spyx:'sp500-xstock', qqqx:'nasdaq-xstock',
+  smhx:'vaneck-semiconductor-etf-xstock', voox:'vanguard-s-p-500-xstock',
+  nvdaon:'nvidia-ondo-tokenized-stock', aaplon:'apple-ondo-tokenized-stock',
+  tslaon:'tesla-ondo-tokenized-stock', msfton:'microsoft-ondo-tokenized-stock',
+  amznon:'amazon-ondo-tokenized-stock', googlon:'alphabet-class-a-ondo-tokenized-stock'
+}
+
+// Avoid pricing an unrelated asset with a matching ticker. In particular,
+// tokenized shares must never fall back to the underlying stock price.
+const ccSymbols = {
+  bitcoin:'BTC', ethereum:'ETH', solana:'SOL', tether:'USDT', 'usd-coin':'USDC',
+  celestia:'TIA', 'sei-network':'SEI', osmosis:'OSMO', secret:'SCRT',
+  cosmos:'ATOM', sui:'SUI', stellar:'XLM', polkadot:'DOT', cardano:'ADA',
+  ripple:'XRP', litecoin:'LTC', 'bitcoin-cash':'BCH', arbitrum:'ARB',
+  dogecoin:'DOGE', 'avalanche-2':'AVAX', chainlink:'LINK', dai:'DAI',
+  uniswap:'UNI', binancecoin:'BNB', tron:'TRX', aave:'AAVE', near:'NEAR'
+}
+
+export function canonicalId(value) {
+  if (typeof value !== 'string') return ''
+  const id = value.trim().toLowerCase()
+  // Reject separators, URL components and long address-like strings.
+  if (!/^[a-z0-9][a-z0-9-]{0,79}$/.test(id) || /[a-z0-9]{32}/.test(id)) return ''
+  if (/^0x[0-9a-f]{8}/.test(id) || id === 'constructor' || id === 'prototype') return ''
+  return own(stockIds, id) ? stockIds[id] : id
+}
+
+function fiat(value) {
+  return typeof value === 'string' && /^[a-z]{3,5}$/i.test(value) ? value.toUpperCase() : ''
+}
+
+function entryKey(id, currency) {
+  return currency + ':' + id
+}
+
+function entry(cache, id, currency) {
+  return cache.entries?.[entryKey(id, currency)] || {}
+}
+
+function store(cache, id, currency, data) {
+  if (!cache.entries) cache.entries = {}
+  const entries = cache.entries
+  entries[entryKey(id, currency)] = data
+  const keys = Object.keys(entries)
+  if (keys.length > MAX_ENTRIES) {
+    const age = key => entries[key].checked || 0
+    keys.sort((a, b) => age(a) - age(b))
+    for (const key of keys.slice(0, -MAX_ENTRIES)) delete entries[key]
+  }
+}
+
+// Keep fine detail near the present and progressively coarser samples with age.
+// Each bucket gets the most recent actual observation. No synthetic prices.
+function mergeSeries(old, rows, now) {
+  const buckets = new Map()
+  for (const row of [...(old || []), ...rows]) {
+    if (!Array.isArray(row)) continue
+    const [t, p] = row
+    const age = now - t
+    if (!positive(t) || !positive(p) || age > 367 * DAY || age < -5 * MIN) continue
+    const step = age < 25 * HOUR ? 5 * MIN : age < 8 * DAY ? HOUR :
+      age < 31 * DAY ? 3 * HOUR : age < 91 * DAY ? 6 * HOUR : DAY
+    const key = step + ':' + Math.floor(t / step)
+    if (!buckets.has(key) || t >= buckets.get(key)[0]) buckets.set(key, [t, p])
+  }
+  return [...buckets.values()].sort((a, b) => a[0] - b[0])
+}
+
+function dailyChange(series, time, price) {
+  const target = time - DAY
+  let best = null
+  for (const point of series) {
+    if (Math.abs(point[0] - target) <= HOUR &&
+        (!best || Math.abs(point[0] - target) < Math.abs(best[0] - target))) best = point
+  }
+  const pct = best ? (price / best[1] - 1) * 100 : null
+  return Number.isFinite(pct) ? pct : null
+}
+
+export function getQuote(asset, currency, cache = {}) {
+  const item = entry(cache, canonicalId(asset?.coingecko), fiat(currency))
+  const series = item.series || []
+  const last = series[series.length - 1]
+  if (!last) return {price:null, change:null, time:null, series}
+  const [time, price] = last
+  const useSpotChange = Number.isFinite(item.change) && Math.abs(time - item.time) < 5 * MIN
+  return {price, change:useSpotChange ? item.change : dailyChange(series, time, price), time, series}
+}
+
+// A provider's rate limit applies to the whole batch, not just a single asset.
+// Keep failures out of the UI and retain all cached observations when offline.
+async function request(provider, path, cache, get) {
+  const blocked = provider === CG ? 'geckoRetry' : 'compareRetry'
+  if (cache[blocked] > Date.now()) return null
+  try {
+    return await get(provider + path)
+  } catch (error) {
+    const message = String(error?.status || error?.message || '')
+    if (/\b429\b/.test(message)) cache[blocked] = Date.now() + MIN
+    if (/\b(401|403)\b/.test(message)) cache[blocked] = Date.now() + HOUR
+    return null
+  }
+}
+
+function saveSpot(cache, id, currency, price, change, stamp) {
+  const now = Date.now()
+  const time = positive(stamp) ? stamp * 1000 : now
+  const previous = entry(cache, id, currency)
+  if (!positive(price) || time < now - 367 * DAY || time > now + 5 * MIN ||
+      time < previous.time) return false
+  const series = mergeSeries(previous.series, [[time, price]], now)
+  store(cache, id, currency, {
+    ...previous, checked:now, spotChecked:now, time, series,
+    change:Number.isFinite(change) ? change : null
+  })
+  return true
+}
+
+// Return the number of unique prices found (including fresh local hits).
+// The caller owns cache persistence and can distinguish no data from a price of 0.
+export async function refreshPrices(assets, currency, cache, get) {
+  const code = fiat(currency)
+  if (!code) return 0
+  const vs = code.toLowerCase()
+  const ids = [...new Set(assets.map(asset => canonicalId(asset?.coingecko)).filter(Boolean))]
+  const due = ids.filter(id => {
+    const age = Date.now() - entry(cache, id, code).spotChecked
+    return !(age >= 0 && age < MIN)
+  })
+  let count = ids.length - due.length
+  for (let start = 0; start < due.length; start += 24) {
+    const group = due.slice(start, start + 24)
+    const data = await request(CG, '/simple/price?ids=' + group.join(',') +
+      '&vs_currencies=' + vs + '&include_24hr_change=true&include_last_updated_at=true&precision=full', cache, get)
+    const missing = []
+    for (const id of group) {
+      const item = data?.[id]
+      if (saveSpot(cache, id, code, item?.[vs], item?.[vs + '_24h_change'], item?.last_updated_at)) count++
+      else if (own(ccSymbols, id)) missing.push(id)
+    }
+    if (!missing.length) continue
+    const symbols = missing.map(id => ccSymbols[id])
+    const fallback = await request(CC, '/pricemulti?fsyms=' + symbols.join(',') + '&tsyms=' + code, cache, get)
+    for (const id of missing) {
+      if (saveSpot(cache, id, code, fallback?.[ccSymbols[id]]?.[code], null, null)) count++
+    }
+  }
+  return count
+}
+
+async function compareHistory(id, code, days, cache, get) {
+  if (!own(ccSymbols, id)) return []
+  const daily = days > 90
+  const interval = daily ? DAY : HOUR
+  const aggregate = !daily && days * 24 > 2000 ? 2 : 1
+  const limit = Math.ceil(days * DAY / (aggregate * interval))
+  const response = await request(CC, '/v2/histo' + (daily ? 'day' : 'hour') +
+    '?fsym=' + ccSymbols[id] + '&tsym=' + code + '&limit=' + limit + '&aggregate=' + aggregate, cache, get)
+  const rows = response?.Data?.Data
+  if (!Array.isArray(rows)) return []
+  return rows.filter(row => positive(row?.time) && positive(row?.close)).map(row =>
+    [Math.min(Date.now(), row.time * 1000 + aggregate * interval), row.close])
+}
+
+// CoinGecko uses 5-minute, hourly or daily sampling based on the requested span.
+// Cache coverage separately so a daily chart never blocks loading intraday detail.
+export async function refreshHistory(asset, currency, cache, get, days = 30) {
+  const id = canonicalId(asset?.coingecko)
+  const code = fiat(currency)
+  if (!id || !code) return 0
+  const span = [1, 7, 30, 90, 365].find(n => n >= days) || 365
+  const history = entry(cache, id, code).history || {}
+  const compatible = span === 1 || span === 365 ? [span] : [7, 30, 90].filter(n => n >= span)
+  const since = Math.max(...compatible.map(n => history[n] || 0))
+  const elapsed = Date.now() - since
+  const ttl = span === 1 ? 5 * MIN : span === 365 ? 6 * HOUR : 30 * MIN
+  if (elapsed >= 0 && elapsed < ttl) return 1
+  const gap = since && elapsed > 0 ? Math.ceil((elapsed + MIN) / DAY) : span
+  const windowDays = Math.min(span, gap)
+  const response = await request(CG, '/coins/' + id + '/market_chart?vs_currency=' +
+    code.toLowerCase() + '&days=' + windowDays, cache, get)
+  let rows = mergeSeries([], Array.isArray(response?.prices) ? response.prices : [], Date.now())
+  if (!rows.length) {
+    rows = mergeSeries([], await compareHistory(id, code, windowDays, cache, get), Date.now())
+  }
+  if (!rows.length) return 0
+  const now = Date.now()
+  // Re-read the item after the network await so a parallel spot refresh survives.
+  const previous = entry(cache, id, code)
+  const series = mergeSeries(previous.series, rows, now)
+  store(cache, id, code, {
+    ...previous, series, checked:now, history:{...previous.history, [span]:now}
+  })
+  return 1
+}
+
+// Import a completely local market history without touching the transport.
+// Stage validation for every ID before modifying any existing chart.
+export function mergePriceFile(rawText, cache) {
+  const invalid = () => new Error('行情格式錯誤，請使用包含 currency 和 prices 的 JSON 檔案')
+  if (typeof rawText !== 'string') throw invalid()
+  if (rawText.length > 12 * 1024 * 1024) throw new Error('行情檔案過大，請分批匯入')
+  let file
+  try { file = JSON.parse(rawText.replace(/^\uFEFF/, '')) }
+  catch { throw invalid() }
+  const code = fiat(file?.currency)
+  if (!code || !file.prices || typeof file.prices !== 'object' || Array.isArray(file.prices)) throw invalid()
+  const items = Object.entries(file.prices)
+  if (!items.length) throw new Error('行情檔案沒有價格資料')
+  if (items.length > MAX_ENTRIES) throw new Error('每次最多匯入 128 種資產')
+  const now = Date.now()
+  const staged = new Map()
+  let total = 0
+  for (const [key, rows] of items) {
+    const id = canonicalId(key)
+    if (!id || staged.has(id)) throw new Error('行情檔案包含無效或重複的 CoinGecko 代號')
+    if (!Array.isArray(rows) || !rows.length) throw invalid()
+    total += rows.length
+    if (total > 200_000) throw new Error('每次最多匯入 20 萬筆價格')
+    for (const row of rows) {
+      if (!Array.isArray(row) || row.length !== 2 || !positive(row[1])) {
+        throw new Error('每筆行情需為 [毫秒時間戳記, 正數價格]')
+      }
+      if (!Number.isSafeInteger(row[0]) || row[0] < now - 367 * DAY || row[0] > now + 5 * MIN) {
+        throw new Error('請使用最近 367 天的 Unix 毫秒時間戳記')
+      }
+    }
+    const previous = entry(cache, id, code)
+    const series = mergeSeries(previous.series, rows, now)
+    const update = {...previous, series, checked:now}
+    if (rows.some(([time]) => time >= previous.time)) {
+      // Replacing the most recent observation invalidates the old daily change.
+      update.change = null
+      delete update.spotChecked
+    }
+    staged.set(id, update)
+  }
+  for (const [id, item] of staged) store(cache, id, code, item)
+  return staged.size
+}

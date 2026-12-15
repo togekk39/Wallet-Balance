@@ -1,0 +1,377 @@
+// Pure valuation of the local wallet snapshot. Monetary values are display
+// estimates in the selected currency. Null means unknown, including for cost.
+const NATIVE = {
+  solana: ['SOL', 'solana'],
+  ethereum: ['ETH', 'ethereum'],
+  arbitrum: ['ETH', 'ethereum'],
+  tia: ['TIA', 'celestia', 'utia'],
+  sei: ['SEI', 'sei-network', 'usei'],
+  osmosis: ['OSMO', 'osmosis', 'uosmo'],
+  ux: ['UX', 'ux-chain', 'uumee']
+}
+const CASH = new Set([
+  'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', // USDC
+  'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'  // USDT
+])
+const AS_OF_LIMIT = 36 * 3600_000
+const known = Number.isFinite
+const number = x => known(x) ? x : null
+const positive = x => known(x) && x > 0
+const own = (obj, key) => obj != null && Object.prototype.hasOwnProperty.call(obj, key)
+const byTime = (a, b) => a[0] - b[0]
+const byValue = (a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity)
+const cleanSum = (a, b) => {
+  const c = a + b
+  return Math.abs(c) < 1e-12 * Math.max(Math.abs(a), Math.abs(b)) ? 0 : c
+}
+
+// A present chain is a complete balance response, so an omitted mint has
+// quantity zero. A missing chain (e.g. before first sync) has no known amounts.
+function descriptors(config, holdings) {
+  const bases = new Map(Object.values(NATIVE).map(([symbol, id]) => [symbol, id]))
+  const all = []
+  for (const chain of new Set([...Object.keys(config), ...Object.keys(holdings)])) {
+    if (!own(NATIVE, chain)) continue
+    const cfg = config[chain] || {}
+    const balances = holdings[chain]
+    const [symbol, coingecko, denom] = NATIVE[chain]
+    const rules = new Map(Object.entries(cfg.tokens || {}))
+    for (const p of chain === 'solana' ? cfg.portfolios || [] : []) {
+      for (const [mint, rule] of Object.entries(p.tokens)) {
+        // Portfolio pricing wins. Keep an explicitly configured manual cost
+        // or exclusion when the portfolio contains only a target and price ID.
+        const inherited = cfg.tokens?.[mint] || {}
+        const exclude = rule.exclude_from_pnl ?? rule.exclude_from_chain_summary
+          ?? inherited.exclude_from_pnl ?? inherited.exclude_from_chain_summary
+        rules.set(mint, {...inherited, ...rule, exclude_from_pnl: exclude})
+      }
+    }
+    if (!balances && !rules.size && !cfg.addresses?.length) continue
+    const nativeRule = rules.get(denom)
+    rules.delete(denom)
+    rules.delete('@native')
+    const tokens = new Map([['@native', {...nativeRule, symbol, coingecko: nativeRule?.coingecko || coingecko}], ...rules])
+    for (const mint of Object.keys(balances || {})) {
+      if (!tokens.has(mint) && mint !== denom) tokens.set(mint, {})
+    }
+    for (const [mint, rule] of tokens) {
+      const key = mint === '@native' && denom && !own(balances, mint) ? denom : mint
+      const qty = !balances ? null : own(balances, key) ? number(balances[key]) : 0
+      const label = rule.symbol || (mint.length > 16 ? mint.slice(0, 6) + '…' + mint.slice(-4) : mint)
+      if (rule.symbol && rule.coingecko) bases.set(rule.symbol, rule.coingecko)
+      all.push({id: chain + ':' + mint, chain, mint, symbol: label, rule, qty})
+    }
+  }
+  return all.map(({rule, ...asset}) => {
+    // Never infer a price query from an unconfigured address or raw mint.
+    const sol = asset.chain === 'solana'
+    const base = rule.peg?.base ?? rule.symbol
+    const coingecko = rule.coingecko || bases.get(base) || null
+    const multiplier = !rule.coingecko && rule.peg ? rule.peg.ratio : 1
+    const stock = /xstock|ondo-tokenized/i.test(coingecko)
+      || (!!rule.coingecko && /^[A-Z0-9.\-]+(?:x|on)$/.test(asset.symbol))
+    return {
+      ...asset, coingecko, multiplier, stock,
+      target_pct: sol ? number(rule.target_pct) : null,
+      excluded: sol && !!rule.exclude_from_subtotal_and_total,
+      excludePnl: sol && !!(rule.exclude_from_pnl ?? rule.exclude_from_chain_summary),
+      hideCost: sol && !!rule.hide_cost_pnl,
+      manual: sol ? rule.manual_cost : null
+    }
+  })
+}
+
+// An RPC signature can occur on multiple watched accounts. Deduplicate each
+// owner first, then net watched owners together to cancel internal transfers.
+function movements(rows, now) {
+  const transactions = new Map()
+  for (const row of rows) {
+    if (!row.signature || !positive(row.time) || row.time > now || !row.deltas) continue
+    if (!transactions.has(row.signature)) {
+      transactions.set(row.signature, {time: row.time, slot: row.slot || 0, owners: new Set(), deltas: new Map()})
+    }
+    const tx = transactions.get(row.signature)
+    if (tx.owners.has(row.owner)) continue
+    tx.owners.add(row.owner)
+    for (const [mint, delta] of Object.entries(row.deltas)) {
+      if (known(delta)) tx.deltas.set(mint, cleanSum(tx.deltas.get(mint) || 0, delta))
+    }
+  }
+  const index = new Map()
+  const ordered = [...transactions.values()].sort((a, b) => (a.time - b.time) || (a.slot - b.slot))
+  for (const {time, deltas} of ordered) {
+    let received = 0
+    let spent = 0
+    for (const [mint, delta] of deltas) {
+      if (CASH.has(mint)) spent -= delta
+      else if (delta > 0 && mint !== '@native') received++
+    }
+    for (const [mint, delta] of deltas) {
+      if (!delta) continue
+      if (!index.has(mint)) index.set(mint, [])
+      const buy = received === 1 && spent > 0 && delta > 0 && !CASH.has(mint) && mint !== '@native'
+      index.get(mint).push({time, delta, usd: buy ? spent : null})
+    }
+  }
+  return index
+}
+
+function market(asset, quote, currency, now) {
+  const q = asset.coingecko ? quote(asset, currency) || {} : {}
+  const prices = new Map()
+  const factor = asset.multiplier
+  function record(time, price) {
+    if (positive(time) && time <= now && positive(price) && positive(factor) && known(price * factor)) {
+      prices.set(time, price * factor)
+    }
+  }
+  for (const [time, price] of q.series || []) record(time, price)
+  record(q.time, q.price)
+  const series = [...prices].sort(byTime)
+  const latest = series[series.length - 1]
+  const undated = positive(q.price) && positive(factor) && !q.time
+  const time = undated ? null : latest?.[0] ?? null
+  const price = undated ? number(q.price * factor) : latest?.[1] ?? null
+  const change = price === null ? null : number(q.change)
+  const value = asset.qty === 0 ? 0 : price !== null && known(asset.qty) ? number(price * asset.qty) : null
+  const dayPnl = known(value) && known(change) && change > -100 ? number(value * change / (100 + change)) : null
+  return {...asset, price, change, dayPnl, time, series, value}
+}
+
+// Walk backwards from the actual balance, then forwards through the same
+// events for average cost. A transfer in with no known basis is not a free buy.
+function history(asset, changes, now) {
+  const {qty, series} = asset
+  const qtySeries = [], valueSeries = []
+  let historyPartial = false
+  if (qty === null) return {qtySeries, valueSeries, historyMode: 'none', historyPartial: true}
+  let initial = qty
+  let start = 0
+  for (let i = changes.length - 1; i >= 0; --i) {
+    const before = cleanSum(initial, -changes[i].delta)
+    if (before < 0) { // Missing transactions or stale snapshot. Only show the reconcilable interval.
+      start = i + 1
+      historyPartial = true
+      break
+    }
+    initial = before
+  }
+  const firstTime = start ? changes[start - 1].time : 0
+  let basis = initial === 0 ? 0 : null
+  let amount = initial
+  let i = start, j = 0, priceTime, lastPrice
+  while (j < series.length && series[j][0] < firstTime) j++
+  while (i < changes.length || j < series.length) {
+    const t = Math.min(changes[i]?.time ?? Infinity, series[j]?.[0] ?? Infinity)
+    while (i < changes.length && changes[i].time === t) {
+      const {delta, usd} = changes[i++]
+      const next = cleanSum(amount, delta)
+      if (next === 0) basis = 0
+      else if (delta < 0) basis = amount > 0 && basis !== null ? number(basis * next / amount) : null
+      else basis = basis !== null && usd !== null ? number(basis + usd) : null
+      amount = next
+    }
+    if (series[j]?.[0] === t) [priceTime, lastPrice] = series[j++]
+    qtySeries.push([t, amount])
+    if (t - priceTime <= AS_OF_LIMIT && known(lastPrice * amount)) valueSeries.push([t, lastPrice * amount])
+    else if (amount === 0 && valueSeries.length) valueSeries.push([t, 0])
+  }
+  if (qtySeries[qtySeries.length - 1]?.[0] !== now) qtySeries.push([now, qty])
+  const historyMode = start < changes.length ? 'trades' : 'current'
+  return {qtySeries, valueSeries, historyMode, historyPartial, usdBasis: qty > 0 ? basis : null}
+}
+
+function converter(assets, quote, currency) {
+  const rates = new Map([[currency, 1]])
+  return (amount, unit) => {
+    if (!known(amount) || !unit) return null
+    const source = unit.trim().toUpperCase()
+    if (!rates.has(source)) {
+      // Like the CLI, derive a fiat conversion from a shared pair. Reject
+      // quotes far apart in time instead of silently treating a stale price as FX.
+      let rate = null
+      for (const a of assets) {
+        if (!positive(a.price) || !a.coingecko) continue
+        const other = quote(a, source)
+        if (positive(other?.price) && (!a.time || !other.time || Math.abs(a.time - other.time) <= AS_OF_LIMIT)) {
+          rate = a.price / (other.price * a.multiplier)
+          break
+        }
+      }
+      if (!positive(rate)) {
+        const coin = assets.find(a => a.symbol.toUpperCase() === source || a.coingecko?.toUpperCase() === source)
+        rate = coin?.price
+      }
+      rates.set(source, positive(rate) ? rate : null)
+    }
+    return rates.get(source) === null ? null : number(amount * rates.get(source))
+  }
+}
+
+// Use only prior samples. A component cannot appear in yesterday's value at
+// today's price. Stop drawing a portfolio when a held asset has no recent quote.
+function combinedHistory(assets) {
+  if (assets.length === 0) return []
+  if (assets.length === 1) return assets[0].valueSeries
+  if (assets.some(a => a.valueSeries.length === 0)) return []
+  const times = new Set()
+  for (const a of assets) for (const point of a.valueSeries) times.add(point[0])
+  let ordered = [...times].sort((a, b) => a - b)
+  // Independent provider timestamps can differ by milliseconds. Bound chart
+  // work for large baskets by retaining the last real observation per bucket.
+  if (ordered.length > 4096) {
+    const latest = ordered[ordered.length - 1]
+    const day = 86400_000
+    const buckets = new Map()
+    for (const t of ordered) {
+      const age = (latest - t) / day
+      const step = age < 1 ? 60_000 : age < 7 ? 900_000 : age < 30 ? 3600_000 :
+        age < 90 ? 10800_000 : day
+      buckets.set(step + ':' + Math.floor(t / step), t)
+    }
+    ordered = [...buckets.values()]
+  }
+  const cursors = assets.map(() => -1)
+  const quoteCursors = assets.map(() => -1)
+  const series = []
+  for (const t of ordered) {
+    let sum = 0
+    for (let i = 0; i < assets.length; ++i) {
+      const {valueSeries: values, series: prices} = assets[i]
+      while (values[cursors[i] + 1]?.[0] <= t) cursors[i]++
+      while (prices[quoteCursors[i] + 1]?.[0] <= t) quoteCursors[i]++
+      const last = values[cursors[i]]
+      // A quantity update can reuse an earlier observation. Its transaction
+      // time must not reset the freshness of that underlying quote.
+      const lastQuote = prices[quoteCursors[i]]
+      if (!last || (last[1] !== 0 && (!lastQuote || t - lastQuote[0] > AS_OF_LIMIT))) {
+        sum = null
+        break
+      }
+      sum += last[1]
+    }
+    if (known(sum)) series.push([t, sum])
+  }
+  return series
+}
+
+// Only allocation and scoring combine equivalent stock instruments. Keeping
+// each mint in group.assets preserves independent prices and transactions.
+function weights(assets, total) {
+  const rows = new Map()
+  let targetConflict = false
+  for (const a of assets) {
+    if (a.excluded) continue
+    const stock = a.stock ? a.symbol.replace(/(?:on|x)$/, '') : null
+    const key = stock ? 'stock:' + stock : a.id
+    if (!rows.has(key)) rows.set(key, {symbol: a.symbol, ids: [], value: 0, target_pct: null})
+    const r = rows.get(key)
+    r.ids.push(a.id)
+    if (r.ids.length > 1) r.symbol = stock
+    r.value = known(a.value) && known(r.value) ? r.value + a.value : null
+    if (a.target_pct !== null) {
+      if (r.target_pct !== null && r.target_pct !== a.target_pct) targetConflict = true
+      r.target_pct = a.target_pct
+    }
+  }
+  const allocations = [...rows.values()].sort(byValue)
+  let diff = null
+  for (const r of allocations) {
+    r.actual_pct = positive(total) && known(r.value) ? 100 * r.value / total : null
+    if (r.actual_pct !== null && r.target_pct !== null) {
+      diff = (diff || 0) + Math.abs(r.actual_pct - r.target_pct)
+    }
+  }
+  const score = diff === null || targetConflict ? null : Math.max(0, (100 - diff / 2) / 10)
+  return {allocations, score, targetConflict}
+}
+
+function sumOrNull(assets, key) {
+  let total = null
+  for (const a of assets) if (known(a[key])) total = (total ?? 0) + a[key]
+  return number(total)
+}
+
+function group(id, name, members, costs) {
+  const included = members.filter(a => !a.excluded)
+  const held = included.filter(a => a.qty !== 0)
+  const priced = held.filter(a => known(a.value))
+  const partial = priced.length !== held.length
+  const value = held.length ? sumOrNull(priced, 'value') : included.length ? 0 : null
+  const assets = members.map(a => ({
+    ...a, actual_pct: !a.excluded && known(a.value) && positive(value) ? 100 * a.value / value : null
+  })).sort(byValue)
+  const basis = held.map(a => costs.get(a.id))
+  const eligible = held.filter(a => !a.excludePnl)
+  const pnlRows = eligible.map(a => costs.get(a.id))
+  const dayRows = eligible.filter(a => known(a.dayPnl))
+  const dayPnl = sumOrNull(dayRows, 'dayPnl')
+  const prior = sumOrNull(dayRows, 'value') - dayPnl
+  const change = known(dayPnl) && positive(prior) ? number(100 * dayPnl / prior) : null
+  const historic = included.filter(a => known(a.value) && (a.qty !== 0 || a.historyMode === 'trades'))
+  const historyAssets = historic.filter(a => a.qty !== 0 || a.valueSeries.length)
+  const modes = new Set(historyAssets.map(a => a.historyMode))
+  const historyMode = modes.size > 1 ? 'mixed' : historyAssets[0]?.historyMode ?? 'none'
+  const valueSeries = combinedHistory(historyAssets)
+  return {
+    id, name, assets, value, partial, valueSeries, historyMode,
+    historyPartial: partial || historic.length !== historyAssets.length ||
+      historyAssets.some(a => a.historyPartial) || valueSeries.length < 2,
+    cost: sumOrNull(basis, 'cost'), costPartial: basis.some(a => a.cost === null),
+    pnl: sumOrNull(pnlRows, 'pnl'), pnlPartial: pnlRows.some(a => a.pnl === null),
+    change, dayPnl, dayPartial: dayRows.length !== eligible.length,
+    ...weights(assets, partial ? null : value)
+  }
+}
+
+export function buildPortfolio(config, holdings, rows, quote, currency, now = Date.now(), cachedCosts = {}) {
+  const unit = currency.toUpperCase()
+  const tx = movements(rows, now)
+  const marketRows = descriptors(config, holdings).map(a => market(a, quote, unit, now))
+  const convert = converter(marketRows, quote, unit)
+  const costs = new Map()
+  // The CLI cache is keyed by symbol. Never allocate an aggregate cost to
+  // multiple mints or interpret the CLI's zero-on-lookup-failure as real cost.
+  const symbols = new Map()
+  for (const a of marketRows) {
+    if (a.chain === 'solana' && a.mint !== '@native' && a.coingecko) {
+      symbols.set(a.symbol, (symbols.get(a.symbol) || 0) + 1)
+    }
+  }
+  const assets = marketRows.map(a => {
+    const changes = a.chain === 'solana' ? tx.get(a.mint) || [] : []
+    const {usdBasis, ...series} = history(a, changes, now)
+    const {manual, ...asset} = a
+    let cost = null, source = null
+    if (positive(a.qty)) {
+      if (manual) {
+        source = 'manual'
+        if (manual.amount >= 0) cost = convert(manual.amount, manual.currency)
+      } else if (positive(usdBasis)) {
+        source = 'trades'
+        cost = convert(usdBasis, 'USD')
+      } else if (a.chain === 'solana' && a.mint !== '@native' && a.coingecko &&
+          symbols.get(a.symbol) === 1 && own(cachedCosts, a.symbol)) {
+        const entry = cachedCosts[a.symbol]
+        const usd = entry?.cost_usd ?? entry
+        if (positive(usd)) {
+          source = 'cache'
+          cost = convert(usd, 'USD')
+        }
+      }
+    }
+    const pnl = cost !== null && known(a.value) ? number(a.value - cost) : null
+    costs.set(a.id, {cost, pnl})
+    const costSource = a.hideCost || cost === null ? null : source
+    return {...asset, ...series, costSource, cost: a.hideCost ? null : cost, pnl: a.hideCost ? null : pnl}
+  }).sort(byValue)
+  const sol = new Map(assets.filter(a => a.chain === 'solana').map(a => [a.mint, a]))
+  const portfolios = (config.solana?.portfolios || []).map((p, i) => {
+    const members = Object.entries(p.tokens).filter(([mint]) => sol.has(mint)).map(([mint, rule]) => ({
+      ...sol.get(mint), target_pct: number(rule.target_pct)
+    }))
+    return group('p' + i, p.name, members, costs)
+  })
+  const total = group('total', '全部資產', assets, costs)
+  return {assets: total.assets, portfolios, total}
+}

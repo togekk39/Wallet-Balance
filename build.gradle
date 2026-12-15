@@ -1,0 +1,25 @@
+plugins {
+    id 'com.android.application' version '8.9.3'
+}
+
+android {
+    namespace = 'app.luma.wallet'
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = 'app.luma.wallet'
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 1
+        versionName = '1.0.0'
+    }
+
+    sourceSets {
+        main.setRoot('app/src/main')
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
+    }
+}

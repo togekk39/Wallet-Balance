@@ -1,0 +1,291 @@
+// The caller obtains consent for a single HTTPS endpoint. Never follow a
+// redirect, discover a fallback host, or send a configuration file to the node.
+import { solanaRows } from './chain.js';
+import { readOther } from './altchains.js';
+
+const defaults = {
+  solana: 'https://api.mainnet-beta.solana.com',
+  tia: 'https://celestia-api.polkachu.com',
+  sei: 'https://rest.sei-apis.com',
+  osmosis: 'https://lcd.osmosis.zone',
+  ux: 'https://umee-api.polkachu.com',
+  ethereum: '', arbitrum: ''
+};
+const prefixes = { tia: 'celestia', sei: 'sei', osmosis: 'osmo', ux: 'umee' };
+const tokenPrograms = [
+  'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+  'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'
+];
+const stakeProgram = 'Stake11111111111111111111111111111111111111';
+const finalized = { commitment: 'finalized' };
+const parsed = { encoding: 'jsonParsed', ...finalized };
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+const solKey = s => typeof s === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s);
+const solSignature = s => typeof s === 'string' && /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(s);
+const isEvm = chain => chain === 'ethereum' || chain === 'arbitrum';
+
+function check(ok, message = '節點回傳資料不完整') {
+  if (!ok) throw new Error(message);
+}
+function quantity(n) {
+  check((typeof n === 'number' || (typeof n === 'string' && /^\d+(\.\d+)?$/.test(n))) &&
+    Number.isFinite(+n) && +n >= 0);
+  return Number(n);
+}
+function addresses(config, chain) {
+  const list = config[chain]?.addresses || [];
+  if (!Array.isArray(list)) return [];
+  return [...new Set(list.map(value => {
+    const key = typeof value === 'string' ? value.trim() : '';
+    return isEvm(chain) ? key.toLowerCase() : key;
+  }))];
+}
+function validAddress(key, chain) {
+  if (chain === 'solana') return solKey(key);
+  if (isEvm(chain)) return /^0x[0-9a-f]{40}$/.test(key);
+  return (key.startsWith(prefixes[chain] + '1') || (chain === 'ux' && key.startsWith('ux1'))) &&
+    /^[a-z0-9]{30,96}$/.test(key);
+}
+function secureEndpoint(value) {
+  check(typeof value === 'string' && /^https:\/\//i.test(value) && !/[\s\\#]/.test(value),
+    '請使用 HTTPS 節點');
+  let u;
+  try { u = new URL(value); }
+  catch { throw new Error('節點網址有誤'); }
+  check(!u.username && !u.password && u.hostname, '請移除節點網址中的帳號與密碼');
+  check(u.href.length <= 8192 && u.port !== '0' && /^[a-zA-Z0-9._~/-]*$/.test(u.pathname) &&
+    !u.pathname.includes('//') && !u.search.includes(';'), '節點網址的路徑或參數有誤');
+  const names = [...u.searchParams.keys()];
+  check(names.every(Boolean) && names.length === new Set(names).size, '節點網址含空白或重複的參數名稱');
+  return u.href;
+}
+export function endpoints(config) {
+  const result = {};
+  for (const chain of Object.keys(defaults)) {
+    const keys = addresses(config, chain);
+    if (!keys.length || !keys.every(k => validAddress(k, chain))) continue;
+    try { result[chain] = secureEndpoint(config[chain].endpoint || defaults[chain]); }
+    catch { /* Invalid endpoints are never eligible for network access. */ }
+  }
+  return result;
+}
+
+function rpcAt(endpoint, request) {
+  const url = secureEndpoint(endpoint);
+  let id = 0;
+  return async (method, params) => {
+    const result = await request(url, { jsonrpc: '2.0', id: ++id, method, params });
+    check(result && !result.error && (result.id === undefined || result.id === id) &&
+      own(result, 'result'), method + ' 查詢失敗');
+    return result.result;
+  };
+}
+function tokenQuantity(amount) {
+  if (amount?.amount != null && amount?.decimals != null) {
+    const d = quantity(amount.decimals);
+    check(Number.isInteger(d) && d <= 255);
+    return quantity(amount.amount) / 10 ** d;
+  }
+  return quantity(amount?.uiAmountString ?? amount?.uiAmount);
+}
+
+async function solanaBalances(config, rpc, owners, options) {
+  const watched = new Set(Object.keys(config.solana.tokens || {}));
+  for (const group of config.solana.portfolios || []) {
+    for (const key of Object.keys(group.tokens || {})) watched.add(key);
+  }
+  const balances = { '@native': 0 };
+  const accountsByOwner = {};
+  for (const owner of owners) {
+    const native = await rpc('getBalance', [owner, finalized]);
+    balances['@native'] += quantity(native?.value) / 1e9;
+    if (!config.include_spl) continue;
+    const accounts = new Set();
+    for (const programId of tokenPrograms) {
+      const response = await rpc('getTokenAccountsByOwner', [owner, { programId }, parsed]);
+      check(Array.isArray(response?.value));
+      for (const entry of response.value) {
+        const info = entry?.account?.data?.parsed?.info;
+        check(solKey(info?.mint) && (!info.owner || info.owner === owner));
+        if (watched.has(info.mint) && solKey(entry.pubkey)) accounts.add(entry.pubkey);
+        const n = tokenQuantity(info.tokenAmount);
+        if (n) balances[info.mint] = (balances[info.mint] || 0) + n;
+      }
+    }
+    accountsByOwner[owner] = [...accounts];
+  }
+  if (config.include_sol_stake) {
+    // One stake account may match both authority filters, or several owners.
+    // Its lamports include rewards and deactivating stake.
+    const stakes = new Map();
+    try {
+      for (const owner of owners) {
+        for (const offset of [12, 44]) {
+          const rows = await rpc('getProgramAccounts', [stakeProgram,
+            { ...parsed, filters: [{ memcmp: { offset, bytes: owner } }] }]);
+          check(Array.isArray(rows));
+          for (const {pubkey, account} of rows) {
+            const auth = account?.data?.parsed?.info?.meta?.authorized;
+            check(solKey(pubkey) && (auth?.staker === owner || auth?.withdrawer === owner));
+            stakes.set(pubkey, quantity(account.lamports) / 1e9);
+          }
+        }
+      }
+      for (const n of stakes.values()) balances['@native'] += n;
+    } catch (e) {
+      if (!options.onWarning) throw e;
+      await options.onWarning('無法查詢 SOL 質押，本次餘額僅含可用 SOL 與已查詢的代幣。');
+    }
+  }
+  check(Object.values(balances).every(Number.isFinite));
+  if (options.accounts) Object.assign(options.accounts, accountsByOwner);
+  return balances;
+}
+
+/** Returns one chain's aggregate holdings across unique addresses, in UI units. */
+export async function readBalances(config, chain, request, options = {}) {
+  const url = endpoints(config)[chain];
+  check(own(defaults, chain) && url, '請先確認地址與 HTTPS 節點');
+  const owners = addresses(config, chain);
+  if (chain === 'solana') return solanaBalances(config, rpcAt(url, request), owners, options);
+  return readOther(config, chain, url, owners, request, options);
+}
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+/**
+ * Incrementally synchronize one owner, checkpointing into its private state.
+ * Each watched address (wallet or token account) has its own high-water mark.
+ * A full page leaves a (before, until) range to walk next. Recording that range
+ * and queuing the details BEFORE advancing the mark avoids skipping a page
+ * after process death, an unavailable transaction or an interrupted save.
+ */
+export async function syncTransactions(owner, endpoint, state, request, onProgress = () => {}, options = {}) {
+  const {limit = 40, pageSize = 100, accounts = [], memo} = options;
+  check(solKey(owner) && accounts.every(solKey), '請確認 Solana 錢包或代幣帳戶地址');
+  check(!state.owner || state.owner === owner, '交易快取與錢包不符');
+  check(Number.isInteger(limit) && limit > 0 && Number.isInteger(pageSize) &&
+    pageSize >= 1 && pageSize <= 1000, '同步筆數有誤');
+  const rpc = rpcAt(endpoint, request);
+  const delay = options.delay ?? (new URL(endpoint).hostname === 'api.mainnet-beta.solana.com' ? 270 : 0);
+  let previous = 0;
+  async function read(method, params) {
+    const wait = previous + delay - Date.now();
+    if (wait > 0) await sleep(wait);
+    previous = Date.now();
+    return rpc(method, params);
+  }
+
+  const sources = [...new Set([owner, ...accounts])];
+  state.owner = owner;
+  state.rows = state.rows || [];
+  state.pending = state.pending || [];
+  state.checked = state.checked || []; // completed signatures with no SPL change
+  state.cursors = state.cursors || {};
+  state.complete = false;
+  const seen = new Set(state.checked);
+  for (const row of state.rows) seen.add(row.signature);
+  // A local import between refreshes may have supplied a pending transaction.
+  state.pending = state.pending.filter(item => {
+    if (seen.has(item.signature)) return false;
+    seen.add(item.signature);
+    return true;
+  });
+  const cursor = source => state.cursors[source] || { head: null, ranges: [] };
+  function checkpoint() {
+    // Don't mutate the caller's last successful save if a later write fails.
+    // Rows, queued items and ranges themselves are immutable after creation.
+    const cursors = {};
+    for (const [key, c] of Object.entries(state.cursors)) {
+      cursors[key] = { head: c.head, ranges: c.ranges.slice() };
+    }
+    return onProgress({...state, cursors, rows: state.rows.slice(), checked: state.checked.slice(),
+      pending: state.pending.slice()});
+  }
+
+  async function scan(source, older) {
+    const current = cursor(source);
+    const {before, until} = older ? current.ranges[0] : {until: current.head};
+    const params = { ...finalized, limit: pageSize };
+    if (before) params.before = before;
+    if (until) params.until = until;
+    const page = await read('getSignaturesForAddress', [source, params]);
+    check(Array.isArray(page) && page.length <= pageSize);
+    const queue = [];
+    let tail;
+    for (const item of page) {
+      check(solSignature(item?.signature) && item.signature !== before, '交易簽章或分頁游標有誤');
+      check((item.slot == null || Number.isSafeInteger(item.slot)) &&
+        (item.blockTime == null || Number.isSafeInteger(item.blockTime)), '交易分頁資料不完整');
+      if (item.signature === until) { tail = null; break; }
+      tail = item.signature;
+      if (seen.has(tail) || item.err != null) continue;
+      seen.add(tail);
+      queue.push({signature: tail, blockTime: item.blockTime, slot: item.slot});
+    }
+    if (older) current.ranges.shift();
+    else if (page.length) current.head = page[0].signature;
+    if (tail && page.length === pageSize) current.ranges.unshift({before: tail, until});
+    state.cursors[source] = current;
+    if (older) state.pending.push(...queue);
+    else state.pending.unshift(...queue);
+    if (page.length || older) await checkpoint();
+  }
+  // Fetch new signatures first, even when an older backfill is unfinished.
+  for (const source of sources) await scan(source, false);
+  // Bound each refresh, including long stretches of failed or duplicate events.
+  let budget = 3;
+  for (const source of sources) {
+    while (cursor(source).ranges.length && budget > 0 && state.pending.filter(x => !x.retry).length < limit) {
+      budget--;
+      await scan(source, true);
+    }
+  }
+
+  const watched = new Set([owner]);
+  async function detail(item) {
+    let tx = memo?.get(item.signature);
+    if (!tx) {
+      const value = await read('getTransaction', [item.signature, {...parsed, maxSupportedTransactionVersion: 0}]);
+      if (value == null) return null; // Archive may be temporarily unavailable.
+      check(value.transaction?.signatures?.[0] === item.signature &&
+        (value.slot == null || item.slot == null || value.slot === item.slot), '交易簽章或區塊不符');
+      // Only keep fields needed for decoding, even in the optional per-run
+      // memory shared by multiple owners. Discard instructions and logs.
+      tx = {signature: item.signature, slot: value.slot ?? item.slot,
+        blockTime: value.blockTime ?? item.blockTime, meta: value.meta && {
+          err: value.meta.err, preTokenBalances: value.meta.preTokenBalances,
+          postTokenBalances: value.meta.postTokenBalances
+        }};
+      if (memo) {
+        if (memo.size >= 128) memo.delete(memo.keys().next().value);
+        memo.set(item.signature, tx);
+      }
+    }
+    check(tx.slot == null || (Number.isSafeInteger(tx.slot) && tx.slot >= 0));
+    return solanaRows(tx, watched);
+  }
+
+  // Never let a node's unresolvable old signatures prevent further backfill.
+  state.pending.sort((a,b) => Number(!!a.retry) - Number(!!b.retry));
+  const batch = Math.min(limit, state.pending.length);
+  for (let i = 0; i < batch; i++) {
+    const item = state.pending[0];
+    let rows;
+    try { rows = await detail(item); }
+    catch (error) {
+      // A failed signature must neither be lost nor block every later one.
+      state.pending.push({...state.pending.shift(), retry:true});
+      await checkpoint();
+      throw error;
+    }
+    state.pending.shift();
+    if (rows == null) state.pending.push({...item,retry:true});
+    else if (rows.length) state.rows.push(...rows);
+    else state.checked.push(item.signature);
+    if ((i + 1) % 5 === 0 && i + 1 < batch) await checkpoint();
+  }
+  state.rows.sort((a,b) => b.time - a.time || (b.slot || 0) - (a.slot || 0));
+  state.complete = !state.pending.length && sources.every(key => !cursor(key).ranges.length);
+  await checkpoint();
+  return state;
+}
