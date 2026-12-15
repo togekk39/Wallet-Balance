@@ -1,0 +1,83 @@
+name: Android Preview
+
+on:
+  push:
+    branches: [main, codex/luma-android]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-preview-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # The in-repository Android PR already builds on push.
+    if: github.event_name != 'pull_request' || github.head_ref != 'codex/luma-android' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test wallet logic
+        run: node --test tests/*.test.mjs
+      - name: Ensure Android SDK 35
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Build, lint and verify signed preview
+        env:
+          PREVIEW_KEYSTORE_B64: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/luma-android') && secrets.LUMA_PREVIEW_KEYSTORE_B64 || '' }}
+          PREVIEW_KEYSTORE_PASSWORD: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/luma-android') && secrets.LUMA_PREVIEW_KEYSTORE_PASSWORD || '' }}
+        run: .github/build-preview.sh --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Luma-preview
+          path: |
+            build/preview/Luma-preview.apk
+            build/preview/Luma-preview.apk.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: build
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/luma-android')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Luma-preview
+          path: apk
+      - name: Publish phone download
+        working-directory: apk
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c Luma-preview.apk.sha256
+          tag="android-preview-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag/Luma-preview.apk"
+          cat > "$RUNNER_TEMP/notes.md" <<NOTES
+          [下載 Luma Preview APK]($url)
+
+          適用 Android 8.0 以上，請更新系統 WebView。建議先用示範帳戶測試。
+          若測試版簽章不同，請先匯出 YML 並備份交易檔，再移除舊的 Luma Preview。解除安裝會清除本機快取。
+
+          來源分支 $GITHUB_REF_NAME · 提交 $GITHUB_SHA
+          NOTES
+          gh release create "$tag" Luma-preview.apk Luma-preview.apk.sha256 \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Luma Preview · ${GITHUB_SHA:0:7}" --notes-file "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md" >> "$GITHUB_STEP_SUMMARY"

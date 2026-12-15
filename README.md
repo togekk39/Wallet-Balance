@@ -10,6 +10,12 @@
 
 以上是以 Chromium 手機視窗擷取的實際前端，使用內建的模擬帳戶。示範價格與交易不會寫入你的錢包。
 
+## 在手機下載測試版
+
+開啟 [GitHub Releases](https://github.com/togekk39/Wallet-Balance/releases)，選擇需要的 Luma Preview 版本，點「下載 Luma Preview APK」。Android 8.0 以上可以直接安裝，請先更新 Android System WebView。測試版使用獨立的應用程式 ID，與 Luma 的本機資料分開。請先用示範資料測試。
+
+預設簽章每次不同，更新前請參閱 [測試版簽章說明](BUILD.md#github-actions)。
+
 ## 開始使用
 
 1. 在 Android 8.0 以上的裝置安裝 `Luma-1.0.0.apk`，並將 Android System WebView 或 Chrome 更新至裝置可用的最新版。此版介面使用隨 APK 提供的 HTML、CSS 和 JavaScript，需要支援 ES 模組和 BigInt 的現代 WebView，建議使用可取得的最新穩定版。

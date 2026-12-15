@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
-    <application android:label="Luma" android:icon="@drawable/luma"
+    <application android:label="${appLabel}" android:icon="@drawable/luma"
         android:allowBackup="false" android:fullBackupContent="false"
         android:dataExtractionRules="@xml/no_transfer" android:usesCleartextTraffic="false"
         android:theme="@style/AppTheme" android:hardwareAccelerated="true">
