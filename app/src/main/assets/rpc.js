@@ -89,11 +89,16 @@ function tokenQuantity(amount) {
   return quantity(amount?.uiAmountString ?? amount?.uiAmount);
 }
 
-async function solanaBalances(config, rpc, owners, options) {
+export function watchedMints(config) {
   const watched = new Set(Object.keys(config.solana.tokens || {}));
   for (const group of config.solana.portfolios || []) {
     for (const key of Object.keys(group.tokens || {})) watched.add(key);
   }
+  return watched;
+}
+
+async function solanaBalances(config, rpc, owners, options) {
+  const watched = watchedMints(config);
   const balances = { '@native': 0 };
   const accountsByOwner = {};
   for (const owner of owners) {

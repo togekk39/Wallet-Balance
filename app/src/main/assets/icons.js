@@ -1,4 +1,5 @@
 const paths={
+  moon:'M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z',
   home:'M3 10L12 3l9 7v9a2 2 0 0 1-2 2h-4v-7H9v7H5a2 2 0 0 1-2-2Z',
   market:'M3 18l6-7 4 4 8-10m-6 0h6v6',
   pie:'M10 3a9 9 0 1 0 11 11H10V3Zm4-1v8h8a9 9 0 0 0-8-8Z',

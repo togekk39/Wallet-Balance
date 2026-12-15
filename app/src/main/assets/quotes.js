@@ -138,12 +138,12 @@ function saveSpot(cache, id, currency, price, change, stamp) {
 
 // Return the number of unique prices found (including fresh local hits).
 // The caller owns cache persistence and can distinguish no data from a price of 0.
-export async function refreshPrices(assets, currency, cache, get) {
+export async function refreshPrices(assets, currency, cache, get, force = false) {
   const code = fiat(currency)
   if (!code) return 0
   const vs = code.toLowerCase()
   const ids = [...new Set(assets.map(asset => canonicalId(asset?.coingecko)).filter(Boolean))]
-  const due = ids.filter(id => {
+  const due = force ? ids : ids.filter(id => {
     const age = Date.now() - entry(cache, id, code).spotChecked
     return !(age >= 0 && age < MIN)
   })

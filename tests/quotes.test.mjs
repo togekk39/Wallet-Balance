@@ -87,6 +87,7 @@ test('stale quote, rate limit and offline mode preserve the last successful quot
   const unavailable = async url => { calls.push(url); throw Error('HTTP 429') }
   assert.equal(await refreshPrices([stock],'USD',cache,unavailable),0)
   assert.equal(await refreshHistory(stock,'USD',cache,unavailable),0)
+  assert.equal(await refreshPrices([stock],'USD',cache,unavailable,true),0)
   assert.equal(calls.length,1)
   time += 2 * minute
   assert.equal(await refreshHistory(stock,'USD',cache,unavailable),0)

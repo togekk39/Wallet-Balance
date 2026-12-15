@@ -1,3 +1,7 @@
+// Use the same preference as the native window before the first paint.
+document.documentElement.dataset.theme = window.Luma && window.Luma.appearance
+  ? window.Luma.appearance() : 'light'
+
 // This small classic script also runs on old Android System WebView versions
 // that cannot load a module or parse BigInt quantities.
 setTimeout(function () {

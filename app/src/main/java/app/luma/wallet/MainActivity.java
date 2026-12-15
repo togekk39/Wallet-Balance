@@ -28,6 +28,8 @@ public final class MainActivity extends Activity {
     private final ExecutorService downloads = Executors.newFixedThreadPool(3);
     private final Map<String, Uri> journal = new HashMap<>();
     private WebView web;
+    private FrameLayout frame;
+    private volatile String appearance;
     private Vault vault;
     private int pickerId = -1;
     private String exportText;
@@ -40,6 +42,8 @@ public final class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         vault = new Vault(this);
         web = new WebView(this);
+        web.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        appearance = getPreferences(MODE_PRIVATE).getString("appearance", "light");
         web.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         web.setSaveEnabled(false);
         WebSettings s = web.getSettings();
@@ -81,7 +85,7 @@ public final class MainActivity extends Activity {
             }
         });
         web.addJavascriptInterface(new Bridge(), "Luma");
-        FrameLayout frame=new FrameLayout(this);
+        frame=new FrameLayout(this);
         frame.addView(web);
         if (Build.VERSION.SDK_INT >= 35) {
             frame.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -92,7 +96,34 @@ public final class MainActivity extends Activity {
             });
         }
         setContentView(frame);
+        applyAppearance();
         web.loadUrl(ORIGIN + "index.html");
+    }
+
+    private void applyAppearance() {
+        if (web == null || isDestroyed()) return;
+        boolean light = "light".equals(appearance);
+        int color = light ? 0xffffffff : "oled".equals(appearance) ? 0xff000000 : 0xff0d1421;
+        web.setBackgroundColor(color);
+        // On Android 15 the frame extends behind the transparent system bars.
+        frame.setBackgroundColor(color);
+        Window window = getWindow();
+        if (Build.VERSION.SDK_INT < 35) {
+            window.setStatusBarColor(color);
+            window.setNavigationBarColor(light && Build.VERSION.SDK_INT == 26 ? 0xff192336 : color);
+        }
+        if (Build.VERSION.SDK_INT >= 29) window.setNavigationBarContrastEnforced(false);
+        if (Build.VERSION.SDK_INT >= 30) {
+            int flags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS |
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) controller.setSystemBarsAppearance(light ? flags : 0, flags);
+        } else {
+            int flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            View decor = window.getDecorView();
+            int current = decor.getSystemUiVisibility();
+            decor.setSystemUiVisibility(light ? current | flags : current & ~flags);
+        }
     }
     @Override public void onBackPressed() {
         if (web==null) { finish(); return; }
@@ -207,6 +238,8 @@ public final class MainActivity extends Activity {
         journal.clear();
     }
     private final class Bridge {
+        @JavascriptInterface public String appearance() { return appearance; }
+
         @JavascriptInterface public void post(int id, String op, String value) {
             if ("pick".equals(op) || "folder".equals(op) || "export".equals(op)) {
                 runOnUiThread(() -> picker(id,op,value));
@@ -238,6 +271,13 @@ public final class MainActivity extends Activity {
                 try {
                     String out="";
                     switch(op) {
+                        case "appearance":
+                            if (!Arrays.asList("light", "dark", "oled").contains(value)) throw new IOException();
+                            if (!getPreferences(MODE_PRIVATE).edit().putString("appearance",value).commit())
+                                throw new IOException();
+                            appearance=value;
+                            runOnUiThread(MainActivity.this::applyAppearance);
+                            break;
                         case "node": node=value; break;
                         case "allow": pricesAllowed="yes".equals(value); break;
                         case "read": out=vault.read(value); break;
