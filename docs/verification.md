@@ -8,7 +8,7 @@
 node --test tests/*.test.mjs
 ```
 
-本次 68 項通過。包含原 CLI 範本的重複投資組合、註解和擴充欄位、二次匯入、資產配置回推、報價快取、成本優先順序、失敗續讀、去重與七條鏈的模擬節點回應。另用 Solana 公開系統程式地址呼叫主網 getBalance、getSignaturesForAddress 和 getTransaction，三項均收到有效回覆。沒有使用任何個人錢包進行實測。
+本次 79 項通過。包含原 CLI 範本的重複投資組合、註解和擴充欄位、二次匯入、資產配置回推、報價快取、成本優先順序、失敗續讀、去重與七條鏈的模擬節點回應。另用 Solana 公開系統程式地址呼叫主網 getBalance、getSignaturesForAddress 和 getTransaction，三項均收到有效回覆。沒有使用任何個人錢包進行實測。
 
 CoinGecko 實測涵蓋 SOL 與範例的五種股票代幣美元和新台幣報價，以及 NVDAx 日、月和年走勢。CryptoCompare 匿名請求曾收到 401，CoinGecko 有速率限制。上述服務實測使用開發環境的 HTTP 用戶端。其他鏈及 Android 裝置的對外連線未逐一實測。
 
@@ -20,7 +20,7 @@ npx playwright install chromium
 node tests/ui.cjs
 ```
 
-已有 Chromium 時可改用 `CHROMIUM=/path/to/chromium node tests/ui.cjs`。本次使用無頭 Chromium，測試程式直接載入 APK 使用的網頁資源，以記憶體替代原生橋接，攔截所有網路請求。已驗證 320 與 400 像素寬度、示範帳戶、拖曳圖表、搜尋、匯入原版設定及範例資料、編輯與匯出、投資組合表單、關閉再開啟的本機狀態、啟用前不連線、連續兩次同步只查一次已知交易明細。另以觸控事件測試短距離下拉、圖表橫向拖曳和下拉更新公開報價，檢查淺色、深色與 OLED 背景、偏好保存、恢復同步提示及更改節點、地址或追蹤代幣時重新確認。這些檢查沒有操作實際手機的檔案選擇器或系統列。
+已有 Chromium 時可改用 `CHROMIUM=/path/to/chromium node tests/ui.cjs`。本次使用無頭 Chromium，測試程式直接載入 APK 使用的網頁資源，以記憶體替代原生橋接，攔截所有網路請求。已驗證 320 與 400 像素寬度、示範帳戶、拖曳圖表、搜尋、匯入原版設定及範例資料、編輯與匯出、投資組合表單、關閉再開啟的本機狀態、啟用前不連線、連續兩次同步只查一次已知交易明細。另以觸控事件測試短距離下拉、圖表橫向拖曳和下拉更新公開報價，檢查淺色、深色與 OLED 背景、偏好保存、恢復同步提示及更改節點、地址或追蹤代幣時重新確認。批次同步測試同時模擬 Solana 限流、Ethereum 成功和 Arbitrum 拒絕查詢，驗證倒數、暫停、再試時略過已完成的鏈，以及無效地址不發出請求。這些檢查沒有操作實際手機的檔案選擇器或系統列。
 
 ## 原生網路與封裝
 
@@ -32,7 +32,7 @@ ANDROID_JSON_JAR="$PWD/../android-json.jar" ./tests/native/run.sh
 ./gradlew lintRelease
 ```
 
-模擬連線執行 42 項節點傳輸檢查和 11 項公開報價網址驗證。測試目錄的 MainActivity 只提供限長文字讀取方法。實際 App 由 Android Gradle Plugin 建置。Lint 未報告問題，zipalign、apksigner 的 v2 與 v3 檢查均通過。APK 唯一要求的 Android 權限為 INTERNET，檔案透過系統選擇器授權。
+模擬連線執行 53 項節點傳輸檢查（含 HTTP 429、秒數與日期形式的 Retry-After）和 11 項公開報價網址驗證。測試目錄的 MainActivity 只提供限長文字讀取方法。實際 App 由 Android Gradle Plugin 建置。Lint 未報告問題，zipalign、apksigner 的 v2 與 v3 檢查均通過。APK 唯一要求的 Android 權限為 INTERNET，檔案透過系統選擇器授權。
 
 Android 12 軟體模擬器已成功安裝 APK 並完成覆蓋安裝。以相同的 Vault.java 獨立測試 Android Keystore，確認繁中資料讀寫、兩個儲存區隔離、重複儲存產生不同密文、竄改後拒讀和清除。未使用實體手機。
 

@@ -145,9 +145,13 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
     private void reply(int id, boolean ok, String value) {
+        reply(id, ok, value, 0, 0);
+    }
+    private void reply(int id, boolean ok, String value, int status, long retryAfterMs) {
         String data = Base64.encodeToString(value.getBytes(UTF_8),Base64.NO_WRAP);
         runOnUiThread(() -> {
-            if (!isDestroyed() && web!=null) web.evaluateJavascript("window.receive(" + id + "," + ok + ",'" + data + "')",null);
+            if (!isDestroyed() && web!=null) web.evaluateJavascript("window.receive(" + id + "," + ok +
+                ",'" + data + "'," + status + "," + retryAfterMs + ")",null);
         });
     }
     static String text(InputStream input, int max) throws IOException {
@@ -252,7 +256,12 @@ public final class MainActivity extends Activity {
                         if (target.isEmpty() || !target.equals(node)) throw new IOException();
                         JSONObject req=new JSONObject(value);
                         reply(id,true,NodeReader.request(target,req.getString("url"),req.optString("body","")));
-                    } catch (Markets.HttpError e) { reply(id,false,"節點回應 " + e.getMessage()); }
+                    } catch (Markets.HttpError e) {
+                        reply(id,false,"節點回應 " + e.getMessage(),e.status,e.retryAfterMs);
+                    }
+                    catch (java.net.SocketTimeoutException | java.net.SocketException | java.net.UnknownHostException e) {
+                        reply(id,false,"節點連線中斷或逾時",-1,0);
+                    }
                     catch (Exception e) { reply(id,false,"節點無法連線或拒絕此查詢，請檢查 HTTPS 網址"); }
                 });
                 return;

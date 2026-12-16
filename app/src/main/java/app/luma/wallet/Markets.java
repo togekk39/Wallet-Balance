@@ -7,7 +7,16 @@ import javax.net.ssl.HttpsURLConnection;
 
 /** Transport for public price data only. No RPCs, custom hosts, POSTs, cookies or redirects. */
 final class Markets {
-    static final class HttpError extends IOException { HttpError(int code) { super(Integer.toString(code)); } }
+    static final class HttpError extends IOException {
+        final int status;
+        final long retryAfterMs;
+        HttpError(int code) { this(code, 0); }
+        HttpError(int code, long delay) {
+            super(Integer.toString(code));
+            status = code;
+            retryAfterMs = delay;
+        }
+    }
     private static final String ID = "(?!0x[0-9a-f]{20})(?![a-z0-9-]*[a-z0-9]{32})[a-z0-9][a-z0-9-]{0,79}";
     private static boolean allowed(URI u) {
         if (!"https".equals(u.getScheme()) || u.getRawFragment()!=null || u.getRawQuery()==null) return false;

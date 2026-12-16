@@ -5,6 +5,9 @@ import java.io.OutputStream;
 import java.net.CookieHandler;
 import java.net.URI;
 import java.net.URLDecoder;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.HashMap;
 import java.util.Map;
 import javax.net.ssl.HttpsURLConnection;
@@ -16,6 +19,25 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 final class NodeReader {
     private static final String OWNER = "(?:celestia|sei|osmo|umee|ux)1[a-z0-9]{1,93}";
     private static final int MAX_RESPONSE = 8 * 1024 * 1024;
+
+    // Only a bounded duration crosses the bridge. Never relay arbitrary headers
+    // or a provider's error body, which can include query credentials.
+    static long retryAfterMs(String header, long now) {
+        if (header == null || header.length() > 64) return 0;
+        String value = header.trim();
+        long max = 86_400_000L;
+        if (value.matches("[0-9]+")) {
+            try { return Math.min(86_400L, Long.parseLong(value)) * 1000L; }
+            catch (NumberFormatException tooLarge) { return max; }
+        }
+        try {
+            long at = ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME)
+                    .toInstant().toEpochMilli();
+            return Math.min(max, Math.max(0, at - now));
+        } catch (DateTimeParseException | ArithmeticException invalid) {
+            return 0;
+        }
+    }
 
     private static void check(boolean condition) throws IOException {
         if (!condition) throw new IOException();
@@ -133,7 +155,8 @@ final class NodeReader {
                 try (OutputStream out = connection.getOutputStream()) { out.write(post); }
             }
             int status = connection.getResponseCode();
-            if (status != 200) throw new Markets.HttpError(status);
+            if (status != 200) throw new Markets.HttpError(status,
+                retryAfterMs(connection.getHeaderField("Retry-After"), System.currentTimeMillis()));
             return MainActivity.text(connection.getInputStream(), MAX_RESPONSE);
         } finally {
             connection.disconnect();

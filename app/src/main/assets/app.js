@@ -4,7 +4,9 @@ import {buildPortfolio} from './portfolio.js'
 import {parseConfig, editConfig, upsertPortfolio, portableConfig} from './config.js'
 import {getQuote, refreshPrices, refreshHistory, mergePriceFile, canonicalId} from './quotes.js'
 import {cliBalances, cliCosts, mergeTransactions} from './chain.js'
-import {endpoints, readBalances, syncTransactions, watchedMints} from './rpc.js'
+import {endpoints} from './rpc.js'
+import {owners, permissionScope, validApprovals, syncPlan, runSync} from './sync.js'
+import {maxRetries} from './retry.js'
 import {demo} from './demo.js'
 import {esc, icon, mark, brand, ring, colors} from './icons.js'
 import {plot, scrub, spark} from './chart.js'
@@ -14,10 +16,10 @@ const ticker={NVDA:'NVIDIA',AAPL:'Apple',TSLA:'Tesla',MSFT:'Microsoft',AMZN:'Ama
 const $=s=>document.querySelector(s)
 const day=86400000, spans={1:'1日',7:'1週',30:'1月',90:'3月',365:'1年',999:'全部'}
 const blank='fiat: [USD, TWD, EUR]\ninclude_sol_stake: false\ninclude_spl: true\nsolana:\n  addresses: []\n  tokens: {}\n'
-const empty=raw=>({raw,approvals:{},rows:[],holdings:{},costs:{},sync:{},dates:{},receipts:{},folder:'',online:false})
+const empty=raw=>({raw,approvals:{},cooldowns:{},rows:[],holdings:{},costs:{},sync:{},dates:{},receipts:{},folder:'',online:false})
 const known=Number.isFinite
 let state, cache, cfg, model, example, cur, stack=[{page:'home'}], span=30, metric='price', sort='value', filter='all', query='', concealed=false
-let sheetAction, busy=false, cancel=false, timer, scrubbing, refreshEpoch=0, pendingPrice=null
+let sheetAction, busy=false, activeSync, timer, scrubbing, refreshEpoch=0, pendingPrice=null
 const route=()=>stack[stack.length-1]
 const personal=()=>!!state.raw
 const asset=id=>model.assets.find(a=>a.id===id)
@@ -113,7 +115,7 @@ function navigate(page,id='',root=false){
   if(page==='asset'||page==='group') lazyHistory()
 }
 window.goBack=()=>{
-  if($('#progress')){cancel=true;return true}
+  if(activeSync){pauseSync();return true}
   if(!$('#modal').hidden){close();return true}
   if(stack.length>1){stack.pop();render(true);scrollTo(0,route().scroll||0);return true}
   if(route().page!=='home'){navigate('home','',true);return true}
@@ -121,7 +123,8 @@ window.goBack=()=>{
 }
 
 function header(name='',sub=false){
-  const badge=personal()?btn('refresh',icon('refresh',20),'','iconbtn','更新資料'):
+  const quick=personal()&&!name&&!sub&&Object.keys(endpoints(cfg)).length>0
+  const badge=quick?btn('syncAll',icon('refresh',17)+'同步全部鏈','','pill syncAll')+ib('refresh','more','更新資料'):personal()?btn('refresh',icon('refresh',20),'','iconbtn','更新資料'):
     btn('import',icon('import',16)+'匯入 YML','','pill')
   const logo=`<span class="brand">${brand}Luma</span>${personal()?'':btn('start','示範帳戶','','sample')}`
   return `<header>${sub?ib('back','back','返回'):''}<div class="stretch">${name?`<h1>${name}</h1>`:logo}</div>
@@ -250,14 +253,14 @@ function wallet(){
       const list=cfg[key].addresses||[]
       return actionRow('edit','wallet',name+' · '+list.length+' 個地址',list.length?
         short(list[0])+(eps[key]?'':' · 請檢查地址或節點'):'新增地址或設定節點',key)
-    }).join('')+title('資料管理')+
+    }).join('')+title('資料管理',Object.keys(eps).length?btn('syncAll',icon('refresh',16)+'同步全部鏈','','textbtn'):'')+
     actionRow('refresh','refresh','更新餘額與交易',state.rows.length+' 筆本機交易紀錄')+
     actionRow('prices','market','公開行情',state.online?'已開啟 · 可查詢歷史走勢':'已關閉 · 僅使用本機價格')+
     actionRow('files','folder','匯入本機資料','CLI 餘額、交易紀錄、歷史價格')+
     title('YML 設定')+
     actionRow('raw','pen','編輯原始 YML','代幣、投資組合、成本與進階設定')+
     actionRow('import','import','匯入新的 YML')+actionRow('export','export','匯出 YML')+
-    btn('clear','清除本機資料','','remove')+note('Luma 1.1 · 唯讀資產追蹤工具，無交易或簽章功能。')
+    btn('clear','清除本機資料','','remove')+note('Luma 1.2 · 唯讀資產追蹤工具，無交易或簽章功能。')
 }
 function render(enter=false){
   const {page,id}=route()
@@ -275,7 +278,7 @@ function render(enter=false){
 async function setRaw(raw,replacing=false){
   const next=parseConfig(raw)
   const patch=replacing?empty(raw):{raw}
-  if(!replacing)patch.approvals=validApprovals(next)
+  if(!replacing)patch.approvals=validApprovals(next,state.approvals)
   const changed=Object.keys(names).filter(k=>JSON.stringify(owners(cfg,k))!==JSON.stringify(owners(next,k)))
   const affected=changed.filter(k=>state.holdings[k]||(k==='solana'&&(state.rows.length||Object.keys(state.sync).length)))
   if(!replacing&&affected.length){
@@ -406,27 +409,10 @@ async function fileAction(key){
 }
 
 
-const owners=(c,k)=>[...new Set((c[k]?.addresses||[]).map(x=>x.trim()))].sort()
-// Match the complete normalized URL (including the path and query) even
-// though the UI conceals potentially sensitive RPC keys. Stored in Vault only.
-function permissionScope(config,chain,url,tx){
-  const sol=chain==='solana'
-  const contracts=sol&&tx?[...watchedMints(config)].sort():
-    ['ethereum','arbitrum'].includes(chain)?Object.keys(config[chain].tokens||{}).sort():[]
-  return JSON.stringify([chain,url,owners(config,chain),contracts,sol&&!!config.include_spl,sol&&!!config.include_sol_stake])
-}
-function validApprovals(config){
-  const valid={}
-  for(const [chain,url] of Object.entries(endpoints(config))){
-    const saved=state.approvals?.[chain]
-    if(saved&&saved.scope===permissionScope(config,chain,url,saved.tx))valid[chain]=saved
-  }
-  return valid
-}
 function refreshSheet(){
   if(!personal())return start()
   const eps=endpoints(cfg)
-  const approved=validApprovals(cfg)
+  const approved=validApprovals(cfg,state.approvals)
   const list=Object.entries(eps).map(([k,url])=>{
     const saved=approved[k]
     const left=k==='solana'&&(!saved||saved.tx)&&Object.values(state.sync).some(v=>!v.complete)
@@ -434,79 +420,139 @@ function refreshSheet(){
     const mode=saved?(saved.tx?' · 同步餘額與交易':' · 僅更新餘額'):left?' · 繼續交易同步':''
     return actionRow('approve','refresh',names[k]+mode,new URL(url).host+' · '+ago,k)
   }).join('')
-  sheet('更新資料',title('查詢公開地址')+(list||actionRow('wallet','pen','設定公開地址與 HTTPS 節點','請確認網址與每一個地址格式正確'))+
+  sheet('更新資料',(list?btn('syncAll',icon('refresh',18)+'同步全部鏈 · '+Object.keys(eps).length+' 條','','primary'):'')+
+    title('單鏈查詢')+(list||actionRow('wallet','pen','設定公開地址與 HTTPS 節點','請確認網址與每一個地址格式正確'))+
     (Object.keys(approved).length?actionRow('resetPrompts','shield','恢復同步提示','下次查詢各鏈時重新確認節點與範圍'):'')+
     title('價格與檔案')+actionRow('prices','market','公開行情',state.online?'開啟中 · 更新價格與圖表':'尚未開啟')+
     actionRow('files','folder','匯入本機資料','餘額快取、交易檔、價格歷史')+
     (state.folder?actionRow('rescan','refresh','更新交易資料夾'):'')+
-    note('每次只查選取的鏈。節點未提供的紀錄、已關閉的代幣帳戶或尚未同步的交易，可能使歷史估值不完整。'))
+    note('同步全部鏈只查詢已設定有效地址和節點的鏈。缺少的交易可能使歷史估值不完整。'))
 }
-function approve(chain){
-  const endpoint=endpoints(cfg)[chain]
-  const saved=validApprovals(cfg)[chain]
-  if(saved)return sync(chain,endpoint,saved.tx)
-  const tx=chain==='solana'&&!!cfg.include_spl
-  const list=cfg[chain].addresses
-  sheet('查詢 '+names[chain],`<p class="node">${esc(new URL(endpoint).origin)}</p>`+
-    note(`此節點會看到你的 IP、${list.length} 個公開地址${tx?'、代幣帳戶及查詢的交易簽章':chain==='arbitrum'||chain==='ethereum'?'及代幣合約':''}。僅在信任此節點時繼續。`)+
-    `<div class="addresses">${list.map(s=>`<small>${esc(short(s))}</small>`).join('')}</div>`+
-    (tx?`<label class="check"><input id="tx" type="checkbox" checked>同步 SPL 交易紀錄</label>`+
-      note('每個地址每次最多讀取 40 筆新明細，未完成的部分可接續更新。'):'')+
-    '<label class="check"><input id="remember" type="checkbox">下次同步此鏈時不再提示</label>'+
-    note('只記住本次的節點、地址和查詢範圍。可在「更新資料」恢復提示。'),'查詢一次',async()=>{
-      const includeTx=tx&&$('#tx').checked
+function approvalRow(job){
+  const list=owners(cfg,job.chain)
+  const mode=job.remembered?'已記住 · '+(job.tx?'餘額與交易':'僅餘額'):'待確認'
+  return `<details class="nodeReview"><summary>
+    <span class="stretch"><strong>${names[job.chain]}</strong><small>${esc(new URL(job.endpoint).host)} · ${list.length} 個地址</small></span>
+    <small>${mode}</small>${icon('down',17)}</summary>
+    <div class="addresses">${list.map(s=>`<small>${esc(short(s))}</small>`).join('')}</div></details>`
+}
+
+function approve(only){
+  if(!personal())return start()
+  const jobs=syncPlan(cfg,state.approvals,only)
+  if(!jobs.length)return refreshSheet()
+  const skipped=only?[]:Object.keys(names).filter(k=>cfg[k]?.addresses?.length&&!jobs.some(j=>j.chain===k))
+  const pending=jobs.filter(j=>!j.remembered)
+  if(!pending.length)return sync(jobs,skipped)
+  const sol=pending.find(j=>j.tx)
+  const all=jobs.length>1
+  const startLabel=all?'同步 '+jobs.length+' 條鏈':'查詢一次'
+  sheet(all?'同步全部鏈':'查詢 '+names[jobs[0].chain],
+    note('各節點會收到你的 IP、該鏈的公開地址及查詢所需的代幣合約、帳戶或交易簽章。請確認你信任這些節點。')+
+    jobs.map(approvalRow).join('')+skippedNote(skipped)+
+    (sol?'<label class="check"><input id="tx" type="checkbox" checked>同步 Solana SPL 交易紀錄</label>'+
+      note('每個地址每次最多讀取 40 筆明細，未完成的部分可接續更新。'):'')+
+    `<label class="check"><input id="remember" type="checkbox">下次同步${all?'這些鏈':'此鏈'}時不再提示</label>`+
+    note('只記住本次的節點、地址和查詢範圍。可在「更新資料」恢復提示。'),startLabel,async()=>{
+      if(sol)sol.tx=$('#tx').checked
       if($('#remember').checked){
-        const grant={scope:permissionScope(cfg,chain,endpoint,includeTx),tx:includeTx}
-        await save({approvals:{...state.approvals,[chain]:grant}},false)
-      }
-      return sync(chain,endpoint,includeTx)
-    })
-  $('#remember').onchange=e=>$('#modal .primary').textContent=e.target.checked?'記住並查詢':'查詢一次'
-}
-async function sync(chain,endpoint,tx){
-  close()
-  cancel=false
-  const warnings=new Set(),accounts={},memo=new Map()
-  const original=state.rows.length
-  const request=async(url,body)=>{
-    if(cancel)throw Error('同步已暫停，進度已保留')
-    return JSON.parse(await call('query',JSON.stringify({url,body:body?JSON.stringify(body):''})))
-  }
-  const progress=msg=>{
-    if(!$('#progress'))sheet('正在更新 '+names[chain],'<div id="progress"></div>'+btn('cancel','暫停同步','','soft'))
-    $('#progress').textContent=msg
-  }
-  progress('查詢本機錢包的公開餘額…')
-  await call('node',endpoint)
-  let done=true
-  try{
-    const balances=await readBalances(cfg,chain,request,{accounts,onWarning:t=>warnings.add(t)})
-    if(cancel)throw Error('同步已暫停')
-    await save({holdings:{...state.holdings,[chain]:balances},dates:{...state.dates,[chain]:Date.now()},costs:chain==='solana'?{}:state.costs},false)
-    if(tx){
-      for(const owner of new Set(cfg.solana.addresses.map(s=>s.trim()))){
-        progress('正在比對新交易…')
-        const other=state.rows.filter(r=>r.owner!==owner)
-        const data=JSON.parse(JSON.stringify({...state.sync[owner],rows:state.rows.filter(r=>r.owner===owner)}))
-        const update=async({rows,...cursor})=>{
-          await save({rows:[...other,...rows],sync:{...state.sync,[owner]:cursor}},false)
-          progress(`已快取 ${state.rows.length} 筆 · 待查 ${cursor.pending.length} 筆`)
-          if(cancel) throw Error('同步已暫停，進度已保留')
+        const approvals={...state.approvals}
+        for(const {chain,endpoint,tx} of pending){
+          approvals[chain]={scope:permissionScope(cfg,chain,endpoint,tx),tx}
         }
-        const result=await syncTransactions(owner,endpoint,data,request,update,{accounts:accounts[owner]||[],limit:40,memo})
-        done=done&&result.complete
+        await save({approvals},false)
+        for(const job of pending)job.remembered=true
       }
+      return sync(jobs,skipped)
+    })
+  $('#remember').onchange=e=>$('#modal .primary').textContent=e.target.checked?(all?'記住並同步':'記住並查詢'):startLabel
+}
+
+function skippedNote(skipped){
+  return skipped.length?note('略過 '+skipped.map(k=>names[k]).join('、')+'。請在「錢包」確認地址及 HTTPS 節點。'):''
+}
+
+function jobDetail(job){
+  const {wait,phase,error,tx,added,pending,balancesSaved}=job
+  if(wait){
+    const seconds=Math.max(0,Math.ceil((wait.until-Date.now())/1000))
+    const reason=wait.status===429?'節點限流（429）':'暫時無法連線'
+    return reason+' · '+seconds+' 秒後'+(wait.retry?'重試 '+wait.retry+'/'+maxRetries:'繼續')
+  }
+  const saved=balancesSaved?'餘額已更新，交易待續。':''
+  switch(phase){
+    case 'balances':return '查詢餘額中…'
+    case 'transactions':return pending==null?'比對新交易…':`新增 ${added} 筆 · 此地址待查 ${pending} 筆`
+    case 'done':return '已更新餘額'+(tx?' · 新增 '+added+' 筆交易':'')
+    case 'partial':return `新增 ${added} 筆交易 · 尚有紀錄待查`
+    case 'paused':return saved+'已暫停，保留進度'
+    case 'failed':{
+      const message=error instanceof SyntaxError||error instanceof TypeError?'節點回傳資料格式有誤':error.message
+      const at=error.retryAt>Date.now()?new Date(error.retryAt).toLocaleTimeString('zh-TW',{hour12:false}):''
+      const retried=error.retries?' · 已重試 '+error.retries+' 次':''
+      return saved+message+retried+(at?' · '+at+' 後可重試':'')
     }
+    default:return '等待同步'
+  }
+}
+
+function syncLine(job){
+  const {phase,warnings,wait,chain}=job
+  const state=wait?'waiting':phase
+  const glyph=({done:'check',failed:'info',partial:'history',paused:'history',waiting:'history',queued:'more'})[state]||'refresh'
+  return `<div class="syncLine ${state}" data-chain="${chain}"><span class="tile">${icon(glyph,19)}</span>
+    <div class="stretch"><strong>${names[chain]}</strong><small>${esc(jobDetail(job))}</small>
+    ${warnings.map(w=>`<small>${esc(w)}</small>`).join('')}</div></div>`
+}
+
+function pauseSync(){
+  activeSync.abort()
+  const button=$('[data-action="cancel"]')
+  button.disabled=true
+  button.textContent='正在暫停，等待目前的查詢結束…'
+}
+
+async function sync(jobs,skipped){
+  if(activeSync)return
+  activeSync=new AbortController()
+  const {signal}=activeSync
+  const draw=job=>{
+    const count=jobs.filter(j=>j.phase==='done').length
+    $('#syncCount').textContent=count+' / '+jobs.length
+    $('#syncMeter').value=count
+    const row=$('#syncLines [data-chain="'+job.chain+'"]')
+    if(row)row.outerHTML=syncLine(job)
+    else $('#syncLines').innerHTML=jobs.map(syncLine).join('')
+  }
+  sheet('正在同步','<div id="progress"><progress id="syncMeter" max="'+jobs.length+'" value="0" aria-label="已完成的鏈"></progress>'+
+    '<b id="syncCount"></b></div><div id="syncLines" aria-live="polite"></div>')
+  $('#modal .sheet').insertAdjacentHTML('beforeend',btn('cancel','暫停同步','','soft'))
+  const tick=setInterval(()=>{
+    for(const job of jobs){
+      if(job.wait)$('#syncLines [data-chain="'+job.chain+'"] small').textContent=jobDetail(job)
+    }
+  },1000)
+  try{
+    await runSync({config:cfg,jobs,call,current:()=>state,save,signal,report:draw})
   }finally{
-    await call('node','')
+    clearInterval(tick)
+    activeSync=null
     close()
     derive();render()
   }
-  const summary='已更新 '+names[chain]+' 餘額'+(tx?'，新增 '+(state.rows.length-original)+' 筆交易。'+(done?'已同步。':'仍有紀錄待查，可繼續同步。'):'。')
-  if(state.approvals?.[chain]&&done&&!warnings.size)return notify(summary)
-  sheet('更新結果',note(esc(summary))+[...warnings].map(s=>note(esc(s))).join('')+
-    (tx&&!done?actionRow('approve','refresh','繼續同步交易','',chain):'')+
-    actionRow('prices','market',state.online?'更新價格與圖表':'開啟公開行情')+actionRow('home','home','查看總覽'))
+  const left=jobs.filter(j=>j.phase!=='done')
+  if(!left.length&&!skipped.length&&jobs.every(j=>j.remembered&&!j.warnings.length)){
+    const sol=jobs.find(j=>j.tx)
+    return notify((jobs.length===1?'已更新 '+names[jobs[0].chain]+' 餘額':'已同步 '+jobs.length+' 條鏈')+
+      (sol?'，新增 '+sol.added+' 筆交易':''))
+  }
+  const button=!left.length?'':left.every(j=>j.phase==='partial')?'繼續同步交易':
+    left.length===1?'重試 '+names[left[0].chain]:'重試未完成的 '+left.length+' 條鏈'
+  sheet(signal.aborted?'同步已暫停':'更新結果',jobs.map(syncLine).join('')+skippedNote(skipped)+
+    (left.some(j=>j.error?.status===429)?note('節點暫時限制查詢頻率。已保留先前的資料和同步進度，請稍後重試。'):'')+
+    (skipped.length?actionRow('wallet','pen','檢查錢包設定'):'')+
+    actionRow('prices','market',state.online?'更新價格與圖表':'開啟公開行情')+actionRow('home','home','查看總覽'),
+    button,()=>sync(jobs,skipped))
 }
 function prices(){
   if(!state.online)return confirmBox('開啟公開行情？','將透過 HTTPS 向 CoinGecko 查詢代幣識別碼和法幣，必要時以 CryptoCompare 補充幣價。服務會看到 IP 和查詢的幣種，無法取得你的地址、交易檔或數量。開啟後，檢視圖表時也會更新行情。','開啟並更新',async()=>{
@@ -640,6 +686,7 @@ async function action(key,id){
     case 'files':return localFiles()
     case 'refresh':return refreshSheet()
     case 'approve':return approve(id)
+    case 'syncAll':return approve()
     case 'prices':return prices()
     case 'fetch':close();updateMarkets();break
     case 'disable':++refreshEpoch;await call('allow','no');await save({online:false});close();notify('公開行情已關閉');break
@@ -654,8 +701,7 @@ document.addEventListener('click',async e=>{
   if(!button)return
   const key=button.dataset.action
   if(key==='dropRule'){button.closest('.rule').remove();return}
-  if(key==='cancel'){cancel=true;return}
-  if(busy&&$('#progress')){if(key==='close')cancel=true;return}
+  if(activeSync){if(key==='cancel'||key==='close')pauseSync();return}
   if(busy&&!['back','home','pie','wallet','market','asset','group','filter','eye','span','metric','more','close'].includes(key)){
     notify('正在處理，請稍候');return
   }
@@ -705,7 +751,7 @@ function editBasket(id){
     const name=$('#basketName').value.trim()
     if(!name)throw Error('請輸入組合名稱')
     const raw=upsertPortfolio(state.raw,index,name,tokens)
-    await save({raw,approvals:validApprovals(parseConfig(raw))},false)
+    await save({raw,approvals:validApprovals(parseConfig(raw),state.approvals)},false)
     derive()
     navigate('pie','',true)
     notify('已儲存投資組合')

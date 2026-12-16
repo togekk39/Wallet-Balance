@@ -138,7 +138,9 @@ async function solanaBalances(config, rpc, owners, options) {
       }
       for (const n of stakes.values()) balances['@native'] += n;
     } catch (e) {
-      if (!options.onWarning) throw e;
+      // Throttling is temporary. Do not replace a previously complete balance
+      // with liquid SOL alone when the node asks us to wait.
+      if (!options.onWarning || e.status === 429 || e.retryable || e.name === 'AbortError') throw e;
       await options.onWarning('無法查詢 SOL 質押，本次餘額僅含可用 SOL 與已查詢的代幣。');
     }
   }
@@ -156,7 +158,6 @@ export async function readBalances(config, chain, request, options = {}) {
   return readOther(config, chain, url, owners, request, options);
 }
 
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 /**
  * Incrementally synchronize one owner, checkpointing into its private state.
  * Each watched address (wallet or token account) has its own high-water mark.
@@ -170,15 +171,8 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
   check(!state.owner || state.owner === owner, '交易快取與錢包不符');
   check(Number.isInteger(limit) && limit > 0 && Number.isInteger(pageSize) &&
     pageSize >= 1 && pageSize <= 1000, '同步筆數有誤');
-  const rpc = rpcAt(endpoint, request);
-  const delay = options.delay ?? (new URL(endpoint).hostname === 'api.mainnet-beta.solana.com' ? 270 : 0);
-  let previous = 0;
-  async function read(method, params) {
-    const wait = previous + delay - Date.now();
-    if (wait > 0) await sleep(wait);
-    previous = Date.now();
-    return rpc(method, params);
-  }
+  // The shared request policy also paces balance, stake and cross-owner calls.
+  const read = rpcAt(endpoint, request);
 
   const sources = [...new Set([owner, ...accounts])];
   state.owner = owner;
@@ -278,8 +272,8 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
     let rows;
     try { rows = await detail(item); }
     catch (error) {
-      // A failed signature must neither be lost nor block every later one.
-      state.pending.push({...state.pending.shift(), retry:true});
+      // Only move signature-specific failures to the back. A node-wide\n      // cooldown or explicit pause should resume this same pending item.
+      if (!error.retryable && error.name !== 'AbortError') state.pending.push({...state.pending.shift(), retry:true});
       await checkpoint();
       throw error;
     }

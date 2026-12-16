@@ -17,6 +17,7 @@ class NodeSpec {
     public Certificate[] getLocalCertificates() { return new Certificate[0]; }
     public Certificate[] getServerCertificates() { return new Certificate[0]; }
     public int getResponseCode(){ return status; }
+    public String getHeaderField(String name){ return "Retry-After".equalsIgnoreCase(name)?retryAfter:null; }
     public OutputStream getOutputStream() { return payload; }
     public InputStream getInputStream(){ return new ByteArrayInputStream(reply); }
   }
@@ -28,6 +29,7 @@ class NodeSpec {
   static String evm="0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
   static String path="cosmos/bank/v1beta1/balances/osmo1example";
   static int status=200, count=0;
+  static String retryAfter;
   static byte[] reply="{}".getBytes(UTF_8);
   static void check(boolean ok){ if (!ok) throw new AssertionError(); }
   static String body(String method, String params){ return "{\"jsonrpc\":\"2.0\",\"method\":\""+method+"\",\"params\":["+params+"],\"id\":1}"; }
@@ -67,6 +69,19 @@ class NodeSpec {
     status=302;
     try { NodeReader.request(base,base,valid); throw new AssertionError(); }
     catch (Markets.HttpError e) { check(e.getMessage().equals("302")&&opened.closed); count++; }
+    status=429;
+    retryAfter=" 12 ";
+    for(boolean post : new boolean[]{true,false}) {
+      try { NodeReader.request(base,post?base:url+path+query,post?valid:""); throw new AssertionError(); }
+      catch(Markets.HttpError e) { check(e.status==429 && e.retryAfterMs==12000 && opened.closed); count++; }
+    }
+    String date="Wed, 21 Oct 2015 07:28:00 GMT";
+    check(NodeReader.retryAfterMs(date,1445412475000L)==5000); count++;
+    check(NodeReader.retryAfterMs(date,1445412485000L)==0); count++;
+    for(String value : new String[]{null,"","-5","not-a-date","2.5","10\nsecret"}){
+      check(NodeReader.retryAfterMs(value,0)==0); count++;
+    }
+    check(NodeReader.retryAfterMs("999999999999999999999",0)==86400000L); count++;
     status=200;
     reply=new byte[8*1024*1024+1];
     try { NodeReader.request(base,base,valid); throw new AssertionError(); }

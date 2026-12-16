@@ -1,0 +1,140 @@
+import {endpoints, readBalances, syncTransactions, watchedMints} from './rpc.js'
+import {checkRunning, nodeRequests} from './retry.js'
+
+export const owners=(c,k)=>[...new Set((c[k]?.addresses||[]).map(x=>x.trim()))].sort()
+
+// Match the full approved URL, including path and query. Only the host is
+// displayed because a path or query can contain a node API key.
+export function permissionScope(config,chain,url,tx){
+  const sol=chain==='solana'
+  const contracts=sol&&tx?[...watchedMints(config)].sort():
+    ['ethereum','arbitrum'].includes(chain)?Object.keys(config[chain].tokens||{}).sort():[]
+  return JSON.stringify([chain,url,owners(config,chain),contracts,sol&&!!config.include_spl,sol&&!!config.include_sol_stake])
+}
+export function validApprovals(config,approvals){
+  const valid={}
+  for(const [chain,url] of Object.entries(endpoints(config))){
+    const saved=approvals?.[chain]
+    if(saved&&saved.scope===permissionScope(config,chain,url,saved.tx))valid[chain]=saved
+  }
+  return valid
+}
+
+export function syncPlan(config,approvals,only){
+  const approved=validApprovals(config,approvals)
+  return Object.entries(endpoints(config)).filter(([chain])=>!only||chain===only)
+    .map(([chain,endpoint])=>({
+      chain,endpoint,remembered:!!approved[chain],
+      tx:chain==='solana'&&!!config.include_spl&&(approved[chain]?.tx??true),
+      accounts:{},warnings:[],added:0,phase:'queued'
+    }))
+}
+
+// The bridge permits only ONE approved endpoint at a time. Do not interleave
+// node/query/close operations. Serialize read-modify-write commits separately
+// to prevent concurrent chains from overwriting each other's snapshots.
+function serialized(){
+  let tail=Promise.resolve()
+  return task=>{
+    const result=tail.then(task)
+    tail=result.catch(()=>{})
+    return result
+  }
+}
+
+async function updateChain(config,job,request,current,commit,signal,report){
+  const {chain,endpoint,accounts}=job
+  if(!job.balancesSaved){
+    const warnings=new Set()
+    const balances=await readBalances(config,chain,request,{accounts,onWarning:t=>warnings.add(t)})
+    checkRunning(signal)
+    await commit(state=>({
+      holdings:{...state.holdings,[chain]:balances},
+      dates:{...state.dates,[chain]:Date.now()},
+      costs:chain==='solana'?{}:state.costs
+    }))
+    job.warnings=[...warnings]
+    job.balancesSaved=true
+  }
+  if(!job.tx)return true
+  job.phase='transactions'
+  report(job)
+  let done=true
+  const memo=new Map()
+  for(const owner of owners(config,'solana')){
+    checkRunning(signal)
+    const state=current()
+    const other=state.rows.filter(r=>r.owner!==owner)
+    const data=JSON.parse(JSON.stringify({...state.sync[owner],rows:state.rows.filter(r=>r.owner===owner)}))
+    const update=async({rows,...cursor})=>{
+      const count=current().rows.length
+      await commit(latest=>({rows:[...other,...rows],sync:{...latest.sync,[owner]:cursor}}))
+      job.added+=current().rows.length-count
+      job.pending=cursor.pending.length
+      report(job)
+      checkRunning(signal)
+    }
+    const result=await syncTransactions(owner,endpoint,data,request,update,{accounts:accounts[owner]||[],limit:40,memo})
+    done=done&&result.complete
+  }
+  return done
+}
+
+// Jobs retain already-saved balances and token accounts for "retry unfinished"
+// in this sheet. Durable trade checkpoints survive process death separately.
+export async function runSync({config,jobs,call,current,save,signal,report=()=>{},timing={}}){
+  const network=serialized(), write=serialized()
+  const commit=patch=>write(()=>save(patch(current()),false))
+  const now=timing.now??Date.now
+  const groups=new Map()
+  for(const job of jobs){
+    if(job.phase==='done')continue
+    const origin=new URL(job.endpoint).origin
+    if(!groups.has(origin))groups.set(origin,[])
+    groups.get(origin).push(job)
+    Object.assign(job,{phase:'queued',wait:null,error:null,pending:null})
+  }
+  await Promise.all([...groups].map(async([origin,group])=>{
+    const pace={next:0,slow:0}
+    const cooldown=()=>current().cooldowns?.[origin]
+    const remember=block=>commit(state=>{
+      const active=Object.entries(state.cooldowns||{}).filter(([,item])=>item.until>now())
+      return {cooldowns:{...Object.fromEntries(active),[origin]:block}}
+    })
+    for(const job of group){
+      const {chain,endpoint}=job
+      try{
+        checkRunning(signal)
+        if(endpoints(config)[chain]!==endpoint || (job.tx&&(chain!=='solana'||!config.include_spl))){
+          throw Error('請重新確認節點與同步範圍')
+        }
+        job.phase='balances'
+        report(job)
+        const send=(url,body,gap)=>network(async()=>{
+          checkRunning(signal)
+          try{
+            await call('node',endpoint)
+            checkRunning(signal)
+            pace.next=now()+gap
+            const response=await call('query',JSON.stringify({url,body:body?JSON.stringify(body):''}))
+            return JSON.parse(response)
+          }finally{
+            await call('node','')
+          }
+        })
+        const request=nodeRequests({
+          endpoint,signal,send,pace,cooldown,remember,...timing,
+          onWait:wait=>{job.wait=wait;report(job)}
+        })
+        const complete=await updateChain(config,job,request,current,commit,signal,report)
+        job.phase=complete?'done':'partial'
+      }catch(error){
+        job.phase=signal.aborted?'paused':'failed'
+        if(!signal.aborted)job.error=error
+      }finally{
+        job.wait=null
+        report(job)
+      }
+    }
+  }))
+}

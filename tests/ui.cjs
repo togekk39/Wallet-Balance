@@ -5,6 +5,7 @@ const root=path.join(__dirname,'..')
 const text=p=>fs.readFileSync(path.join(root,p),'utf-8')
 const store={},records=[]
 const owner='A'.repeat(44), mint='M'.repeat(44),sig='B'.repeat(88)
+let batch=null
 let picker='',saved='',now=Date.now(),calls=0,photo=process.env.SCREENS
 async function run(){
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM||undefined})
@@ -37,6 +38,7 @@ async function run(){
    }
    if(op==='query'){
      const {body,url}=JSON.parse(v)
+     if(batch)return batch(url,body)
      assert.equal(url,'https://node.test/')
      const {method,params}=JSON.parse(body)
      let result
@@ -52,7 +54,8 @@ async function run(){
  await p.addInitScript(()=>{window.Luma={appearance:()=>localStorage.theme||'light',post:async(id,op,v)=>{
     if(op==='appearance')localStorage.theme=v
     const data=await window.native(op,v)
-    window.receive(id,true,btoa(unescape(encodeURIComponent(data))))
+    if(data.status)window.receive(id,false,btoa('HTTP '+data.status),data.status,data.retryAfterMs)
+    else window.receive(id,true,btoa(unescape(encodeURIComponent(data))))
  }}})
  const click=async(action,id)=>{const selector='[data-action="'+action+'"]'+(id===undefined?'':'[data-id="'+id+'"]')
     await p.locator(selector).filter({visible:true}).first().click()
@@ -240,8 +243,100 @@ async function run(){
  await click('group','p2')
  assert.equal(await p.locator('h1').textContent(),literal)
  assert.equal(await p.locator('img').count(),0)
+ // Exercise batch review, actual HTTP error bridge, timers and manual retry.
+ const eth='0x'+'a'.repeat(40)
+ const config=`include_spl: true
+solana:
+  addresses: [${owner}]
+  endpoint: https://sol.test/secret-path?key=hidden
+ethereum:
+  addresses: ["${eth}"]
+  endpoint: https://eth.test/
+arbitrum:
+  addresses: ["${eth}"]
+  endpoint: https://arb.test/
+`
+ picker=config
+ await click('wallet');await click('import');await click('ok')
+ await click('appearance');await click('theme','dark')
+ await click('home')
+ const startCount=count('query')
+ await click('syncAll')
+ assert.equal(await p.locator('.nodeReview').count(),3)
+ assert(!(await p.innerText('#modal')).includes('secret-path'))
+ assert(!(await p.innerText('#modal')).includes('hidden'))
+ await p.locator('.nodeReview summary').first().click()
+ assert((await p.innerText('#modal')).includes(owner.slice(0,9)))
+ await screen('bulk-review')
+ await click('close')
+ assert.equal(count('query'),startCount)
+ const hits={sol:0,eth:0,arb:0}
+ let limited=1,deny=true
+ batch=(url,body)=>{
+   const host=new URL(url).hostname.split('.')[0]
+   if(host==='sol'&&JSON.parse(body).method==='getTokenAccountsByOwner'){
+     return JSON.stringify({result:{value:[]}})
+   }
+   hits[host]++
+   if(host==='sol'){
+     if(limited-->0)return {status:429,retryAfterMs:3000}
+     assert.equal(JSON.parse(body).method,'getBalance')
+     return JSON.stringify({result:{value:1000000000}})
+   }
+   if(host==='arb'&&deny)return {status:403}
+   return JSON.stringify({result:'0xde0b6b3a7640000'})
+ }
+ await click('syncAll')
+ await p.uncheck('#tx');await p.check('#remember');await click('ok')
+ await p.locator('[data-chain=solana].waiting').waitFor()
+ await p.locator('[data-chain=ethereum].done').waitFor()
+ await p.locator('[data-chain=arbitrum].failed').waitFor()
+ assert((await p.innerText('#syncLines')).includes('429'))
+ assert.equal(hits.sol,1)
+ await screen('bulk-wait')
+ await p.getByText('更新結果').waitFor({timeout:6500})
+ assert.deepEqual(hits,{sol:2,eth:1,arb:1})
+ assert.equal(await p.locator('#modal .primary').textContent(),'重試 Arbitrum')
+ await screen('bulk-result')
+ deny=false
+ await click('ok')
+ await p.waitForSelector('#modal',{state:'hidden'})
+ assert.deepEqual(hits,{sol:2,eth:1,arb:2})
+ assert.deepEqual(Object.keys(JSON.parse(store.profile).holdings).sort(),['arbitrum','ethereum','solana'])
+ await load()
+ await p.setViewportSize({width:320,height:680})
+ await screen('bulk-narrow')
+ limited=1
+ await click('syncAll')
+ await p.locator('[data-chain=solana].waiting').waitFor()
+ await p.locator('[data-chain=arbitrum].done').waitFor()
+ await click('cancel')
+ await p.getByText('同步已暫停').waitFor()
+ assert.equal(hits.sol,3)
+ await screen('bulk-pause')
+ await click('ok')
+ await p.waitForSelector('#modal',{state:'hidden',timeout:6500})
+ assert.deepEqual(hits,{sol:4,eth:2,arb:3})
+ // Changing only one endpoint requires consent again. No calls until approved.
+ await click('wallet');await click('edit','ethereum')
+ await p.fill('#endpoint','https://eth.test/other');await click('ok')
+ await click('home')
+ await click('syncAll')
+ assert.equal(await p.locator('.nodeReview:has-text("待確認")').count(),1)
+ assert.equal(await p.locator('#tx').count(),0)
+ await click('close')
+ assert.deepEqual(hits,{sol:4,eth:2,arb:3})
+ await click('wallet');await click('raw')
+ await p.fill('#yaml',config+'sei:\n  addresses: [invalid]\n');await click('ok')
+ await click('home');await click('syncAll')
+ assert((await p.innerText('#modal')).includes('略過 Sei'))
+ await click('ok')
+ await p.getByText('更新結果').waitFor()
+ assert.equal(await p.locator('#modal .done').count(),3)
+ assert((await p.innerText('#modal')).includes('略過 Sei'))
+ assert.deepEqual(hits,{sol:5,eth:3,arb:4})
  assert.deepEqual(errors,[])
- console.log('PASS: demo, charts, search, wallet CRUD, file import, YAML roundtrip, cache persistence, themes, touch refresh, scoped consent, retries, privacy, narrow viewport')
+ console.log('PASS: demo, charts, search, wallet CRUD, file import, YAML roundtrip, cache persistence, themes, touch refresh, scoped consent, bulk sync, 429 countdown, pause and targeted retries, privacy, narrow viewport')
  } catch(e){
     console.log((await p.locator('body').innerText()).slice(-1200))
     if(photo)await p.screenshot({path:path.join(photo,'failed.png')})

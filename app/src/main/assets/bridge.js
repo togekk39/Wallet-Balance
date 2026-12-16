@@ -1,6 +1,6 @@
 let serial = 0
 const open = new Map()
-window.receive = (id, ok, encoded) => {
+window.receive = (id, ok, encoded, status=0, retryAfterMs=0) => {
   const pending = open.get(id)
   if (!pending) return
   open.delete(id)
@@ -8,7 +8,7 @@ window.receive = (id, ok, encoded) => {
   for (let i=0; i<bin.length; i++) data[i] = bin.charCodeAt(i)
   const result = new TextDecoder('utf-8', {ignoreBOM:true}).decode(data)
   if (ok) pending.resolve(result)
-  else pending.reject(new Error(result))
+  else pending.reject(Object.assign(new Error(result), {status,retryAfterMs}))
 }
 export function call(operation, value='') {
   return new Promise((resolve,reject) => {

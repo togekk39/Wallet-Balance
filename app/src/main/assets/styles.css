@@ -139,7 +139,7 @@ textarea{font:14px/1.5 monospace;overflow-wrap:anywhere}
 .empty .soft{width:auto;padding:0 24px;margin-top:0;min-height:41px}
 #error{font-size:14px;line-height:1.5;color:var(--red);margin:6px 0}
 #status{position:fixed;z-index:7;bottom:calc(82px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);border-radius:14px;padding:13px 17px;font-size:14px;line-height:1.5;color:white;background:var(--toast);width:max-content;max-width:90%;pointer-events:none}
-#progress{padding:22px 0 10px;text-align:center;color:var(--blue)}
+#progress{color:var(--blue)}
 .enter{animation:enter .18s ease-out}
 @keyframes up{from{transform:translateY(20px);opacity:.7}to{transform:none;opacity:1}}
 @keyframes enter{from{transform:translateY(4px);opacity:.8}to{transform:none;opacity:1}}
@@ -173,3 +173,23 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 #pull.ready svg{transform:rotate(180deg)}
 #pull.loading svg{animation:spin .95s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
+
+.syncAll{min-height:40px;white-space:nowrap;gap:7px}
+.nodeReview,.syncLine{border-bottom:1px solid var(--line)}
+.nodeReview summary,.syncLine,#progress{display:flex;align-items:center;gap:12px;padding:13px 0}
+.nodeReview summary{list-style:none;cursor:pointer}
+.nodeReview summary::-webkit-details-marker{display:none}
+.nodeReview[open] summary svg{transform:rotate(180deg)}
+.nodeReview small,.syncLine small{margin-top:3px;overflow-wrap:anywhere;font-size:13px}
+.nodeReview .addresses{margin:0 0 10px}
+.nodeReview summary>small{color:var(--blue);max-width:40%}
+#syncCount{font-size:14px;white-space:nowrap}
+#syncMeter{display:block;flex:1;min-width:0;height:6px;border:0;border-radius:10px;overflow:hidden}
+#syncMeter::-webkit-progress-bar{background:var(--line)}
+#syncMeter::-webkit-progress-value{background:var(--blue);border-radius:10px;transition:width .2s ease}
+.syncLine.balances svg,.syncLine.transactions svg{animation:spin 1.4s linear infinite}
+.syncLine.done .tile{background:#13bf961a;color:var(--green)}
+.syncLine.failed .tile{background:#ff53651a;color:var(--red)}
+.syncLine.queued .tile,.syncLine.paused .tile{background:var(--panel);color:var(--muted)}
+.syncLine.waiting small,.syncLine.partial small{color:var(--blue)}
+.syncLine.failed small{color:var(--red)}
