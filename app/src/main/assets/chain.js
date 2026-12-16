@@ -84,6 +84,27 @@ export function cliBalances(raw, config, breakdown = {}) {
       if (evm && k!=='liq' && !record[k]) continue;
       if (record[k]!=null) part[field]=quantity(record[k]);
     }
+    // Rust already included escrow in liq and tok_agg. Split it for display
+    // only. CLI snapshots have no order IDs, prices or per-order fills.
+    if(chain==='osmosis'&&record.osmosis_orders!=null){
+      requireData(isObject(record.osmosis_orders));
+      const orders={locked:{},claimable:{}};
+      for(const field of ['locked','claimable']){
+        const amounts=record.osmosis_orders[field]??{};
+        requireData(isObject(amounts));
+        for(const [key,v] of Object.entries(amounts)){
+          requireData(validKey(key)&&key!=='@native');
+          const n=quantity(v);
+          if(n)orders[field][key]=n;
+        }
+      }
+      const included=(orders.locked.uosmo||0)+(orders.claimable.uosmo||0);
+      if(part.liquid!=null){
+        requireData(included<=part.liquid+1e-12*Math.max(1,included));
+        part.liquid=Math.max(0,part.liquid-included);
+      }
+      part.orders=orders;
+    }
     breakdown[chain]=part;
   }
   requireData(Object.keys(result).length, message);

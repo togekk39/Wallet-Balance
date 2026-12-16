@@ -41,7 +41,7 @@ test('US benchmarks only send fixed codes, coalesce requests, obey time and reta
   assert.equal(Math.round(feed.quote('IXIC').change),1)
   assert(urls.every(v=>/^https:\/\/query1.finance.yahoo.com\/v8\/finance\/chart\/%5E(IXIC|NDX)\?interval=1m&range=1d$/.test(v)))
   await feed.refresh(ids,365)
-  assert(urls.at(-1).endsWith('interval=1d&range=1y'))
+  assert(urls.at(-1).endsWith('interval=1d&range=2y'))
   t+=30000;error=true
   await feed.refresh(ids)
   assert(feed.blocked())
@@ -63,7 +63,7 @@ test('leaving the page stops scheduled index requests and revoked access discard
   assert(!feed.loading())
 })
 test('an older historical snapshot cannot displace a newer level or its reference',async()=>{
-  const feed=indexFeed({},async url=>ticker(code(url),url.includes('1y')?{regularMarketTime:s-500,regularMarketPrice:85,previousClose:90}:{}),()=>true,()=>now)
+  const feed=indexFeed({},async url=>ticker(code(url),url.includes('2y')?{regularMarketTime:s-500,regularMarketPrice:85,previousClose:90}:{}),()=>true,()=>now)
   await feed.refresh(['DJI'])
   await feed.refresh(['DJI'],365)
   assert.equal(feed.quote('DJI').previous,100)
@@ -131,4 +131,23 @@ test('independent bulletin refresh, safe fallbacks, TTL, offline cache and revok
   enabled=false
   assert(!await feed.refresh('sei',true))
   assert.equal(calls.length,6)
+})
+test('benchmark detail includes the prior session, retaining the real time of its last bar',async()=>{
+  const calls=[]
+  const feed=indexFeed({},async url=>{
+    calls.push(url)
+    const detail=url.endsWith('range=5d')
+    const data=ticker('DJI',detail?{previousClose:undefined,chartPreviousClose:1,dataGranularity:'1m'}:{})
+    if(detail){
+      const row=data.chart.result[0]
+      row.timestamp.unshift(s-86460)
+      row.indicators.quote[0].close.unshift(96)
+    }
+    return data
+  },()=>true,()=>now)
+  await feed.refresh(['DJI'])
+  await feed.refresh(['DJI'],1)
+  assert.deepEqual(calls.map(u=>u.split('range=')[1]),['1d','5d'])
+  assert.deepEqual(feed.quote('DJI').series[0],[now-86400000,96])
+  assert.equal(feed.quote('DJI').previous,100)
 })

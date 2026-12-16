@@ -1,5 +1,6 @@
 // Read-only public prices. This module has no access to the wallet or RPC client.
 // Only the public CoinGecko ID and display currency enter the URL builder.
+import {bound,startTolerance} from './chart.js'
 const CG = 'https://api.coingecko.com/api/v3'
 const CC = 'https://min-api.cryptocompare.com/data'
 const MIN = 60_000
@@ -85,7 +86,10 @@ function mergeSeries(old, rows, now) {
     if (!positive(t) || !positive(p) || age > 367 * DAY || age < -5 * MIN) continue
     const step = age < 25 * HOUR ? 5 * MIN : age < 8 * DAY ? HOUR :
       age < 31 * DAY ? 3 * HOUR : age < 91 * DAY ? 6 * HOUR : DAY
-    const key = step + ':' + Math.floor(t / step)
+    // A fixed UTC bucket can straddle a rolling cutoff. Keep the last
+    // pre-cutoff price even when a newer sample is in that same bucket.
+    const band = age>=365*DAY?5:age>=90*DAY?4:age>=30*DAY?3:age>=7*DAY?2:age>=DAY?1:0
+    const key = step + ':' + Math.floor(t / step) + ':' + band
     if (!buckets.has(key) || t >= buckets.get(key)[0]) buckets.set(key, [t, p])
   }
   return [...buckets.values()].sort((a, b) => a[0] - b[0])
@@ -203,29 +207,52 @@ export async function refreshHistory(asset, currency, cache, get, days = 30, for
   // Older builds recorded success even for a spot-only or truncated reply.
   // Never use that timestamp alone as proof that the full range is cached.
   const samples = cached.series || []
-  const covered = samples.length > 1 && since - samples[0][0] >= span * DAY * .92 &&
+  function coversStart(points,at) {
+    const start=at-span*DAY, i=bound(points,start)
+    const tolerance=startTolerance(span*DAY)
+    return i>0&&start-points[i-1][0]<=tolerance ||
+      i<points.length&&points[i][0]-start<=tolerance
+  }
+  const covered = samples.length > 1 && coversStart(samples,since) && coversStart(samples,Date.now()) &&
     samples[samples.length - 1][0] >= since - Math.min(span * DAY * .08, 1.5 * DAY)
-  const justTried = cached.attempts?.[span] === since && elapsed < MIN
-  if (!force && elapsed >= 0 && elapsed < ttl && (covered || justTried)) {
+  const lastTry = Date.now() - cached.shortReply?.[span]
+  if (!force && (elapsed >= 0 && elapsed < ttl && covered || lastTry >= 0 && lastTry < MIN)) {
     return samples.length > 1 ? 1 : 0
   }
   const gap = covered && !force && elapsed > 0 ? Math.ceil((elapsed + MIN) / DAY) : span
   const windowDays = Math.min(span, gap)
-  const response = await request(CG, '/coins/' + id + '/market_chart?vs_currency=' +
-    code.toLowerCase() + '&days=' + windowDays, cache, get)
-  let rows = mergeSeries([], Array.isArray(response?.prices) ? response.prices : [], Date.now())
-  if (!rows.length) {
-    rows = mergeSeries([], await compareHistory(id, code, windowDays, cache, get), Date.now())
+  async function gecko(n) {
+    const response = await request(CG, '/coins/' + id + '/market_chart?vs_currency=' +
+      code.toLowerCase() + '&days=' + n, cache, get)
+    return mergeSeries([], Array.isArray(response?.prices) ? response.prices : [], Date.now())
+  }
+  let rows = await gecko(windowDays)
+  // Some successful responses contain only today's readings. Keep intraday
+  // samples, but retry once with a padded window, never beyond the API year.
+  const needsStart=()=>!coversStart(rows,Date.now())&&!coversStart(samples,Date.now())
+  const start=Date.now()-span*DAY
+  const hasReference=points=>{
+    const i=bound(points,start,true)-1
+    return i>=0&&start-points[i][0]<=startTolerance(span*DAY)
+  }
+  if (rows.length && span < 365 && !hasReference(rows) && !hasReference(samples)) {
+    rows = mergeSeries(await gecko(span+1), rows, Date.now())
+  }
+  if (!rows.length || needsStart()) {
+    const extra=await compareHistory(id,code,rows.length?span:windowDays,cache,get)
+    rows = mergeSeries(extra, rows, Date.now())
   }
   if (!rows.length) return 0
   const now = Date.now()
   // Re-read the item after the network await so a parallel spot refresh survives.
   const previous = entry(cache, id, code)
   const series = mergeSeries(previous.series, rows, now)
-  store(cache, id, code, {
-    ...previous, series, checked:now, history:{...previous.history, [span]:now},
-    attempts:{...previous.attempts, [span]:now}
-  })
+  const complete = series.length>1 && coversStart(series,now) &&
+    series[series.length-1][0]>=now-Math.min(span*DAY*.08,1.5*DAY)
+  const saved={...previous.history}, shortReply={...previous.shortReply}
+  if(complete){saved[span]=now;delete shortReply[span]}
+  else{delete saved[span];shortReply[span]=now}
+  store(cache,id,code,{...previous,series,checked:now,history:saved,shortReply})
   return 1
 }
 

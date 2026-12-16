@@ -12,8 +12,8 @@ class MarketsTest {
   for(String p:pass)if(!(Boolean)test.invoke(null,new URI(p)))throw new Error("rejected "+p);
   for(String p:fail)if((Boolean)test.invoke(null,new URI(p)))throw new Error("accepted "+p);
   String base="https://query1.finance.yahoo.com/v8/finance/chart/", suffix="?interval=1m&range=1d";
-  String[] permit={base+"NVDA"+suffix,base+"USDTWD=X"+suffix,base+"BRK-B?interval=5m&range=5d",
-      base+"QQQ?interval=30m&range=1mo",base+"AAPL?interval=1h&range=3mo",base+"SPY?interval=1d&range=1y"};
+  String[] permit={base+"NVDA"+suffix,base+"USDTWD=X"+suffix,base+"BRK-B?interval=1m&range=5d",
+      base+"QQQ?interval=5m&range=1mo",base+"AAPL?interval=1h&range=3mo",base+"QQQ?interval=1h&range=6mo",base+"SPY?interval=1d&range=2y"};
   String[] deny={base+"M".repeat(44)+suffix,base+"NVDA"+suffix+"&address=a",base+"nvda"+suffix,
       base+"NVDA?interval=1d&range=1d",base+"NVDA%2FAAPL"+suffix,base+"NVDA"+suffix+"#fragment",
       base.replace("query1","any")+"NVDA"+suffix,base+"USDTWD=Z"+suffix};

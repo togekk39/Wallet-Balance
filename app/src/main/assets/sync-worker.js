@@ -41,7 +41,7 @@ async function start(){
   const config=withNodes(parseConfig(state.raw),state)
   stage='scope'
   for(const job of jobs){
-    if(job.scope!==permissionScope(config,job.chain,job.endpoint,job.tx))throw Error('同步範圍已變更')
+    if(job.scope!==permissionScope(config,job.chain,job.endpoint,job.tx,job.orders))throw Error('同步範圍已變更')
   }
   if(window.Luma.paused())controller.abort()
   const save=async patch=>{

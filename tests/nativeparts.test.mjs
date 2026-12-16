@@ -106,12 +106,12 @@ test('older CLI data preserves embedded SOL stake and does not guess missing fie
   assert.deepEqual(breakdown.solana,{imported:true,liquid:2,stakeAccounts:3})
   assert.deepEqual(breakdown.tia,{imported:true,liquid:3,staked:4,rewards:.2})
 })
-test('session viewport fills the chart and can still zoom back beyond the opening bell',()=>{
+test('an index chart starts a rolling day ago, including quotes preceding the opening bell',()=>{
   const now=Date.now(),start=now-3600000
-  const range=chartWindow([[start-10000,19],[start,20],[now,21]],1,now,365,start)
-  assert.equal(range.from,start)
-  assert.equal(range.points.length,2)
+  const range=chartWindow([[start-10000,19],[start,20],[now,21]],1,now,365,true)
+  assert.equal(range.from,now-86400000)
+  assert.equal(range.points.length,3)
   const out=zoomRange(range,.5)
   assert.equal(out.points.length,3)
-  assert.equal(resetRange(out).from,start)
+  assert.equal(resetRange(out).from,now-86400000)
 })

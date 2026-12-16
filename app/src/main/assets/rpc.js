@@ -189,6 +189,7 @@ export async function readBalances(config, chain, request, options = {}) {
     isEvm(chain) ? owners.length * (1 + Object.keys(config[chain].tokens || {}).length) :
     chain === 'ux' ? 1 + 5 * owners.length : 4 * owners.length;
   let completed = 0;
+  if(chain==='osmosis'&&options.orderRequest)total+=owners.length;
   options.onBalance?.(completed, total);
   const tracked = {...options, reserve: n => {
     total += n;

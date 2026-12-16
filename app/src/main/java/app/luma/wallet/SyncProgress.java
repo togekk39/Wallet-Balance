@@ -98,7 +98,10 @@ final class SyncProgress {
                 shortLabel = scanning ? "掃描交易" : (tx ? "明細 " : "餘額 ") + count;
                 info = tx ? (more ? "已查 " + current + " 筆，繼續掃描" :
                     "已查 " + current + " 筆，待查 " + (total-current) + " 筆") : "正在查詢餘額";
-                if (tx && job.optBoolean("repairing")) {
+                if (p!=null && "orders".equals(p.optString("stage"))) {
+                    status = shortLabel = "掛單 " + count;
+                    info = "正在查詢掛單及待領成交";
+                } else if (tx && job.optBoolean("repairing")) {
                     status = "補查明細 " + count;
                     shortLabel = "補查 " + count;
                     info = "正在補查先前未取得的交易";

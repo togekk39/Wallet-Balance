@@ -122,7 +122,7 @@ test('cache distinguishes chart resolutions, reuses compatible history, updates 
   const get = async url => {
     calls.push(new URL(url).searchParams.get('days'))
     const days=Number(calls.at(-1))
-    return {prices:[[time - days*day,45],[time - hour,50],[time,52]]}
+    return {prices:[[time - days*day,45],...(days===30?[[time - 29*day,46],[time - 7*day,47]]:[]),[time - hour,50],[time,52]]}
   }
   for (const days of [365,30,7,1,30,1]) await refreshHistory(coin,'USD',cache,get,days)
   assert.deepEqual(calls,['365','30','1'])
@@ -131,7 +131,7 @@ test('cache distinguishes chart resolutions, reuses compatible history, updates 
   await refreshHistory(coin,'USD',persisted,get,30)
   assert.deepEqual(calls,['365','30','1','2'])
   assert.deepEqual(getQuote(coin,'USD',persisted).series,[
-    [now - 365*day,45],[now - 30*day,45],[now - day,45],[now - day + hour,45],
+    [now - 365*day,45],[now - 30*day,45],[now - 29*day,46],[now - 7*day,47],[now - day,45],[now - day + hour,45],
     [now - hour,50],[now,52],[now + day,50],[now + day + hour,52]
   ])
   assert.equal(await refreshHistory(coin,'EUR',persisted,get,30),1)
@@ -241,4 +241,48 @@ test('manual history retry can refill a short response but respects the provider
   await refreshHistory(stock,'USD',cache,get,365,true)
   assert.equal(calls,3)
   assert.equal(getQuote(stock,'USD',cache).series[0][1],25)
+})
+
+test('an isolated old point and many prices since midnight cannot satisfy a rolling week',async t=>{
+  t.mock.method(Date,'now',()=>now)
+  const cache={entries:{'USD:solana':{history:{7:now-minute},
+    series:[[now-90*day,20],[now-5*hour,99],[now-hour,100]]}}}
+  const calls=[]
+  const get=async url=>{
+    const n=Number(new URL(url).searchParams.get('days'))
+    calls.push(n)
+    return {prices:n===8?[[now-7*day-1000,50],[now-3*day,70]]:[[now-5*hour,99],[now,110]]}
+  }
+  await refreshHistory(coin,'USD',cache,get,7)
+  await refreshHistory(coin,'USD',cache,get,7)
+  assert.deepEqual(calls,[7,8])
+  assert.deepEqual(getQuote(coin,'USD',cache).series.map(r=>r[1]),[20,50,70,99,100,110])
+})
+test('padded retry and fallback cannot mark a partial response complete or replace a recent price',async t=>{
+  t.mock.method(Date,'now',()=>now)
+  const cache={},calls=[]
+  const get=async url=>{
+    calls.push(url)
+    return url.includes('coingecko')?{prices:[[now-hour,20],[now,21]]}:
+      {Data:{Data:[{time:(now-2*hour)/1000,close:500}]}}
+  }
+  await refreshHistory(coin,'USD',cache,get,1)
+  await refreshHistory(coin,'USD',cache,get,1)
+  assert.equal(calls.length,3)
+  assert(!cache.entries['USD:solana'].history[1])
+  assert.equal(getQuote(coin,'USD',cache).series[0][1],20)
+})
+test('samples in the same price bucket on opposite sides of a rolling cutoff both survive',async t=>{
+  const at=now+2*minute
+  t.mock.method(Date,'now',()=>at)
+  for(const days of [1,7,30,90]){
+    const cache={},calls=[],start=at-days*day
+    await refreshHistory(stock,'USD',cache,async url=>{
+      const n=Number(new URL(url).searchParams.get('days'))
+      calls.push(n)
+      return {prices:n===days?[[start+minute,31],[at,32]]:[[start-minute,30],[at,32]]}
+    },days)
+    assert.deepEqual(calls,[days,days+1])
+    assert.deepEqual(getQuote(stock,'USD',cache).series,[[start-minute,30],[start+minute,31],[at,32]])
+  }
 })

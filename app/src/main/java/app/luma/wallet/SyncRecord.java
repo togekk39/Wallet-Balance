@@ -7,6 +7,25 @@ import org.json.*;
 final class SyncRecord {
     private SyncRecord() {}
 
+    // Scope is the private, versioned tuple checked again by the sync
+    // worker. A balance-only session may not send any address to SQS.
+    static java.util.Set<String> orderOwners(String plan) throws JSONException {
+        java.util.Set<String> owners=new java.util.HashSet<>();
+        JSONArray jobs=new JSONObject(plan).getJSONArray("jobs");
+        for (int i=0;i<jobs.length();i++) {
+            JSONObject job=jobs.getJSONObject(i);
+            if (!"osmosis".equals(job.getString("chain")) || !job.optBoolean("orders")) continue;
+            JSONArray scope=new JSONArray(job.getString("scope"));
+            if (scope.length()!=8 || !"osmosis".equals(scope.getString(0)) ||
+                !job.getString("endpoint").equals(scope.getString(1)) ||
+                !"osmosis-orders-v1".equals(scope.getString(6)) || !scope.getBoolean(7))
+                throw new JSONException("Invalid order scope");
+            JSONArray list=scope.getJSONArray(2);
+            for (int j=0;j<list.length();j++) owners.add(list.getString(j));
+        }
+        return owners;
+    }
+
     static String encode(String snapshot, String request) throws JSONException {
         JSONObject view = new JSONObject(snapshot);
         JSONObject plan = new JSONObject(view.getString("plan"));

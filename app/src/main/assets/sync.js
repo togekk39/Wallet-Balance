@@ -1,11 +1,12 @@
 import {endpoints, readBalances, syncTransactions, watchedMints, solanaBackups, reviewTransaction} from './rpc.js'
 import {checkRunning, nodeRequests, sleep} from './retry.js'
+import {sqs,feeHost} from './orders.js'
 
 export const owners=(c,k)=>[...new Set((c[k]?.addresses||[]).map(x=>x.trim()))].sort()
 
 // Match the full approved URL, including path and query. Only the host is
 // displayed because a path or query can contain a node API key.
-export function permissionScope(config,chain,url,tx){
+export function permissionScope(config,chain,url,tx,orders=false){
   const sol=chain==='solana'
   const contracts=sol&&config.include_spl?[...watchedMints(config)].sort():
     ['ethereum','arbitrum'].includes(chain)?Object.keys(config[chain].tokens||{}).sort():[]
@@ -17,13 +18,15 @@ export function permissionScope(config,chain,url,tx){
   if(sol&&config.solanaNodes?.length)scope.push('provider-failover-v2')
   if(sol&&contracts.length)scope.push('spl-balance-v1',!!tx)
   if(sol&&config.include_sol_stake||chain==='ux')scope.push('native-stake-v1')
+  // Never use an old LCD-only approval for the additional SQS host.
+  if(chain==='osmosis')scope.push('osmosis-orders-v1',!!orders)
   return JSON.stringify(scope)
 }
 export function validApprovals(config,approvals){
   const valid={}
   for(const [chain,url] of Object.entries(endpoints(config))){
     const saved=approvals?.[chain]
-    if(saved&&saved.scope===permissionScope(config,chain,url,saved.tx))valid[chain]=saved
+    if(saved&&saved.scope===permissionScope(config,chain,url,saved.tx,saved.orders))valid[chain]=saved
   }
   return valid
 }
@@ -35,6 +38,7 @@ export function syncPlan(config,approvals,only){
       chain,endpoint,remembered:!!approved[chain],
       backups:chain==='solana'?solanaBackups(endpoint,config.solanaNodes):[],
       tx:chain==='solana'&&!!config.include_spl&&(approved[chain]?.tx??true),
+      orders:chain==='osmosis'&&(!approved[chain]||approved[chain].orders===true),
       accounts:{},warnings:[],added:0,phase:'queued'
     }))
 }
@@ -51,7 +55,7 @@ function serialized(){
   }
 }
 
-async function updateChain(config,job,request,current,commit,signal,report,{now=Date.now,pause=sleep}){
+async function updateChain(config,job,request,current,commit,signal,report,{now=Date.now,pause=sleep},orderRequest){
   const wait=async (ms,pending)=>{
     const until=now()+ms
     job.wait={status:'details',until,pending,continuous:true}
@@ -86,9 +90,9 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
     const spl=chain==='solana'&&config.include_spl
     const audit={},breakdown={}
     const balances=await readBalances(config,chain,request,{
-      audit,breakdown,previous:current().holdings?.solana,rows:current().rows,recheck:job.recheck,
+      audit,breakdown,orderRequest,previous:current().holdings?.solana,rows:current().rows,recheck:job.recheck,
       accounts,onWarning:t=>warnings.add(t),
-      onBalance:(current,total)=>meter({stage:'balances',current,total})
+      onBalance:(current,total)=>meter({stage:job.orders&&current>=4*owners(config,chain).length?'orders':'balances',current,total})
     })
     checkRunning(signal)
     const nativeOnly=chain==='solana'&&!spl
@@ -195,7 +199,7 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
         checkRunning(signal)
         const backups=chain==='solana'?solanaBackups(endpoint,config.solanaNodes):[]
         if(endpoints(config)[chain]!==endpoint || JSON.stringify(job.backups||[])!==JSON.stringify(backups) ||
-           (job.tx&&(chain!=='solana'||!config.include_spl))){
+           (job.tx&&(chain!=='solana'||!config.include_spl))||(job.orders&&chain!=='osmosis')){
           throw Error('請重新確認節點與同步範圍')
         }
         if(backups.length)job.activeHost=new URL(endpoint).host
@@ -212,7 +216,7 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
             await call('node','')
           }
         })
-        const request=nodeRequests({
+        const callbacks={
           endpoint,signal,send,pace:paceFor(origin),backups,paceFor,cooldown,remember,...timing,
           discovered:chain==='solana'?config.discovered:[],
           onIssue:event=>{
@@ -231,8 +235,26 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
           onPageRetry:()=>{job.pageRetries++},
           onSwitch:(host,index)=>{job.activeHost=host;job.nodeIndex=index;job.switches++;report(job)},
           onWait:wait=>{job.wait=wait;report(job)}
-        })
-        const complete=await updateChain(config,job,request,current,commit,signal,report,timing)
+        }
+        const request=nodeRequests(callbacks)
+        // Independent retry/cooldown per public host. Do not use the user's
+        // LCD query string or credentials for either auxiliary request.
+        const sources=new Map()
+        const orderRequest=job.orders?async url=>{
+          const host=new URL(url).origin
+          if(host!==sqs&&host!==feeHost)throw Error('掛單查詢來源不符')
+          if(!sources.has(host))sources.set(host,nodeRequests({
+            ...callbacks,endpoint:host,pace:paceFor(host),
+            onIssue:event=>callbacks.onIssue({...event,method:host===sqs?'SQS':'get_maker_fee'}),
+            send:(target,body,gap,server)=>network(async()=>{
+              checkRunning(signal)
+              server.pace.next=now()+gap
+              return JSON.parse(await call('orders',target))
+            })
+          }))
+          return sources.get(host)(url)
+        }:undefined
+        const complete=await updateChain(config,job,request,current,commit,signal,report,timing,orderRequest)
         job.phase=complete?'done':'partial'
       }catch(error){
         job.phase=signal.aborted?'paused':'failed'

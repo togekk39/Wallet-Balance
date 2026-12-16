@@ -23,7 +23,7 @@ const day=86400000
 const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n))
 
 // Half-open indices for observations in [from,to].
-function bound(points,time,after=false){
+export function bound(points,time,after=false){
   let l=0,h=points.length
   while(l<h){
     const mid=(l+h)>>1,t=points[mid][0]
@@ -32,32 +32,45 @@ function bound(points,time,after=false){
   }
   return l
 }
+// The last price known at the left edge can be a few seconds outside the
+// window by the time a request completes. Keep its actual time for inspection.
+// Limit carry-in by the sampling interval, allowing for exchange holidays.
+export function startTolerance(age,exchange=false){
+  if(exchange)return 4*day
+  const hours=age<=1.05*day?1:age<=8*day?2:age<=31*day?4:age<=91*day?8:36
+  return hours*3600000
+}
 function windowData(timeline,from,to){
   const series=timeline.points
-  const points=series.slice(bound(series,from),bound(series,to,true))
+  const start=bound(series,from),end=bound(series,to,true)
+  const duration=to-from
+  const tolerance=startTolerance(timeline.to-from,timeline.exchange)
+  const carry=start>0&&start<end&&series[start][0]!==from&&
+    from-series[start-1][0]<=tolerance
+  const points=series.slice(carry?start-1:start,end)
   let low=null,high=null
   for(const [,v] of points){
     if(low===null||v<low)low=v
     if(high===null||v>high)high=v
   }
-  const duration=to-from
-  return {timeline,points,from,to,low,high,
-    partial:points.length<2||points[0][0]-from>duration*.08||
-      to-points[points.length-1][0]>Math.min(duration*.08,1.5*day)}
+  const lateStart=!points.length||points[0][0]-from>Math.min(duration*.08,tolerance)
+  const tail=timeline.exchange?tolerance:Math.min(duration*.08,1.5*day)
+  return {timeline,points,from,to,low,high,carry,lateStart,
+    partial:points.length<2||lateStart||to-points[points.length-1][0]>tail}
 }
 
 // A fixed preset always uses wall-clock time. Online price charts can reach
 // the provider's history horizon while loading data. Offline charts, quantities
 // and "all" use only the local timeline. Never include future observations.
-export function chartWindow(series,days,now=Date.now(),historyDays=0,sessionStart){
+export function chartWindow(series,days,now=Date.now(),historyDays=0,exchange=false){
   const all=days===999
   const end=bound(series,now,true)
   const points=end===series.length?series:series.slice(0,end)
   const first=points[0]?.[0]??now
   const to=all&&end?points[end-1][0]:now
-  const from=all?first:days===1&&sessionStart>now-day&&sessionStart<to?sessionStart:now-days*day
+  const from=all?first:now-days*day
   const earliest=all?first:Math.min(first,now-historyDays*day)
-  const timeline={points,from:Math.min(earliest,from),earliest,to}
+  const timeline={points,from:Math.min(earliest,from),earliest,to,exchange}
   const preset=windowData(timeline,from,to)
   preset.days=days
   if(all)preset.partial=false
@@ -109,7 +122,7 @@ export function zoomRange(range,factor,anchor=.5){
         const distance=Math.abs((points[j][0]+points[j+1][0])/2-center)
         if(distance<best){index=j;best=distance}
       }
-      const first=points[index][0],second=points[index+1][0]
+      const first=Math.max(from,points[index][0]),second=points[index+1][0]
       duration=Math.max(duration,second-first)
       if(duration>=length)return range
       start=clamp(start,Math.max(from,second-duration),Math.min(first,to-duration))
@@ -132,7 +145,7 @@ function coordinates(points,w,h,range){
   let hi=-Infinity,lo=Infinity
   for(const [,v] of points){hi=Math.max(v,hi);lo=Math.min(v,lo)}
   const begin=range?.from??points[0][0], last=range?.to??points[points.length-1][0]
-  return ([t,v])=>[+((t-begin)*w/(last-begin||1)).toFixed(2),+(hi===lo?h/2:(hi-v)*h/(hi-lo)).toFixed(2)]
+  return ([t,v])=>[+(Math.max(0,t-begin)*w/(last-begin||1)).toFixed(2),+(hi===lo?h/2:(hi-v)*h/(hi-lo)).toFixed(2)]
 }
 function geometry(points,w,h,step=false,range){
   const xy=coordinates(points,w,h,range)
@@ -163,7 +176,7 @@ export function plot(range,step){
   const labels=Array.from({length:5},(_,i)=>{
     const d=new Date(from+(to-from)*i/4)
     const label=to-from<4*60_000?clock(d)+':'+pad(d.getSeconds()):
-      to-from<=day?clock(d):to-from<4*day?date(d)+' '+pad(d.getHours())+'時':
+      to-from<=day?(i%4===0&&new Date(from).toDateString()!==new Date(to).toDateString()?date(d)+' ':'')+clock(d):to-from<4*day?date(d)+' '+pad(d.getHours())+'時':
       to-from>180*day?String(d.getFullYear()).slice(-2)+'/'+pad(d.getMonth()+1):date(d)
     return '<span>'+label+'</span>'
   })
@@ -185,7 +198,7 @@ export function plot(range,step){
       '<text x="187" y="76" fill="var(--secondary)" font-size="14" text-anchor="middle">此區間暫無資料</text>'}
     <g id="cursor" style="display:none"><path stroke="var(--blue)" opacity=".7" stroke-width="1.2" stroke-dasharray="3 3" d="M0,-14V166"/>
       <circle id="dot" cy="0" r="6" stroke="var(--bg)" stroke-width="2.5" fill="var(--blue)"/></g>
-  </svg><div class="axis${to-from<4*day&&to-from>day?' detailed':''}" style="pointer-events:none">${labels.join('')}</div><span class="chartStamp" aria-hidden="true" hidden></span></div>`
+  </svg><div class="axis${to-from<4*day&&new Date(from).toDateString()!==new Date(to).toDateString()?' detailed':''}" style="pointer-events:none">${labels.join('')}</div><span class="chartStamp" aria-hidden="true" hidden></span></div>`
 }
 
 // Preserve capture while replacing the graphics under the fingers.
@@ -202,10 +215,11 @@ export function repaintChart(range,step){
 
 // The SVG reserves space after its last point for the halo. Dragging into
 // that margin should reach the latest observation, not clear the selection.
-function nearest({points,from,to},fraction){
+function nearest({points,from,to,carry},fraction){
   if(!points.length)return -1
   const t=from+(to-from)*Math.max(0,Math.min(1,fraction*viewWidth/width))
   const grace=(to-from)*.025
+  if(carry&&t<=(from+points[1][0])/2)return 0
   if(t<points[0][0]-grace||t>points[points.length-1][0]+grace)return -1
   let l=0,h=points.length-1
   while(l<h){

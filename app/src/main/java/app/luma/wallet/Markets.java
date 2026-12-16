@@ -21,7 +21,7 @@ final class Markets {
     private static final String EQUITY_HOST = "query1.finance.yahoo.com";
     private static boolean chartPeriod(URI u) {
         return u.getRawQuery()!=null &&
-            u.getRawQuery().matches("interval=(1m&range=1d|5m&range=5d|30m&range=1mo|1h&range=3mo|1d&range=1y)");
+            u.getRawQuery().matches("interval=(1m&range=(1d|5d)|5m&range=1mo|1h&range=(3mo|6mo)|1d&range=2y)");
     }
     // This independent permission cannot be used to price a wallet or a
     // user-supplied symbol. Only the fixed public US benchmarks are allowed.
@@ -84,7 +84,7 @@ final class Markets {
             c.setUseCaches(false);
             c.setInstanceFollowRedirects(false);
             c.setRequestProperty("Accept", "application/json");
-            if (stock) c.setRequestProperty("User-Agent", "Luma/1.5.0 (Android; public quotes)");
+            if (stock) c.setRequestProperty("User-Agent", "Luma/1.5.1 (Android; public quotes)");
             int status=c.getResponseCode(); if (status!=200) throw new HttpError(status,
                 NodeReader.retryAfterMs(c.getHeaderField("Retry-After"),System.currentTimeMillis()));
             return MainActivity.text(c.getInputStream(),4*1024*1024);

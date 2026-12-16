@@ -5,7 +5,7 @@ const root=path.join(__dirname,'..')
 const text=p=>fs.readFileSync(path.join(root,p),'utf-8')
 const store={},records=[]
 const consent={}
-let indexReply,bulletinReply
+let indexReply,bulletinReply,ordersReply
 const owner='A'.repeat(44), mint='M'.repeat(44),sig='B'.repeat(88)
 let batch=null,directoryData="",marketReply=null
 let picker='',saved='',now=Date.now(),calls=0,photo=process.env.SCREENS
@@ -39,6 +39,7 @@ async function run(){
      return bulletinReply(v)
    }
    if(op==='openPublic')return ''
+   if(op==='orders')return JSON.stringify(ordersReply(v))
    if(op==='solanaDirectory')return directoryData
    if(op==='read')return store[v]||''
    if(op==='pick')return picker
@@ -104,7 +105,7 @@ async function run(){
      await native(op,JSON.stringify({...JSON.parse(value),...patch}))
      return JSON.stringify(patch)
    }
-   assert(['profile','node','query'].includes(op))
+   assert(['profile','node','query','orders'].includes(op))
    return native(op,value)
  })
  await worker.addInitScript(()=>{
@@ -120,7 +121,7 @@ async function run(){
    }
  })
  await p.exposeFunction('native',async(op,value)=>{
-   assert(!['node','query','delay'].includes(op),'only the foreground service may issue RPCs')
+   assert(!['node','query','delay','orders'].includes(op),'only the foreground service may issue RPCs')
    if(op==='syncStart'){
      assert(!session)
      session={id:String(++serial),plan:value,visible}
@@ -1203,6 +1204,7 @@ solana:
  const loadedPeriods=[]
  let acceptHistory
  marketReply=async url=>{
+   if(url.startsWith('https://min-api.cryptocompare.com/data/v2/histohour?fsym=SOL&tsym=USD&'))return {}
    assert(url.includes('/coins/solana/market_chart?'))
    const days=Number(new URL(url).searchParams.get('days'))
    loadedPeriods.push(days)
@@ -1299,12 +1301,15 @@ solana:
  await p.setViewportSize({width:400,height:860})
  await click('market');await screen('benchmarks')
  await click('index','GSPC')
- assert.match(await p.innerText('#reading'),/較前收/)
+ await p.waitForFunction(()=>document.querySelector('#reading').innerText.includes('近 24 小時'))
+ assert.equal((await chartRange())[1]-(await chartRange())[0],86400000)
+ assert.match(await p.innerText('.indexMeta'),/前收/)
+ assert(records.some(([op,url])=>op==='indexPrice'&&url.endsWith('range=5d')))
  assert(!/NT\$|\$/.test(await p.innerText('#reading')))
  await screen('index')
  await click('span','365')
  await p.waitForTimeout(360)
- assert(records.some(([op,url])=>op==='indexPrice'&&url.endsWith('range=1y')))
+ assert(records.some(([op,url])=>op==='indexPrice'&&url.endsWith('range=2y')))
  await click('chartZoom','in')
  assert(await p.isVisible('#zoomPeriod'))
  await click('back')
@@ -1355,7 +1360,137 @@ solana:
  assert.equal(count('bulletin'),sent)
  assert.equal(count('query'),baseRequests)
  assert.equal(count('price'),basePrices)
+ // Independent Osmosis order consent, gated worker, list, drilldown and offline snapshots.
+ const orderOwner='osmo1'+'q'.repeat(38),book='osmo1'+'p'.repeat(58)
+ const usdDenom='ibc/231FD77ECCB2DB916D314019DA30FE013202833386B1908A191D16989AD80B5A'
+ const atomDenom='ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2'
+ const orderProfile={raw:`fiat: [USD]\nosmosis:\n  addresses: [${orderOwner}]\n  endpoint: https://osmo.test/rpc?key=private\n  tokens:\n    ${usdDenom}: {symbol: USDC, coingecko: usd-coin}\n    ${atomDenom}: {symbol: ATOM, coingecko: cosmos}\n`,
+   rows:[],dates:{},holdings:{},costs:{},receipts:{},sync:{},approvals:{},online:false}
+ const orderNow=Math.floor(Date.now()/1000)-480
+ const offer={owner:orderOwner,order_id:8,placed_at:orderNow,tick_id:-6000000,orderbookAddress:book,
+   order_direction:'ask',status:'partiallyFilled',claim_bounty:'0',base_asset:{symbol:'uosmo'},
+   quote_asset:{symbol:usdDenom},quantity:'80000000',placed_quantity:'100000000',totalFilled:'50000000'}
+ const bids=[offer,{...offer,order_direction:'bid',order_id:14,tick_id:2200000,
+   orderbookAddress:'osmo1'+'m'.repeat(58),placed_at:orderNow-86400,base_asset:{symbol:atomDenom},
+   status:'open',placed_quantity:'360000000',quantity:'360000000',totalFilled:'0'},
+   {...offer,order_id:5,placed_at:orderNow-172800,order_direction:'bid',status:'filled',
+    quantity:'30000000',placed_quantity:'30000000',totalFilled:'32000000'}]
+ batch=async url=>{
+   assert(url.startsWith('https://osmo.test/rpc/cosmos/')&&url.includes('key=private'))
+   return JSON.stringify({balances:[{denom:'uosmo',amount:'25000000'}],delegation_responses:[],unbonding_responses:[],total:[]})
+ }
+ ordersReply=url=>{
+   if(url.startsWith('https://sqs.osmosis.zone/')){
+     assert.equal(url,'https://sqs.osmosis.zone/passthrough/active-orders?userOsmoAddress='+orderOwner)
+     return {orders:bids,is_best_effort:false}
+   }
+   assert.equal(url,'https://osmosis-rest.publicnode.com/cosmwasm/wasm/v1/contract/'+book+'/smart/eyJnZXRfbWFrZXJfZmVlIjp7fX0=')
+   return {data:'0.001'}
+ }
+ store.profile=JSON.stringify(orderProfile)
+ store.prices=JSON.stringify({entries:Object.fromEntries(Object.entries({osmosis:.42,'usd-coin':1,cosmos:3.51}).map(([id,value])=>['USD:'+id,{series:[[Date.now()-5000,value]]}]))})
+ await load()
+ await click('market');await click('chains');await click('chain','osmosis')
+ await click('ordersSync')
+ assert.equal(count('orders'),0)
+ assert(await p.isChecked('#syncOrders'))
+ assert.match(await p.innerText('#modal'),/sqs.osmosis.zone/)
+ assert(!(await p.innerText('#modal')).includes('private'))
+ await click('close');await click('wallet');await click('syncAll')
+ await p.uncheck('#syncOrders');await p.check('#remember');await click('ok')
+ await p.waitForFunction(()=>document.getElementById('modal').hidden)
+ assert.equal(count('orders'),0)
+ assert.equal(JSON.parse(store.profile).holdings.osmosis['@native'],25)
+ await click('orders')
+ await click('ordersSync');await click('ok')
+ await p.waitForSelector('#modal [data-action=orders]')
+ await click('orders')
+ assert.equal(count('orders'),2)
+ const orderState=JSON.parse(store.profile)
+ assert.equal(orderState.holdings.osmosis['@native'],149.925)
+ assert.equal(orderState.holdings.osmosis[usdDenom],371.988)
+ assert.equal(orderState.nativeDetails.osmosis.liquid,25)
+ assert.equal(await p.locator('.orderCard').count(),3)
+ assert.match(await p.innerText('.orderSummary'),/381\.00/)
+ await screen('orders')
+ await click('orderDetail',0)
+ assert.match(await p.innerText('.orderFacts'),/11\.988 USDC/)
+ assert.match(await p.innerText('.orderFacts'),/20 OSMO/)
+ await screen('order-detail')
+ await click('close');await click('orderFilter','locked')
+ assert.equal(await p.locator('.orderCard').count(),2)
+ await click('orderFilter','claimable')
+ assert.equal(await p.locator('.orderCard').count(),2)
+ await click('eye')
+ await click('orderDetail',0)
+ assert(!/11\.988|20 OSMO|osmo1q/.test(await p.innerText('#modal')))
+ await click('close');await click('wallet');await click('appearance');await click('theme','oled')
+ await p.setViewportSize({width:320,height:740})
+ await load();await click('wallet');await click('orders')
+ assert.equal(count('orders'),2)
+ assert.equal(await p.locator('.orderCard').count(),3)
+ await screen('orders-oled')
+ await click('orderDetail',1);await screen('order-narrow')
+ await click('close')
+ ordersReply=()=>({orders:[],is_best_effort:true})
+ await click('ordersSync');await click('ok')
+ await p.waitForSelector('.syncLine.failed')
+ assert.match(await p.innerText('#modal'),/掛單未更新/)
+ assert.deepEqual(JSON.parse(store.profile).nativeDetails.osmosis,orderState.nativeDetails.osmosis)
+ await click('close')
+ ordersReply=()=>({orders:[],is_best_effort:false})
+ await click('ordersSync');await click('ok')
+ await p.waitForSelector('#modal [data-action=orders]');await click('orders')
+ assert.match(await p.innerText('#main'),/沒有掛單/)
+ assert.equal(JSON.parse(store.profile).holdings.osmosis['@native'],25)
  assert.deepEqual(errors,[])
+ console.log('PASS: Osmosis active orders, per-asset totals, confirmed order hosts, private cache, failure recovery and empty result')
+ {
+ // 14:35 Taipei. A price just before the cutoff, a midnight price, and
+ // today's last quote must produce different comparisons for each preset.
+ await cdp.send('Emulation.setTimezoneOverride',{timezoneId:'Asia/Taipei'})
+ const fixed=Date.parse('2026-10-14T14:35:00+08:00'), D=86400000
+ await p.clock.setFixedTime(new Date(fixed))
+ const windows=[1,7,30,90,365]
+ const taipeiMidnight=Date.parse('2026-10-14T00:00:00+08:00')
+ const today=[[taipeiMidnight,99],[fixed-60000,100]]
+ const cross=[...windows].reverse().map(d=>[fixed-d*D-5000,d+10]).concat(today)
+ const timedProfile={...orderProfile,raw:`fiat: [USD]\nsolana:\n  addresses: [${owner}]\n`,
+   holdings:{solana:{'@native':1}}}
+ last=null
+ store.profile=JSON.stringify(timedProfile)
+ store.prices=JSON.stringify({entries:{'USD:solana':{series:cross}}})
+ await load()
+ await click('asset')
+ for(const d of windows){
+   await click('span',String(d))
+   const strip=await p.locator('#chart').evaluate(c=>[+c.dataset.from,+c.dataset.to])
+   assert.deepEqual(strip,[fixed-d*D,fixed])
+   assert.match(await p.innerText('#chartStart'),/起點前最後報價/)
+   assert((await p.innerText('#chartStart b')).startsWith('$'+(d+10)+'.'))
+   assert((await p.innerText('#reading .gain b')).includes('$'+Math.abs(90-d)+'.'))
+   if(d===1){
+     assert.match(await p.innerText('.axis'),/10\/13 14:35/)
+     assert.match(await p.innerText('.axis'),/10\/14 14:35/)
+     await screen('rolling-day')
+   }
+ }
+ store.profile=JSON.stringify({...timedProfile,online:true})
+ store.prices='{}'
+ const widened=[]
+ marketReply=url=>{
+   const d=Number(new URL(url).searchParams.get('days'))
+   widened.push(d)
+   return {prices:d===2?[[fixed-D-5000,11],...today]:today}
+ }
+ await load()
+ await click('span','1')
+ await p.locator('#chartStart').filter({hasText:'$11.00'}).waitFor()
+ assert(widened.includes(1)&&widened.includes(2))
+ assert.match(await p.innerText('#reading .gain'),/\+.*89\.00/)
+ assert.deepEqual(errors,[])
+ console.log('PASS: Taipei rolling chart boundaries, start quote, actual returns and backfilling truncated data')
+ }
  console.log('PASS: index charts, privacy, independent consent, public bulletins, confirmed links, native breakdowns and manual notes')
  console.log('PASS: demo, chart zoom and pan, search and filters, wallet CRUD, file import, YAML roundtrip, cache persistence, themes, touch refresh, scoped consent, separate single and batch sync, worker continuity after screen destruction, 429 cycle, per-chain progress, pause and targeted retries, privacy, narrow viewport, automatic directory refresh, consent on changes, instant 429 switch, deferred detail repair, in-app multitasking during sync, concurrent display preferences, signature page failover and pause/resume, recovering omitted holdings, live balances, single-transaction review, internal transfers, top five holdings, all holdings, stock aggregation, issuer alerts, live quotes, price selection and expiry')
  } catch(e){

@@ -283,6 +283,8 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 .observation time{color:var(--secondary)}
 .observation b{text-align:right;overflow-wrap:anywhere}
 .coverage,.historyStatus{color:var(--secondary);line-height:1.5;font-size:12px;margin:8px 0 0}
+#chartStart:not(:empty){display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:3px 10px;margin-top:10px;color:var(--secondary);font-size:12px;font-variant-numeric:tabular-nums}
+#chartStart b{font-weight:600;overflow-wrap:anywhere}
 .historyStatus{display:flex;justify-content:space-between;align-items:center;gap:9px}
 .historyStatus button{font-size:12px;min-height:34px;flex:none}
 
@@ -421,3 +423,36 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 .headline small,.headline em{font-size:12px;color:var(--muted);font-weight:500}
 .headline b{margin-top:4px;font-weight:550;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
 .headline em,.headline svg{color:var(--blue);font-style:normal;margin-top:4px}
+
+/* The two amounts in an order may have different denominations. */
+.orderSummary{border-radius:18px;padding:15px;background:var(--panel);overflow-wrap:anywhere}
+.orderTotals,.orderAmounts{display:grid;gap:8px;text-align:right;align-items:center}
+.orderTotals{grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:12px;text-align:left}
+.orderTotals>div+div{border-left:1px solid var(--line);padding-left:14px}
+.orderTotals b{display:block;margin:5px 0 2px;font-size:19px;letter-spacing:-.5px}
+.orderSummary small,.orderCard small{font-size:12px;color:var(--muted)}
+.orderAmounts{grid-template-columns:26% 1fr 1fr;padding:10px 0;border-top:1px solid var(--line);font-size:14px}
+.orderAmounts b{text-align:left}
+.orderAmounts:last-child{padding-bottom:0}
+.orderAmounts span{min-width:0;overflow-wrap:anywhere}
+.orderCard{display:block;text-align:left;width:100%;padding:15px;border-radius:19px;border:1px solid var(--line);margin:11px 0}
+.orderName,.orderInfo,.orderLine{display:flex;align-items:center;gap:9px;justify-content:space-between;overflow-wrap:anywhere}
+.orderName .mark{width:36px;height:36px}
+.orderName small{display:block;margin-top:4px}
+.orderInfo{margin:10px 0 15px}
+.orderInfo h3{font-size:18px}
+.orderName>svg{flex:none;color:var(--muted)}
+.orderBadge{background:var(--wash);border-radius:8px;font-size:12px;padding:5px 8px;font-weight:600;color:var(--blue);white-space:nowrap}
+.orderBadge.ready{background:var(--profit);color:var(--green)}
+.orderLine{font-size:13px;color:var(--muted);margin-top:13px;align-items:baseline}
+.orderLine b{display:block;color:var(--ink);font-size:15px;margin-top:4px}
+.orderLine>span+span{text-align:right}
+.orderCard progress{width:100%;height:5px;border:none;border-radius:5px;overflow:hidden;display:block;margin:14px 0 8px}
+.orderCard progress::-webkit-progress-bar{background:var(--line)}
+.orderCard progress::-webkit-progress-value{background:var(--accent);border-radius:4px}
+.orderCard progress+.orderLine{margin-top:5px}
+.orderIds{margin:15px 0;display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px 16px;font-size:13px;line-height:1.45}
+.orderIds dt{color:var(--muted)}
+.orderIds dd{overflow-wrap:anywhere;text-align:right;margin:0;user-select:text}
+.orderFacts div:last-child b{color:var(--green)}
+@media(max-width:360px){.orderCard,.orderSummary{padding:12px}.orderName{gap:6px}.orderTotals b{font-size:17px}.orderAmounts,.orderFacts b{font-size:13px}.orderName .mark{width:28px;height:28px}}

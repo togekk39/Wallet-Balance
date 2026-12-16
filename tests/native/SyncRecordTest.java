@@ -10,6 +10,21 @@ final class SyncRecordTest {
         } catch (JSONException expected) { }
     }
     public static void main(String[] args) throws Exception {
+        String osmo="osmo1"+"q".repeat(38),endpoint="https://osmo.test/";
+        JSONArray scope=new JSONArray().put("osmosis").put(endpoint).put(new JSONArray().put(osmo))
+            .put(new JSONArray()).put(false).put(false).put("osmosis-orders-v1").put(true);
+        JSONObject osm=new JSONObject().put("chain","osmosis").put("endpoint",endpoint)
+            .put("orders",false).put("scope",scope.toString());
+        JSONObject planOsm=new JSONObject().put("jobs",new JSONArray().put(osm));
+        assert SyncRecord.orderOwners(planOsm.toString()).isEmpty();
+        osm.put("orders",true);
+        assert SyncRecord.orderOwners(planOsm.toString()).equals(java.util.Collections.singleton(osmo));
+        for(String bad:new String[]{scope.toString().replace("osmo.test","other.test"),
+            scope.toString().replace("orders-v1","orders-v2"), scope.put(7,false).toString(), "[]"}){
+            osm.put("scope",bad);
+            try { SyncRecord.orderOwners(planOsm.toString()); throw new AssertionError(); }
+            catch(JSONException expected){}
+        }
         JSONArray jobs=new JSONArray();
         for (String chain : new String[]{"solana","ethereum"}) {
             jobs.put(new JSONObject().put("chain",chain).put("phase","queued")

@@ -11,6 +11,10 @@ final class SyncProgressTest {
             .put("endpoint","https://private.invalid/PRIVATE_KEY").put("error","PRIVATE_DATA");
     }
     public static void main(String[] args) throws Exception {
+        JSONObject orders=job("osmosis","balances").put("progress",new JSONObject()
+            .put("current",5).put("total",6).put("stage","orders"));
+        SyncProgress.Row progress=read(new JSONArray().put(orders),false,0).active;
+        assert progress.title.contains("掛單 5/6") && progress.detail.contains("待領成交");
         JSONObject sol = job("solana","transactions")
             .put("backups",new JSONArray().put("https://private.invalid/PRIVATE_KEY"));
         JSONArray jobs = new JSONArray().put(job("ethereum","done")).put(job("sei","queued"))

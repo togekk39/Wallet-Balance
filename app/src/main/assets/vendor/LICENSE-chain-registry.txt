@@ -1,6 +1,6 @@
 Osmosis token metadata — Cosmos chain-registry contributors
 https://github.com/cosmos/chain-registry/blob/master/osmosis/assetlist.json
-Reduced to display exponents indexed by base denoms for offline conversion.
+Reduced to display exponents and ticker symbols indexed by base denoms for offline use.
 https://creativecommons.org/licenses/by/4.0/
 
 Attribution 4.0 International

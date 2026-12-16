@@ -16,6 +16,7 @@ const config={solana,ethereum,arbitrum:{...ethereum,endpoint:'https://arb.test/'
 const tick=()=>new Promise(resolve=>setImmediate(resolve))
 const failure=(status,retryAfterMs=0)=>Object.assign(Error('HTTP '+status),{status,retryAfterMs})
 function success({url,method}){
+  if(url.startsWith('https://sqs.osmosis.zone/'))return {orders:[],is_best_effort:false}
   if(method==='getBalance')return {result:{value:1e9}}
   if(method==='getTokenAccountsByOwner'||method==='getProgramAccounts')return {result:{value:[]}}
   if(method==='eth_getBalance')return {result:'0xde0b6b3a7640000'}
@@ -48,6 +49,13 @@ function harness(cfg,respond,initial={}){
         if(value&&gate)violations.push('node changed without close')
         gate=value
         return
+      }
+      if(op==='orders'){
+        if(gate)violations.push('order request used the wallet node')
+        const event={url:value,method:'orders',at:clock}
+        events.push(event)
+        await tick()
+        return JSON.stringify(await respond(event,events.length))
       }
       if(op!=='query')throw Error('Invalid bridge operation')
       const {url,body}=JSON.parse(value)
@@ -484,7 +492,7 @@ test('per-chain meters count validated balance operations, not pages or retries'
   await h.run()
   assert.equal(bank,3)
   assert(h.jobs.every(j=>j.phase==='done'))
-  for(const [key,total] of Object.entries({solana:5,ethereum:2,arbitrum:1,tia:4,sei:4,osmosis:4,ux:6})){
+  for(const [key,total] of Object.entries({solana:5,ethereum:2,arbitrum:1,tia:4,sei:4,osmosis:5,ux:6})){
     assert.deepEqual([...values[key]],Array.from({length:total+1},(_,i)=>i+'/'+total))
   }
 })
@@ -951,4 +959,41 @@ test('a lagging RPC cannot silently replace newer inventory with zero balances',
   assert.deepEqual(h.events[2].params,h.events[3].params)
   assert.equal(h.events[2].params[2].minContextSlot,76)
   assert.equal(h.events[3].url,backups[0])
+})
+
+test('old Osmosis LCD approval never grants order access, and opting out persists',async()=>{
+  const cfg={osmosis:config.osmosis}
+  const scope=permissionScope(cfg,'osmosis',cfg.osmosis.endpoint,false,false)
+  const legacy=JSON.stringify(JSON.parse(scope).slice(0,6))
+  assert.equal(syncPlan(cfg,{osmosis:{scope:legacy}})[0].remembered,false)
+  const jobs=syncPlan(cfg,{osmosis:{scope,tx:false,orders:false}})
+  assert(jobs[0].remembered&&!jobs[0].orders)
+  const h=harness(cfg,success)
+  h.options.jobs=jobs
+  const profile=await h.run()
+  assert.equal(jobs[0].phase,'done')
+  assert(!h.events.some(event=>event.method==='orders'))
+  assert(!profile.nativeDetails.osmosis.orders)
+})
+test('SQS 429 retries only the auxiliary request, failed snapshots preserve balances, complete empty results clear escrow',async()=>{
+  const cfg={osmosis:config.osmosis}
+  const previous={holdings:{osmosis:{'@native':23}},nativeDetails:{osmosis:{liquid:20,orders:{locked:{uosmo:3}}}}}
+  let attempts=0
+  const run=partial=>harness(cfg,event=>{
+    if(event.method!=='orders')return success(event)
+    if(!attempts++)throw failure(429,1234)
+    return {orders:[],is_best_effort:partial}
+  },previous)
+  const h=run(true)
+  const result=await h.run()
+  assert.equal(attempts,2)
+  assert.equal(h.events.length,6)
+  assert.equal(h.jobs[0].phase,'failed')
+  assert.deepEqual(result.nativeDetails,previous.nativeDetails)
+  assert.deepEqual(result.holdings,previous.holdings)
+  const next=run(false)
+  const updated=await next.run()
+  assert.equal(next.jobs[0].phase,'done')
+  assert.equal(updated.holdings.osmosis['@native'],0)
+  assert.deepEqual(updated.nativeDetails.osmosis.orders,{locked:{},claimable:{},rows:[]})
 })

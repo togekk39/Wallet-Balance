@@ -270,3 +270,39 @@ test('pinch, horizontal pan, long press and double tap use the same chart and pr
   doubleTap(1100)
   assert.equal(view.to-view.from,day/2)
 })
+
+test('all rolling presets carry the actual quote just before the start, not the first quote today',()=>{
+  const days=[1,7,30,90,365]
+  const values=[...days].reverse().map(d=>[now-d*day-5000,d]).concat([[now-day/2,11],[now,15]])
+  for(const d of days){
+    const view=chartWindow(values,d,now)
+    assert.equal(view.from,now-d*day)
+    assert(view.carry&&!view.partial)
+    assert.deepEqual(view.points[0],[view.from-5000,d])
+    assert.match(plot(view),/d="M0,/)
+  }
+  const exact=chartWindow([[now-day-1,10],[now-day,11],[now,17]],1,now)
+  assert.equal(exact.carry,false)
+  assert.equal(exact.low,11)
+  const gap=chartWindow([[now-3*day,10],[now-day/2,11],[now,17]],1,now)
+  assert(gap.partial&&gap.lateStart&&!gap.carry)
+  assert.equal(gap.low,11)
+  const closed=chartWindow([[now-3*day,10],[now-day/2,11],[now,17]],1,now,365,true)
+  assert(closed.carry&&!closed.partial)
+  assert.deepEqual(restoreRange(closed,now-day*2.3,now-day*1.3).points,[])
+})
+
+test('a late holding with multiple quotes today cannot shorten the entire history of a portfolio',()=>{
+  const solana={tokens:{X:{symbol:'NVDAx',coingecko:'nvidia-xstock'}}}
+  for(const d of [1,7,30,90,365]){
+    const start=now-d*day
+    const model=buildPortfolio({solana},{solana:{'@native':3,X:2}},[],a=>({
+      series:a.stock?[[start-1000,100],[now-day/3,106],[now,110]]:
+        [[now-day/2,48],[now-day/4,49],[now,50]]
+    }),'USD',now)
+    const view=chartHoldings(model.total,start,now)
+    assert.equal(model.total.value,370)
+    assert.match(view.subset,/1 \/ 2/)
+    assert.deepEqual(view.series,[[start-1000,200],[now-day/3,212],[now,220]])
+  }
+})

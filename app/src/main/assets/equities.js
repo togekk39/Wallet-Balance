@@ -95,8 +95,11 @@ export function compareIssuers(members,stock,requested,now){
 // History and spot in the response are read independently. A previous close
 // or a delayed bar must never be presented as a live trade.
 export const provider='https://query1.finance.yahoo.com/v8/finance/chart/'
-export const chartPeriod=days=>days<=1?['1d','1m']:days<=7?['5d','5m']:days<=30?['1mo','30m']:
-  days<=90?['3mo','1h']:['1y','1d']
+// Yahoo's 1d is today's session and 5d can omit last week's opening day.
+// Use it only for the compact board. Detail charts need the preceding close
+// as well as bars on both sides of the requested rolling boundary.
+export const chartPeriod=days=>days===0?['1d','1m']:days<=1?['5d','1m']:
+  days<=7?['1mo','5m']:days<=30?['3mo','1h']:days<=90?['6mo','1h']:['2y','1d']
 const fxSymbol=currency=>currency==='USD'?null:'USD'+currency+'=X'
 export function barSeries(row,time,price,now){
   const series=[]
@@ -104,10 +107,16 @@ export function barSeries(row,time,price,now){
   const close=row.indicators?.quote?.[0]?.close
   const stamps=row.timestamp
   if(Array.isArray(close)&&Array.isArray(stamps)){
-    // Bars are timestamped at their opening. Use the next opening or the
-    // actual latest trade as the earliest time the close can be observed.
-    for(let i=0;i<Math.min(close.length,stamps.length,3000);i++){
-      const t=Math.min((stamps[i+1]??meta.regularMarketTime)*1000,time)
+    // Don't timestamp Friday's close at Monday's opening. On intraday
+    // bars cap the final candle at the regular close when available.
+    const size=({'1m':minute,'5m':5*minute,'30m':30*minute,'1h':60*minute,'60m':60*minute})[meta.dataGranularity]
+    const regular=meta.currentTradingPeriod?.regular
+    const session=(regular?.end-regular?.start)*1000
+    const length=Math.min(close.length,stamps.length)
+    for(let i=Math.max(0,length-3000);i<length;i++){
+      const open=stamps[i]*1000
+      const duration=size||(meta.dataGranularity==='1d'&&session>0&&session<=day?session:Infinity)
+      const t=Math.min((stamps[i+1]??meta.regularMarketTime)*1000,time,open+duration)
       if(positive(t)&&t>=stamps[i]*1000&&t>now-367*day&&positive(close[i]))series.push([t,close[i]])
     }
   }
@@ -124,7 +133,7 @@ export function mergeBars(old,quote,now){
       const age=now-point[0]
       if(age>367*day||point[0]>quote.time)continue
       const step=age<day?minute:age<7*day?5*minute:age<30*day?30*minute:age<90*day?60*minute:day
-      const key=step+':'+Math.floor(point[0]/step)
+      const key=step+':'+Math.floor(point[0]/step)+':'+(age>=365*day?1:0)
       if(!buckets.has(key)||point[0]>=buckets.get(key)[0])buckets.set(key,point)
     }
     quote.series=[...buckets.values()].sort((a,b)=>a[0]-b[0])
@@ -138,7 +147,9 @@ function parseChart(data,code,now,range,fx){
   if(!positive(time)||time>now+minute||!positive(price)||!Number.isFinite(meta.regularMarketTime)||
     (meta.exchangeDataDelayedBy??0)>0||now-time>(fx?60:5)*minute)return null
   const series=barSeries(row,time,price,now)
-  const previous=meta.previousClose??(range==='1d'?meta.chartPreviousClose:null)
+  const start=meta.currentTradingPeriod?.regular?.start*1000
+  const prior=start<=time?series.filter(([t])=>t<start).pop()?.[1]:null
+  const previous=meta.previousClose??meta.regularMarketPreviousClose??(range==='1d'?meta.chartPreviousClose:prior)
   return {price,time,checked:now,range,previous:positive(previous)?previous:null,
     series}
 }

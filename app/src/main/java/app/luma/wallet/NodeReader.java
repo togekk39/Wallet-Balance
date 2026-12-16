@@ -190,6 +190,26 @@ final class NodeReader {
             verify = "getGenesisHash".equals(message.getString("method"));
             if (verify) checkPublicHost(target);
         }
+        return download(target,post,verify);
+    }
+
+    // Exact read-only endpoints only. No arbitrary smart queries, credentials,
+    // alternate hosts or addresses outside the approved Osmosis scope.
+    static String orders(String url, java.util.Set<String> owners) throws Exception {
+        String sqs="https://sqs.osmosis.zone/passthrough/active-orders?userOsmoAddress=";
+        String lcd="https://osmosis-rest.publicnode.com/cosmwasm/wasm/v1/contract/";
+        check(!owners.isEmpty() && url.length()<256);
+        if (url.startsWith(sqs)) {
+            String owner=url.substring(sqs.length());
+            check(owners.contains(owner) && owner.matches("osmo1[02-9ac-hj-np-z]{38}([02-9ac-hj-np-z]{20})?"));
+        } else {
+            check(url.startsWith(lcd) && url.substring(lcd.length()).matches(
+                "osmo1[02-9ac-hj-np-z]{58}/smart/eyJnZXRfbWFrZXJfZmVlIjp7fX0="));
+        }
+        return download(new URI(url),null,false);
+    }
+
+    private static String download(URI target, byte[] post, boolean verify) throws Exception {
         check(CookieHandler.getDefault() == null);
         HttpsURLConnection connection = (HttpsURLConnection) target.toURL().openConnection();
         try {

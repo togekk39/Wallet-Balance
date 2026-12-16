@@ -119,7 +119,7 @@ test('USD quotes use a single request per ticker with distinct chart ranges, no 
   for(const days of [1,1,7,30,90,365]){
     assert.equal(await refreshStocks(['NVDA','NVDA','../NVDA','A'.repeat(44),'API?K=X','USD=X','0xabcdef'], 'USD',cache,get,days),1)
   }
-  assert.deepEqual(urls.map(s=>s.split('?')[1]),['interval=1m&range=1d','interval=5m&range=5d','interval=30m&range=1mo','interval=1h&range=3mo','interval=1d&range=1y'])
+  assert.deepEqual(urls.map(s=>s.split('?')[1]),['interval=1m&range=5d','interval=5m&range=1mo','interval=1h&range=3mo','interval=1h&range=6mo','interval=1d&range=2y'])
   assert(urls.every(s=>s.startsWith('https://query1.finance.yahoo.com/v8/finance/chart/NVDA?')))
   const price=stockQuote(cache,'NVDA','USD')
   assert.equal(price.price,101)
@@ -134,7 +134,7 @@ test('stock and FX histories retain the intraday details and earlier bars after 
     const symbol=new URL(url).pathname.split('/').at(-1)
     const data=chart(symbol)
     const row=data.chart.result[0]
-    if(url.includes('range=1y'))row.timestamp=[tick-864000,tick-777600,tick]
+    if(url.includes('range=2y'))row.timestamp=[tick-864000,tick-777600,tick]
     return data
   }
   for(const days of [1,365,1])await refreshStocks(['NVDA'],'TWD',cache,get,days)

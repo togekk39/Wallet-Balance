@@ -49,6 +49,25 @@ class NodeSpec {
     URL.setURLStreamHandlerFactory(protocol -> !protocol.equals("https") ? null : new URLStreamHandler() {
       protected URLConnection openConnection(URL url) { opened=new Fake(url); return opened; }
     });
+    String osmo="osmo1"+"q".repeat(38),book="osmo1"+"p".repeat(58);
+    String sqs="https://sqs.osmosis.zone/passthrough/active-orders?userOsmoAddress=";
+    String fee="https://osmosis-rest.publicnode.com/cosmwasm/wasm/v1/contract/"+book+"/smart/eyJnZXRfbWFrZXJfZmVlIjp7fX0=";
+    Set<String> allowed=Collections.singleton(osmo);
+    for(String target:Arrays.asList(sqs+osmo,fee)){
+      opened=null;
+      try { NodeReader.orders(target,Collections.emptySet()); throw new AssertionError(); }
+      catch(Exception expected) { check(opened==null);count++; }
+      check(NodeReader.orders(target,allowed).equals("{}") && opened.closed && opened.getRequestMethod().equals("GET"));
+      check(!opened.getInstanceFollowRedirects() && !opened.getUseCaches() && opened.payload.size()==0);
+      count++;
+    }
+    for(String target:Arrays.asList(sqs+book,sqs+osmo+"&other=x",sqs+osmo+"#",
+        sqs.replace("sqs.","sqs.evil.")+osmo,sqs.replace("https:","http:")+osmo,
+        fee.replace(book,osmo),fee+"?q=1",fee.replace("eyJn","AAAA"),fee.replace(".com/",".com.evil/"))){
+      opened=null;
+      try { NodeReader.orders(target,allowed);throw new AssertionError(); }
+      catch(Exception expected) { check(opened==null);count++; }
+    }
     for (String method : Arrays.asList("getBalance","getTokenAccountsByOwner","getProgramAccounts","getSignaturesForAddress")) {
       accept(base,body(method,"\""+owner+"\",{\"commitment\":\"finalized\"}"));
     }

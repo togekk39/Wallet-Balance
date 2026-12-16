@@ -1,3 +1,4 @@
+import {orderView} from './order-view.js'
 import {pullToRefresh} from './pull.js'
 import {portals,bulletinFeed} from './bulletins.js'
 import {benchmarks,indexFeed} from './indices.js'
@@ -184,7 +185,7 @@ function summary(current,initial,t,kind,shortRange=false,end=current,zoomed=fals
   const format=v=>index?fmt(v):quantity?amount(v):money(v,price)
   const change=known(end)&&known(initial)?end-initial:null
   const ratio=known(change)&&initial>0?100*change/initial:null
-  const label=t?'選取時間':zoomed?'區間變化':end!==current?'部分持倉':index&&span===1?'較前收':shortRange?'可用期間':({1:'近 24 小時',7:'近 1 週',30:'近 1 個月',90:'近 3 個月',365:'近 1 年',999:'全部期間'})[span]
+  const label=t?'選取時間':zoomed?'區間變化':end!==current?'部分持倉':shortRange?'可用期間':({1:'近 24 小時',7:'近 1 週',30:'近 1 個月',90:'近 3 個月',365:'近 1 年',999:'全部期間'})[span]
   const diff=known(change)?`<b class="${dir(change)}">${change===0?'':icon(change<0?'fall':'up',16)}${change<0?'−':change>0?'+':''}${format(Math.abs(change))}${known(ratio)?'<em>'+pc(ratio,false)+'</em>':''}</b>`:''
   const text=price?format(current):privateText(format(current))
   return `<div class="big" data-length="${text.length>15?'long':text.length>11?'medium':'short'}">${text}</div>
@@ -209,18 +210,19 @@ function zoomPeriod(from,to){
 let historyState, chartDetail
 function graph(item,kind='value',home=false){
   const index=kind==='index',price=index||kind==='price', qty=kind==='qty'
-  const now=index&&item.time?Math.min(item.time,Date.now()):Date.now()
+  const now=Date.now()
+  const key=chartKey()
+  const saved=route().zoom
+  const presetStart=span===999?0:now-span*day
   const {series,subset}=price?{series:item.series}:qty?{series:item.qtySeries}:
-    chartHoldings(item,span===999?0:now-span*day,now)
+    chartHoldings(item,saved?.key===key?Math.min(presetStart,saved.from):presetStart,now)
   const noBalance=home&&personal()&&!Object.keys(state.holdings).length
   const noId=!index&&price&&!item.equity&&!canonicalId(item.coingecko)
   const canLoad=index?!!feed:!qty&&!noBalance&&!noId&&personal()
   const online=canLoad&&(index||state.online)
-  const full=chartWindow(series,span,now,online?365:0,index?item.sessionStart:undefined)
+  const full=chartWindow(series,span,now,online?365:0,index||item.source==='stock')
   const {points:data,partial,timeline}=full
   const interactive=timeline.points.length>1
-  const key=chartKey()
-  const saved=route().zoom
   let range=saved?.key===key?restoreRange(full,saved.from,saved.to):full
   const switchable=home||route().page==='group'
   const chartTitle=index?'指數點位':home?'總資產':price?(item.equity?sourceLabel(item):'代幣價格'):qty?(item.equity?'等值股數':'持有數量'):'持倉市值'
@@ -243,7 +245,7 @@ function graph(item,kind='value',home=false){
     const initial=visible.length>1?visible[0][1]:null
     const end=visible[visible.length-1]?.[1]
     if(point)return summary(point[1],initial,point[0],kind)
-    if(index&&!range.base)return summary(item.price,span===1?item.previous:initial,0,kind,partial)
+    if(index&&!range.base)return summary(item.price,initial,0,kind,partial)
     return range.base?summary(end,initial,0,kind,false,end,true):
       summary(item[kind],initial,0,kind,partial,subset?end:undefined)
   }
@@ -254,7 +256,13 @@ function graph(item,kind='value',home=false){
     price&&item.source==='stock'?'Yahoo Finance':'',price&&item.fxTime?'匯率 '+dt(item.fxTime):''].filter(Boolean)
   const title=index?'歷史點位':price?'歷史價格':qty?'持倉紀錄':'歷史市值'
   const value=v=>index?fmt(v):price?money(v,true):privateText(qty?amount(v):money(v))
-  chartDetail={data:range.points,subset,title,value:price&&!index?v=>prefix()+fmt(v,2,8):value,zoomed:!!range.base}
+  function baseline(){
+    const [first]=range.points
+    if(qty||range.points.length<2)return ''
+    const label=range.carry?'起點前最後報價':first[0]>range.from?'首筆可用報價':'起點報價'
+    return `<span>${label} · ${stampFull(first[0])}</span><b>${value(first[1])}</b>`
+  }
+  chartDetail={data:range.points,carry:range.carry,subset,title,value:price&&!index?v=>prefix()+fmt(v,2,8):value,zoomed:!!range.base}
   const stats=interactive||data.length?btn('showHistory',
     `<span><small>區間最低</small><strong id="low">${value(range.low)}</strong></span><span><small>區間最高</small><strong id="high">${value(range.high)}</strong></span>`+
     `<span>${title}${icon('right',15)}</span>`,'','rangeSummary'):''
@@ -274,7 +282,8 @@ function graph(item,kind='value',home=false){
     const status=pending?(older?'正在載入較早的走勢…':'正在載入'+spans[span]+'走勢…'):
       incomplete&&limited?'行情服務暫停查詢至 '+dt(index?cache.indexRetry:cache.geckoRetry):
       unavailable?'部分歷史報價未能取得，已保留快取':
-      range.partial&&interactive&&(!index||range.base)?(!range.points.length?'試著縮小圖表或移至其他日期':range.base?'所選區間僅有部分資料':'僅有 '+dt(data[0][0])+' 起的部分資料'):''
+      range.partial&&interactive?(!range.points.length?(index?'此期間沒有交易報價，可切換較長區間':'試著縮小圖表或移至其他日期'):
+        range.lateStart?'僅有 '+dt(range.points[0][0])+' 起的部分資料':'所選區間僅有部分資料'):''
     return status?`<div class="historyStatus" role="status">${status}${interactive?retry:''}</div>`:''
   }
   if(tools)scrubbing=()=>{
@@ -315,6 +324,8 @@ function graph(item,kind='value',home=false){
       $('#reading').innerHTML=reading()
       $('#low').textContent=value(next.low)
       $('#high').textContent=value(next.high)
+      $('#chartStart').innerHTML=baseline()
+      chartDetail.carry=next.carry
       chartDetail.data=next.points
       chartDetail.zoomed=!!next.base
       updateTools()
@@ -333,6 +344,7 @@ function graph(item,kind='value',home=false){
   }
   return `<div class="hero">${prev}<div class="figure${tools?' hasTools':''}"><div id="reading">${reading()}</div>${tools}</div>${chart}${controls}
     ${noBalance?'':`<div class="periods" role="group" aria-label="圖表期間">${daily}</div>`}${stats}
+    <div id="chartStart">${baseline()}</div>
     ${subset?`<p class="coverage">${subset}</p>`:''}
     <div id="chartStatus">${historyStatus()}</div>
     ${personal()&&info.length?`<div class="asof">${info.join(' · ')}</div>`:''}</div>`
@@ -341,7 +353,7 @@ function graph(item,kind='value',home=false){
 function historySheet(){
   const {data,subset,title,value}=chartDetail
   const label=title+' · '+(chartDetail.zoomed?'自訂區間':spans[span])
-  sheet(label,note((subset?subset+'。':'')+'本機時間，最新在前。共 '+data.length+' 筆。')+
+  sheet(label,note((subset?subset+'。':'')+(chartDetail.carry?'最早一筆為區間起點前的最後報價，作為漲跌基準。':'')+'本機時間，最新在前。共 '+data.length+' 筆。')+
     '<div id="observations"></div><div id="moreObservations"></div>')
   let next=data.length
   function append(){
@@ -512,7 +524,7 @@ function indexSettings(){
   })
   sheet('美股指數',(route().page==='market'?actionRow('refreshIndices','refresh','更新指數'):'')+
     actionRow('stopIndices','offline','關閉美股指數','停止自動查詢，保留本機快取')+
-    note('資料來自 Yahoo Finance。漲跌以最近交易日的前收盤點位計算，時間以裝置時區顯示。僅在瀏覽時更新，盤中約每 30 秒查詢，休市時降低頻率。'))
+    note('資料來自 Yahoo Finance。列表漲跌以最近交易日的前收盤點位計算，詳情圖表則以所選區間的起點計算。時間以裝置時區顯示。僅在瀏覽時更新，盤中約每 30 秒查詢，休市時降低頻率。'))
 }
 function matchingIndices(){
   const term=query.trim().toLowerCase().replace(/^\^/,'')
@@ -525,7 +537,7 @@ function indexPanel(){
   const grid=route().expanded||query
   const cards=list.map(({name,id})=>{
     const q=feed.quote(id)
-    const bars=q.series.filter(p=>p[0]>=(q.sessionStart&&q.sessionStart<=q.time?q.sessionStart:q.time-day))
+    const bars=q.series.filter(p=>p[0]>=q.time-day)
     return btn('index',`<span>${name}</span><strong>${fmt(q.price)}</strong>
       <span>${pct(q.change)}${spark(bars,q.change)}</span>
       <small>${q.status}${q.time?' · '+dt(q.time):''}</small>`,id,'indexCard')
@@ -565,7 +577,7 @@ async function refreshIndices(force=false,history=false){
   const visible=()=>feed===current&&route()===target&&!document.hidden
   if(!current||!visible()||(!single&&target.page!=='market'))return
   const ids=single?[target.id]:benchmarks.map(b=>b.id)
-  const days=single&&history?requestedDays():1
+  const days=single&&history?requestedDays():0
   try{
     const task=current.refresh(ids,days,force,visible,single?undefined:paintIndices)
     const pending=current.loading(single?target.id:undefined)
@@ -810,8 +822,24 @@ function chainList(){
       return btn('chain',mark(k==='arbitrum'?'ARB':symbols[k])+`<span class="stretch">${names[k]}</span><small>${qty}</small>`+icon('right',17),k,'actionrow')
     }).join('')
 }
+function osmosisView(){
+  return orderView(state.nativeDetails?.osmosis,{assets:model.assets,fmt,money,privateText,dt,stampFull,btn,note,toggle})
+}
+function orderRefresh(){
+  return endpoints(cfg).osmosis?btn('ordersSync',icon('refresh',16)+'同步掛單','','pill'):link('edit','設定地址','osmosis')
+}
+function orderPanel(){
+  const view=osmosisView()
+  return title('Osmosis 限價單',orderRefresh())+view.summary(true)+
+    (view.count?btn('orders','查看全部 '+view.count+' 筆訂單'+icon('right',16),'','soft'):'')
+}
+function orders(){
+  const view=osmosisView()
+  return header('Osmosis 掛單',true,privacyButton())+title('限價單'+(view.count?' · '+view.count+' 筆':''),orderRefresh())+
+    view.summary()+view.list(route().orderFilter,route().limit)
+}
 function chainSection(k){
-  return (personal()&&cfg[k]?nativeCard(k):'')+bulletins(k)
+  return (personal()&&cfg[k]?nativeCard(k)+(k==='osmosis'?orderPanel():''):'')+bulletins(k)
 }
 function chainDetail(k){
   return header(names[k],true)+
@@ -827,7 +855,8 @@ function detail(a){
     title('我的持倉',personal()?link('quantity','編輯',a.id):'')+
     `<div class="stats double">${stat('持倉市值',money(a.value))}${stat('持有數量',amount(a.qty))}
     ${a.hideCost?'':stat(costLabel,money(a.cost))+stat('未實現損益',`<span class="${dir(a.pnl)}">${money(a.pnl)}</span>`)}</div>`+
-    (a.mint==='@native'?chainSection(a.chain):'')+
+    (a.mint==='@native'?chainSection(a.chain):a.chain==='osmosis'&&personal()?
+      actionRow('orders','list','Osmosis 掛單','查看鎖定金額與成交待領明細'):'')+
     stockStatus(a,trades.length>0)+
     note(esc(names[a.chain])+' · '+(a.stock?'股票代幣':'加密貨幣')+(a.excluded?' · 不納入總計':'')+(a.excludePnl?' · 不納入損益小計':'')+(a.historyPartial?' · 歷史紀錄可能不完整':''))+
     (a.chain!=='solana'?'':title('交易紀錄',`<small>${trades.length} 筆</small>`)+
@@ -862,6 +891,7 @@ function wallet(){
     <small>${total} 個地址 · ${Object.keys(eps).length} 條鏈可同步</small></div>
     ${ib('report','history','最近同步紀錄')}</div>${syncActions()}</section>`+
     (hasSPL?actionRow('recheck','search','核對 Solana 持倉','更新代幣餘額，保留交易快取'):'')+
+    (cfg.osmosis?actionRow('orders','list','Osmosis 掛單','查看鎖定金額、成交進度與待領明細'):'')+
     actionRow('chains','layers','區塊鏈詳情','原生幣、質押獎勵、治理投票與新聞')+
     title('地址管理',btn('add',icon('plus',17)+'新增地址','','textbtn'))+
     (chains.map(key=>{
@@ -881,7 +911,7 @@ function wallet(){
     title('本機資料')+`<div class="fileActions">${files}</div>`+
     actionRow('files','folder','匯入本機資料','CLI 餘額、交易紀錄、歷史價格')+
     actionRow('raw','pen','編輯原始 YML','代幣、投資組合、成本與進階設定')+
-    btn('clear','清除本機資料','','remove')+note('Luma 1.5.0 · 本機加密儲存，僅提供唯讀查詢。')
+    btn('clear','清除本機資料','','remove')+note('Luma 1.5.1 · 本機加密儲存，僅提供唯讀查詢。')
 }
 function render(enter=false){
   const {page,id}=route()
@@ -896,6 +926,7 @@ function render(enter=false){
   chartDetail=null
   let html
   if(page==='index'&&feed)html=indexDetail(id)
+  else if(page==='orders')html=orders()
   else if(page==='chains')html=chainList()
   else if(page==='chain')html=chainDetail(id)
   else if(page==='asset'&&asset(id))html=detail(asset(id))
@@ -1087,7 +1118,7 @@ function chooseChain(){
     const saved=approved[k]
     const left=k==='solana'&&(!saved||saved.tx)&&Object.values(state.sync).some(v=>!v.complete)
     const ago=state.dates[k]?dt(state.dates[k]):'尚未更新'
-    const mode=saved?(saved.tx?' · 同步餘額與交易':' · 僅更新餘額'):left?' · 繼續交易同步':''
+    const mode=saved?(saved.orders?' · 含掛單':saved.tx?' · 同步餘額與交易':' · 僅更新餘額'):left?' · 繼續交易同步':''
     return actionRow('approve','refresh',names[k]+mode,new URL(url).host+' · '+ago,k)
   }).join('')
   sheet('單鏈同步',note('選擇本次要更新的鏈。只會查詢此鏈已確認的節點。')+
@@ -1104,7 +1135,7 @@ function refreshSheet(){
 }
 function approvalRow(job){
   const list=owners(cfg,job.chain)
-  const mode=job.remembered?'已記住 · '+(job.tx?'餘額與交易':'僅餘額'):'待確認'
+  const mode=job.remembered?'已記住 · '+(job.orders?'含掛單':job.tx?'餘額與交易':'僅餘額'):'待確認'
   return `<details class="nodeReview"><summary>
     <span class="stretch"><strong>${names[job.chain]}</strong><small>${esc(new URL(job.endpoint).host)} · ${list.length} 個地址</small></span>
     <small>${mode}</small>${icon('down',17)}</summary>
@@ -1122,7 +1153,7 @@ const sourceName={live:'已更新公共清單',cache:'下載失敗，沿用上�
 
 // Fetch before every Solana run, including remembered approvals and retries.
 // Closing the sheet while the GET is pending must not start a wallet query.
-async function approve(only,retry,inspection){
+async function approve(only,retry,inspection,includeOrders=false){
   if(activeSync)return activeSync.open()
   if(!personal())return start()
   const all=!only
@@ -1150,7 +1181,12 @@ async function approve(only,retry,inspection){
   if(!plan.length)return refreshSheet()
   const jobs=retry?.jobs||plan
   const skipped=retry?.skipped||(only?[]:Object.keys(names).filter(k=>cfg[k]?.addresses?.length&&!jobs.some(j=>j.chain===k)))
+  if(includeOrders&&only==='osmosis'&&!jobs[0].orders){
+    jobs[0].orders=true
+    jobs[0].remembered=false
+  }
   const pending=retry?[]:jobs.filter(j=>!j.remembered)
+  const osmo=pending.find(j=>j.chain==='osmosis')
   const solana=jobs.find(j=>j.chain==='solana'&&j.phase!=='done')
   if(solana){
     solana.source=source
@@ -1191,13 +1227,16 @@ async function approve(only,retry,inspection){
     (all?jobs.map(approvalRow).join('')+skippedNote(skipped):singleReview(jobs[0]))+stakeNote+mintNote+fallback+
     (sol?`<label class="check"><input id="tx" type="checkbox" ${sol.tx?'checked':''}>同步 Solana SPL 交易紀錄</label>`+
       note('自動分批讀取，個別失敗的明細會稍後補查。'):'')+
+    (osmo?`<label class="check"><input id="syncOrders" type="checkbox" ${osmo.orders?'checked':''}>查詢 Osmosis 限價單</label>`+
+      note('sqs.osmosis.zone 會收到 Osmosis 公開地址。osmosis-rest.publicnode.com 只會收到訂單簿合約地址，用於查詢費率。取消勾選時，這次同步的持倉不含掛單與待領成交。'):'')+
     `<label class="check"><input id="remember" type="checkbox">下次同步${all?'這些鏈':'此鏈'}時不再提示</label>`+
     note('暫時性錯誤會自動續查，可隨時暫停。若 Android 重新交付本次工作，會依原授權接續。可在「更新資料」恢復提示。'),startLabel,async()=>{
       if(sol)sol.tx=$('#tx').checked
+      if(osmo)osmo.orders=$('#syncOrders').checked
       if($('#remember').checked){
         const approvals={...state.approvals}
-        for(const {chain,endpoint,tx} of pending){
-          approvals[chain]={scope:permissionScope(cfg,chain,endpoint,tx),tx}
+        for(const {chain,endpoint,tx,orders} of pending){
+          approvals[chain]={scope:permissionScope(cfg,chain,endpoint,tx,orders),tx,...(chain==='osmosis'?{orders}:{})}
         }
         await save({approvals},false)
         for(const job of pending)job.remembered=true
@@ -1322,20 +1361,20 @@ function jobDetail(job){
     if(phase==='transactions'||phase==='balances')return '正在核對這筆交易的代幣變化…'
   }
   switch(phase){
-    case 'balances':return '查詢餘額中…'
+    case 'balances':return job.progress?.stage==='orders'?'查詢掛單與成交待領金額…':'查詢餘額中…'
     case 'transactions':
       if(job.repairing)return `自動補查交易明細 · 待查 ${pending} 筆`
       if(job.deferred)return `繼續查詢其他交易 · 稍後補查 ${job.deferred} 筆`
       if(pending==null||!pending&&job.progress?.more)return '正在掃描交易紀錄…'
       return `新增 ${added} 筆 · 待查 ${pending} 筆`+(job.progress?.more?' · 尚有紀錄待掃描':'')
-    case 'done':return (job.recheck?'已核對持倉':'已更新餘額')+(tx?' · 新增 '+added+' 筆交易':'')
+    case 'done':return job.orders?'已更新餘額與掛單':(job.recheck?'已核對持倉':'已更新餘額')+(tx?' · 新增 '+added+' 筆交易':'')
     case 'partial':return `新增 ${added} 筆交易 · 尚缺 ${pending} 筆明細，已保留待查`
     case 'paused':return saved+'已暫停，保留進度'
     case 'failed':{
       const message=error instanceof SyntaxError||error instanceof TypeError?'節點回傳資料格式有誤':error.message
       const at=error.retryAt>Date.now()?new Date(error.retryAt).toLocaleTimeString('zh-TW',{hour12:false}):''
       const retried=error.retries?' · 已重試 '+error.retries+' 次':''
-      return saved+message+retried+(at?' · '+at+' 後可重試':'')
+      return (job.progress?.stage==='orders'?'掛單未更新 · ':'')+saved+message+retried+(at?' · '+at+' 後可重試':'')
     }
     default:return '等待同步'
   }
@@ -1347,7 +1386,7 @@ function chainProgress(job){
   if(phase==='done')return {label:'完成',max:total||1,value:total||1}
   const running=phase==='transactions'||phase==='balances'
   const unknown=!total||more&&current===total
-  const label=total?`${stage==='transactions'?'明細':'餘額'} ${current} / ${total}${more?'+':''}`:
+  const label=total?`${stage==='transactions'?'明細':stage==='orders'?'掛單':'餘額'} ${current} / ${total}${more?'+':''}`:
     phase==='transactions'?'掃描中':''
   return {label,max:total||1,value:unknown&&running?null:unknown?0:current}
 }
@@ -1414,7 +1453,7 @@ function paintDock(jobs,all,count,paused){
 async function sync(jobs,skipped,all){
   if(activeSync)return activeSync.open()
   const plan={skipped,all,jobs:jobs.map(job=>({
-    ...job,scope:permissionScope(cfg,job.chain,job.endpoint,job.tx)
+    ...job,scope:permissionScope(cfg,job.chain,job.endpoint,job.tx,job.orders)
   }))}
   const snapshot=JSON.parse(await call('syncStart',JSON.stringify(plan)))
   // Release the click handler as soon as the service has accepted the run.
@@ -1556,6 +1595,7 @@ async function followSync(snapshot,expand=true){
   const showResult=()=>sheet(snapshot.paused?'同步已暫停':result,reportBody(snapshot,jobs)+skippedNote(skipped)+
     (left.some(j=>j.error?.status===429)?note('節點暫時限制查詢頻率。已保留先前的資料和同步進度，請稍後重試。'):'')+
     (skipped.length?actionRow('wallet','pen','檢查錢包設定'):'')+
+    (jobs.some(j=>j.orders&&j.phase==='done')?actionRow('orders','list','查看 Osmosis 掛單'):'')+
     actionRow('prices','market',state.online?'更新價格與圖表':'開啟公開行情')+actionRow('home','home','查看總覽'),
     button,()=>jobs[0].recheck?approve('solana',undefined,{recheck:true}):
       approve(all?undefined:jobs[0].chain,snapshot.failed?undefined:{jobs,skipped}))
@@ -1760,6 +1800,10 @@ async function action(key,id){
     case 'stopNews':await bulletinAccess('no');close();render();break
     case 'reloadNews':close();refreshBulletins(true);break
     case 'publicLink':return openPublic(id)
+    case 'orders':return navigate(key)
+    case 'ordersSync':return approve('osmosis',null,null,true)
+    case 'orderFilter':route().orderFilter=id;route().limit=25;render();break
+    case 'orderDetail':return sheet('限價單明細',osmosisView().detail(Number(id)))
     case 'chains':return navigate(key)
     case 'chain':return asset(id+':@native')?navigate('asset',id+':@native'):navigate('chain',id)
     case 'supplement':return supplement(id)

@@ -1,6 +1,7 @@
 // Read-only queries. The caller chooses the approved node and commits only a
 // completed chain. No previous balance is mutated if a request fails.
 import osmosisDecimals from './vendor/osmosis.js'
+import {readOrders} from './orders.js'
 
 const nativeDenom = {tia:'utia', sei:'usei', osmosis:'uosmo', ux:'uumee'}
 const evmAddress = /^0x[0-9a-fA-F]{40}$/
@@ -207,6 +208,9 @@ export async function readOther(config, chain, url, owners, request, options = {
       details.netLending=balances()['@native']
     }
     await cosmos(chain,cfg,owners,get,add,options,details)
+    if(chain==='osmosis'&&options.orderRequest){
+      details.orders=await readOrders(cfg,owners,options.orderRequest,add,options)
+    }
   }
   const result=balances()
   if (options.breakdown) Object.assign(options.breakdown,details)

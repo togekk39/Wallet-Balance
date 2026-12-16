@@ -1,4 +1,6 @@
 import {instrument, compareIssuers} from './equities.js'
+import {bound,startTolerance} from './chart.js'
+import {symbols as osmosisSymbols} from './vendor/osmosis.js'
 
 // Pure valuation of the local wallet snapshot. Monetary values are display
 // estimates in the selected currency. Null means unknown, including for cost.
@@ -60,7 +62,8 @@ function descriptors(config, holdings) {
       const key = mint === '@native' && denom && !own(balances, mint) ? denom : mint
       const skipped = chain === 'solana' && mint !== '@native' && config.include_spl === false
       const qty = !balances ? null : own(balances, key) ? number(balances[key]) : skipped ? null : 0
-      const label = rule.symbol || (mint.length > 16 ? mint.slice(0, 6) + '…' + mint.slice(-4) : mint)
+      const localSymbol=chain==='osmosis'&&own(osmosisSymbols,mint)?osmosisSymbols[mint]:null
+      const label = rule.symbol || localSymbol || (mint.length > 16 ? mint.slice(0, 6) + '…' + mint.slice(-4) : mint)
       if (rule.symbol && rule.coingecko) bases.set(rule.symbol, rule.coingecko)
       all.push({id: chain + ':' + mint, chain, mint, symbol: label, rule, qty})
     }
@@ -459,16 +462,27 @@ export function buildPortfolio(config, holdings, rows, quote, currency, now = Da
   return result
 }
 
-// A spot-only position would otherwise collapse the whole portfolio to a single
-// timestamp. Use a consistent, explicitly labelled subset when that happens.
-// Keep the full current value separate from that subset's chart and change.
+// Even many quotes since midnight can cut a whole basket down to a few
+// hours. Use a fixed, labelled set of holdings covering the selected start.
+// Keep all positions in the headline value. Never backdate a new quote.
 export function chartHoldings(item,from,to){
   const full={series:item.valueSeries,subset:''}
   if(!item.assets)return full
   const members=item.assets.filter(a=>!a.excluded&&known(a.value)&&(a.qty!==0||a.historyMode==='trades'))
-  const usable=members.filter(a=>a.series.filter(([t])=>t>=from&&t<=to).length>=2)
+  const tolerance=startTolerance(to-from)
+  const earliest=values=>{
+    const start=bound(values,from),end=bound(values,to,true)
+    if(start>=end)return Infinity
+    if(start&&from-values[start-1][0]<=tolerance&&values[start][0]!==from)return from
+    return end-start>=2?values[start][0]:Infinity
+  }
+  const starts=members.map(a=>Math.max(earliest(a.series),earliest(a.valueSeries)))
+  const best=Math.min(...starts)
+  if(!known(best))return full
+  const cutoff=best+Math.min(tolerance,(to-from)*.08)
+  const usable=members.filter((a,i)=>known(starts[i])&&(!from||starts[i]<=cutoff))
   if(!usable.length||usable.length===members.length)return full
   const series=combinedHistory(usable)
-  if(series.filter(([t])=>t>=from&&t<=to).length<2)return full
+  if(!known(earliest(series)))return full
   return {series,subset:`走勢與漲跌僅含有歷史報價的 ${usable.length} / ${members.length} 項資產`}
 }

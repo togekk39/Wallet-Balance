@@ -16,7 +16,7 @@ const minute=60_000, day=1440*minute
 const positive=n=>Number.isFinite(n)&&n>0
 const timestamp=n=>positive(n)?n*1000:0
 
-export function parseIndex(data,id,days,now=Date.now()){
+export function parseIndex(data,id,days,now=Date.now(),singleSession=days===1){
   const row=data?.chart?.result?.[0],meta=row?.meta
   if(!codes.has(id)||data?.chart?.error||meta?.symbol!=='^'+id||
       meta.instrumentType!=='INDEX'||meta.currency!=='USD')return null
@@ -24,14 +24,12 @@ export function parseIndex(data,id,days,now=Date.now()){
   if(!positive(price)||!time||time>now+minute||time<now-10*day)return null
   // chartPreviousClose for a monthly chart is the close before that entire
   // month. Never substitute it for the previous trading day's close.
-  const previous=meta.previousClose??meta.regularMarketPreviousClose??(days===1?meta.chartPreviousClose:null)
+  const previous=meta.previousClose??meta.regularMarketPreviousClose??(singleSession?meta.chartPreviousClose:null)
   const period=meta.currentTradingPeriod?.regular
   const start=timestamp(period?.start),end=timestamp(period?.end)
-  const open=days===1?timestamp(row.timestamp?.[0]):0
-  const sessionStart=open>time-day&&open<time?open:start
   const delay=meta.exchangeDataDelayedBy
   return {price,time,checked:now,previous:positive(previous)?previous:null,
-    start,end,sessionStart,delay:Number.isFinite(delay)&&delay>=0?delay:null,
+    start,end,delay:Number.isFinite(delay)&&delay>=0?delay:null,
     series:barSeries(row,time,price,now)}
 }
 
@@ -62,14 +60,13 @@ export function indexFeed(cache,get,enabled,clock=Date.now){
       const data=await get(provider+'%5E'+id+'?interval='+interval+'&range='+range)
       if(!enabled())return false
       const now=clock()
-      const next=parseIndex(data,id,days,now)
+      const next=parseIndex(data,id,days,now,range==='1d')
       if(!next)throw Error('index')
       const old=value(id)
       // An older, slower history response may add bars, never roll back the
       // displayed level or carry yesterday's reference into a new session.
-      const useOld=old&&(old.time>next.time||days!==1&&old.time===next.time)
+      const useOld=old&&(old.time>next.time||range!=='1d'&&old.time===next.time)
       const latest=useOld?{...old}:next
-      if(days!==1&&old?.start&&old.start===next.start)latest.sessionStart=old.sessionStart
       if(!latest.previous&&old?.start&&old.start===next.start)latest.previous=old.previous
       mergeBars(useOld?next:old,latest,now)
       latest.fetched={...old?.fetched,[range]:now}
@@ -93,13 +90,13 @@ export function indexFeed(cache,get,enabled,clock=Date.now){
     const current=value(id), now=clock()
     const elapsed=now-current?.fetched?.[range]
     const closed=indexStatus(current,false,now)==='休市'
-    const ttl=days!==1?15*minute:closed?5*minute:25_000
+    const ttl=days!==0?15*minute:closed?5*minute:25_000
     if(!force&&!errors.has(key)&&elapsed>=0&&elapsed<ttl)return false
     const task=load(id,days,range,interval,key).finally(()=>pending.delete(key))
     pending.set(key,task)
     return task
   }
-  async function refresh(ids,days=1,force=false,visible=()=>true,onQuote=()=>{}){
+  async function refresh(ids,days=0,force=false,visible=()=>true,onQuote=()=>{}){
     const list=[...new Set(ids)].filter(id=>codes.has(id))
     let next=0,changed=false
     async function worker(){
