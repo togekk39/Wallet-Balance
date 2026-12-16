@@ -1,6 +1,7 @@
-// Common 24-unit grid. The four navigation glyphs have closed contours so
+// Common 24-unit grid. The navigation glyphs have closed contours so
 // the selected state can add a tint without filling the spaces between lines.
 const paths={
+  trade:'M3 7h17l-4-4m5 14H4l4 4M3 7l4 4m14 6-4-4',
   globe:'M22 12A10 10 0 1 1 2 12a10 10 0 1 1 20 0ZM2 12h20M12 2C6 7 6 17 12 22C18 17 18 7 12 2Z',
   home:'M3 10.7q0-1.2 1-2L10.4 3q1.6-1.3 3.2 0L20 8.7q1 .8 1 2V18q0 3-3 3H6q-3 0-3-3ZM9.5 16.8h5',
   market:'M3 10q0-1 1-1h2q1 0 1 1v6q0 1-1 1H4q-1 0-1-1Zm2-4v3m0 8v3M10 6q0-1 1-1h2q1 0 1 1v6q0 1-1 1h-2q-1 0-1-1Zm2-4v3m0 8v3M17 13q0-1 1-1h2q1 0 1 1v4q0 1-1 1h-2q-1 0-1-1Zm2-4v3m0 6v3',

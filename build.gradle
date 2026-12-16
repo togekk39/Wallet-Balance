@@ -16,8 +16,11 @@ android {
         }
         minSdk = 26
         targetSdk = 35
-        versionCode = beta.isPresent() ? beta.get().toInteger() : 30
-        versionName = '1.6.7'
+        versionCode = beta.isPresent() ? beta.get().toInteger() : 31
+        versionName = '1.7.0'
+        def projectId = providers.environmentVariable('LUMA_WC_PROJECT_ID').getOrElse('')
+        if (!(projectId ==~ /[a-f0-9]{32}|/)) throw new GradleException('Invalid WalletConnect project ID')
+        resValue 'string', 'wc_project', projectId
     }
 
     sourceSets {

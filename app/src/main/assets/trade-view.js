@@ -1,0 +1,237 @@
+import {esc as e,icon,mark} from './icons.js'
+import {SOL,OSMO,t,qr,short,units,coins,osmoAssets} from './trade-core.js'
+
+const button=(id,html,cls='',label='',extra='')=>`<button type="button" data-desk="${e(id)}" class="${cls}" ${label?'aria-label="'+e(label)+'"':''} ${extra}>${html}</button>`
+const note=msg=>`<p class="note">${e(msg)}</p>`
+const section=(label,right='')=>`<div class="heading"><h2>${e(label)}</h2>${right}</div>`
+const bar=(k,items,active,cls='')=>`<div class="deskBar ${cls}">${items.map(([id,title])=>button(k+':'+id,title,id===active?'on':'','','aria-pressed="'+(id===active)+'"')).join('')}</div>`
+const field=(label,k,value='',unit='',placeholder='0.00',type='text',mode='decimal')=>
+  `<label class="deskField"><span>${e(label)}</span><span class="deskBox"><input data-field="${k}" autocomplete="off" spellcheck="false" type="${type}" inputmode="${mode}" placeholder="${e(placeholder)}" value="${e(value)}" maxlength="${k==='key'?512:128}">${unit?'<b>'+e(unit)+'</b>':''}</span></label>`
+function select(k,value,items,label){
+  return `<label class="deskSelect">${label?'<span>'+e(label)+'</span>':''}<span><select data-choice="${k}" aria-label="${e(label||k)}">${items.map(([id,text])=>`<option value="${e(id)}" ${String(id)===String(value)?'selected':''}>${e(text)}</option>`).join('')}</select>${icon('down',16)}</span></label>`
+}
+const facts=lines=>`<dl class="deskFacts">${lines.map(([name,value])=>`<div><dt>${e(name)}</dt><dd dir="auto">${e(value)}</dd></div>`).join('')}</dl>`
+const idCard=(label,id)=>`<div class="deskId"><small>${e(label)}</small><div dir="ltr">${e(id)}</div></div>`
+const main=(id,title,cls='')=>button(id,title,'primary '+cls)
+const name=chain=>chain===SOL?'Solana':chain===OSMO?'Osmosis':chain
+const connectLabel=()=>t('連結錢包','Connect wallet')
+const WC=`<svg width="20" height="18" viewBox="0 0 32 22" aria-hidden="true"><path d="M2 7Q16 -7 30 7l-3 3Q16 -1 5 10zm2 6 3-3 5 5 4-4 4 4 5-5 3 3-8 8-4-4-4 4z" fill="currentColor"/></svg>`
+export function tokenMark(a){
+  if(a.stock){
+    const on=a.symbol.endsWith('on')
+    return mark({symbol:a.symbol,instrument:{ticker:a.symbol.slice(0,on?-2:-1),issuer:on?'Ondo':'xStocks'}})
+  }
+  return mark(a.symbol==='USDC.n'?'USDC':a.symbol)
+}
+export const modes=()=>({market:t('市價','Market'),limit:t('限價','Limit'),trigger:t('美元觸發','USD trigger'),dca:t('定期定額','DCA')})
+const directions=()=>({buy:t('買入','Buy'),sell:t('賣出','Sell')})
+const optional=()=>t('選填','Optional')
+const chainTabs=(s)=>bar('chain',[[SOL,mark('SOL')+'Solana'],[OSMO,mark('OSMO')+'Osmosis']],s.f.chain,'deskChain')
+const tokenButton=(key,a)=>button('pick:'+key,tokenMark(a)+`<b>${e(a.symbol)}</b>`+icon('down',16),'deskToken')
+function extras(f){
+  const limit=f.mode==='limit',trigger=f.mode==='trigger',dca=f.mode==='dca'
+  const entry=(name,k,unit,ph)=>field(name,k,f[k],unit,ph)
+  let text=''
+  if(trigger){
+    const types=[['single',t('單一觸發','Single trigger')],['trail',t('移動觸發','Trailing')],
+      f.side==='buy'?['otoco',t('進場後停利停損 · OTOCO','Entry + TP / SL · OTOCO')]:['oco',t('停利停損 · OCO','TP / SL · OCO')]]
+    text+=select('variant',f.variant,types,t('策略','Strategy'))
+    if(f.variant==='trail')text+=entry(t('追蹤距離（50–9000）','Trail (50–9000)'),'trail','bps')
+    else if(f.variant!=='oco')text+='<div class="deskGrid">'+
+      select('condition',f.condition,[['below',t('跌至','Falls to')],['above',t('升至','Rises to')]],t('條件','Condition'))+
+      entry(t('觸發價','Trigger'),'price','USD')+'</div>'
+    if(['oco','otoco'].includes(f.variant))text+='<div class="deskGrid">'+entry(t('停利','Take profit'),'tp','USD')+entry(t('停損','Stop loss'),'sl','USD')+'</div>'
+  }
+  if(limit)text+=entry(t('限價','Limit price')+' · 1 '+f.base.symbol,'price',f.quote.symbol)
+  if(dca){
+    text+=`<div class="deskGrid">${entry(t('執行次數','Rounds'),'count','')}${entry(t('間隔','Interval'),'interval',t('分鐘','min'))}</div>`+
+      bar('interval',[['60',t('每小時','Hourly')],['1440',t('每天','Daily')],['10080',t('每週','Weekly')]],f.interval,'deskFractions')+
+      `<div class="deskGrid">${entry(t('下限','Min'),'min','USD',optional())}${entry(t('上限','Max'),'max','USD',optional())}</div>`+
+      field(t('首次執行（留空立即開始）','First round (blank for now)'),'start',f.start,'','','datetime-local','text')
+  }
+  if((trigger||limit)&&f.chain===SOL)text+=select('days',f.days,['1','7','30','90','365'].map(d=>[d,d+t(' 天',' days')]),t('有效期限','Good for'))
+  if(trigger||f.mode==='market')text+=select('bps',f.bps,['10','30','50','100','200','300','500'].map(n=>[n,+n/100+'%']),t('滑價上限','Max slippage'))
+  return text
+}
+function orderForm(s){
+  const {f,wallet,balance}=s
+  const buy=f.side==='buy',input=buy?f.quote:f.base,out=buy?f.base:f.quote
+  const sol=f.chain===SOL,market=f.mode==='market',custody=sol&&['trigger','dca'].includes(f.mode)
+  const type=Object.entries(modes()).filter(([k])=>sol||['market','limit'].includes(k))
+  return `<div class="deskPair">${tokenButton('base',f.base)}<span>/</span>${tokenButton('quote',f.quote)}
+    ${button('reverse',icon('sort',19),'deskFlip',t('交換交易對','Flip pair'))}</div>
+    <div class="deskMeta">${sol?'Jupiter':'Osmosis'} · ${t('主網','Mainnet')} <span>${e(short(f.base.id))}</span></div>`+
+    bar('side',Object.entries(directions()),f.side,'deskSides '+f.side)+
+    bar('mode',type,f.mode,'deskTypes')+
+    field(f.mode==='dca'?t('總投入金額','Total budget'):t('支付數量','You pay'),'amount',f.amount,input.symbol)+
+    (wallet?`<div class="deskInline"><small>${t('可用','Available')} · ${balance==null?'—':e(units(balance,input.d))} ${e(input.symbol)}</small>
+      ${button('balance',icon('refresh',14)+t('查餘額','Balance'),'textbtn')}</div>`+
+      (balance>0n?bar('pct',['25','50','75','100'].map(n=>[n,n+'%']),'','deskFractions'):''):'')+
+    extras(f)+
+    (market?`<div class="deskQuote"><div><small>${t('預估收到','Est. proceeds')}</small><b id="deskOutput">${s.quote?e(units(s.quote.out,out.d)):'—'} ${e(out.symbol)}</b></div>
+      ${button('quote',icon('refresh',16)+t('試算','Quote'),'pill')}</div>`:'')+
+    (s.quote?`<div id="quoteDetails">${facts(s.quote.lines.slice(1))}${note(t('試算報價，確認前會重新取得。','Indicative only. Refreshed before review.'))}</div>`:'')+
+    (f.mode==='limit'?`<div class="deskQuote"><div><small>${t('依限價估計收到（未扣費）','At limit, before fees')}</small><b id="deskLimit">${e(s.limitOutput())}</b></div></div>`:'')+
+    (custody?note(t('Jupiter V2 將全額存入 Privy 託管金庫。美元條件只決定何時執行，成交價不保證。','Jupiter V2 deposits the full budget into a Privy custodial vault. USD triggers do not guarantee the fill price.')+
+       (f.mode==='dca'?t(' 每期至少 10 美元。',' Minimum $10 per round.'):t(' 最低 10 美元。',' Minimum $10.'))):'')+
+    (f.mode==='limit'&&sol?note(t('固定兌換比率使用即將停用的 Jupiter Trigger V1。若不支援此幣對，可改用美元觸發。','Fixed rate via legacy Jupiter Trigger V1, scheduled for retirement. USD triggers are also available.')):'')+
+    (f.base.stock||f.quote.stock?note(t('股票代幣按未套用倍率的代幣單位委託。請核對發行商、換股倍率及所在地交易資格。','Stock tokens use unscaled token units. Check issuer, conversion ratio and eligibility.')):'')+
+    (wallet?main('preview',t('預覽','Review ')+directions()[f.side]+' '+e(f.base.symbol),f.side):main('connect',WC+connectLabel()))+
+    (custody?note(t('首次預覽會查詢或建立金庫。每筆訂單另行確認。','First preview checks or registers your vault. Confirm each order separately.')):'')+
+    (s.quote||wallet?'':`<div class="deskFoot">${icon('shield',16)}${t('由你的錢包簽署每筆主網交易','Sign every mainnet transaction in your wallet')}</div>`)
+}
+
+function funding(s){
+  const {f,wallet}=s,deposit=f.flow==='deposit',a=f.fund
+  const route=coins.find(c=>c.id===a.id&&c.to),ibc=route&&f.path==='ibc'
+  const from=deposit&&ibc?route.chain:OSMO
+  return bar('flow',[['deposit',t('存入','Deposit')],['withdraw',t('提領','Withdraw')]],f.flow,'deskSides buy')+
+    `<div class="deskPair">${tokenButton('fund',a)}</div>`+
+    (route?bar('path',[['local','Osmosis'],['ibc','IBC · '+route.chain]],f.path,'deskTypes'):'')+
+    (!wallet?main('connect',WC+connectLabel()):deposit&&!ibc?
+      note(t('僅接收 Osmosis 網路資產。其他網路請先確認跨鏈通道。','Only send assets on Osmosis. For other networks verify the IBC channel.'))+
+      `<div class="deskQr">${qr(wallet.account)}</div>`+idCard(t('Osmosis 收款地址','Osmosis receiving address'),wallet.account)+
+      button('copy',t('複製地址','Copy address'),'soft'):
+      (deposit?idCard(t('存入目前的 Osmosis 錢包','Deposit to this Osmosis wallet'),wallet.account):
+        field(t('收款地址','Recipient'),'recipient',f.recipient,'',(ibc?route.prefix:'osmo')+'1…','text','text'))+
+      field(t('轉帳數量','Amount'),'fundAmount',f.fundAmount,a.symbol)+
+      field('Memo','memo',f.memo,'',t('選填，交易所可能要求填寫','Optional, exchanges may require it'),'text','text')+
+      note(ibc?from+' → '+(deposit?OSMO:route.chain)+' · '+t('請預留來源鏈手續費。','Reserve source-chain fees.'):'Osmosis · MsgSend')+
+      (deposit&&!s.sessions.has(from)?main('source',WC+t('連結來源錢包 ','Connect source ')+from):main('preview',deposit?t('預覽存入','Review deposit'):t('預覽提領','Review withdrawal'))))
+}
+function orderStatus(state){
+  const status=String(state).toLowerCase()
+  const text={pending:'等待確認',open:'掛單中',active:'執行中',executing:'成交處理中',filled:'已成交',
+    depositing:'存入中',deposit_failed:'存入失敗',completed:'已完成',cancelled:'已取消',canceled:'已取消',
+    expired:'已到期',failed:'失敗',closed:'已結束',pending_withdraw:'待退款',ready_to_cancel:'待退款',withdrawing:'提款中'}
+  return t(Object.hasOwn(text,status)?text[status]:state,state)
+}
+function showOrder(s,r,i){
+  const osmo=s.f.chain===OSMO
+  const list=osmo?osmoAssets:s.solAssets
+  const asset=k=>list.find(a=>a.id===k)
+  const symbol=k=>asset(k)?.symbol||short(k)
+  const format=(n,k)=>n==null?'—':asset(k)?units(n,asset(k).d)+' '+symbol(k):n+' '+t('最小單位','atomic units')
+  const key=osmo?r.base:r.inputMint,other=osmo?r.quote:r.outputMint
+  const direction=osmo?(r.side==='bid'?directions().buy:directions().sell):(r.kind==='recurring'?'DCA V1':modes()[r.kind])
+  const status=osmo?(r.locked<=0?t('待領取','Claimable'):r.filled>0?t('部分成交','Partial'):t('掛單中','Open')):orderStatus(r.state)
+  const lines=osmo?[[t('限價','Price'),r.price+' '+symbol(other)],
+    [t('已成交 / 委託','Filled / placed'),r.filled+' / '+r.placed+' '+symbol(r.input)],
+    [t('鎖定','Locked'),r.locked+' '+symbol(r.input)],[t('待領','Claimable'),r.claimable+' '+symbol(r.output)]]:
+    [[t('投入','Input'),format(r.inputAmountInitial??r.initialInputAmount??r.rawMakingAmount,key)],
+      [t('剩餘','Remaining'),format(r.inputAmountRemaining??r.remainingInputAmount??r.rawRemainingMakingAmount,key)]]
+  if(r.kind==='dca')lines.push([t('已完成','Filled'),r.roundsFilled+' / '+r.numberOfRounds],
+    [t('下次執行','Next round'),r.nextFillAt?new Date(r.nextFillAt).toLocaleString():'—'])
+  if(r.kind==='recurring')lines.push([t('間隔（秒）','Interval (s)'),r.cycleFrequency],[t('每期投入','Per round'),format(r.rawInAmountPerCycle,key)])
+  if(r.minPriceUsd||r.maxPriceUsd)lines.push(['USD',(r.minPriceUsd||'—')+' – '+(r.maxPriceUsd||'—')])
+  if(r.expiresAt||r.expiredAt)lines.push([t('到期','Expires'),new Date(r.expiresAt||r.expiredAt).toLocaleString()])
+  if(r.trailingBps)lines.push([t('追蹤距離','Trail'),r.trailingBps/100+'%'])
+  if(r.triggerPriceUsd)lines.push([r.triggerCondition==='below'?t('跌至','Below'):t('升至','Above'),r.triggerPriceUsd+' USD'])
+  if(r.tpPriceUsd)lines.push(['TP / SL',r.tpPriceUsd+' / '+r.slPriceUsd+' USD'])
+  if(r.rawTakingAmount)lines.push([t('指定收款量','Target output'),format(r.rawTakingAmount,other)])
+  if(r.outputAmountTotal||r.outputAmount)lines.push([t('累計收到','Received'),format(r.outputAmountTotal??r.outputAmount,other)])
+  const cancel=osmo?r.locked>0&&!r.claimable:r.canCancel
+  return `<article class="deskCard"><div class="deskInline"><b>${e(symbol(key))} ${osmo?'/':'→'} ${e(symbol(other))}</b><small>${e(direction+' · '+status)}</small></div>
+    ${facts(lines)}<details><summary>${t('委託明細','Order details')}</summary>${idCard(t('訂單編號','Order ID'),r.id)}
+    ${idCard(symbol(key),key)}${idCard(symbol(other),other)}${osmo?idCard('Sumtree',r.book+' · '+r.tick):''}</details>
+    ${osmo&&r.claimable>0?button('claim:'+i,t('領取成交款','Claim proceeds'),'soft')+
+      (r.locked>0?note(t('請先領取，再重新查詢並取消剩餘掛單。','Claim first, then refresh to cancel the remainder.')):''):''}
+    ${r.kind==='trigger'&&r.state==='open'?button('edit:'+i,t('修改委託','Edit order'),'soft'):''}
+    ${cancel?button('cancel:'+i,['pending_withdraw','ready_to_cancel','withdrawing'].includes(r.state)?
+      t('繼續退款','Resume withdrawal'):t('取消委託','Cancel order'),'soft neg'):''}</article>`
+}
+function recheck(r,i){
+  return r.pending?button('receipt:'+i,icon('refresh',16)+t('查詢鏈上狀態','Check on-chain status'),'soft'):''
+}
+function orderList(s){
+  const sol=s.f.chain===SOL,{orders,page,more}=s.history||{}
+  return (sol?select('kind',s.f.kind,[['limit','Jupiter · '+t('固定比率 V1','Fixed rate V1')],['trigger','Jupiter · '+t('美元觸發 V2','USD trigger V2')],['dca','Jupiter · DCA V2'],['recurring','Jupiter · DCA V1']],t('委託類型','Order type'))+
+    bar('history',[['active',t('未結委託','Open')],['past',t('歷史委託','History')]],s.f.history,'deskTypes'):'')+
+    (!s.wallet?main('connect',WC+connectLabel()):section(sol?'Jupiter':'Osmosis · Sumtree',button('orders',icon('refresh',16)+t('查詢委託','Refresh'),'pill'))+
+      (!orders?note(t('查詢已連結帳戶的委託。','Fetch orders for the connected account.')):
+        (orders.map((r,i)=>showOrder(s,r,i)).join('')||note(t('沒有符合的委託。','No matching orders.')))+
+        `<div class="deskInline">${page>1?button('prev',t('上一頁','Previous'),'textbtn'):''}${more?button('next',t('下一頁','Next'),'textbtn'):''}</div>`))+
+    (s.receipts.length?section(t('本次回報','Session activity'))+s.receipts.map((r,i)=>idCard(r.label+' · '+r.status,r.id)+recheck(r,i)).join(''):'')
+}
+
+function settings(s){
+  const {config}=s
+  return note(t('使用 Reown 專案的公開 ID 配對錢包。可在 dashboard.reown.com 建立專案，使用來源為 appassets.androidplatform.net。','Pair using your public Reown project ID from dashboard.reown.com. Origin is appassets.androidplatform.net.'))+
+    field('Reown Project ID','project',s.project,'',t('32 位十六進位字元','32 hex digits'),'text','text')+
+    field('Jupiter API key · '+optional(),'key','','',config.hasKey?t('已加密儲存，留空保留','Saved. Leave blank to keep'):optional(),'password','text')+
+    (config.hasKey?`<label class="check"><input type="checkbox" data-field="removeKey">${t('移除已存金鑰','Remove saved key')}</label>`:'')+
+    note(t('金鑰由 Android 加密保存，僅送往 api.jup.ag。部分端點或額度需要 API 金鑰。切勿輸入私鑰或助記詞。','Android encrypts the key and only sends it to api.jup.ag. Some endpoints or quotas require it. Never enter a private key or seed phrase.'))+
+    main('save',t('儲存設定','Save settings'))
+}
+function connect(s){
+  return idCard(t('授權網路','Network'),name(s.target))+
+    note(t('這是主網交易，與示範資料及追蹤地址分開。請只在信任的錢包中確認配對和簽署。','Mainnet trading is separate from demo data and watched addresses. Approve pairing and signatures only in your trusted wallet.'))+
+    note(t('WalletConnect 中繼服務可看到 IP 及連線資訊。查詢時，Jupiter、SQS 與相關主網節點會依操作收到公開地址、交易參數和簽署內容。','The WalletConnect relay sees IP and connection metadata. Jupiter, SQS and applicable chain endpoints receive public addresses, request details and signed transactions as needed.'))+
+    (s.config.project?main('pair',WC+t('開始配對','Pair wallet')):note(t('尚未設定 WalletConnect 專案。','Set up WalletConnect first.'))+main('settings',t('設定連線','Connection settings')))
+}
+function panel(s){
+  const {screen,plan}=s
+  if(screen==='settings')return settings(s)
+  if(screen==='connect')return connect(s)
+  if(screen==='pair')return s.uri?`<div class="deskQr">${qr(s.uri)}</div>`+
+    note(t('用另一台裝置掃描，或開啟此手機上的錢包。請勿轉傳配對碼。','Scan on another device or open a wallet here. Keep this code private.'))+
+    main('open',WC+t('開啟錢包','Open wallet')):note(t('正在連線至 WalletConnect…','Connecting to WalletConnect…'))
+  if(screen==='accounts')return [...s.sessions.values()].map(w=>idCard(name(w.chain),w.account)).join('')+
+    note(t('僅在本次使用期間連線。中斷連線不會取消已送出的訂單。','Sessions are temporary. Disconnecting does not cancel orders.'))+
+    main('disconnect',t('中斷全部連線','Disconnect all'))
+  if(screen==='picker')return field(t('搜尋代號或識別碼','Search symbol or address'),'search',s.search,'',s.sol?'SOL, NVDAx, Mint':'ATOM, ibc/…','text','search')+
+    (s.sol?button('remote',icon('search',17)+t('在 Jupiter 搜尋已驗證代幣','Search verified tokens on Jupiter'),'soft'):'')+
+    `<div id="tokenResults">${pickerRows(s)}</div>`
+  if(screen==='auth')return idCard('Solana',s.wallet.account)+note(t('Jupiter 要求簽署登入訊息來驗證持有權。請確認訊息包含此地址、到期時間與一次性驗證碼。此步驟不會轉帳。','Sign the Jupiter login challenge with this address, expiry and nonce. This step transfers no funds.'))+
+    main('authenticate',t('前往錢包驗證','Authenticate in wallet'))
+  if(screen==='edit'){
+    const r=s.editRow,v=s.edit
+    return idCard(t('訂單編號','Order ID'),r.id)+idCard(t('觸發資產','Trigger mint'),r.triggerMint)+
+      (r.orderType==='oco'?'':r.trailingBps?field(t('追蹤距離','Trail'),'trail',v.trail,'bps'):
+        field(t('觸發價','Trigger'),'price',v.price,'USD'))+
+      (r.orderType==='single'?field(t('滑價上限（1–500，留空不變）','Slippage (1–500, blank to keep)'),'bps',v.bps,'bps',optional()):
+        field(t('停利','Take profit'),'tp',v.tp,'USD')+field(t('停損','Stop loss'),'sl',v.sl,'USD'))+
+      main('amend',t('預覽修改','Review changes'))
+  }
+  if(screen==='cancel')return idCard(t('訂單編號','Order ID'),s.cancelRow.id)+
+    note(t('開始撤單後會停止執行，無法恢復。接著請簽署退款交易。若中途離開，請再查詢委託並完成退款。','Starting cancellation stops execution irreversibly. Sign the withdrawal next. If interrupted, reopen orders to finish the refund.'))+
+    main('initCancel',t('開始撤單','Start cancellation'),'sell')
+  if(screen==='review')return `<div class="deskReview">${e(plan.label)}</div><div id="deskExpiry"></div>`+
+    facts(plan.lines)+idCard(t('簽署帳戶','Signing account')+' · '+name(plan.wallet.chain),plan.wallet.account)+
+    plan.ids.map(([label,id])=>idCard(label,id)).join('')+
+    (plan.update?note(t('確認後將直接用已驗證的 Jupiter 登入更新委託，不會再次要求錢包簽署。','Confirmation updates this order using your Jupiter login. No new wallet signature is required.'))+
+      main('sign',t('確認修改','Confirm changes')):
+    note(t('請在錢包再次核對金額、收款人、費用及權限。若與上方不符或無法辨識，請拒絕簽署。','Verify amounts, recipients, fees and approvals in your wallet. Reject any mismatch or unknown operation.'))+
+    main('sign',icon('lock',17)+t('確認並請求簽署','Confirm and request signature'),plan.side))
+  if(screen==='result'){
+    const r=s.receipts[0]
+    return section(r.status)+note(r.label)+idCard(r.updated?t('訂單編號','Order ID'):t('交易識別碼','Transaction ID'),r.id)+recheck(r,0)+
+      (r.order?idCard(t('訂單編號','Order ID'),r.order):'')+
+      note(t('請查驗鏈上紀錄及委託狀態。跨鏈到帳需另外核對，請勿重複送出。持倉可從總覽重新同步。','Verify on-chain status and orders before retrying. Confirm IBC receipt separately. Sync holdings from Overview.'))+
+      main('return',t('返回交易','Back to trading'))
+  }
+}
+export function pickerRows(s){
+  const rows=s.filtered()
+  return rows.slice(0,s.limit).map((a,i)=>button('choose:'+i,tokenMark(a)+
+    `<span class="stretch"><b>${e(a.symbol)}</b><small>${e(a.stock?t('股票代幣 · ','Stock token · '):'')}${e(a.id)}</small></span>${icon('right',16)}`,'deskOption')).join('')+
+    (rows.length>s.limit?button('more',t('顯示更多','Show more'),'soft'):'')+
+    (!rows.length?note(t('找不到代幣，請核對識別碼。','No matching tokens. Check the address.')):'')
+}
+export function tradeView(s){
+  const {screen,task}=s
+  const titles={edit:t('修改委託','Edit order'),settings:t('連線設定','Settings'),picker:t('選擇資產','Select asset'),connect:'WalletConnect',accounts:t('已連結帳戶','Accounts'),pair:'WalletConnect',
+    auth:t('驗證帳戶','Verify wallet'),review:t('核對委託','Review'),result:t('交易回報','Receipt'),cancel:t('確認撤單','Cancel order')}
+  const pages=[['ticket',t('下單','Trade')],['orders',t('委託','Orders')]]
+  if(!s.sol)pages.push(['funds',t('存提款','Funds')])
+  return `<section class="desk" dir="ltr" ${task?'inert aria-busy="true"':''}><header>${screen?
+    button('return',icon('back'),'iconbtn',t('返回','Back'))+'<h1>'+titles[screen]+'</h1>':
+    '<h1 class="stretch">'+t('交易','Trade')+'</h1>'+
+    button(s.wallet?'accounts':'connect',WC+(s.wallet?e(short(s.wallet.account)):connectLabel()),'pill')+
+    button('settings',icon('sliders',20),'iconbtn',titles.settings)}</header>
+    ${task?'<div class="deskWait" role="status">'+e(task)+'</div>':''}
+    ${s.error?'<div class="deskError" role="alert">'+e(s.error)+'</div>':''}
+    ${screen?panel(s):chainTabs(s)+bar('section',pages,s.section,'deskSections')+
+      (s.section==='ticket'?orderForm(s):s.section==='orders'?orderList(s):funding(s))}
+    ${!screen&&s.sessions.size&&!s.wallet?button('accounts',titles.accounts,'soft'):''}</section>`
+}

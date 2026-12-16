@@ -12,6 +12,23 @@
 
 Windows 使用 `gradlew.bat assembleDebug`。APK 位於 `build/outputs/apk/debug/Luma-debug.apk`。開發版允許除錯，請用測試資料。最低版本為 Android 8.0（API 26），目標版本為 Android 15（API 35）。
 
+## 交易設定與前端相依套件
+
+可在建置前將 `LUMA_WC_PROJECT_ID` 設為 Reown 的公開 Project ID，格式為 32 位小寫十六進位字元。未設定時，使用者可在「交易 → 連線設定」填入。請勿把 Jupiter API key 或任何錢包金鑰放在 Gradle、網頁資源、APK 或版控內。Jupiter 的個人 API key 由 Android 另行加密保存。詳見[交易設定與風險](docs/trading.md)。
+
+一般 Gradle 建置會直接使用已提交的前端檔案。要重建交易模組的瀏覽器套件，使用 Node.js 24 與 npm，從專案根目錄執行以下指令。
+
+```sh
+cd trading
+npm ci --ignore-scripts
+npm run bundle
+npm audit --omit=dev
+cd ..
+git diff -- app/src/main/assets/vendor
+```
+
+`trading/package-lock.json` 鎖定版本。`build.mjs` 產生 `protocol.js`、`walletconnect.js` 及 `LICENSE-trading.txt`。更新時請一起提交並核對授權條款，尤其是 Reown 的 WalletConnect Community License。簽署與鏈上交易測試請見[驗證範圍](docs/verification.md)。
+
 ## 自行簽署發行版
 
 在 Android Studio 選擇 **Build → Generate Signed Bundle / APK → APK**，或在 macOS、Linux 的 Bash 執行下列步驟。請把簽署金鑰及密碼留在專案外，另行安全備份。範例會在目前專案的上層目錄建立私有資料夾，第一次產生金鑰後請勿重新建立。
@@ -63,4 +80,4 @@ Luma Beta 的套件名稱固定為 `app.luma.wallet.beta`，版本代碼取工�
 
 `packs/` 存放分開下載的資料，目錄位於 APK 資源樹外。更新資料包時先提交資料，再執行 `python3 scripts/index-packs.py` 將該提交與每個檔案的 SHA-256 寫入 `app/src/main/assets/packs.json`，並提交索引。發布後需保留該提交的公開讀取權限。變更英文詞條時，同步更新所有語言包的鍵。圖示索引與內建圖示位於 `vendor/marks.js`。
 
-`node --test tests/*.test.mjs` 檢查各語言詞條、檔案大小、雜湊、命名與圖檔格式。另可使用與 UI 測試相同的 Playwright 環境執行 `node tests/languages.cjs`，驗證四個分頁、語言下載確認及圖示延遲載入。
+`node --test tests/*.test.mjs` 檢查各語言詞條、檔案大小、雜湊、命名與圖檔格式。另可使用與 UI 測試相同的 Playwright 環境執行 `node tests/languages.cjs`，驗證語言下載確認及圖示延遲載入。交易頁另用 `node tests/trading-ui.cjs` 測試。

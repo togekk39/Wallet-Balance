@@ -60,7 +60,17 @@ const emptyView=(text,button='')=>`<div class="empty">${text}${button}</div>`
 const actionRow=(key,glyph,label,detail='',data='',tail=icon('right',18))=>btn(key,`<span class="tile">${icon(glyph,20)}</span><span class="stretch">${esc(label)}${detail?`<small>${esc(detail)}</small>`:''}</span>${tail}`,data,'actionrow')
 const link=(key,text,id='')=>btn(key,esc(text)+icon('right',16),id,'textbtn')
 const stat=(name,v)=>`<div><small>${name}</small><b>${privateText(v)}</b></div>`
-const navs=[['home','總覽'],['market','行情'],['pie','組合'],['wallet','錢包']]
+const navs=[['home','總覽'],['market','行情'],['trade','交易'],['pie','組合'],['wallet','錢包']]
+const tradeLabel=()=>locale==='zh-TW'?'交易':locale==='zh-CN'?'交易':'Trade'
+let desk
+async function trading(token,orders=false){
+  if(!desk){
+    const {TradingDesk}=await import('./trading.js')
+    if(!desk)desk=new TradingDesk({active:()=>route().page==='trade',repaint:()=>render(),getAssets:()=>personal()?model.assets:[]})
+  }
+  desk.enter(token,orders)
+  navigate('trade','',!token&&!orders)
+}
 const latest=series=>series.length?series[series.length-1][0]:0
 function slice(series,days){
   const after=latest(series)-days*day
@@ -148,6 +158,7 @@ function confirmBox(name,text,ok,action,style=''){
 function navigate(page,id='',root=false){
   showLaunchHint=false
   const current=route()
+  if(current.page==='trade'&&page!=='trade')desk?.leave()
   Object.assign(current,{scroll:scrollY,query,metric,rail:$('.rail')?.scrollLeft||0})
   $('#status').hidden=true
   if(root) stack=[]
@@ -163,6 +174,7 @@ function navigate(page,id='',root=false){
 }
 window.goBack=()=>{
   if(!$('#modal').hidden){close();return true}
+  if(route().page==='trade'&&desk?.back())return true
   if(stack.length>1){
     if(route().page==='index')span=route().previousSpan
     stack.pop()
@@ -1031,7 +1043,8 @@ function orderPanel(){
 }
 function orders(){
   const view=osmosisView()
-  return header(uiText('Osmosis 掛單'),true,privacyButton())+title(uiText('限價單')+(view.count?' · '+view.count+uiText(' 筆'):''),orderRefresh())+
+  return header(uiText('Osmosis 掛單'),true,privacyButton())+
+    btn('tradeOrders',icon('trade',18)+tradeLabel()+' · WalletConnect','','soft')+title(uiText('限價單')+(view.count?' · '+view.count+uiText(' 筆'):''),orderRefresh())+
     view.summary()+view.list(route().orderFilter,route().limit)
 }
 function chainSection(k){
@@ -1152,6 +1165,7 @@ function detail(a){
   const modes=[['price',uiText('價格')],['value',uiText('持倉市值')],['qty',uiText('數量')]]
   return header(instrumentTitle(a),true)+
     metricSwitch(modes)+graph(a,metric)+
+    (personal()&&['solana','osmosis'].includes(a.chain)?btn('tradeToken',icon('trade',18)+tradeLabel()+' '+esc(a.symbol),a.id,'soft'):'')+
     title(uiText('我的持倉'),personal()?link('quantity',uiText('編輯'),a.id):'')+
     `<div class="stats double">${stat(uiText('持倉市值'),money(a.value))}${stat(uiText('持有數量'),amount(a.qty))}
     ${holdingCost(a)}</div>`+
@@ -1255,6 +1269,7 @@ function wallet(){
     <span class="tile">${icon('shield',23)}</span><div class="stretch"><strong>${uiText('本機錢包')}</strong>
     <small>${total} ${uiText('個地址')} · ${Object.keys(eps).length} ${uiText('條鏈可同步')}</small></div>
     ${ib('report','history',uiText('最近同步紀錄'))}</div>${syncActions()}</section>`+
+    actionRow('trade','trade',tradeLabel(),'WalletConnect · Solana / Osmosis')+
     (hasSPL?actionRow('recheck','search',uiText('核對 Solana 持倉'),uiText('更新代幣餘額，保留交易快取')):'')+
     (cfg.osmosis?actionRow('orders','list',uiText('Osmosis 掛單'),uiText('查看鎖定金額、成交進度與待領明細')):'')+
     actionRow('chains','layers',uiText('區塊鏈詳情'),uiText('原生幣、質押獎勵、治理投票與新聞'))+
@@ -1276,7 +1291,7 @@ function wallet(){
     title(uiText('本機資料'))+`<div class="fileActions">${files}</div>`+
     actionRow('files','folder',uiText('匯入本機資料'),uiText('CLI 餘額、交易紀錄、歷史價格'))+
     actionRow('raw','pen',uiText('編輯原始 YML'),uiText('代幣、投資組合、成本與進階設定'))+
-    btn('clear',uiText('清除本機資料'),'','remove')+note(uiText('Luma 1.6.7 · 本機加密儲存，僅提供唯讀查詢。'))
+    btn('clear',uiText('清除本機資料'),'','remove')+note('Luma 1.7.0 · '+(locale==='zh-TW'?'本機加密儲存，交易由外部錢包簽署。':'Encrypted locally. External wallet signing.'))
 }
 function render(enter=false){
   const {page,id}=route()
@@ -1292,6 +1307,7 @@ function render(enter=false){
   chartDetail=null
   let html
   if(page==='index'&&feed)html=indexDetail(id)
+  else if(page==='trade')html=desk.render()
   else if(page==='orders')html=orders()
   else if(page==='chains')html=chainList()
   else if(page==='chain')html=chainDetail(id)
@@ -1303,10 +1319,10 @@ function render(enter=false){
   $('#main').dataset.page=page
   $('#main').innerHTML=`<div class="${enter?'enter':''}">${html}</div>`
   if(rail&&$('.rail'))$('.rail').scrollLeft=rail
-  const current=stack[0].page
+  const current=page==='trade'?'trade':stack[0].page
   if($('nav').dataset.tab!==current){
     $('nav').dataset.tab=current
-    $('nav').innerHTML=navs.map(([key,s])=>`<button ${attr(key)}${key===current?' class="selected" aria-current="page"':''}><span>${icon(key,23)}</span>${uiText(s)}</button>`).join('')
+    $('nav').innerHTML=navs.map(([key,s])=>`<button ${attr(key)}${key===current?' class="selected" aria-current="page"':''}><span>${icon(key,23)}</span>${key==='trade'?tradeLabel():uiText(s)}</button>`).join('')
   }
   if(scrubbing)scrubbing()
   chartDetail?.status()
@@ -2381,6 +2397,9 @@ function start(){
     actionRow('import','import',uiText('匯入 YML'),uiText('沿用原本的 CLI 設定'))+actionRow('new','plus',uiText('手動建立錢包')))
 }
 async function action(key,id){
+  if(key==='trade')return trading()
+  if(key==='tradeToken')return trading(asset(id))
+  if(key==='tradeOrders')return trading(null,true)
   if(navs.some(([k])=>k===key))return navigate(key,'',true)
   if(['cache','trades','pricefile','folder','rescan','import'].includes(key))return fileAction(key)
   switch(key){
@@ -2513,7 +2532,7 @@ async function action(key,id){
     case 'disableStocks':return changeView({equityLive:false,equityApproved:false})
     case 'disable':++refreshEpoch;await call('allow','no');await save({online:false,equityLive:false,equityApproved:false});close();notify(uiText('公開行情已關閉'));break
     case 'clear':return confirmBox(uiText('清除本機資料？'),uiText('將永久刪除設定、持倉、交易紀錄和價格快取。已匯出的檔案不受影響。'),uiText('永久清除'),async()=>{
-      ++refreshEpoch;await call('syncForget');feed=null;notices=null;await call('clear');clearDock();state=empty('');cache={};derive();navigate('home','',true)
+      desk?.disconnect();++refreshEpoch;await call('syncForget');feed=null;notices=null;await call('clear');clearDock();state=empty('');cache={};derive();navigate('home','',true)
     },'danger')
   }
 }

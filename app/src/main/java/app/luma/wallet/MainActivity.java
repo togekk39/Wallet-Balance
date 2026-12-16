@@ -319,6 +319,28 @@ public final class MainActivity extends Activity {
                 });
                 return;
             }
+            if ("wcOpen".equals(op)) {
+                runOnUiThread(() -> {
+                    try {
+                        if (!Trading.pairing(value)) throw new IOException();
+                        Intent intent=new Intent(Intent.ACTION_VIEW,Uri.parse(value)).addCategory(Intent.CATEGORY_BROWSABLE);
+                        startActivity(Intent.createChooser(intent,"WalletConnect"));
+                        reply(id,true,"");
+                    } catch (Exception e) { reply(id,false,"wallet-unavailable"); }
+                });
+                return;
+            }
+            if ("tradeRequest".equals(op)) {
+                downloads.execute(() -> {
+                    try {
+                        String config=vault.read("trading");
+                        String key=config.isEmpty()?"":new JSONObject(config).optString("key","");
+                        reply(id,true,Trading.request(value,key));
+                    } catch (Trading.Failure e) { reply(id,false,"HTTP "+e.status,e.status,0); }
+                    catch (Exception e) { reply(id,false,"trade-unavailable"); }
+                });
+                return;
+            }
             if ("openPublic".equals(op)) {
                 runOnUiThread(() -> {
                     try {
@@ -389,8 +411,23 @@ public final class MainActivity extends Activity {
                             else bulletinsAllowed=enabled;
                             out=enabled?"yes":"no";
                             break;
+                        case "tradeConfig":
+                            String stored=vault.read("trading");
+                            JSONObject config=stored.isEmpty()?new JSONObject():new JSONObject(stored);
+                            if (!value.isEmpty()) {
+                                JSONObject input=new JSONObject(value);
+                                String project=input.getString("project");
+                                String key=input.optString("key",config.optString("key",""));
+                                if (!project.matches("[a-f0-9]{32}|") || !key.matches("[a-zA-Z0-9._-]{0,512}"))
+                                    throw new IOException();
+                                config.put("project",project).put("key",key);
+                                vault.write("trading",config.toString());
+                            }
+                            out=new JSONObject().put("project",config.optString("project",getString(R.string.wc_project)))
+                                .put("hasKey",!config.optString("key","").isEmpty()).toString();
+                            break;
                         case "read":
-                            if ("sync".equals(value)) throw new IOException();
+                            if ("sync".equals(value) || "trading".equals(value)) throw new IOException();
                             out=vault.read(value);
                             break;
                         case "display": vault.updateDisplay(value); break;
