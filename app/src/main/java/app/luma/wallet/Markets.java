@@ -66,7 +66,7 @@ final class Markets {
             c.setUseCaches(false);
             c.setInstanceFollowRedirects(false);
             c.setRequestProperty("Accept", "application/json");
-            if (stock) c.setRequestProperty("User-Agent", "Luma/1.4.0 (Android; public quotes)");
+            if (stock) c.setRequestProperty("User-Agent", "Luma/1.4.1 (Android; public quotes)");
             int status=c.getResponseCode(); if (status!=200) throw new HttpError(status,
                 NodeReader.retryAfterMs(c.getHeaderField("Retry-After"),System.currentTimeMillis()));
             return MainActivity.text(c.getInputStream(),4*1024*1024);

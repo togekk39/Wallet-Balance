@@ -633,7 +633,7 @@ function wallet(){
     title('本機資料')+`<div class="fileActions">${files}</div>`+
     actionRow('files','folder','匯入本機資料','CLI 餘額、交易紀錄、歷史價格')+
     actionRow('raw','pen','編輯原始 YML','代幣、投資組合、成本與進階設定')+
-    btn('clear','清除本機資料','','remove')+note('Luma 1.4.0 · 本機加密儲存，僅提供唯讀查詢。')
+    btn('clear','清除本機資料','','remove')+note('Luma 1.4.1 · 本機加密儲存，僅提供唯讀查詢。')
 }
 function render(enter=false){
   const {page,id}=route()
@@ -982,14 +982,18 @@ function syncEvents(job){
   function line(e){
     const cause=({quota:'限流 429',missing:'節點沒有這筆明細',verification:'主網驗證失敗',
       offline:'網路中斷或逾時',connection:'連線或驗證失敗',format:'回應格式錯誤',
-      rpc:'RPC 錯誤'+(e.code!=null?' '+e.code:''),http:'HTTP '+e.code})[e.kind]||'節點暫時無法使用'
+      rpc:e.code===-32015&&e.method==='getTransaction'?'交易版本不相容（-32015）':
+        'RPC 錯誤'+(e.code!=null?' '+e.code:''),http:'HTTP '+e.code})[e.kind]||'節點暫時無法使用'
     const when=new Date(e.at).toLocaleTimeString('zh-TW',{hour12:false})
     return `<li><b>${esc(cause)}${e.count>1?' × '+e.count:''}</b> · ${esc(when)}
       <small>${e.node?'備援 '+e.node:'主節點'} · ${esc(e.method)}</small></li>`
   }
   const events=[...job.events].reverse()
   return `<details class="syncEvents"><summary>節點事件 ${job.issueCount} 次 · 查看原因</summary>
-    <ol>${events.map(line).join('')}</ol><small>保留最近 6 組事件，僅存於本機</small></details>`
+    <ol>${events.map(line).join('')}</ol>
+    ${events.some(e=>e.method==='getTransaction'&&e.code===-32015)?
+      '<small>支援至 v1。若備援節點也持續查不到，可新增支援新版交易且保留完整歷史的 Solana 節點。</small>':''}
+    <small>保留最近 6 組事件，僅存於本機</small></details>`
 }
 function reportBody(snapshot,jobs){
   const reason=syncReasons[snapshot.reason]||syncReasons.interrupted

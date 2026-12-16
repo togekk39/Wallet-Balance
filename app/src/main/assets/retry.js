@@ -93,7 +93,12 @@ export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait
     const detail=method==='getTransaction'
     const sig=detail&&body.params[0]
     // Prefer another approved provider for missing positions, sequentially.
-    let retry=0,advance=policy?.alternate||detail&&missed.get(sig)===index
+    const prior=detail&&missed.get(sig)
+    let retry=0,advance=policy?.alternate||prior?.node===index
+    // Keep compatibility probes local to one signature and provider. A
+    // timeout or 429 must not downgrade the next provider's version ceiling.
+    const options=detail&&body.params[1]
+    const legacy=new Set()
     for(;;){
       checkRunning(signal)
       const server=select(advance,history)
@@ -123,15 +128,30 @@ export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait
           server.verify=false
           continue
         }
-        const reply=await send(backups.length?server.url:url,body,Math.max(minimum,pace.slow),server)
+        let payload=body
+        if(options&&(prior?.raw||legacy.has(index))){
+          const patch=legacy.has(index)?{maxSupportedTransactionVersion:0}:{encoding:'json'}
+          payload={...body,params:[sig,{...options,...patch}]}
+        }
+        const reply=await send(backups.length?server.url:url,payload,Math.max(minimum,pace.slow),server)
         if(quota(reply))throw Object.assign(Error(),{status:429})
         const valid=body&&validRpcReply(reply,body.id)
         const floor=policy?.floor||body?.params?.[2]?.minContextSlot
         if(floor&&valid&&reply.result?.context?.slot<floor)throw rpcFailure({error:{code:-32016}})
         if(history&&(!valid||!Array.isArray(reply.result)))throw rpcFailure(reply)
         if(detail&&(!valid||reply.result==null)){
-          missed.set(sig,index)
-          issue(valid?'missing':'rpc',rpcFailure(reply).code)
+          const matched=reply?.id===undefined||reply.id===body.id
+          const code=matched?rpcFailure(reply).code:undefined
+          issue(valid?'missing':'rpc',code)
+          // Only an invalid-params rejection merits one legacy attempt.
+          // -32015 means the caller's ceiling is too low, never reduce it.
+          if(code===-32602&&options?.maxSupportedTransactionVersion===1&&!prior?.raw&&!legacy.has(index)){
+            legacy.add(index)
+            continue
+          }
+          // Raw JSON carries the same signatures and pre/post token balances.
+          // Avoid relying on a provider's instruction parser for this detail.
+          missed.set(sig,{node:index,raw:code===-32015||!!prior?.raw&&code!==-32602})
         }else if(detail)missed.delete(sig)
         else if(reply?.error||reply?.code||body&&!valid){
           const failure=rpcFailure(reply)

@@ -121,6 +121,7 @@ test('review of one cached movement compares both owners, keeps other mints and 
   const check=rows=>reviewTransaction(config,async(_,{method,params})=>{
     assert.equal(method,'getTransaction')
     assert.equal(params[0],signature)
+    assert.equal(params[1].maxSupportedTransactionVersion,1)
     return {result:tx}
   },rows,{signature,mint})
   const review=await check(cached)

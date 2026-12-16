@@ -725,6 +725,8 @@ arbitrum:
      return {status:429,retryAfterMs:60000}
    }
    detailIds.push(signatures.indexOf(params[0]))
+   assert.equal(params[1].maxSupportedTransactionVersion,1)
+   assert.equal(params[1].encoding,detailIds.length===4?'json':'jsonParsed')
    if(detailIds.length===1)return JSON.stringify({id,error:{code:-32015,message:'do not expose node error'}})
    if(detailIds.length===2)await new Promise(resolve=>{releaseTx=resolve})
    return JSON.stringify({id,result:{transaction:{signatures:[params[0]]},blockTime:1700000000,
@@ -747,7 +749,8 @@ arbitrum:
  assert(switched>=primaryLimit&&switched-primaryLimit<3000)
  await screen('auto-switch')
  await p.locator('#syncLines .syncEvents summary').click()
- assert((await p.innerText('#syncLines .syncEvents')).includes('RPC 錯誤 -32015'))
+ assert((await p.innerText('#syncLines .syncEvents')).includes('交易版本不相容（-32015）'))
+ assert((await p.innerText('#syncLines .syncEvents')).includes('支援至 v1'))
  assert((await p.innerText('#syncLines .syncEvents')).includes('限流 429'))
  assert(!(await p.innerText('#syncLines')).includes('do not expose'))
  await screen('sync-events')

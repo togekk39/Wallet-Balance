@@ -18,6 +18,9 @@ const prefixes = { tia: 'celestia', sei: 'sei', osmosis: 'osmo', ux: 'umee' };
 const stakeProgram = 'Stake11111111111111111111111111111111111111';
 const finalized = { commitment: 'finalized' };
 const parsed = { encoding: 'jsonParsed', ...finalized };
+// The RPC version is a ceiling. A request for v1 also covers legacy and v0.
+// Both sync and manual review read finalized token balances, not instructions.
+const transactionOptions = { ...parsed, maxSupportedTransactionVersion: 1 };
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const solSignature = s => typeof s === 'string' && /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(s);
 const isEvm = chain => chain === 'ethereum' || chain === 'arbitrum';
@@ -193,7 +196,7 @@ export async function reviewTransaction(config, request, rows, review) {
   const read = rpcAt(endpoints(config).solana, request);
   let tx;
   try {
-    tx = await read('getTransaction',[signature,{...parsed,maxSupportedTransactionVersion:0}]);
+    tx = await read('getTransaction',[signature,transactionOptions]);
   } catch (error) {
     if (error instanceof DetailQueryError) return null;
     throw error;
@@ -328,7 +331,7 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
   async function detail(item) {
     let tx = memo?.get(item.signature);
     if (!tx) {
-      const value = await read('getTransaction', [item.signature, {...parsed, maxSupportedTransactionVersion: 0}]);
+      const value = await read('getTransaction', [item.signature, transactionOptions]);
       if (value == null) return null; // Archive may be temporarily unavailable.
       check(value.transaction?.signatures?.[0] === item.signature &&
         (value.slot == null || item.slot == null || value.slot === item.slot), '交易簽章或區塊不符');

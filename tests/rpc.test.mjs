@@ -40,7 +40,7 @@ function fixture(index, get = tx) {
     }
     assert.equal(method,'getTransaction');
     assert.equal(opts.encoding,'jsonParsed');
-    assert.equal(opts.maxSupportedTransactionVersion,0);
+    assert.equal(opts.maxSupportedTransactionVersion,1);
     const n = alphabet.indexOf(key[0]);
     details.push(n);
     return {id,result:await get(n)};

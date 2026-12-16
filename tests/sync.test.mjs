@@ -732,6 +732,83 @@ test('backup consent from a quota-only version cannot silently authorize history
   }
 })
 
+test('a pending v1 transaction from an older build is recovered once without reloading checked details',async()=>{
+  const signature='V'.repeat(88),cached='H'.repeat(88),mint='M'.repeat(44)
+  const cfg={solana,include_spl:true}
+  const initial={sync:{[owner]:{checked:[cached],pending:[{signature,slot:91,retry:true}],
+    cursors:{[owner]:{head:cached,ranges:[]}},complete:false}}}
+  const h=harness(cfg,e=>{
+    if(e.method==='getSignaturesForAddress'){
+      assert.equal(e.params[1].until,cached)
+      return {result:[]}
+    }
+    if(e.method!=='getTransaction')return success(e)
+    assert.equal(e.params[0],signature)
+    assert.equal(e.params[1].commitment,'finalized')
+    if(e.params[1].maxSupportedTransactionVersion!==1)return {error:{code:-32015}}
+    const token=amount=>({owner,mint,accountIndex:3,uiTokenAmount:{amount,decimals:3}})
+    return {result:{version:1,slot:91,blockTime:1700000000,transaction:{signatures:[signature]},
+      meta:{err:null,preTokenBalances:[token('1200')],postTokenBalances:[token('1950')]}}}
+  },initial)
+  const first=await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.equal(first.rows[0].deltas[mint],.75)
+  assert.equal(first.sync[owner].complete,true)
+  assert.deepEqual(first.sync[owner].pending,[])
+  assert.deepEqual(first.sync[owner].checked,[cached])
+  h.options.jobs=syncPlan(cfg)
+  assert.deepEqual((await h.run()).rows,first.rows)
+  assert.equal(h.events.filter(e=>e.method==='getTransaction').length,1)
+})
+
+test('version mismatch, missing history, timeout and quota cycle through approved providers before raw v1 succeeds',async()=>{
+  const signature='S'.repeat(88),mint='M'.repeat(44)
+  const servers=[solana.endpoint,...backups,'https://fourth.test/']
+  const probes=[]
+  const h=harness({solana,include_spl:true,solanaNodes:servers.slice(1)},e=>{
+    if(e.method==='getSignaturesForAddress')return {result:[{signature,slot:81}]}
+    if(e.method!=='getTransaction')return success(e)
+    const [sig,options]=e.params
+    assert.equal(sig,signature)
+    assert.equal(options.maxSupportedTransactionVersion,1)
+    assert.equal(options.commitment,'finalized')
+    probes.push([e.url,options.encoding])
+    if(probes.length===1)return {id:e.id,error:{code:-32015,message:'PRIVATE'}}
+    if(probes.length===2)return {result:null}
+    if(probes.length===3)throw failure(-1)
+    if(probes.length===4)throw failure(429,60000)
+    return {id:e.id,result:{version:1,slot:81,blockTime:1700000000,transaction:{signatures:[sig]},
+      meta:{err:null,preTokenBalances:[],postTokenBalances:[{owner,mint,uiTokenAmount:{amount:'17',decimals:1}}]}}}
+  })
+  const final=await h.run()
+  assert.deepEqual(probes,[...servers,servers[0]].map((url,i)=>[url,i?'json':'jsonParsed']))
+  assert.equal(h.jobs[0].phase,'done')
+  assert.equal(final.rows.length,1)
+  assert.equal(final.rows[0].deltas[mint],1.7)
+  assert(final.sync[owner].complete)
+  assert(!JSON.stringify(h.jobs[0].events).includes('PRIVATE'))
+  assert.deepEqual(h.jobs[0].events.map(e=>e.kind),['rpc','missing','offline','quota'])
+})
+
+test('a v0 compatibility probe for invalid params stays with that provider even on HTTP 429',async()=>{
+  const signature='S'.repeat(88),probes=[]
+  const h=harness({solana,include_spl:true,solanaNodes:backups},e=>{
+    if(e.method==='getSignaturesForAddress')return {result:[{signature}]}
+    if(e.method!=='getTransaction')return success(e)
+    const version=e.params[1].maxSupportedTransactionVersion
+    probes.push([e.url,version])
+    if(e.url===solana.endpoint){
+      if(version===1)return {id:e.id,error:{code:-32602}}
+      throw failure(429)
+    }
+    return {result:{version:0,transaction:{signatures:[signature]},meta:{err:null,preTokenBalances:[],postTokenBalances:[]}}}
+  })
+  const final=await h.run()
+  assert.deepEqual(probes,[[solana.endpoint,1],[solana.endpoint,0],[backups[0],1]])
+  assert.deepEqual(final.sync[owner].checked,[signature])
+  assert.equal(h.jobs[0].phase,'done')
+})
+
 test('persistent nulls and RPC detail failures rotate until resolved without starving the next owner',async()=>{
   const signatures=['G','H','J'].map(c=>c.repeat(88))
   const seen=[]
