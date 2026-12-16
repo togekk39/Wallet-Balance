@@ -1,3 +1,5 @@
+import {mainnetGenesis} from './solana-directory.js'
+
 // One policy for the read-only JSON-RPC and REST transports. All delays
 // happen outside the native node gate, so other origins can make progress.
 export const maxRetries=3
@@ -40,13 +42,15 @@ function deferred(status,until,retries){
 }
 
 // SPL history and explicitly approved backup rings can span many quota windows.
-// Only 429 responses may advance the ring or bypass the normal retry budget.
+// A 429 triggers failover. Skip discovered providers that fail verification.
 export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait,continuous429=false,
-                              backups=[],paceFor,onSwitch=()=>{},now=Date.now,pause=sleep,random=Math.random}){
+                              backups=[],discovered=[],paceFor,onSwitch=()=>{},onUnavailable=()=>{},
+                              now=Date.now,pause=sleep,random=Math.random}){
   const target=new URL(endpoint)
   const nodes=[endpoint,...backups].map((url,i)=>{
     const address=new URL(url)
-    return {url,origin:address.origin,host:address.host,publicSol:address.hostname==='api.mainnet-beta.solana.com',
+    return {url,origin:address.origin,host:address.host,publicSol:['api.mainnet-beta.solana.com','api.mainnet.solana.com'].includes(address.hostname),
+      verify:i>0&&discovered.includes(url),disabled:false,
       pace:i?paceFor(address.origin):pace}
   })
   let budget=maxWait,index=0
@@ -60,13 +64,17 @@ export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait
     if(advance||(block?.status===429&&block.until>now())){
       // Skip blocked hosts if another is ready. If all are blocked keep
       // the circular order and respect the next host's own Retry-After.
-      let next=advance?(index+1)%nodes.length:index
+      let next=advance?-1:index
       for(let offset=1;offset<nodes.length;offset++){
         const i=(index+offset)%nodes.length
+        if(nodes[i].disabled)continue
+        if(next<0)next=i
         const other=cooldown(nodes[i].origin)
         if(!other||other.until<=now()){next=i;break}
       }
-      if(next!==index){
+      // Only discovered backups can be disabled. The primary is always
+      // eligible again after its own cooldown.
+      if(next>=0&&next!==index){
         index=next
         onSwitch(nodes[index].host,index)
       }
@@ -104,11 +112,27 @@ export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait
       checkRunning(signal)
       const minimum=publicSol?(body?.method==='getTransaction'?525:350):100
       try{
+        // Verify a discovered provider once, lazily, after explicit approval
+        // and failover. This request contains no wallet address or signature.
+        if(server.verify){
+          const proof=await send(server.url,{jsonrpc:'2.0',id:0,method:'getGenesisHash',params:[]},minimum,server)
+          checkQuota(proof)
+          if(proof?.error||proof?.id!==0||proof.result!==mainnetGenesis)throw Error('主網驗證失敗')
+          server.verify=false
+          continue
+        }
         const reply=await send(backups.length?server.url:url,body,Math.max(minimum,pace.slow),server)
         checkQuota(reply)
         pace.slow=Math.floor(pace.slow*0.98)
         return reply
       }catch(error){
+        checkRunning(signal)
+        if(server.verify&&error.status!==429){
+          server.disabled=true
+          onUnavailable()
+          advance=true
+          continue
+        }
         if(!transient.has(error.status))throw error
         const status=error.status
         const limited=status===429

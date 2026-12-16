@@ -182,6 +182,16 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 .singleReview{background:var(--panel);border-radius:16px;padding:15px;overflow-wrap:anywhere}
 .singleReview small{display:block;margin-top:4px}
 .syncControls{margin-top:9px}
+.sheet .syncHide{align-self:center;margin:3px auto 0;min-height:40px}
+#syncDock{display:flex;align-items:center;position:fixed;left:50%;transform:translateX(-50%);bottom:calc(67px + env(safe-area-inset-bottom));z-index:3;width:100%;max-width:640px;background:var(--wash);color:var(--blue);padding:0 12px}
+.locked #syncDock{display:none}
+.hasSync main{padding-bottom:calc(157px + env(safe-area-inset-bottom))}
+.hasSync:not(.locked) #status{bottom:calc(135px + env(safe-area-inset-bottom))}
+.dockOpen{flex:1;gap:12px;font-size:14px;font-weight:600;min-height:53px;padding:6px 7px;text-align:left}
+.dockOpen>svg:last-child{transform:rotate(180deg)}
+#dockLabel{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dockOpen .chainMeter{margin:6px 0 0;height:4px}
+.dockOpen .chainMeter::-webkit-progress-bar{background-color:var(--bg)}
 .nodeReview,.syncLine{border-bottom:1px solid var(--line)}
 .nodeReview summary,.syncLine,#progress{display:flex;align-items:center;gap:12px;padding:13px 0}
 .nodeReview summary{list-style:none;cursor:pointer}
@@ -226,3 +236,6 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 .backupReview{padding:13px 15px 1px;background:var(--panel);border-radius:16px;margin-top:12px;font-size:14px}
 .backupReview ol{margin:9px 0;padding-left:22px;color:var(--secondary);line-height:1.6;overflow-wrap:anywhere}
 #backups{font-size:14px}
+.directoryStatus{display:block;margin-top:4px;color:var(--secondary)}
+.backupReview li{margin:4px 0;padding-left:3px}
+.switchCount{display:inline-block;color:var(--blue);font-variant-numeric:tabular-nums}

@@ -15,6 +15,7 @@ import org.json.*;
 public final class SyncService extends Service {
     private static final String CHANNEL = "wallet-sync";
     private static final int NOTIFICATION = 101;
+    static final String SHOW_SYNC = "app.luma.wallet.SHOW_SYNC";
     private static final String PAUSE = "app.luma.wallet.PAUSE";
 
     // The activity and service share a process. Only the main looper modifies the
@@ -157,7 +158,7 @@ public final class SyncService extends Service {
              checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED);
     }
     private Notification notification() {
-        Intent open = new Intent(this,MainActivity.class)
+        Intent open = new Intent(this,MainActivity.class).setAction(SHOW_SYNC)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent content = PendingIntent.getActivity(this,0,open,PendingIntent.FLAG_IMMUTABLE);
         SyncProgress progress = new SyncProgress(run.plan,run.paused,System.currentTimeMillis());

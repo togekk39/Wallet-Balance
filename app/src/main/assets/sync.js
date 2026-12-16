@@ -11,6 +11,7 @@ export function permissionScope(config,chain,url,tx){
     ['ethereum','arbitrum'].includes(chain)?Object.keys(config[chain].tokens||{}).sort():[]
   const scope=[chain,url,owners(config,chain),contracts,sol&&!!config.include_spl,sol&&!!config.include_sol_stake]
   if(sol&&config.solanaNodes?.length)scope.push(config.solanaNodes)
+  if(sol&&config.discovered?.length)scope.push(config.discovered)
   return JSON.stringify(scope)
 }
 export function validApprovals(config,approvals){
@@ -84,7 +85,9 @@ async function updateChain(config,job,request,current,commit,signal,report){
       report(job)
       checkRunning(signal)
     }
-    const onMeter=({current,total,more})=>{
+    const onMeter=({current,total,more,deferred,repairing})=>{
+      job.deferred=deferred
+      job.repairing=repairing
       const progress={stage:'transactions',current:processed+current,total:known+total,more:more||i+1<list.length}
       job.pending=progress.total-progress.current
       meter(progress)
@@ -117,7 +120,7 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
     const origin=new URL(job.endpoint).origin
     if(!groups.has(origin))groups.set(origin,[])
     groups.get(origin).push(job)
-    Object.assign(job,{phase:'queued',wait:null,error:null,pending:null,progress:null,activeHost:null,nodeIndex:0})
+    Object.assign(job,{phase:'queued',wait:null,error:null,pending:null,progress:null,activeHost:null,nodeIndex:0,switches:0,unavailable:0,deferred:0,repairing:false})
   }
   await Promise.all([...groups].map(async([origin,group])=>{
     const cooldown=host=>current().cooldowns?.[host]
@@ -134,6 +137,7 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
            (job.tx&&(chain!=='solana'||!config.include_spl))){
           throw Error('請重新確認節點與同步範圍')
         }
+        if(backups.length)job.activeHost=new URL(endpoint).host
         job.phase=job.balancesSaved&&job.tx?'transactions':'balances'
         const send=(url,body,gap,server)=>network(async()=>{
           checkRunning(signal)
@@ -150,7 +154,9 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
         const request=nodeRequests({
           endpoint,signal,send,pace:paceFor(origin),backups,paceFor,cooldown,remember,...timing,
           continuous429:chain==='solana'&&job.tx,
-          onSwitch:(host,index)=>{job.activeHost=host;job.nodeIndex=index;report(job)},
+          discovered:chain==='solana'?config.discovered:[],
+          onUnavailable:()=>{job.unavailable++},
+          onSwitch:(host,index)=>{job.activeHost=host;job.nodeIndex=index;job.switches++;report(job)},
           onWait:wait=>{job.wait=wait;report(job)}
         })
         const complete=await updateChain(config,job,request,current,commit,signal,report)

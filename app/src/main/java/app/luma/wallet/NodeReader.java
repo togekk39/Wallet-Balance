@@ -3,7 +3,9 @@ package app.luma.wallet;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.CookieHandler;
+import java.net.InetAddress;
 import java.net.URI;
+import java.net.URL;
 import java.net.URLDecoder;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
@@ -19,6 +21,24 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 final class NodeReader {
     private static final String OWNER = "(?:celestia|sei|osmo|umee|ux)1[a-z0-9]{1,93}";
     private static final int MAX_RESPONSE = 8 * 1024 * 1024;
+
+    // Public endpoint metadata only. The URL is fixed and the GET has no
+    // parameters, credentials, wallet data or user-supplied headers.
+    static String solanaDirectory() throws Exception {
+        check(CookieHandler.getDefault() == null);
+        URL url = new URL("https://raw.githubusercontent.com/no-limit-nodes/solana-rpc-endpoints/main/endpoints.json");
+        HttpsURLConnection connection = (HttpsURLConnection) url.openConnection();
+        try {
+            connection.setConnectTimeout(3500);
+            connection.setReadTimeout(4500);
+            connection.setUseCaches(false);
+            connection.setInstanceFollowRedirects(false);
+            connection.setRequestProperty("Cache-Control", "no-cache");
+            connection.setRequestProperty("Accept", "application/json");
+            check(connection.getResponseCode() == 200);
+            return MainActivity.text(connection.getInputStream(), 128 * 1024);
+        } finally { connection.disconnect(); }
+    }
 
     // Only a bounded duration crosses the bridge. Never relay arbitrary headers
     // or a provider's error body, which can include query credentials.
@@ -93,13 +113,14 @@ final class NodeReader {
         check(args.isEmpty());
     }
 
-    private static byte[] rpc(String body) throws Exception {
-        check(body.length() <= 4096);
-        JSONObject message = new JSONObject(body);
+    private static byte[] rpc(JSONObject message) throws Exception {
         check(message.length() == 4 && "2.0".equals(message.get("jsonrpc")) &&
               message.get("id") instanceof Number);
         JSONArray params = message.getJSONArray("params");
         switch (message.getString("method")) {
+            case "getGenesisHash":
+                check(params.length()==0);
+                break;
             case "getBalance":
             case "getTokenAccountsByOwner":
             case "getProgramAccounts":
@@ -123,6 +144,18 @@ final class NodeReader {
         return message.toString().getBytes(UTF_8);
     }
 
+    // The public directory cannot nominate LAN services as new providers.
+    // Manual, explicitly entered RPCs may be self-hosted.
+    private static void checkPublicHost(URI target) throws IOException {
+        for (InetAddress ip : InetAddress.getAllByName(target.getHost())) {
+            check(!ip.isAnyLocalAddress() && !ip.isLinkLocalAddress() && !ip.isLoopbackAddress()
+                && !ip.isMulticastAddress() && !ip.isSiteLocalAddress());
+            byte[] raw = ip.getAddress();
+            if (raw.length == 16) check((raw[0] & 0xfe) != 0xfc);
+            else check(raw[0] != 0 && !(raw[0] == 100 && (raw[1] & 0xc0) == 64));
+        }
+    }
+
     static String request(String approvedEndpoint, String url, String body) throws Exception {
         URI approved = parse(approvedEndpoint), target = parse(url);
         check(approved.getRawAuthority().equalsIgnoreCase(target.getRawAuthority()));
@@ -132,18 +165,23 @@ final class NodeReader {
             check(e.getValue().equals(args.remove(e.getKey())));
         }
         byte[] post = null;
+        boolean verify = false;
         if (body == null || body.isEmpty()) {
             check(full.startsWith(base + "/"));
             checkGet(full.substring(base.length()), args);
         } else {
             check(full.equals(base) && args.isEmpty());
-            post = rpc(body);
+            check(body.length() <= 4096);
+            JSONObject message = new JSONObject(body);
+            post = rpc(message);
+            verify = "getGenesisHash".equals(message.getString("method"));
+            if (verify) checkPublicHost(target);
         }
         check(CookieHandler.getDefault() == null);
         HttpsURLConnection connection = (HttpsURLConnection) target.toURL().openConnection();
         try {
-            connection.setConnectTimeout(10000);
-            connection.setReadTimeout(20000);
+            connection.setConnectTimeout(verify ? 3000 : 10000);
+            connection.setReadTimeout(verify ? 3500 : 20000);
             connection.setUseCaches(false);
             connection.setInstanceFollowRedirects(false);
             connection.setRequestProperty("Accept", "application/json");
@@ -157,7 +195,7 @@ final class NodeReader {
             int status = connection.getResponseCode();
             if (status != 200) throw new Markets.HttpError(status,
                 retryAfterMs(connection.getHeaderField("Retry-After"), System.currentTimeMillis()));
-            return MainActivity.text(connection.getInputStream(), MAX_RESPONSE);
+            return MainActivity.text(connection.getInputStream(), verify ? 4096 : MAX_RESPONSE);
         } finally {
             connection.disconnect();
         }

@@ -7,6 +7,7 @@ import {cliBalances, cliCosts, mergeTransactions} from './chain.js'
 import {endpoints, solanaBackups} from './rpc.js'
 import {owners, permissionScope, validApprovals, syncPlan} from './sync.js'
 import {maxRetries} from './retry.js'
+import {automaticSolana,withNodes,refreshDirectory} from './solana-directory.js'
 import {demo} from './demo.js'
 import {esc, icon, mark, brand, ring, colors} from './icons.js'
 import {chartWindow, plot, scrub, spark} from './chart.js'
@@ -16,10 +17,10 @@ const ticker={NVDA:'NVIDIA',AAPL:'Apple',TSLA:'Tesla',MSFT:'Microsoft',AMZN:'Ama
 const $=s=>document.querySelector(s)
 const day=86400000, spans={1:'1日',7:'1週',30:'1月',90:'3月',365:'1年',999:'全部'}
 const blank='fiat: [USD, TWD, EUR]\ninclude_sol_stake: false\ninclude_spl: true\nsolana:\n  addresses: []\n  tokens: {}\n'
-const empty=raw=>({raw,solanaNodes:[],approvals:{},cooldowns:{},rows:[],holdings:{},costs:{},sync:{},dates:{},receipts:{},folder:'',online:false})
+const empty=raw=>({raw,solanaNodes:[],solanaAuto:null,solanaDirectory:[],approvals:{},cooldowns:{},rows:[],holdings:{},costs:{},sync:{},dates:{},receipts:{},folder:'',online:false})
 const known=Number.isFinite
 let state, cache, cfg, model, example, cur, stack=[{page:'home'}], span=30, metric='price', sort='value', filter='all', query='', concealed=false
-let sheetAction, busy=false, activeSync, timer, scrubbing, refreshEpoch=0, pendingPrice=null
+let sheetAction, busy=false, activeSync, syncResult, timer, scrubbing, refreshEpoch=0, pendingPrice=null
 const route=()=>stack[stack.length-1]
 const personal=()=>!!state.raw
 const asset=id=>model.assets.find(a=>a.id===id)
@@ -57,16 +58,24 @@ function derive(){
     cur='USD'
     model=buildPortfolio(cfg,example.holdings,example.rows,example.quote,cur,now)
   }else{
-    cfg={...parseConfig(state.raw),solanaNodes:state.solanaNodes||[]}
+    cfg=withNodes(parseConfig(state.raw),state)
     cur=state.currency||cfg.fiat[0]?.toUpperCase()||'USD'
     if(!/^[A-Z]{3,5}$/.test(cur)) cur='USD'
     model=buildPortfolio(cfg,state.holdings,state.rows,(a,c)=>getQuote(a,c,cache),cur,now,state.costs)
   }
 }
 async function save(patch,repaint=true){
-  const next={...state,...patch}
-  await call('profile',JSON.stringify(next))
-  state=next
+  const displayOnly=Object.keys(patch).every(k=>k==='currency'||k==='online')
+  if(activeSync&&displayOnly){
+    // Patch the latest encrypted snapshot without writing stale wallet data.
+    await call('display',JSON.stringify(patch))
+    state={...state,...patch}
+  }else{
+    const next={...state,...patch}
+    await call('profile',JSON.stringify(next))
+    state=next
+    if(!displayOnly)clearDock()
+  }
   if(repaint){derive();render()}
 }
 function notify(msg,ms=3800){
@@ -115,7 +124,6 @@ function navigate(page,id='',root=false){
   lazyHistory()
 }
 window.goBack=()=>{
-  if(activeSync)return false
   if(!$('#modal').hidden){close();return true}
   if(stack.length>1){stack.pop();render(true);scrollTo(0,route().scroll||0);lazyHistory();return true}
   if(route().page!=='home'){navigate('home','',true);return true}
@@ -309,10 +317,14 @@ function wallet(){
     title('YML 設定')+
     actionRow('raw','pen','編輯原始 YML','代幣、投資組合、成本與進階設定')+
     actionRow('import','import','匯入新的 YML')+actionRow('export','export','匯出 YML')+
-    btn('clear','清除本機資料','','remove')+note('Luma 1.3.2 · 唯讀資產追蹤工具，無交易或簽章功能。')
+    btn('clear','清除本機資料','','remove')+note('Luma 1.3.3 · 唯讀資產追蹤工具，無交易或簽章功能。')
 }
 function render(enter=false){
   const {page,id}=route()
+  if(!enter&&page==='market'&&document.activeElement===$('#search')){
+    $('#results').innerHTML=marketRows()
+    return
+  }
   scrubbing=null
   let html
   if(page==='asset'&&asset(id))html=detail(asset(id))
@@ -324,11 +336,10 @@ function render(enter=false){
   if($('#search'))$('#search').oninput=e=>{query=e.target.value;$('#results').innerHTML=marketRows()}
 }
 
-async function setRaw(raw,replacing=false,backups=state.solanaNodes){
+async function setRaw(raw,replacing=false,backups=state.solanaNodes,solanaAuto=state.solanaAuto??null){
   const next=parseConfig(raw)
-  next.solanaNodes=replacing?[]:solanaBackups(next.solana?.endpoint,backups)
-  const patch=replacing?empty(raw):{raw,solanaNodes:next.solanaNodes}
-  if(!replacing)patch.approvals=validApprovals(next,state.approvals)
+  const patch=replacing?empty(raw):{raw,solanaAuto,solanaNodes:solanaBackups(next.solana?.endpoint,backups)}
+  if(!replacing)patch.approvals=validApprovals(withNodes(next,{...state,...patch}),state.approvals)
   const changed=Object.keys(names).filter(k=>JSON.stringify(owners(cfg,k))!==JSON.stringify(owners(next,k)))
   const affected=changed.filter(k=>state.holdings[k]||(k==='solana'&&(state.rows.length||Object.keys(state.sync).length)))
   if(!replacing&&affected.length){
@@ -365,8 +376,10 @@ function editor(key){
   const item=cfg[key]||{}
   const list=item.addresses||[]
   const toggle=(id,text)=>`<label class="check"><input type="checkbox" id="${id}" ${cfg[id]?'checked':''}>${text}</label>`
-  const backups=key==='solana'?`<label>備援節點（選填）<textarea id="backups" rows="2" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="每行一個 HTTPS RPC 網址">${esc((state.solanaNodes||[]).join('\n'))}</textarea></label>`+
-    note('先用主節點，遇到 429 就換下一個，最後一個限流時輪回主節點。備援清單只存本機，不寫入匯出的 YML。'):''
+  const backups=key==='solana'?toggle('solanaAuto','同步前自動更新公共備援')+
+    note('從 GitHub 下載 Solana 主網節點清單，不附帶錢包資料。新節點會先請你確認。')+
+    `<label>手動備援（選填）<textarea id="backups" rows="2" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="每行一個 HTTPS RPC 網址">${esc((state.solanaNodes||[]).join('\n'))}</textarea></label>`+
+    note('遇到 429 時依序切到手動備援、公共備援，再輪回主節點。備援清單只存本機。'):''
   sheet(names[key],`<label>公開地址，每行一個<textarea id="addresses" rows="4" spellcheck="false" placeholder="貼上公開地址">${esc(list.join('\n'))}</textarea></label>
     <label>${key==='solana'?'主節點（HTTPS）':'HTTPS 節點'}<input id="endpoint" type="url" value="${esc(item.endpoint)}" placeholder="${['ethereum','arbitrum'].includes(key)?'查詢前請指定 RPC':'留空使用預設節點'}"></label>
     ${backups}
@@ -383,8 +396,16 @@ function editor(key){
         if(cfg[k]!==$('#'+k).checked) ops.push({path:[k],value:!cfg[k]})
       }
       const nodes=key==='solana'?$('#backups').value.split(/\n/).map(s=>s.trim()).filter(Boolean):state.solanaNodes
-      await setRaw(editConfig(state.raw,ops),false,nodes)
+      await setRaw(editConfig(state.raw,ops),false,nodes,$('#solanaAuto')?.checked)
     })
+  if(key==='solana'){
+    const checkbox=$('#solanaAuto')
+    let touched=false
+    checkbox.onchange=()=>{touched=true}
+    $('#endpoint').oninput=()=>{
+      if(!touched)checkbox.checked=automaticSolana({solanaNodes:state.solanaNodes},$('#endpoint').value.trim())
+    }
+  }
 }
 function editQty(a){
   sheet('編輯 '+a.symbol,`<label>目前數量<input id="quantity" inputmode="decimal" value="${a.qty??''}"></label>`+
@@ -474,7 +495,7 @@ function chooseChain(){
     const mode=saved?(saved.tx?' · 同步餘額與交易':' · 僅更新餘額'):left?' · 繼續交易同步':''
     return actionRow('approve','refresh',names[k]+mode,new URL(url).host+' · '+ago,k)
   }).join('')
-  sheet('單鏈同步',note('選擇本次要更新的鏈。只會查詢選取的節點。')+
+  sheet('單鏈同步',note('選擇本次要更新的鏈。只會查詢此鏈已確認的節點。')+
     (list||actionRow('wallet','pen','設定公開地址與 HTTPS 節點','請確認網址與每一個地址格式正確')))
 }
 function refreshSheet(){
@@ -502,25 +523,63 @@ function singleReview(job){
     <div class="addresses">${list.map(s=>`<small>${esc(short(s))}</small>`).join('')}</div></div>`
 }
 
-function approve(only){
+const sourceName={live:'已更新公共清單',cache:'下載失敗，沿用上次清單',bundled:'下載失敗，使用內建清單'}
+
+// Fetch before every Solana run, including remembered approvals and retries.
+// Closing the sheet while the GET is pending must not start a wallet query.
+async function approve(only,retry){
   if(!personal())return start()
-  const jobs=syncPlan(cfg,state.approvals,only)
-  if(!jobs.length)return refreshSheet()
-  const skipped=only?[]:Object.keys(names).filter(k=>cfg[k]?.addresses?.length&&!jobs.some(j=>j.chain===k))
-  const pending=jobs.filter(j=>!j.remembered)
   const all=!only
+  const primary=(all||only==='solana')&&endpoints(cfg).solana
+  const previous=retry?.jobs.find(j=>j.chain==='solana'&&j.phase!=='done')
+  const saved=validApprovals(cfg,state.approvals).solana
+  let source
+  if(primary&&cfg.solanaAuto&&(!retry||previous)){
+    sheet('更新 Solana 節點','<progress id="directoryLoading" class="chainMeter" aria-label="更新節點清單"></progress>'+
+      note('正在下載公共主網節點清單，不會傳送地址或交易紀錄。'))
+    const loading=$('#directoryLoading')
+    const fresh=await refreshDirectory(call,state.solanaDirectory,primary)
+    if(!loading.isConnected)return
+    source=fresh.source
+    if(JSON.stringify(fresh.urls)!==JSON.stringify(state.solanaDirectory)){
+      const patch={solanaDirectory:fresh.urls}
+      const next=withNodes(parseConfig(state.raw),{...state,...patch})
+      patch.approvals=validApprovals(next,state.approvals)
+      await save(patch,false)
+      cfg=next
+      if(!loading.isConnected)return
+    }
+  }
+  const plan=syncPlan(cfg,state.approvals,only)
+  if(!plan.length)return refreshSheet()
+  const jobs=retry?.jobs||plan
+  const skipped=retry?.skipped||(only?[]:Object.keys(names).filter(k=>cfg[k]?.addresses?.length&&!jobs.some(j=>j.chain===k)))
+  const pending=retry?[]:jobs.filter(j=>!j.remembered)
+  const solana=jobs.find(j=>j.chain==='solana'&&j.phase!=='done')
+  if(solana){
+    solana.source=source
+    if(previous){
+      const next=plan.find(j=>j.chain==='solana')
+      if(JSON.stringify(previous.backups)!==JSON.stringify(next.backups)){
+        previous.backups=next.backups
+        previous.remembered=false
+        pending.push(previous)
+      }
+    }else if(saved&&!solana.remembered)solana.tx=saved.tx
+  }
   if(!pending.length)return sync(jobs,skipped,all)
-  const sol=pending.find(j=>j.tx)
-  const backups=jobs.find(j=>j.chain==='solana')?.backups||[]
-  const fallback=backups.length?`<section class="backupReview"><strong>Solana 備援順序</strong>
+  const sol=cfg.include_spl&&pending.find(j=>j.chain==='solana')
+  const backups=solana?.backups||[]
+  const fallback=backups.length?`<section class="backupReview"><strong>Solana 備援順序 · ${backups.length} 個</strong>
+    ${source?`<small class="directoryStatus">${sourceName[source]}</small>`:''}
     <ol>${backups.map(url=>`<li>${esc(new URL(url).host)}</li>`).join('')}</ol>
-    ${note('遇到 429 就切到下一個節點，依序循環。查詢成功後會沿用該節點。備援節點也可能收到公開地址及交易簽章。')}</section>`:''
+    ${note('只有限流才會切換。核准的備援可能收到公開地址及交易簽章。')}</section>`:''
   const startLabel=all?'同步 '+jobs.length+' 條鏈':'同步 '+names[only]
   sheet(all?'同步全部鏈':'單鏈同步 · '+names[only],
     note('各節點會收到你的 IP、該鏈的公開地址及查詢所需的代幣合約、帳戶或交易簽章。請確認你信任這些節點。')+
     (all?jobs.map(approvalRow).join('')+skippedNote(skipped):singleReview(jobs[0]))+fallback+
-    (sol?'<label class="check"><input id="tx" type="checkbox" checked>同步 Solana SPL 交易紀錄</label>'+
-      note('自動分批讀取至完成。所有可用節點都限流時，會在冷卻後自動繼續。可隨時從通知暫停。'):'')+
+    (sol?`<label class="check"><input id="tx" type="checkbox" ${sol.tx?'checked':''}>同步 Solana SPL 交易紀錄</label>`+
+      note('自動分批讀取，個別失敗的明細會稍後補查。'):'')+
     `<label class="check"><input id="remember" type="checkbox">下次同步${all?'這些鏈':'此鏈'}時不再提示</label>`+
     note('只記住本次的節點、地址和查詢範圍。可在「更新資料」恢復提示。'),startLabel,async()=>{
       if(sol)sol.tx=$('#tx').checked
@@ -548,7 +607,7 @@ function jobDetail(job){
     const reason=wait.status===429?'節點限流（429）':'暫時無法連線'
     if(wait.status===429&&job.backups?.length){
       const next=job.nodeIndex?'備援 '+job.nodeIndex:'主節點'
-      return `429 限流 · ${seconds} 秒後從${next}繼續`
+      return `429 限流 · 可用節點均在冷卻，${seconds} 秒後從${next}繼續`
     }
     if(wait.continuous){
       const progress=phase==='transactions'&&pending!=null?'新增 '+added+' 筆 · ':''
@@ -560,10 +619,12 @@ function jobDetail(job){
   switch(phase){
     case 'balances':return '查詢餘額中…'
     case 'transactions':
+      if(job.repairing)return `自動補查交易明細 · 待查 ${pending} 筆`
+      if(job.deferred)return `繼續查詢其他交易 · 稍後補查 ${job.deferred} 筆`
       if(pending==null||!pending&&job.progress?.more)return '正在掃描交易紀錄…'
       return `新增 ${added} 筆 · 待查 ${pending} 筆`+(job.progress?.more?' · 尚有紀錄待掃描':'')
     case 'done':return '已更新餘額'+(tx?' · 新增 '+added+' 筆交易':'')
-    case 'partial':return `新增 ${added} 筆交易 · 節點尚未提供部分明細`
+    case 'partial':return `新增 ${added} 筆交易 · 尚缺 ${pending} 筆明細，已保留待查`
     case 'paused':return saved+'已暫停，保留進度'
     case 'failed':{
       const message=error instanceof SyntaxError||error instanceof TypeError?'節點回傳資料格式有誤':error.message
@@ -590,11 +651,15 @@ function syncLine(job){
   const state=wait?'waiting':phase
   const glyph=({done:'check',failed:'info',partial:'history',paused:'history',waiting:'history',queued:'more'})[state]||'refresh'
   const {label,max,value}=chainProgress(job)
-  const node=job.activeHost?`<small class="syncHost">${wait?'接續節點':'使用節點'} · ${esc(job.activeHost)}</small>`:''
+  const where=job.nodeIndex?'備援 '+job.nodeIndex:'主節點'
+  const changed=job.switches?` <span class="switchCount">已切換 ${job.switches} 次</span>`:''
+  const node=job.activeHost?`<small class="syncHost">${wait?'接續':''}${where} · ${esc(job.activeHost)}${changed}</small>`:''
+  const source=job.source&&job.source!=='live'?`<small>${sourceName[job.source]}</small>`:''
+  const unavailable=job.unavailable?`<small>略過 ${job.unavailable} 個未通過主網驗證的備援</small>`:''
   return `<div class="syncLine ${state}" data-chain="${chain}"><span class="tile">${icon(glyph,19)}</span>
     <div class="stretch"><div class="chainHeading"><strong>${names[chain]}</strong><span>${label}</span></div>
     <progress class="chainMeter" aria-label="${names[chain]} 同步進度" max="${max}" ${value==null?'':'value="'+value+'"'}></progress>
-    <small class="jobDetail">${esc(jobDetail(job))}</small>${node}
+    <small class="jobDetail">${esc(jobDetail(job))}</small>${node}${source}${unavailable}
     ${warnings.map(w=>`<small>${esc(w)}</small>`).join('')}</div></div>`
 }
 
@@ -610,83 +675,140 @@ function updateMeter(row,job){
   row.querySelector('.jobDetail').textContent=jobDetail(job)
 }
 
+function clearDock(){
+  syncResult=null
+  $('#syncDock').hidden=true
+  document.body.classList.remove('hasSync')
+}
+function showDock(result=false){
+  const dock=$('#syncDock')
+  dock.innerHTML=btn('syncShow',icon(result?'history':'refresh',19)+
+    '<span class="stretch"><span id="dockLabel"></span>'+
+    (result?'':'<progress class="chainMeter" aria-hidden="true"></progress>')+
+    '</span>'+icon('down',18),'','dockOpen')+
+    (result?ib('dismissResult','close','關閉同步結果'):'')
+  dock.hidden=false
+  document.body.classList.add('hasSync')
+}
+function paintDock(jobs,all,count,paused){
+  const job=jobs.find(j=>['transactions','balances'].includes(j.phase)&&!j.wait)||
+    jobs.find(j=>j.wait)||jobs.find(j=>j.phase==='queued')||jobs[jobs.length-1]
+  const {label,max,value}=chainProgress(job)
+  const total=all?` · ${count}/${jobs.length} 鏈`:''
+  const stage=job.wait?'等待重試':job.repairing?'補查中':label||'同步中'
+  const text=paused?'正在暫停…':`${names[job.chain]} · ${stage}${total}`
+  if($('#dockLabel').textContent!==text)$('#dockLabel').textContent=text
+  const meter=$('#syncDock progress')
+  meter.max=max
+  if(value==null)meter.removeAttribute('value')
+  else meter.value=value
+}
+
 async function sync(jobs,skipped,all){
-  if(activeSync)return
+  if(activeSync)return activeSync.open()
   const plan={skipped,all,jobs:jobs.map(job=>({
     ...job,scope:permissionScope(cfg,job.chain,job.endpoint,job.tx)
   }))}
-  await followSync(JSON.parse(await call('syncStart',JSON.stringify(plan))))
+  const snapshot=JSON.parse(await call('syncStart',JSON.stringify(plan)))
+  // Release the click handler as soon as the service has accepted the run.
+  followSync(snapshot).catch(fail)
 }
 
-// The foreground service owns every write until the final snapshot is reloaded.
-// Neither opening the notification nor recreating the screen starts another run.
+// The service owns wallet data. Minimize/reopen only changes the view, never
+// starts another watcher or interrupts the service's cursor and retry loop.
+window.showWalletSync=()=>activeSync?.open()
 async function followSync(snapshot){
-  activeSync=snapshot.id
   let {jobs,all,skipped}=JSON.parse(snapshot.plan)
   const name=names[jobs[0].chain]
   const meter=all?`<div id="progress"><progress id="syncMeter" max="${jobs.length}" value="0" aria-label="已完成的鏈"></progress><b id="syncCount"></b></div>`:''
-  sheet(all?'正在同步全部鏈':'正在同步 '+name,meter+
-    '<div id="syncLines" aria-live="polite"></div><p id="syncHint" class="note"></p>')
-  $('#modal .sheettitle button').remove()
-  $('#modal .sheet').insertAdjacentHTML('beforeend','<div class="syncControls">'+
-    btn('cancel','暫停同步','','soft')+btn('syncHide','在背景繼續','','primary')+'</div>')
   const drawn=new Map()
+  function open(){
+    if($('#syncLines'))return
+    sheet(all?'正在同步全部鏈':'正在同步 '+name,meter+
+      '<div id="syncLines" aria-live="polite"></div><p id="syncHint" class="note"></p>')
+    $('#modal .sheettitle button').outerHTML=ib('close','down','縮小同步進度')
+    $('#modal .sheet').insertAdjacentHTML('beforeend','<div class="syncControls">'+
+      btn('cancel','暫停同步','','soft')+btn('syncMin','縮小，繼續使用','','primary')+'</div>'+
+      btn('syncHide','在背景繼續','','textbtn syncHide'))
+    drawn.clear()
+    paint()
+  }
+  function paint(){
+    const count=jobs.filter(j=>j.phase==='done').length
+    paintDock(jobs,all,count,snapshot.paused)
+    const lines=$('#syncLines')
+    if(!lines)return
+    if(all){
+      $('#syncCount').textContent=count+' / '+jobs.length
+      $('#syncMeter').value=count
+    }
+    for(const job of jobs){
+      const key=JSON.stringify([job.phase,job.wait,job.warnings,job.error,job.activeHost,job.switches,job.unavailable,job.source])
+      const meter=JSON.stringify([job.progress,job.pending,job.added,job.deferred,job.repairing])
+      const last=drawn.get(job.chain)
+      if(last?.key===key&&last.meter===meter)continue
+      drawn.set(job.chain,{key,meter})
+      const row=lines.querySelector('[data-chain="'+job.chain+'"]')
+      if(!row)lines.insertAdjacentHTML('beforeend',syncLine(job))
+      else if(last?.key===key)updateMeter(row,job)
+      else row.outerHTML=syncLine(job)
+    }
+    $('#syncHint').textContent=snapshot.paused?'正在暫停，等待目前的查詢結束…':
+      snapshot.visible?'縮小後可繼續使用 App。點底部進度列或通知即可展開。':
+      '縮小後可繼續使用 App。允許 Luma 顯示通知，即可在通知列查看進度。'
+    $('[data-action="cancel"]').disabled=snapshot.paused
+  }
+  clearDock()
+  activeSync={id:snapshot.id,open}
+  showDock()
+  let expanded
   const tick=setInterval(()=>{
+    if(!$('#syncLines'))return
     for(const job of jobs){
       if(job.wait)$('#syncLines [data-chain="'+job.chain+'"] .jobDetail').textContent=jobDetail(job)
     }
   },1000)
   try{
+    open()
     while(!snapshot.finished){
-      if(all){
-        const count=jobs.filter(j=>j.phase==='done').length
-        $('#syncCount').textContent=count+' / '+jobs.length
-        $('#syncMeter').value=count
-      }
-      const lines=$('#syncLines')
-      for(const job of jobs){
-        const key=JSON.stringify([job.phase,job.wait,job.warnings,job.error,job.activeHost])
-        const meter=JSON.stringify([job.progress,job.pending,job.added])
-        const last=drawn.get(job.chain)
-        if(last?.key===key&&last.meter===meter)continue
-        drawn.set(job.chain,{key,meter})
-        const row=lines.querySelector('[data-chain="'+job.chain+'"]')
-        if(!row)lines.insertAdjacentHTML('beforeend',syncLine(job))
-        else if(last?.key===key)updateMeter(row,job)
-        else row.outerHTML=syncLine(job)
-      }
-      $('#syncHint').textContent=snapshot.paused?'正在暫停，等待目前的查詢結束…':
-        snapshot.visible?'切換到其他 App 後會繼續同步。可從通知查看進度或暫停。':
-        '切換 App 後會繼續同步。允許 Luma 顯示通知，即可在通知列查看進度。'
-      $('[data-action="cancel"]').disabled=snapshot.paused
       snapshot=JSON.parse(await call('syncWatch',snapshot.token))
       jobs=JSON.parse(snapshot.plan).jobs
+      if(!snapshot.finished)paint()
     }
     state=JSON.parse(await call('read','profile'))
     derive()
     await call('syncAck',snapshot.id)
   }finally{
     clearInterval(tick)
+    expanded=!!$('#syncLines')
     activeSync=null
-    close()
+    if(expanded)close()
+    clearDock()
     render()
   }
   lazyHistory()
   if(snapshot.failed)return notify('同步中斷，已儲存的進度會保留。請重新開始同步。',5500)
   const left=jobs.filter(j=>j.phase!=='done')
   if(!left.length&&!skipped.length&&jobs.every(j=>j.remembered&&!j.warnings.length)){
-    const sol=jobs.find(j=>j.tx)
+    const sol=jobs.find(j=>j.chain==='solana')
+    const switched=sol?.switches?' · 已切換 '+sol.switches+' 次':''
+    const source=sol?.source&&sol.source!=='live'?' · '+sourceName[sol.source]:''
     return notify((all?'已同步 '+jobs.length+' 條鏈':'已更新 '+name+' 餘額')+
-      (sol?'，新增 '+sol.added+' 筆交易':''))
+      (sol?.tx?'，新增 '+sol.added+' 筆交易':'')+switched+source)
   }
   const button=!left.length?'':left.every(j=>j.phase==='partial')?'繼續同步交易':
     left.length===1?'重試 '+names[left[0].chain]:'重試未完成的 '+left.length+' 條鏈'
   const result=all?'全部鏈同步結果':name+' 同步結果'
-  sheet(snapshot.paused?'同步已暫停':result,jobs.map(syncLine).join('')+skippedNote(skipped)+
+  const showResult=()=>sheet(snapshot.paused?'同步已暫停':result,jobs.map(syncLine).join('')+skippedNote(skipped)+
     (left.some(j=>j.error?.status===429)?note('節點暫時限制查詢頻率。已保留先前的資料和同步進度，請稍後重試。'):'')+
     (skipped.length?actionRow('wallet','pen','檢查錢包設定'):'')+
     actionRow('prices','market',state.online?'更新價格與圖表':'開啟公開行情')+actionRow('home','home','查看總覽'),
-    button,()=>sync(jobs,skipped,all))
+    button,()=>approve(all?undefined:jobs[0].chain,{jobs,skipped}))
+  if(expanded)return showResult()
+  syncResult=showResult
+  showDock(true)
+  const status=snapshot.paused?'同步已暫停':left.length?'部分同步未完成':'同步完成'
+  $('#dockLabel').textContent=status+' · 查看結果'
 }
 function prices(){
   if(!state.online)return confirmBox('開啟公開行情？','將透過 HTTPS 向 CoinGecko 查詢代幣識別碼和法幣，必要時以 CryptoCompare 補充幣價。服務會看到 IP 和查詢的幣種，無法取得你的地址、交易檔或數量。開啟後，檢視圖表時也會更新行情。','開啟並更新',async()=>{
@@ -723,7 +845,7 @@ pullToRefresh($('#main'),$('#pull'),
 function lazyHistory(){
   clearTimeout(pendingPrice)
   const key=chartKey()
-  const relevant=()=>key===chartKey()&&personal()&&state.online&&!activeSync&&
+  const relevant=()=>key===chartKey()&&personal()&&state.online&&
     ['home','asset','group'].includes(route().page)&&!(route().page==='asset'&&metric==='qty')
   if(!relevant())return
   pendingPrice=setTimeout(async()=>{
@@ -841,20 +963,29 @@ async function action(key,id){
     case 'fetch':close();updateMarkets();break
     case 'disable':++refreshEpoch;await call('allow','no');await save({online:false});close();notify('公開行情已關閉');break
     case 'clear':return confirmBox('清除本機資料？','將永久刪除設定、持倉、交易紀錄和價格快取。已匯出的檔案不受影響。','永久清除',async()=>{
-      ++refreshEpoch;await call('clear');state=empty('');cache={};derive();navigate('home','',true)
+      ++refreshEpoch;await call('clear');clearDock();state=empty('');cache={};derive();navigate('home','',true)
     },'danger')
   }
 }
 document.addEventListener('click',async e=>{
-  if(e.target===$('#modal')&&!busy&&!activeSync)return close()
+  if(e.target===$('#modal')&&!busy)return close()
   const button=e.target.closest('button[data-action]')
   if(!button)return
   const key=button.dataset.action
   if(key==='dropRule'){button.closest('.rule').remove();return}
   if(activeSync){
-    if(key==='cancel')call('syncPause',activeSync).catch(fail)
-    if(key==='syncHide')call('syncHide').catch(fail)
-    return
+    if(key==='cancel')return call('syncPause',activeSync.id).catch(fail)
+    if(key==='syncHide')return call('syncHide').catch(fail)
+    if(key==='syncMin')return close()
+    if(['syncShow','syncAll','syncOne','approve'].includes(key))return activeSync.open()
+    if(['new','quantity','add','edit','basket','raw','clear','import','cache','trades','folder','rescan','resetPrompts'].includes(key))
+      return notify('正在同步，請先暫停再修改錢包資料')
+  }
+  if(key==='dismissResult')return clearDock()
+  if(key==='syncShow'&&syncResult){
+    const show=syncResult
+    clearDock()
+    return show()
   }
   if(busy&&!['back','home','pie','wallet','market','asset','group','filter','eye','span','metric','more','close'].includes(key)){
     notify('正在處理，請稍候');return
@@ -908,7 +1039,7 @@ function editBasket(id){
     const name=$('#basketName').value.trim()
     if(!name)throw Error('請輸入組合名稱')
     const raw=upsertPortfolio(state.raw,index,name,tokens)
-    await save({raw,approvals:validApprovals({...parseConfig(raw),solanaNodes:state.solanaNodes},state.approvals)},false)
+    await save({raw,approvals:validApprovals(withNodes(parseConfig(raw),state),state.approvals)},false)
     derive()
     navigate('pie','',true)
     notify('已儲存投資組合')

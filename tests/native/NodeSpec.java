@@ -87,5 +87,31 @@ class NodeSpec {
     try { NodeReader.request(base,base,valid); throw new AssertionError(); }
     catch(IOException e) { check(opened.closed); count++; }
     System.out.println(count+" NodeReader mock transport tests passed");
+    reply="{}".getBytes(UTF_8);
+    opened=null;
+    check(NodeReader.solanaDirectory().equals("{}"));
+    check(opened.closed && opened.getRequestMethod().equals("GET") && opened.payload.size()==0);
+    check(opened.getURL().toString().equals("https://raw.githubusercontent.com/no-limit-nodes/solana-rpc-endpoints/main/endpoints.json"));
+    check(!opened.getUseCaches() && !opened.getInstanceFollowRedirects() && opened.getRequestProperty("Cookie")==null);
+    check("no-cache".equals(opened.getRequestProperty("Cache-Control")));
+    status=302;
+    try { NodeReader.solanaDirectory(); throw new AssertionError(); }
+    catch(IOException e) { check(opened.closed); }
+    status=200;
+    reply=new byte[128*1024+1];
+    try { NodeReader.solanaDirectory(); throw new AssertionError(); }
+    catch(IOException e) { check(opened.closed); }
+    reply="{}".getBytes(UTF_8);
+    // All HTTPS is intercepted by Fake. Numeric addresses avoid real DNS.
+    String proof=body("getGenesisHash","");
+    for (String ip : Arrays.asList("127.0.0.1","192.168.1.1","169.254.1.1","10.0.1.2","100.64.0.1","[::1]","[fd00::1]")) {
+      base="https://"+ip+"/";
+      reject(base,proof);
+    }
+    base="https://192.0.2.1/";
+    reject(base,body("getGenesisHash","\""+owner+"\""));
+    accept(base,proof);
+    check(opened.getConnectTimeout()==3000 && opened.getReadTimeout()==3500);
+    System.out.println("Directory download and mainnet verification passed");
   }
 }

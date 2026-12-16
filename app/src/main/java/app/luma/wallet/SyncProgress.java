@@ -75,6 +75,13 @@ final class SyncProgress {
                 shortLabel = scanning ? "掃描交易" : (tx ? "明細 " : "餘額 ") + count;
                 info = tx ? (more ? "已查 " + current + " 筆，繼續掃描" :
                     "已查 " + current + " 筆，待查 " + (total-current) + " 筆") : "正在查詢餘額";
+                if (tx && job.optBoolean("repairing")) {
+                    status = "補查明細 " + count;
+                    shortLabel = "補查 " + count;
+                    info = "正在補查先前未取得的交易";
+                } else if (tx && job.optInt("deferred") > 0) {
+                    info = "繼續查詢其他交易，稍後補查 " + job.optInt("deferred") + " 筆";
+                }
                 JSONArray backups = job.optJSONArray("backups");
                 boolean ring = backups != null && backups.length() > 0;
                 String node = "";

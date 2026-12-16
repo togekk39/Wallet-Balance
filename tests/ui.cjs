@@ -5,7 +5,7 @@ const root=path.join(__dirname,'..')
 const text=p=>fs.readFileSync(path.join(root,p),'utf-8')
 const store={},records=[]
 const owner='A'.repeat(44), mint='M'.repeat(44),sig='B'.repeat(88)
-let batch=null
+let batch=null,directoryData=""
 let picker='',saved='',now=Date.now(),calls=0,photo=process.env.SCREENS
 async function run(){
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM||undefined})
@@ -24,6 +24,7 @@ async function run(){
  await p.route('**/*',assets)
  const native=async(op,v)=>{
    records.push([op,v])
+   if(op==='solanaDirectory')return directoryData
    if(op==='read')return store[v]||''
    if(op==='pick')return picker
    if(op==='prices'||op==='profile')store[op]=v
@@ -58,7 +59,7 @@ async function run(){
  const worker=await browser.newPage()
  worker.on('pageerror',e=>errors.push(e.message))
  await worker.route('**/*',assets)
- let session,watcher,serial=0,visible=true
+ let session,watcher,display,serial=0,visible=true
  const publish=changes=>{
    Object.assign(session,changes,{token:String(++serial)})
    if(watcher){watcher(JSON.stringify(session));watcher=null}
@@ -77,6 +78,12 @@ async function run(){
    if(op==='delay'){
      await new Promise(resolve=>setTimeout(resolve,Number(value)))
      return ''
+   }
+   if(op==='profile'&&display){
+     const patch=display
+     display=null
+     await native(op,JSON.stringify({...JSON.parse(value),...patch}))
+     return JSON.stringify(patch)
    }
    assert(['profile','node','query'].includes(op))
    return native(op,value)
@@ -111,6 +118,17 @@ async function run(){
    if(op==='syncPause'){assert.equal(session.id,value);await pause();return ''}
    if(op==='syncAck'){assert.equal(session.id,value);assert(session.finished);session=null;return ''}
    if(op==='syncHide')return ''
+   if(op==='display'){
+     assert(session)
+     display={...display,...JSON.parse(value)}
+     assert(Object.keys(display).every(k=>['currency','online'].includes(k)))
+     store.profile=JSON.stringify({...JSON.parse(store.profile),...display})
+     return ''
+   }
+   if(op==='profile'||op==='clear'){
+     assert(!session,'screen must not overwrite a worker checkpoint')
+     display=null
+   }
    return native(op,value)
  })
  await p.addInitScript(()=>{window.Luma={appearance:()=>localStorage.theme||'light',post:async(id,op,v)=>{
@@ -400,8 +418,12 @@ arbitrum:
  assert.deepEqual(await p.locator('#syncLines .chainMeter').evaluateAll(bars=>bars.map(b=>[b.value,b.max])),[[0,3],[1,1],[0,1]])
  assert.equal(await p.locator('#syncMeter').evaluate(b=>b.value),1)
  await screen('bulk-wait')
- assert.equal(await p.evaluate(()=>goBack()),false)
+ assert.equal(await p.evaluate(()=>goBack()),true)
+ assert(await p.isVisible('#syncDock'))
+ assert((await p.innerText('#syncDock')).includes('1/3 鏈'))
  const bulkId=session.id
+ await click('syncShow')
+ assert.equal(await p.locator('#syncCount').innerText(),'1 / 3')
  await click('syncHide')
  await load()
  assert.equal(session.id,bulkId)
@@ -531,7 +553,16 @@ arbitrum:
  assert(meter[0]>3&&meter[0]<42)
  assert.equal(meter[1],42)
  await screen('spl-progress')
- await p.getByText('Solana 同步結果').waitFor({timeout:36000})
+ await click('syncMin')
+ await click('market')
+ await p.fill('#search','SOL')
+ await screen('sync-mini')
+ await p.getByText('同步完成 · 查看結果').waitFor({timeout:36000})
+ assert(await p.isHidden('#modal'))
+ assert.equal(await p.inputValue('#search'),'SOL')
+ assert.equal(await p.evaluate(()=>document.activeElement.id),'search')
+ await click('syncShow')
+ await p.getByText('Solana 同步結果').waitFor()
  assert.deepEqual(await p.locator('.done .chainMeter').evaluate(b=>[b.value,b.max]),[42,42])
  assert.deepEqual(hosts.slice(0,8),Array(8).fill('sol.test'))
  assert.equal(hosts[8],'backup.test')
@@ -539,8 +570,154 @@ arbitrum:
  assert.equal(resolved.size,42)
  assert.equal(heads,1)
  assert.equal(JSON.parse(store.profile).sync[owner].complete,true)
+ // Upgrade a profile that had the default mainnet, no manual backup, and
+ // "don't ask again" enabled on 1.3.2. No live wallet or providers involved.
+ const mainnet='https://api.mainnet-beta.solana.com/'
+ const primaryOnly='include_spl: true\nsolana:\n  addresses: ['+owner+']\n'
+ const old=JSON.parse(store.profile)
+ delete old.solanaAuto
+ delete old.solanaDirectory
+ Object.assign(old,{raw:primaryOnly,solanaNodes:[],cooldowns:{},sync:{},rows:[],approvals:{
+   solana:{tx:true,scope:JSON.stringify(['solana',mainnet,[owner],[],true,false])}
+ }})
+ store.profile=JSON.stringify(old)
+ const publicNode='https://solana-rpc.publicnode.com/'
+ const official='https://api.mainnet.solana.com/'
+ const tatum='https://solana-mainnet.gateway.tatum.io/'
+ const catalog=(...list)=>JSON.stringify({endpoints:list.map(http=>({network:'mainnet',http,auth:null}))})
+ directoryData=catalog(official,mainnet,publicNode,tatum,'https://not-a-node.org/?key=secret')
+ const fetched=()=>count('solanaDirectory')
+ const baseFetch=fetched()
+ const rpcEvents=[]
+ let primaryLimit=0,switched=0,releaseTx,failScan=false
+ const detailIds=[]
+ batch=async(url,body)=>{
+   const {method,params,id}=JSON.parse(body)
+   rpcEvents.push([url,method])
+   if(method==='getGenesisHash'){
+     assert.deepEqual(params,[])
+     switched=Date.now()
+     return JSON.stringify({id,result:'5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d'})
+   }
+   if(method==='getBalance')return JSON.stringify({result:{value:1e9}})
+   if(method==='getTokenAccountsByOwner')return JSON.stringify({result:{value:[]}})
+   if(method==='getSignaturesForAddress'){
+     if(failScan)return JSON.stringify({error:{code:-32004}})
+     return JSON.stringify({result:params[1].until?[]:signatures.slice(0,3).map(signature=>({signature}))})
+   }
+   assert.equal(method,'getTransaction')
+   if(!primaryLimit){
+     primaryLimit=Date.now()
+     return {status:429,retryAfterMs:10000}
+   }
+   detailIds.push(signatures.indexOf(params[0]))
+   if(detailIds.length===1)return JSON.stringify({id,error:{code:-32015,message:'do not expose node error'}})
+   if(detailIds.length===2)await new Promise(resolve=>{releaseTx=resolve})
+   return JSON.stringify({id,result:{transaction:{signatures:[params[0]]},blockTime:1700000000,
+     meta:{err:null,preTokenBalances:[],postTokenBalances:[]}}})
+ }
+ await load()
+ assert.equal(fetched(),baseFetch)
+ await click('syncOne');await click('approve','solana')
+ assert.equal(fetched(),baseFetch+1)
+ assert.equal(rpcEvents.length,0)
+ assert.deepEqual(await p.locator('.backupReview li').allTextContents(),[publicNode,tatum,official].map(url=>new URL(url).host))
+ assert(await p.isChecked('#tx'))
+ assert(!await p.isChecked('#remember'))
+ await screen('auto-review')
+ await p.check('#remember')
+ await click('ok')
+ await p.getByText(/稍後補查 1 筆/).waitFor()
+ assert((await p.innerText('#syncLines')).includes('備援 1 · solana-rpc.publicnode.com'))
+ assert(!(await p.innerText('#syncLines')).includes('do not expose'))
+ assert(switched>=primaryLimit&&switched-primaryLimit<3000)
+ await screen('auto-switch')
+ assert.equal(typeof releaseTx,'function')
+ const runId=session.id
+ await click('syncMin')
+ assert(await p.isHidden('#modal'))
+ assert(await p.isVisible('#syncDock'))
+ await click('pie')
+ await click('wallet')
+ await click('edit','solana')
+ assert(await p.isHidden('#modal'))
+ assert((await p.innerText('#status')).includes('請先暫停'))
+ await click('appearance');await click('theme','oled')
+ await click('prices');await click('ok')
+ await click('home')
+ await click('span','365')
+ await click('currency');await click('unit','TWD')
+ await p.waitForTimeout(300)
+ const beforePull=count('price')
+ await pull()
+ assert(count('price')>beforePull)
+ assert.equal(await p.innerText('.periods .on'),'1年')
+ await screen('sync-mini-home')
+ await click('syncAll')
+ assert(await p.isVisible('#syncLines'))
+ assert.equal(await p.evaluate(()=>goBack()),true)
+ await p.evaluate(()=>window.showWalletSync())
+ assert(await p.isVisible('#syncLines'))
+ await click('close')
+ assert.equal(session.id,runId)
+ assert.equal(fetched(),baseFetch+1)
+ await click('wallet');await click('appearance')
+ releaseTx()
+ await p.waitForFunction(()=>document.querySelector('#syncDock').hidden)
+ assert.equal(await p.innerText('#modal h2'),'外觀')
+ assert.equal(await p.innerText('nav button.selected'),'錢包')
+ assert.equal(JSON.parse(store.profile).currency,'TWD')
+ assert.equal(JSON.parse(store.profile).online,true)
+ await click('close');await click('home')
+ assert.deepEqual(detailIds,[0,1,2,0])
+ assert.equal(JSON.parse(store.profile).sync[owner].complete,true)
+ assert.deepEqual(rpcEvents.slice(4,7),[[mainnet,'getTransaction'],[publicNode,'getGenesisHash'],[publicNode,'getTransaction']])
+ await click('syncAll')
+ await p.waitForSelector('#modal',{state:'hidden'})
+ assert.equal(fetched(),baseFetch+2)
+ assert.equal(detailIds.length,4)
+ const beforeChanged=rpcEvents.length
+ directoryData=catalog(publicNode,official)
+ await click('syncAll')
+ await p.locator('.backupReview').waitFor()
+ assert.equal(fetched(),baseFetch+3)
+ assert.equal(await p.locator('.backupReview li').count(),2)
+ assert.equal(rpcEvents.length,beforeChanged)
+ failScan=true
+ await click('ok')
+ await p.getByText('全部鏈同步結果').waitFor()
+ const beforeRetry=rpcEvents.length
+ directoryData=catalog(publicNode,tatum,official)
+ await click('ok')
+ await p.locator('.backupReview').waitFor()
+ assert.equal(fetched(),baseFetch+4)
+ assert.equal(rpcEvents.length,beforeRetry)
+ assert.equal(await p.locator('.backupReview li').count(),3)
+ failScan=false
+ await click('ok')
+ await p.getByText('全部鏈同步結果').waitFor()
+ assert(!rpcEvents.slice(beforeRetry).some(e=>e[1]==='getBalance'))
+ await click('close')
+ directoryData='invalid'
+ await click('syncOne');await click('approve','solana')
+ assert.equal(fetched(),baseFetch+5)
+ assert((await p.innerText('.directoryStatus')).includes('沿用上次清單'))
+ await click('close')
+ await click('wallet');await click('edit','solana')
+ assert(await p.isChecked('#solanaAuto'))
+ assert.equal(await p.inputValue('#backups'),'')
+ await screen('auto-preferences')
+ await p.uncheck('#solanaAuto')
+ await click('ok')
+ await click('export');await click('ok')
+ assert.equal(saved,primaryOnly)
+ await click('syncAll')
+ assert.equal(fetched(),baseFetch+5)
+ assert.equal(await p.locator('.backupReview').count(),0)
+ await click('close')
+ assert(records.filter(([op])=>op==='solanaDirectory').every(([,value])=>value===''))
  assert.deepEqual(errors,[])
- console.log('PASS: demo, charts, search, wallet CRUD, file import, YAML roundtrip, cache persistence, themes, touch refresh, scoped consent, separate single and batch sync, worker continuity after screen destruction, 429 cycle, per-chain progress, pause and targeted retries, privacy, narrow viewport')
+ console.log('PASS: demo, charts, search, wallet CRUD, file import, YAML roundtrip, cache persistence, themes, touch refresh, scoped consent, separate single and batch sync, worker continuity after screen destruction, 429 cycle, per-chain progress, pause and targeted retries, privacy, narrow viewport, automatic directory refresh, consent on changes, instant 429 switch, deferred detail repair, in-app multitasking during sync and concurrent display preferences')
  } catch(e){
     console.log((await p.locator('body').innerText()).slice(-1200))
     if(photo)await p.screenshot({path:path.join(photo,'failed.png')})

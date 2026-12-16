@@ -2,9 +2,10 @@
 // redirect, discover a fallback host, or send a configuration file to the node.
 import { solanaRows } from './chain.js';
 import { readOther } from './altchains.js';
+import { mainnet } from './solana-directory.js';
 
 const defaults = {
-  solana: 'https://api.mainnet-beta.solana.com',
+  solana: mainnet,
   tia: 'https://celestia-api.polkachu.com',
   sei: 'https://rest.sei-apis.com',
   osmosis: 'https://lcd.osmosis.zone',
@@ -84,13 +85,18 @@ export function endpoints(config) {
   return result;
 }
 
+// Only a failed JSON-RPC envelope for a single detail is deferrable. A
+// cancelled request, failed checkpoint or invalid signature must not be hidden.
+class DetailQueryError extends Error {}
+
 function rpcAt(endpoint, request) {
   const url = secureEndpoint(endpoint);
   let id = 0;
   return async (method, params) => {
     const result = await request(url, { jsonrpc: '2.0', id: ++id, method, params });
-    check(result && !result.error && (result.id === undefined || result.id === id) &&
-      own(result, 'result'), method + ' 查詢失敗');
+    const valid = result && !result.error && (result.id === undefined || result.id === id) && own(result, 'result');
+    if (!valid && method === 'getTransaction') throw new DetailQueryError('交易明細暫時無法取得');
+    check(valid, method + ' 查詢失敗');
     return result.result;
   };
 }
@@ -231,9 +237,11 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
       pending: state.pending.slice()});
   }
 
-  let processed = 0, scanned = 0, more = true;
+  let processed = 0, scanned = 0, more = true, repairing = false;
+  const deferred = new Set();
   function meter() {
-    options.onMeter?.({current:processed, total:processed + state.pending.length, more});
+    options.onMeter?.({current:processed, total:processed + state.pending.length, more,
+      deferred:deferred.size, repairing});
   }
   meter();
   const walked = new Set();
@@ -320,15 +328,22 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
       let rows;
       try { rows = await detail(item); }
       catch (error) {
-        // An explicit pause or a retryable failure keeps the current signature first.
-        if (!error.retryable && error.name !== 'AbortError') state.pending.push({...state.pending.shift(), retry:true});
-        await checkpoint();
-        throw error;
+        if (error instanceof DetailQueryError) {
+          // Finish other signatures and older pages first. Do not count this
+          // signature as checked or turn a provider error into an empty trade.
+          if (!repairing) deferred.add(item.signature);
+          rows = null;
+        } else {
+          if (!error.retryable && error.name !== 'AbortError') state.pending.push({...state.pending.shift(), retry:true});
+          await checkpoint();
+          throw error;
+        }
       }
       state.pending.shift();
       if (rows == null) {
         unavailable.add(item.signature);
         state.pending.push({...item,retry:true});
+        meter();
       } else {
         if (rows.length) state.rows.push(...rows);
         else state.checked.push(item.signature);
@@ -342,7 +357,16 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
     const hasOlder = sources.some(key => cursor(key).ranges.length);
     state.complete = !state.pending.length && !hasOlder;
     await checkpoint();
-    if (!drain || (!hasOlder && state.pending.length === unavailable.size)) break;
+    if (!drain) break;
+    if (!hasOlder && state.pending.length === unavailable.size) {
+      if (!deferred.size) break;
+      // One automatic repair pass per owner. Persistent RPC errors and null
+      // archive replies remain in the encrypted queue for the next run.
+      for (const signature of deferred) unavailable.delete(signature);
+      deferred.clear();
+      repairing = true;
+      meter();
+    }
   }
   return state;
 }

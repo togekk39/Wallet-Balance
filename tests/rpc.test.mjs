@@ -263,3 +263,54 @@ test('a broken node looping between old pages stops without marking history comp
   assert.equal(checkpoint.complete,false);
   assert.equal(reads,3);
 });
+
+test('getTransaction RPC errors defer just the affected signature, then repair after older pages', async () => {
+  const index={[owner]:Array.from({length:11},(_,i)=>11-i)};
+  const backend=fixture(index);
+  const calls=[],progress=[];
+  const request=async(url,body)=>{
+    const {method,params,id}=body;
+    if(method==='getTransaction'){
+      const n=alphabet.indexOf(params[0][0]);
+      calls.push(n);
+      if(n===11 && calls.length===1)return {id,error:{code:-32004,message:'secret'}};
+    }
+    return backend.request(url,body);
+  };
+  const result=await syncTransactions(owner,node,{},request,undefined,
+    {limit:3,pageSize:2,drain:true,onMeter:p=>progress.push(p)});
+  assert.deepEqual(calls,[11,10,9,8,7,6,5,4,3,2,1,11]);
+  assert.equal(result.rows.length,11);
+  assert(result.complete);
+  assert(progress.some(p=>p.deferred===1&&p.current===0));
+  assert(progress.some(p=>p.repairing&&p.current===10&&p.total===11));
+  assert.equal(progress.at(-1).current,11);
+  assert(!JSON.stringify(result).includes('secret'));
+});
+
+test('persistent getTransaction error, missing result or wrong response ID stay pending across restarts',async()=>{
+  const index={[owner]:[5,4,3,2,1]};
+  const backend=fixture(index);
+  const calls=[];
+  let saved;
+  const request=async(url,body)=>{
+    if(body.method==='getTransaction'){
+      const n=alphabet.indexOf(body.params[0][0]);
+      calls.push(n);
+      if(n===4)return {error:{code:-32015}};
+      if(n===3)return {id:body.id};
+      if(n===2)return {id:body.id+1,result:tx(2)};
+    }
+    return backend.request(url,body);
+  };
+  const result=await syncTransactions(owner,node,{},request,s=>{saved=clone(s);},{limit:2,drain:true});
+  assert(!result.complete);
+  assert.deepEqual(calls,[5,4,3,2,1,4,3,2]);
+  assert.deepEqual(saved.pending.map(x=>x.slot),[4,3,2]);
+  assert.deepEqual(saved.rows.map(x=>x.slot),[5,1]);
+  const next=fixture(index);
+  const fixed=await syncTransactions(owner,node,saved,next.request,undefined,{drain:true});
+  assert.deepEqual(next.details,[4,3,2]);
+  assert.equal(fixed.rows.length,5);
+  assert(fixed.complete);
+});

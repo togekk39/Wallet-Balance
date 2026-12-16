@@ -92,6 +92,12 @@ public final class MainActivity extends Activity {
             decor.setSystemUiVisibility(light ? current | flags : current & ~flags);
         }
     }
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (SyncService.SHOW_SYNC.equals(intent.getAction()) && web != null) {
+            web.evaluateJavascript("window.showWalletSync && window.showWalletSync()",null);
+        }
+    }
     @Override public void onBackPressed() {
         if (web==null) { finish(); return; }
         web.evaluateJavascript("typeof goBack === 'function' && goBack()", handled -> {
@@ -261,6 +267,13 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> syncCommand(id,op,value));
                 return;
             }
+            if ("solanaDirectory".equals(op)) {
+                downloads.execute(() -> {
+                    try { reply(id,true,NodeReader.solanaDirectory()); }
+                    catch (Exception e) { reply(id,false,"無法更新 Solana 公共節點清單"); }
+                });
+                return;
+            }
             if ("price".equals(op)) {
                 downloads.execute(() -> {
                     try {
@@ -289,6 +302,7 @@ public final class MainActivity extends Activity {
                             break;
                         case "allow": pricesAllowed="yes".equals(value); break;
                         case "read": out=vault.read(value); break;
+                        case "display": vault.updateDisplay(value); break;
                         case "profile": case "prices": vault.write(op,value); break;
                         case "list": out=listFolder(value); break;
                         case "file":

@@ -41,6 +41,10 @@ final class SyncProgressTest {
         assert row.detail.contains("3 秒") && row.detail.contains("主節點");
         assert read(single,true,11000).active.title.contains("暫停");
         sol.remove("wait");
+        sol.put("deferred",2);
+        assert read(single,false,0).active.detail.contains("稍後補查 2 筆");
+        sol.put("repairing",true);
+        assert read(single,false,0).active.title.contains("補查明細 13/42");
         sol.put("phase","partial");
         assert read(single,false,0).active.label.equals("待補 29 筆");
         sol.put("chain","PRIVATE_ADDRESS").put("phase","PRIVATE_PHASE");

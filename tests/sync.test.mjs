@@ -493,3 +493,71 @@ test('multiple owners retain missing details in the meter and do not count cache
   assert.equal(h.jobs[0].phase,'partial')
   assert.equal(h.events.filter(e=>e.method==='getTransaction').length,3)
 })
+
+test('10 second Retry-After on default primary switches immediately and verifies backup without any address',async()=>{
+  const {withNodes,mainnet,mainnetGenesis}=await import('../app/src/main/assets/solana-directory.js')
+  const backup='https://backup.provider.org/'
+  const cfg=withNodes({solana:{addresses:[owner]},include_spl:true},{solanaDirectory:[mainnet,backup]})
+  const sig='H'.repeat(88)
+  const h=harness(cfg,event=>{
+    if(event.method==='getSignaturesForAddress')return {result:[{signature:sig}]}
+    if(event.method==='getGenesisHash')return {id:0,result:mainnetGenesis}
+    if(event.method==='getTransaction'){
+      if(event.url===mainnet)throw failure(429,10000)
+      return {result:{transaction:{signatures:[sig]},meta:{err:null,preTokenBalances:[],postTokenBalances:[]}}}
+    }
+    return success(event)
+  })
+  const final=await h.run()
+  const [first,proof,last]=h.events.slice(-3)
+  assert.equal(first.url,mainnet)
+  assert.equal(proof.url,backup)
+  assert.equal(proof.at,first.at)
+  assert.deepEqual(proof.params,[])
+  assert.equal(proof.method,'getGenesisHash')
+  assert.equal(last.url,backup)
+  assert(last.at-first.at<1000)
+  assert.equal(last.body,first.body)
+  assert.equal(h.waits.length,0)
+  assert(final.sync[owner].complete)
+  assert.equal(h.jobs[0].switches,1)
+})
+
+test('wrong network, unreachable, blocked, or rate-limited backups never receive addresses',async()=>{
+  const {withNodes,mainnet,mainnetGenesis}=await import('../app/src/main/assets/solana-directory.js')
+  const list=['wrong','offline','denied','quota','ok'].map(s=>'https://'+s+'.provider.org/')
+  const cfg=withNodes({solana:{addresses:[owner,bob]}},{solanaDirectory:list})
+  const h=harness(cfg,event=>{
+    if(event.url===mainnet)throw failure(429,10000)
+    if(event.method==='getGenesisHash'){
+      if(event.url===list[0])return {id:0,result:'devnet'}
+      if(event.url===list[1])throw failure(-1)
+      if(event.url===list[2])throw failure(403)
+      if(event.url===list[3])return {error:{code:429}}
+      return {id:0,result:mainnetGenesis}
+    }
+    return success(event)
+  })
+  await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.equal(h.jobs[0].unavailable,3)
+  assert.deepEqual(h.events.filter(e=>e.method==='getGenesisHash').map(e=>e.url),list)
+  assert.deepEqual(h.events.filter(e=>e.method==='getBalance').map(e=>e.url),[mainnet,list[4],list[4]])
+  assert(h.events.filter(e=>e.method==='getGenesisHash').every(e=>e.params.length===0))
+  assert.equal(h.waits.length,0)
+})
+
+test('when all discovered backups fail verification resume on the cooled primary, with no invalid RPCs',async()=>{
+  const {withNodes,mainnet}=await import('../app/src/main/assets/solana-directory.js')
+  const cfg=withNodes({solana:{addresses:[owner]}},{solanaDirectory:['https://bad.provider.org/']})
+  const h=harness(cfg,(event,index)=>{
+    if(index===1)throw failure(429,10000)
+    if(event.method==='getGenesisHash')return {error:{code:-32601}}
+    return success(event)
+  })
+  await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.deepEqual(h.events.map(e=>e.method),['getBalance','getGenesisHash','getBalance'])
+  assert.equal(h.events[2].url,mainnet)
+  assert.equal(h.events[2].at-h.events[0].at,10000)
+})

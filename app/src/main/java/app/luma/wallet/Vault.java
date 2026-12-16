@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.AtomicFile;
 import java.io.*;
+import org.json.JSONObject;
 import java.security.KeyStore;
 import java.util.Arrays;
 import javax.crypto.*;
@@ -15,6 +16,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 final class Vault {
     private static final String ALIAS = "luma.aes.v1";
     private final File directory;
+    private JSONObject pendingDisplay;
 
     private static Vault instance;
     static synchronized Vault shared(Context context) {
@@ -63,12 +65,41 @@ final class Vault {
             out.write(cipher.getIV());
             out.write(cipher.doFinal(bytes));
             file.finishWrite(out);
+            if ("profile".equals(name)) pendingDisplay = null;
         } catch (Exception e) {
             file.failWrite(out);
             throw e;
         }
     }
+    // Only the two display settings may change while the service owns the
+    // profile. Patch the latest committed snapshot under the same vault lock.
+    synchronized void updateDisplay(String value) throws Exception {
+        JSONObject profile = new JSONObject(read("profile"));
+        JSONObject patch = new JSONObject(value);
+        if (patch.length() != 1) throw new IOException();
+        if (patch.opt("online") instanceof Boolean) {
+            profile.put("online", patch.getBoolean("online"));
+        } else if (patch.optString("currency").matches("[A-Z]{3,5}")) {
+            profile.put("currency", patch.getString("currency"));
+        } else throw new IOException();
+        JSONObject display = new JSONObject().put("online", profile.optBoolean("online"))
+            .put("currency", profile.optString("currency", ""));
+        write("profile", profile.toString());
+        pendingDisplay = display;
+    }
+    // Fold changes into the next checkpoint and propagate them to the worker
+    // once. Subsequent checkpoints can take the fast path without re-parsing.
+    synchronized String writeCheckpoint(String value) throws Exception {
+        JSONObject display = pendingDisplay;
+        if (display != null) {
+            value = new JSONObject(value).put("online", display.getBoolean("online"))
+                .put("currency", display.getString("currency")).toString();
+        }
+        write("profile", value);
+        return display == null ? "" : display.toString();
+    }
     synchronized void clear() throws Exception {
+        pendingDisplay = null;
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
         ks.deleteEntry(ALIAS);

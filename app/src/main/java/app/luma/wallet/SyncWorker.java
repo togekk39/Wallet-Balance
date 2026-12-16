@@ -98,7 +98,7 @@ final class SyncWorker {
                 case "profile":
                     synchronized (vault) {
                         if (closed) return;
-                        vault.write("profile",value);
+                        result = vault.writeCheckpoint(value);
                     }
                     break;
                 case "node":

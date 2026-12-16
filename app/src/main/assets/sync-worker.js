@@ -1,5 +1,6 @@
 import {call} from './bridge.js'
 import {parseConfig} from './config.js'
+import {withNodes} from './solana-directory.js'
 import {permissionScope,runSync} from './sync.js'
 
 const controller=new AbortController()
@@ -30,14 +31,15 @@ function publicJob({scope,accounts,error,...job},finished){
 async function start(){
   const {jobs,all,skipped}=JSON.parse(await call('plan'))
   let state=JSON.parse(await call('read'))
-  const config={...parseConfig(state.raw),solanaNodes:state.solanaNodes||[]}
+  const config=withNodes(parseConfig(state.raw),state)
   for(const job of jobs){
     if(job.scope!==permissionScope(config,job.chain,job.endpoint,job.tx))throw Error('同步範圍已變更')
   }
   if(window.Luma.paused())controller.abort()
   const save=async patch=>{
     const next={...state,...patch}
-    await call('profile',JSON.stringify(next))
+    const display=await call('profile',JSON.stringify(next))
+    if(display)Object.assign(next,JSON.parse(display))
     state=next
   }
   const publish=finished=>{
