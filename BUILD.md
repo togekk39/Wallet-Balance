@@ -70,9 +70,13 @@ curl -fsSL https://raw.githubusercontent.com/togekk39/Wallet-Balance/codex/luma-
 
 ### 建置與覆蓋更新
 
-[Android Preview](.github/workflows/android-preview.yml) 會在推送至 `main` 或 `codex/luma-android` 時自動測試、建置及簽署，通過更新檢查後發布到 [Releases](https://github.com/togekk39/Wallet-Balance/releases)。只有這兩個分支的推送及手動執行可以使用簽署步驟。請限制寫入權限。PR 檢查只建置未簽章 APK。若未設定 Secret，工作流程會顯示警告並略過發布，請勿安裝未簽章的檔案。
+[Android Preview](.github/workflows/android-preview.yml) 會在推送至 `main`、`codex/luma-android` 或 `codex/walletconnect-trading` 時自動測試、建置及簽署。通過更新檢查後，GitHub [Releases](https://github.com/togekk39/Wallet-Balance/releases) 會新增預發行版，含 `Luma-beta.apk` 和 SHA-256 校驗檔。開發分支和主分支共用 Luma Beta 的套件與簽章。已有 Beta 時，直接安裝新版即可沿用裝置上的資料。
 
-Luma Beta 的套件名稱固定為 `app.luma.wallet.beta`，版本代碼取工作流程序號加 1000。請保留工作流程的序號延續性。簽署工作與 Gradle 建置分開執行。`.github/beta-key.py` 用固定的 scrypt 參數及 P-256 金鑰產生相同的自簽憑證，使用 RFC 6979 確保憑證位元組一致。暫存私鑰會在簽署後清除。`tests/signing.py` 驗證公開測試向量。發布前會核對新舊 APK 的套件名稱、簽署憑證及版本代碼。若憑證改變，請恢復原始 Secret。
+只有這三個分支的推送及手動執行可以使用簽署步驟。請限制寫入權限。PR 事件不簽署，已由推送觸發的同儲存庫分支會略過重複的 PR 建置。若未設定 Secret，工作流程會顯示警告並略過發布，請勿安裝未簽署的檔案。
+
+推送依序排隊。一次推送包含多筆提交時，按第一父系順序逐筆測試、建置，並依序發布通過的版本。合併提交只建置合併後的結果。新建分支、改寫歷史或手動執行時只建置最後一筆。GitHub Actions 的矩陣上限是每次 256 筆，佇列最多等待 100 次執行。可用 `python3 tests/beta-plan.py` 驗證批次順序及版號分配。
+
+Luma Beta 的套件名稱固定為 `app.luma.wallet.beta`。每批起始版號取「工作流程序號加 1000」與「前一版 Beta APK 的版本代碼加 1」中較大者，後續提交逐筆加 1。簽署工作與 Gradle 建置分開執行。`.github/beta-key.py` 用固定的 scrypt 參數及 P-256 金鑰產生相同的自簽憑證，使用 RFC 6979 確保憑證位元組一致。暫存私鑰會在簽署後清除。`tests/signing.py` 驗證公開測試向量。發布前會核對新舊 APK 的套件名稱、簽署憑證及版本代碼。若憑證改變，請恢復原始 Secret。
 
 舊的 `app.luma.wallet.preview` 採用已銷毀的單次簽署金鑰。Beta 可與 Preview 並存。第一次轉移請先匯出 YML，再於 Beta 匯入並重新同步。交易、價格快取、本機手動餘額與偏好不在 YML 內，請保留舊版直到確認資料完整。
 

@@ -24,7 +24,7 @@ Luma 沿用 wallet-balance 0.9.0 的 YML 結構。用公開地址即可查詢餘
 
 ## 在手機下載測試版
 
-開啟 [GitHub Releases](https://github.com/togekk39/Wallet-Balance/releases)，選擇需要的 Luma Beta 版本，點「下載 Luma Beta APK」。Android 8.0 以上可以直接安裝，請先更新 Android System WebView。測試版使用獨立的應用程式 ID，與 Luma 的本機資料分開。請先用示範資料測試。
+開啟 [GitHub Releases](https://github.com/togekk39/Wallet-Balance/releases)，選擇需要的 Luma Beta 版本，點「下載 Luma Beta APK」。Android 8.0 以上可以直接安裝，請先更新 Android System WebView。交易分支的自動建置沿用原本的 Luma Beta。已有 Beta 時，請直接安裝較新版的 `Luma-beta.apk`，不要先解除安裝。獨立的 `Luma-dev.apk` 使用不同的套件與簽章，無法沿用 Beta 的資料。請先用示範資料測試。
 
 **升級**：已有 Luma Beta 時，直接安裝版本代碼更高的 Beta 即可。若使用舊的 Luma Preview，請保留舊版，匯出 YML 後在 Beta 匯入。兩個 App 可並存，本機快取不共用。請重新同步或匯入交易來源檔。首次發布請參閱 [手機設定簽章](BUILD.md#github-actions)。
 
