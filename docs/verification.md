@@ -8,7 +8,9 @@
 node --test tests/*.test.mjs
 ```
 
-本次 211 項通過。包含原 CLI 範本的重複投資組合、註解和擴充欄位、二次匯入、資產配置回推、報價快取、成本優先順序、失敗續讀、去重與七條鏈的模擬節點回應。另以模擬節點測試連續 9 次限流、155 秒等待、213 筆明細分批完成、暫停與重複分頁防護。另測同一筆明細連續收到 15 次 HTTP 或 JSON 限流，確認依序輪過主節點與兩個核准的備援共五圈後成功，整個過程只計入一筆明細。已檢查只查餘額時也會持續輪替、所有節點限流時自動回到主節點、手動暫停可中止倒數，以及已核對與待查的交易筆數。另用 Solana 公開系統程式地址呼叫主網 getBalance、getSignaturesForAddress 和 getTransaction，三項均收到有效回覆。沒有使用任何個人錢包進行實測。
+本次 219 項通過。包含原 CLI 範本的重複投資組合、註解和擴充欄位、二次匯入、資產配置回推、報價快取、成本優先順序、失敗續讀、去重與七條鏈的模擬節點回應。另以模擬節點測試連續 9 次限流、155 秒等待、213 筆明細分批完成、暫停與重複分頁防護。另測同一筆明細連續收到 15 次 HTTP 或 JSON 限流，確認依序輪過主節點與兩個核准的備援共五圈後成功，整個過程只計入一筆明細。已檢查只查餘額時也會持續輪替、所有節點限流時自動回到主節點、手動暫停可中止倒數，以及已核對與待查的交易筆數。另用 Solana 公開系統程式地址呼叫主網 getBalance、getSignaturesForAddress 和 getTransaction，三項均收到有效回覆。沒有使用任何個人錢包進行實測。
+
+用模擬 SPCXx 驗證 3,000 筆小額交易、不同穩定幣買入、部分賣出、清倉、原始及顯示數量不同、缺少部分付款和匯率。在 Chromium 驗證手動總成本的儲存與移除、補回付款前的確認、隱藏金額、切換 USD／TWD 和單筆交易仍在等待時，已下載交易的成本可先顯示。
 
 使用合成的 SPL 與 Token-2022 帳戶驗證節點漏列、同一帳戶重複出現、持有人不符、凍結帳戶、顯示倍率、極小餘額、舊區塊、無法核對與真正的零餘額。模擬舊快取只記錄轉出，另一次依 mint 查詢在第二個地址找回持倉。驗證遇到 429 仍可輪替，且發現一筆跨地址交易時只下載一次明細。單筆交易核對另測簽章和區塊驗證、空白資料拒寫、其他代幣不變。
 
@@ -76,7 +78,7 @@ ANDROID_JSON_JAR="$PWD/../android-json.jar" ./tests/native/run.sh
 ./gradlew lintRelease
 ```
 
-模擬連線執行 74 項節點傳輸檢查（含 HTTP 429、秒數與日期形式的 Retry-After）、52 項公開報價網址與授權檢查及 61 項公告來源與外部連結檢查。另驗證單鏈及七鏈通知的計數、分頁、限流倒數、暫停和隱私欄位。測試目錄的 MainActivity 只提供限長文字讀取方法。實際 App 由 Android Gradle Plugin 建置。Lint 未報告問題，zipalign、apksigner 的 v2 與 v3 檢查均通過。APK 宣告 `INTERNET`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_DATA_SYNC` 及 `POST_NOTIFICATIONS`。檔案透過系統選擇器授權。
+模擬連線執行 74 項節點傳輸檢查（含 HTTP 429、秒數與日期形式的 Retry-After）、55 項公開報價網址與授權檢查及 61 項公告來源與外部連結檢查。另驗證單鏈及七鏈通知的計數、分頁、限流倒數、暫停和隱私欄位。測試目錄的 MainActivity 只提供限長文字讀取方法。實際 App 由 Android Gradle Plugin 建置。Lint 未報告問題，zipalign、apksigner 的 v2 與 v3 檢查均通過。APK 宣告 `INTERNET`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_DATA_SYNC` 及 `POST_NOTIFICATIONS`。檔案透過系統選擇器授權。
 
 Android 12 軟體模擬器已成功安裝 APK 並完成覆蓋安裝。以相同的 Vault.java 獨立測試 Android Keystore，確認繁中資料讀寫、兩個儲存區隔離、重複儲存產生不同密文、竄改後拒讀和清除。未使用實體手機。
 

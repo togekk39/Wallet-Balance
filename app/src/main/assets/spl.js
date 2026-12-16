@@ -109,10 +109,13 @@ export async function readTokens(owner, watched, rpc, options) {
       check(!before || before.mint === mint)
       // The raw second pass only needs to fill in configured token accounts.
       if (binary && !watched.has(mint)) continue
-      let qty, units = info.units ?? info.tokenAmount?.amount, observed = slot
-      if (info.tokenAmount) qty = amount(info.tokenAmount)
+      let qty, rawQty, units = info.units ?? info.tokenAmount?.amount, observed = slot
+      if (info.tokenAmount) {
+        qty = amount(info.tokenAmount)
+        if (units != null) rawQty = Number(units + 'e-' + info.tokenAmount.decimals)
+      }
       else if (units === '0') qty = 0
-      else if (before?.units === units && before.qty > 0) qty = before.qty
+      else if (before?.units === units && before.qty > 0) { qty = before.qty; rawQty = before.rawQty }
       else {
         if (!watched.has(mint)) {
           options.onWarning?.('有未追蹤的代幣帳戶缺少可解析的數量。')
@@ -133,11 +136,12 @@ export async function readTokens(owner, watched, rpc, options) {
         if (slot && observed === slot) check(reply.value?.amount === units)
         qty = amount(reply?.value)
         units = reply.value.amount
+        if (units != null) rawQty = Number(units + 'e-' + reply.value.decimals)
         options.step()
       }
       if (before && before.qty !== qty) check(observed > (before.slot || 0), '節點回傳衝突的代幣數量，保留上次餘額')
       unresolved.delete(pubkey)
-      entries.set(pubkey,{mint,qty,units,slot:observed})
+      entries.set(pubkey,{mint,qty,rawQty,units,slot:observed})
     }
     options.step()
   }
@@ -178,8 +182,16 @@ export async function readTokens(owner, watched, rpc, options) {
   }
   for (const mint of unresolved.values()) uncertain.add(mint)
   const accounts = [], balances = {}
-  for (const [pubkey,{mint,qty}] of entries) {
-    if (watched.has(mint)) accounts.push(pubkey)
+  for (const [pubkey,{mint,qty,rawQty}] of entries) {
+    if (watched.has(mint)) {
+      accounts.push(pubkey)
+      // Keep raw quantities separate from UI balances. NaN disqualifies
+      // the entire mint if even one positive account lacks base units.
+      if (options.rawTotals && qty) {
+        const totals = options.rawTotals
+        totals.set(mint, (totals.get(mint) ?? 0) + rawQty)
+      }
+    }
     if (qty) balances[mint] = (balances[mint] || 0) + qty
   }
   return {accounts,balances,uncertain}

@@ -1,6 +1,6 @@
 // The caller obtains consent for a single HTTPS endpoint. Never follow a
 // redirect, discover a fallback host, or send a configuration file to the node.
-import { solanaRows } from './chain.js';
+import { solanaRows, CASH, transactionPayment } from './chain.js';
 import { readOther } from './altchains.js';
 import { solKey, tokenPrograms, watchedMints, readTokens, balanceHints } from './spl.js';
 export { watchedMints } from './spl.js';
@@ -115,7 +115,8 @@ async function solanaBalances(config, rpc, owners, options) {
   const balances = { '@native': 0 };
   const accountsByOwner = {};
   const uncertain = new Set();
-  const tokenOptions = {...options,hints:balanceHints(options)};
+  const rawTotals = new Map();
+  const tokenOptions = {...options,rawTotals,hints:balanceHints(options)};
   if (options.audit) Object.assign(options.audit,{recovered:0,lookups:0});
   for (const owner of owners) {
     const native = await rpc('getBalance', [owner, finalized]);
@@ -174,6 +175,12 @@ async function solanaBalances(config, rpc, owners, options) {
     for (const mint of uncertain) balances[mint] = null;
   }
   if (options.accounts) Object.assign(options.accounts, accountsByOwner);
+  for (const [mint,qty] of rawTotals) {
+    if (balances[mint] > 0 && Number.isFinite(qty) && qty > 0 && qty !== balances[mint]) {
+      if (!details.rawBalances) details.rawBalances = {};
+      details.rawBalances[mint] = qty;
+    }
+  }
   if (options.breakdown) Object.assign(options.breakdown,details);
   return balances;
 }
@@ -225,15 +232,44 @@ export async function reviewTransaction(config, request, rows, review) {
     Array.isArray(tx.meta.postTokenBalances) &&
     [...tx.meta.preTokenBalances,...tx.meta.postTokenBalances].some(t=>t.mint===mint && owners.has(t.owner)),
     '無法核對此代幣的交易前後餘額，保留原紀錄');
-  const matches = solanaRows({...tx,blockTime:tx.blockTime ?? local[0].time},owners).filter(row=>row.deltas[mint]);
+  const verified = solanaRows({...tx,blockTime:tx.blockTime ?? local[0].time},owners);
+  const matches = verified.filter(row=>row.deltas[mint]);
   const legs = matches.map(row=>({owner:row.owner,delta:row.deltas[mint]}));
   const prior = local.filter(row=>row.deltas[mint]);
   const different = prior.length !== legs.length ||
     legs.some(leg=>!prior.some(row=>row.owner===leg.owner && row.deltas[mint]===leg.delta));
-  return {signature,mint,legs,different,slot:tx.slot,time:matches[0]?.time || local[0].time,at:Date.now()};
+  const result = {signature,mint,legs,different,slot:tx.slot,time:matches[0]?.time || local[0].time,at:Date.now()};
+  // Old journals may only have the stock quantity. Offer a separate,
+  // opt-in repair only for a matching, unambiguous single-token purchase.
+  if (!different && !CASH.has(mint) && legs.reduce((n,l)=>n+l.delta,0)>0 &&
+      !local.some(r=>Object.keys(r.deltas).some(k=>CASH.has(k))) &&
+      transactionPayment(verified,signature).usd > 0) {
+    const payments = verified.flatMap(row=>Object.entries(row.deltas)
+      .filter(([key])=>CASH.has(key)).map(([key,delta])=>({owner:row.owner,mint:key,delta})));
+    const candidate = addPayments(local,{signature,payments,slot:tx.slot});
+    if (transactionPayment(candidate,signature).usd > 0) {
+      result.payments = payments;
+      result.different = true;
+    }
+  }
+  return result;
+}
+
+function addPayments(rows, {signature,payments,slot}) {
+  const local = rows.filter(r=>r.signature===signature);
+  check(local.length && !local.some(r=>Object.keys(r.deltas).some(k=>CASH.has(k))), '付款紀錄已變更，請重新核對');
+  const byOwner = new Map(local.map(row=>[row.owner,{...row,deltas:{...row.deltas}}]));
+  for (const {owner,mint,delta} of payments) {
+    check(CASH.has(mint) && Number.isFinite(delta),'付款紀錄無效');
+    if (!byOwner.has(owner)) byOwner.set(owner,{signature,owner,slot,time:local[0].time,deltas:{}});
+    byOwner.get(owner).deltas[mint] = delta;
+  }
+  return [...rows.filter(r=>r.signature!==signature), ...byOwner.values()]
+    .sort((a,b)=>b.time-a.time || (b.slot||0)-(a.slot||0));
 }
 
 export function applyReview(rows, review) {
+  if (review.payments) return addPayments(rows,review);
   const {signature,mint,legs,slot,time} = review;
   const changes = new Map(legs.map(leg=>[leg.owner,leg.delta]));
   const updated = [];

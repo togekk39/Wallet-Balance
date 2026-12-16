@@ -1,10 +1,45 @@
 // Pure parsers for local files and previously fetched transaction objects.
 const chains = ['solana', 'ethereum', 'arbitrum', 'tia', 'sei', 'osmosis'];
 const cosmos = { tia: 'utia', sei: 'usei', osmosis: 'uosmo' };
-const stable = {
+export const stable = {
   USDC: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
   USDT: 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'
 };
+export const cleanSum = (a, b) => {
+  const c = a + b
+  return Math.abs(c) < 1e-12 * Math.max(Math.abs(a), Math.abs(b)) ? 0 : c
+}
+
+export const CASH = new Set(Object.values(stable))
+
+// Count only unambiguous net payments, after cancellation of internal transfers.
+export function stablePayment(deltas) {
+  let received = 0, spent = 0, otherInput = false
+  for (const [mint, delta] of deltas) {
+    if (CASH.has(mint)) spent -= delta
+    else if (mint !== '@native') {
+      if (delta > 0) received++
+      if (delta < 0) otherInput = true
+    }
+  }
+  const reason = !Number.isFinite(spent) || spent <= 0 ? 'payment' :
+    received !== 1 ? 'multiple' : otherInput ? 'mixed' : null
+  return {usd:reason ? null : spent, reason}
+}
+
+// Inspect all token legs for one signature, including a separate paying owner.
+export function transactionPayment(rows, signature) {
+  const deltas = new Map(), owners = new Set()
+  for (const row of rows) {
+    if (row.signature !== signature || owners.has(row.owner)) continue
+    owners.add(row.owner)
+    for (const [mint, delta] of Object.entries(row.deltas)) {
+      deltas.set(mint, cleanSum(deltas.get(mint) || 0, delta))
+    }
+  }
+  return {...stablePayment(deltas), usdc:-(deltas.get(stable.USDC)||0), usdt:-(deltas.get(stable.USDT)||0)}
+}
+
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const isObject = o => o && typeof o === 'object' && !Array.isArray(o);
 const validKey = k => typeof k === 'string' && k.length > 0 && k.length <= 512 &&

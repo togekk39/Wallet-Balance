@@ -453,3 +453,49 @@ export function upsertPortfolio(raw, index, name, tokens) {
 export function portableConfig(raw) {
   return writeGroups(raw, null)
 }
+
+// Edit only the effective rule for this mint. Do not consolidate legacy
+// duplicate "portfolio" keys or copy a portfolio's flags into another one.
+export function setHoldingCost(raw, mint, cost) {
+  return guarded(() => {
+    const doc = documentFor(raw)
+    const cfg = normalize(readTree(doc))
+    const sol = doc.get('solana', true)
+    check(isMap(sol) && !doc.contents.anchor && !sol.anchor && !unsafe(mint), rawEdit)
+    const tokens = sol.get('tokens', true)
+    check(!isAlias(tokens) && !tokens?.anchor, rawEdit)
+    const base = isMap(tokens) ? tokens.get(mint, true) : null
+    const groups = []
+    for (const parent of [sol,tokens]) {
+      if (!isMap(parent)) continue
+      for (const pair of parent.items) if (keyOf(pair) === 'portfolio') {
+        checkEditable(pair.value)
+        groups.push(...groupsOf(doc,pair.value))
+      }
+    }
+    check(groups.length === cfg.solana.portfolios.length, rawEdit)
+    let rule = base
+    for (const group of groups) {
+      const list = group.get('tokens',true)
+      for (const map of isSeq(list) ? list.items : [list]) {
+        if (isMap(map) && map.has(mint)) rule = map.get(mint,true)
+      }
+    }
+    if (isMap(rule) && !rule.has('manual_cost') && isMap(base) && base.has('manual_cost')) rule = base
+    check(isMap(rule), rawEdit)
+    checkEditable(rule)
+    if (cost === null) rule.delete('manual_cost')
+    else {
+      check(Number.isFinite(cost.amount) && cost.amount >= 0 && /^[A-Z]{3,5}$/.test(cost.currency), '請確認成本和幣別。')
+      const old = rule.get('manual_cost',true)
+      if (isMap(old)) {
+        old.set('amount',cost.amount)
+        old.set('currency',cost.currency)
+      } else rule.set('manual_cost',doc.createNode(cost))
+    }
+    const intended = normalize(readTree(doc))
+    const output = serialize(doc,raw)
+    check(JSON.stringify(parseConfig(output)) === JSON.stringify(intended),rawEdit)
+    return output
+  })
+}

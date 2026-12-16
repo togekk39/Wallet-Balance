@@ -14,7 +14,7 @@ const positive = value => Number.isFinite(value) && value > 0
 // The CLI sample has both ticker shorthand and canonical IDs for the same assets.
 // Normalize lookups only, leaving the imported configuration unchanged.
 const stockIds = {
-  nvdax:'nvidia-xstock', aaplx:'apple-xstock', intcx:'intel-xstock',
+  spcxx:'spacex-xstocks', nvdax:'nvidia-xstock', aaplx:'apple-xstock', intcx:'intel-xstock',
   asmlx:'asml-xstock', tslax:'tesla-xstock', amdx:'amd-xstock',
   tsmx:'tsmc-xstock', msftx:'microsoft-xstock', metax:'meta-xstock',
   googlx:'alphabet-xstock', avgox:'broadcom-xstock', amznx:'amazon-xstock',
@@ -49,6 +49,7 @@ export function canonicalId(value) {
   // Reject separators, URL components and long address-like strings.
   if (!/^[a-z0-9][a-z0-9-]{0,79}$/.test(id) || /[a-z0-9]{32}/.test(id)) return ''
   if (/^0x[0-9a-f]{8}/.test(id) || id === 'constructor' || id === 'prototype') return ''
+  if (id === 'spacex-xstock') return 'spacex-xstocks'
   return own(stockIds, id) ? stockIds[id] : id
 }
 
@@ -172,10 +173,13 @@ export async function refreshPrices(assets, currency, cache, get, force = false)
   for (let start = 0; start < due.length; start += 24) {
     const group = due.slice(start, start + 24)
     const data = await request(CG, '/simple/price?ids=' + group.join(',') +
-      '&vs_currencies=' + vs + '&include_24hr_change=true&include_last_updated_at=true&precision=full', cache, get)
+      '&vs_currencies=' + (vs === 'usd' ? vs : vs + ',usd') + '&include_24hr_change=true&include_last_updated_at=true&precision=full', cache, get)
     const missing = []
     for (const id of group) {
       const item = data?.[id]
+      // Cost and market value need the same timestamp. A second USD
+      // batch used to be dropped when the first batch exhausted quota.
+      if (code !== 'USD') saveSpot(cache, id, 'USD', item?.usd, item?.usd_24h_change, item?.last_updated_at)
       if (saveSpot(cache, id, code, item?.[vs], item?.[vs + '_24h_change'], item?.last_updated_at)) count++
       else if (own(ccSymbols, id)) missing.push(id)
     }

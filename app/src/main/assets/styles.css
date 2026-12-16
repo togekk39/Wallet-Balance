@@ -511,3 +511,6 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 .orderIds dd{overflow-wrap:anywhere;text-align:right;margin:0;user-select:text}
 .orderFacts div:last-child b{color:var(--green)}
 @media(max-width:360px){.orderCard,.orderSummary{padding:12px}.orderName{gap:6px}.orderTotals b{font-size:17px}.orderAmounts,.orderFacts b{font-size:13px}.orderName .mark{width:28px;height:28px}}
+.stats .basisLine{grid-column:1/-1;display:flex;gap:8px;align-items:center;justify-content:space-between;color:var(--secondary);font-size:13px;border-top:1px solid var(--line);padding-top:5px;overflow-wrap:anywhere}
+.basisLine .textbtn{min-height:40px}
+.stats:has(.basisLine){padding-bottom:6px}

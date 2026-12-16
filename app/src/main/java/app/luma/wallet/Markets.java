@@ -44,9 +44,10 @@ final class Markets {
             if (pair.length!=2 || args.put(pair[0],pair[1])!=null) return false;
         }
         if ("api.coingecko.com".equals(u.getRawAuthority())) {
-            if (!args.getOrDefault(p.endsWith("/price") ? "vs_currencies" : "vs_currency","").matches("[a-z]{3,5}")) return false;
+            if (!p.endsWith("/price") && !args.getOrDefault("vs_currency","").matches("[a-z]{3,5}")) return false;
             if ("/api/v3/simple/price".equals(p)) {
                 if (!args.keySet().equals(new HashSet<>(Arrays.asList("vs_currencies","ids","include_24hr_change","include_last_updated_at","precision")))) return false;
+                if (!args.get("vs_currencies").matches("[a-z]{3,5}(,usd)?")) return false;
                 String[] ids = args.get("ids").split(",");
                 if (ids.length>24) return false;
                 for (String id : ids) if (!id.matches(ID)) return false;
@@ -91,7 +92,7 @@ final class Markets {
             c.setUseCaches(false);
             c.setInstanceFollowRedirects(false);
             c.setRequestProperty("Accept", "application/json");
-            if (stock) c.setRequestProperty("User-Agent", "Luma/1.5.6 (Android; public quotes)");
+            if (stock) c.setRequestProperty("User-Agent", "Luma/1.5.7 (Android; public quotes)");
             int status=c.getResponseCode(); if (status!=200) throw new HttpError(status,
                 NodeReader.retryAfterMs(c.getHeaderField("Retry-After"),System.currentTimeMillis()));
             return MainActivity.text(c.getInputStream(),4*1024*1024);

@@ -1155,6 +1155,125 @@ solana:
  assert.equal(JSON.parse(store.profile).holdings.solana[mint],2.5)
  await click('syncShow');await click('close')
 
+ // SPCXx with a legacy stock-only journal entry. No network before review.
+ {
+ const usdc='EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
+ const raw=`fiat: [TWD, USD]
+include_spl: true
+solana:
+  endpoint: https://verify.test/
+  addresses: [${owner}]
+  portfolio:
+    name: 科技股
+    tokens:
+      ${mint}: {symbol: SPCXx, coingecko: spcxx, target_pct: 100}
+`
+ const stamp=Date.now()-1000
+ const rows=[{signature:sig,owner,slot:123,time:stamp-3600000,deltas:{[mint]:1}},
+   {signature:'D'.repeat(88),owner,slot:100,time:stamp-86400000,deltas:{[mint]:1,[usdc]:-100}}]
+ const profile={raw,holdings:{solana:{[mint]:2}},currency:'TWD',rows,dates:{},sync:{},receipts:{},costs:{},
+   approvals:{},cooldowns:{},solanaAuto:false,online:false}
+ store.profile=JSON.stringify(profile)
+ store.prices=JSON.stringify({entries:Object.fromEntries([['TWD',4800],['USD',150]].map(([unit,price])=>
+   [unit+':spacex-xstocks',{time:stamp,series:[[stamp-86400000,price*.9],[stamp,price]]}]))})
+ last=null
+ let checks=0
+ batch=async(url,body)=>{
+   assert.equal(url,'https://verify.test/')
+   const {id,method,params}=JSON.parse(body)
+   assert.equal(method,'getTransaction')
+   assert.equal(params[0],sig)
+   checks++
+   const leg=(key,n)=>({owner,accountIndex:1,mint:key,uiTokenAmount:{amount:String(n),decimals:6}})
+   return JSON.stringify({id,result:{slot:123,transaction:{signatures:[sig]},blockTime:Math.floor(rows[0].time/1000),
+     meta:{err:null,preTokenBalances:[leg(usdc,120000000)],postTokenBalances:[{...leg(mint,1000000),accountIndex:2}]}}})
+ }
+ await load()
+ await click('asset','solana:'+mint)
+ const stats=()=>p.innerText('.stats.double')
+ assert.match(await stats(),/部分成本\s*NT\$3,200.00/)
+ assert.match(await stats(),/部分未實現損益\s*NT\$1,600.00/)
+ await p.locator('.basisLine').evaluate(el=>el.scrollIntoView({block:'center'}))
+ await screen('spcx-partial')
+ await click('costInfo')
+ assert.match(await p.innerText('#modal'),/未找到對應付款/)
+ await screen('spcx-cost')
+ await p.click('#modal [data-action=movement]')
+ assert.equal(checks,0)
+ await click('verifyTrade')
+ await click('ok')
+ await p.getByText('交易核對結果',{exact:true}).waitFor()
+ assert.equal(checks,1)
+ assert.deepEqual(JSON.parse(store.profile).rows,rows)
+ await click('reviewResult')
+ assert.match(await p.innerText('#modal'),/USDC 淨支出\s*120/)
+ await screen('spcx-payment')
+ await click('applyReview'); await click('ok')
+ assert.deepEqual(JSON.parse(store.profile).holdings,profile.holdings)
+ assert.equal(JSON.parse(store.profile).rows[0].deltas[usdc],-120)
+ assert.match(await stats(),/推算成本\s*NT\$7,040.00/)
+ assert.match(await stats(),/未實現損益\s*NT\$2,560.00/)
+ await click('costInfo');await click('editCost')
+ await p.fill('#basis','8000');await click('ok')
+ assert.match(await stats(),/手動成本\s*NT\$8,000.00/)
+ assert.match(JSON.parse(store.profile).raw,/manual_cost/)
+ await load()
+ await click('asset','solana:'+mint)
+ await click('costInfo');await click('editCost');await click('clearCost');await click('ok')
+ assert.match(await stats(),/推算成本\s*NT\$7,040.00/)
+ await click('back');await click('currency');await click('unit','USD')
+ await click('asset','solana:'+mint)
+ assert.match(await stats(),/推算成本\s*\$220.00/)
+ await p.setViewportSize({width:320,height:680})
+ await click('costInfo');await screen('spcx-usd-narrow')
+ await click('close')
+ await click('back');await click('eye');await click('asset','solana:'+mint)
+ await click('costInfo')
+ assert(!/220|\$80/.test(await p.innerText('#modal')))
+ assert.equal(await p.locator('[data-action="editCost"]').count(),0)
+ await click('close')
+ await p.setViewportSize({width:400,height:860})
+ assert.deepEqual(errors,[])
+ // Cost is available after a checkpoint while a different transaction is still in flight.
+ let release
+ const confirmed=Array.from({length:6},(_,i)=>'G'.repeat(87)+'123456'[i])
+ batch=async(url,body)=>{
+   const {id,method,params}=JSON.parse(body)
+   const reply=result=>JSON.stringify({id,result})
+   if(method==='getBalance')return reply({value:0})
+   if(method==='getTokenAccountsByOwner'){
+     const info={owner,mint,tokenAmount:{amount:'200000000',decimals:8,uiAmountString:'2'}}
+     return reply({value:params[1].programId.startsWith('Tokenz')?[{pubkey:'J'.repeat(44),account:{data:{parsed:{info}}}}]:[]})
+   }
+   if(method==='getSignaturesForAddress')return reply(params[0]===owner?confirmed.map(signature=>({signature})):[])
+   assert.equal(method,'getTransaction')
+   if(params[0]===confirmed[5])await new Promise(resolve=>{release=resolve})
+   const buy=params[0]===confirmed[0]
+   const leg=(mint,n)=>({owner,mint,uiTokenAmount:{amount:String(n),decimals:6}})
+   return reply({transaction:{signatures:[params[0]]},slot:123,blockTime:Math.floor(stamp/1000),
+     meta:{err:null,preTokenBalances:buy?[leg(usdc,240000000)]:[],postTokenBalances:buy?[leg(mint,2000000)]:[]}})
+ }
+ store.profile=JSON.stringify({...profile,rows:[]})
+ last=null
+ await load()
+ await click('asset','solana:'+mint)
+ assert.match(await stats(),/缺少入帳紀錄/)
+ await click('back')
+ await click('syncOne');await click('approve','solana');await click('ok')
+ await click('syncMin')
+ await click('asset','solana:'+mint)
+ await p.locator('.stats').filter({hasText:'NT$7,680.00'}).waitFor({timeout:10000})
+ assert(session&&!session.finished)
+ await p.waitForTimeout(650)
+ assert.equal(typeof release,'function')
+ release()
+ await p.getByText('同步完成 · 查看結果').waitFor()
+ await click('syncShow');await click('close')
+ assert.match(await stats(),/未實現損益\s*NT\$1,920.00/)
+ console.log('PASS: live cost from completed Solana batch before last pending transaction')
+ console.log('PASS: SPCXx TWD partial coverage, missing payment review, local cost edit, reload, USD, masking')
+ }
+
  // Stock valuation flow with asymmetric quantities, two issuers and one ticker.
  const secondaryMint='T'.repeat(44)
  const eqConfig=`fiat: [USD, TWD]

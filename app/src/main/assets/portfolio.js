@@ -1,3 +1,4 @@
+import {CASH,stablePayment,cleanSum} from './chain.js'
 import {instrument, compareIssuers} from './equities.js'
 import {bound,startTolerance} from './chart.js'
 import {symbols as osmosisSymbols} from './vendor/osmosis.js'
@@ -13,10 +14,6 @@ const NATIVE = {
   osmosis: ['OSMO', 'osmosis', 'uosmo'],
   ux: ['UX', 'ux-chain', 'uumee']
 }
-const CASH = new Set([
-  'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', // USDC
-  'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'  // USDT
-])
 const AS_OF_LIMIT = 36 * 3600_000
 const known = Number.isFinite
 const number = x => known(x) ? x : null
@@ -24,10 +21,6 @@ const positive = x => known(x) && x > 0
 const own = (obj, key) => obj != null && Object.prototype.hasOwnProperty.call(obj, key)
 const byTime = (a, b) => a[0] - b[0]
 const byValue = (a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity)
-const cleanSum = (a, b) => {
-  const c = a + b
-  return Math.abs(c) < 1e-12 * Math.max(Math.abs(a), Math.abs(b)) ? 0 : c
-}
 
 // A present chain is a complete balance response, so an omitted mint has
 // quantity zero. A missing chain (e.g. before first sync) has no known amounts.
@@ -111,7 +104,7 @@ function movements(rows, now) {
   for (const row of rows) {
     if (!row.signature || !positive(row.time) || row.time > now || !row.deltas) continue
     if (!transactions.has(row.signature)) {
-      transactions.set(row.signature, {time: row.time, slot: row.slot || 0, owners: new Set(), deltas: new Map()})
+      transactions.set(row.signature, {signature:row.signature, time: row.time, slot: row.slot || 0, owners: new Set(), deltas: new Map()})
     }
     const tx = transactions.get(row.signature)
     if (tx.owners.has(row.owner)) continue
@@ -122,21 +115,48 @@ function movements(rows, now) {
   }
   const index = new Map()
   const ordered = [...transactions.values()].sort((a, b) => (a.time - b.time) || (a.slot - b.slot))
-  for (const {time, deltas} of ordered) {
-    let received = 0
-    let spent = 0
-    for (const [mint, delta] of deltas) {
-      if (CASH.has(mint)) spent -= delta
-      else if (delta > 0 && mint !== '@native') received++
-    }
+  for (const {time, signature, deltas} of ordered) {
+    const payment = stablePayment(deltas)
     for (const [mint, delta] of deltas) {
       if (!index.has(mint)) index.set(mint, [])
       if (!delta) continue
-      const buy = received === 1 && spent > 0 && delta > 0 && !CASH.has(mint) && mint !== '@native'
-      index.get(mint).push({time, delta, usd: buy ? spent : null})
+      const buy = delta > 0 && !CASH.has(mint) && mint !== '@native'
+      index.get(mint).push({time, signature, delta, usd:buy ? payment.usd : null, reason:payment.reason})
     }
   }
   return index
+}
+
+// Undo disposals at the moving average. A sale dilutes all earlier lots
+// equally. Only the surviving fraction of each verified purchase contributes.
+// A missing payment does not erase known purchases or make a transfer free.
+function remainingCost(qty, changes) {
+  let balance = qty, retained = 1, usd = 0, covered = 0
+  let scale = qty, correction = 0, issue = null
+  for (let i = changes.length - 1; i >= 0 && balance > 0; i--) {
+    const trade = changes[i]
+    const {delta} = trade
+    scale = Math.max(scale, Math.abs(delta), balance)
+    // Compensate for rounding when unwinding many small fills.
+    const change = -delta - correction
+    let before = balance + change
+    correction = (before - balance) - change
+    // A tiny first fill may follow subtraction of a much larger amount.
+    // Only forgive machine rounding, never a fixed token quantity.
+    if (delta > 0 && Math.abs(before) <= 8 * Number.EPSILON * scale) before = 0
+    if (before < 0) {
+      issue = {reason:'balance', signature:trade.signature}
+      break
+    }
+    if (delta < 0) retained *= balance / before
+    else if (positive(trade.usd)) {
+      usd += trade.usd * retained
+      covered += delta * retained
+    } else if (!issue) issue = {reason:trade.reason, signature:trade.signature}
+    balance = before
+  }
+  if (balance > 0 && !issue) issue = {reason:changes.length ? 'opening' : 'empty'}
+  return {usd:number(usd), fraction:issue ? Math.min(1,covered/qty) : 1, ...issue}
 }
 
 function market(asset, quote, currency, now) {
@@ -161,8 +181,7 @@ function market(asset, quote, currency, now) {
   return {...asset, price, change, dayPnl, time, series, value}
 }
 
-// Walk backwards from the actual balance, then forwards through the same
-// events for average cost. A transfer in with no known basis is not a free buy.
+// Walk backwards from the actual balance to reconstruct historical quantities.
 function history(asset, changes, now) {
   const {qty, series} = asset
   const qtySeries = [], valueSeries = []
@@ -180,19 +199,13 @@ function history(asset, changes, now) {
     initial = before
   }
   const firstTime = start ? changes[start - 1].time : 0
-  let basis = initial === 0 ? 0 : null
   let amount = initial
   let i = start, j = 0, priceTime, lastPrice
   while (j < series.length && series[j][0] < firstTime) j++
   while (i < changes.length || j < series.length) {
     const t = Math.min(changes[i]?.time ?? Infinity, series[j]?.[0] ?? Infinity)
     while (i < changes.length && changes[i].time === t) {
-      const {delta, usd} = changes[i++]
-      const next = cleanSum(amount, delta)
-      if (next === 0) basis = 0
-      else if (delta < 0) basis = amount > 0 && basis !== null ? number(basis * next / amount) : null
-      else basis = basis !== null && usd !== null ? number(basis + usd) : null
-      amount = next
+      amount = cleanSum(amount, changes[i++].delta)
     }
     if (series[j]?.[0] === t) [priceTime, lastPrice] = series[j++]
     qtySeries.push([t, amount])
@@ -201,7 +214,7 @@ function history(asset, changes, now) {
   }
   if (qtySeries[qtySeries.length - 1]?.[0] !== now) qtySeries.push([now, qty])
   const historyMode = start < changes.length ? 'trades' : 'current'
-  return {qtySeries, valueSeries, historyMode, historyPartial, usdBasis: qty > 0 ? basis : null}
+  return {qtySeries, valueSeries, historyMode, historyPartial}
 }
 
 function converter(assets, quote, currency) {
@@ -381,7 +394,7 @@ function stockView(total, portfolios, costs, tx, prices, now) {
       if (targets.size>1 && !members[0].excluded) conflict=true
       const changes = members.filter(a=>a.chain==='solana').flatMap(a=>
         (tx.get(a.mint)||[]).map(r=>({...r,delta:r.delta*a.instrument.ratio}))).sort((a,b)=>a.time-b.time)
-      const {usdBasis,...series} = history({qty,series:ref.series},changes,now)
+      const series = history({qty,series:ref.series},changes,now)
       const held = members.filter(a=>a.qty!==0)
       const eligible = held.filter(a=>!a.excludePnl)
       const includedValue = positive(ref.price)&&eligible.every(a=>known(a.qty))?
@@ -407,7 +420,7 @@ function stockView(total, portfolios, costs, tx, prices, now) {
   return {assets:all.assets,total:all,portfolios:portfolios.map(reprice)}
 }
 
-export function buildPortfolio(config, holdings, rows, quote, currency, now = Date.now(), cachedCosts = {}, prices = null) {
+export function buildPortfolio(config, holdings, rows, quote, currency, now = Date.now(), cachedCosts = {}, prices = null, rawBalances = {}) {
   const unit = currency.toUpperCase()
   const tx = movements(rows, now)
   const marketRows = descriptors(config, holdings).map(a => market(a, quote, unit, now))
@@ -423,16 +436,21 @@ export function buildPortfolio(config, holdings, rows, quote, currency, now = Da
   }
   const assets = marketRows.map(a => {
     const changes = a.chain === 'solana' ? tx.get(a.mint) || [] : []
-    const {usdBasis, ...series} = history(a, changes, now)
+    const series = history(a, changes, now)
+    // getTransaction records base units. Token-2022 display units may differ.
+    const raw = a.chain === 'solana' ? rawBalances[a.mint] : null
+    const balance = positive(raw) ? raw : a.qty
+    const info = positive(balance) && !a.manual && a.chain === 'solana' &&
+      a.mint !== '@native' && !CASH.has(a.mint) ? remainingCost(balance, changes) : null
     const {manual, ...asset} = a
     let cost = null, source = null
     if (positive(a.qty)) {
       if (manual) {
         source = 'manual'
         if (manual.amount >= 0) cost = convert(manual.amount, manual.currency)
-      } else if (positive(usdBasis)) {
+      } else if (positive(info?.usd) && !info.reason) {
         source = 'trades'
-        cost = convert(usdBasis, 'USD')
+        cost = convert(info.usd, 'USD')
       } else if (a.chain === 'solana' && a.mint !== '@native' && a.coingecko &&
           symbols.get(a.symbol) === 1 && own(cachedCosts, a.symbol)) {
         const entry = cachedCosts[a.symbol]
@@ -445,9 +463,19 @@ export function buildPortfolio(config, holdings, rows, quote, currency, now = Da
     }
     const pnl = cost !== null && known(a.value) ? number(a.value - cost) : null
     costs.set(a.id, {cost, pnl})
+    let costInfo = null
+    if (!a.hideCost && positive(a.qty) && (source || info)) {
+      const reason = source ? cost === null ? 'fx' : null : info.reason
+      const partial = !source && positive(info.usd) && positive(info.fraction)
+      const partCost = partial ? convert(info.usd, 'USD') : null
+      costInfo = {reason, signature:source ? null : info.signature, manual,
+        usd:source === 'trades' || partial ? info.usd : null,
+        covered:partial ? a.qty * info.fraction : null, partCost,
+        partPnl:known(partCost) && known(a.value) ? number(a.value * info.fraction - partCost) : null}
+    }
     const costSource = a.hideCost || cost === null ? null : source
     return {...asset, ...series, hasMovements: a.chain === 'solana' && tx.has(a.mint),
-      costSource, cost: a.hideCost ? null : cost, pnl: a.hideCost ? null : pnl}
+      costInfo, costSource, cost: a.hideCost ? null : cost, pnl: a.hideCost ? null : pnl}
   }).sort(byValue)
   const sol = new Map(assets.filter(a => a.chain === 'solana').map(a => [a.mint, a]))
   const portfolios = (config.solana?.portfolios || []).map((p, i) => {

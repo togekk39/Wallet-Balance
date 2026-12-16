@@ -5,9 +5,9 @@ import {benchmarks,indexFeed} from './indices.js'
 import {call} from './bridge.js'
 import {buildPortfolio, chartHoldings, tokenMovements} from './portfolio.js'
 import {stockQuote,refreshStocks,spreadLimit} from './equities.js'
-import {parseConfig, editConfig, upsertPortfolio, portableConfig} from './config.js'
+import {parseConfig, editConfig, upsertPortfolio, portableConfig, setHoldingCost} from './config.js'
 import {getQuote, refreshPrices, refreshHistory, backfillHistory, historyDepth, mergePriceFile, canonicalId} from './quotes.js'
-import {cliBalances, cliCosts, mergeTransactions} from './chain.js'
+import {cliBalances, cliCosts, mergeTransactions, transactionPayment} from './chain.js'
 import {solKey,watchedMints} from './spl.js'
 import {endpoints, solanaBackups, applyReview} from './rpc.js'
 import {owners, permissionScope, validApprovals, syncPlan} from './sync.js'
@@ -17,7 +17,7 @@ import {esc, icon, mark, brand, ring, colors} from './icons.js'
 import {chartWindow, periodStart, plot, scrub, spark, zoomRange, panRange, resetRange, restoreRange, historyPeriod, historyGap, repaintChart} from './chart.js'
 
 const names={solana:'Solana',ethereum:'Ethereum',arbitrum:'Arbitrum',tia:'Celestia',sei:'Sei',osmosis:'Osmosis',ux:'UX / Umee'}
-const ticker={NVDA:'NVIDIA',AAPL:'Apple',TSLA:'Tesla',MSFT:'Microsoft',AMZN:'Amazon',ASML:'ASML',INTC:'Intel',SOL:'Solana',ETH:'Ethereum',BTC:'Bitcoin',GOOGL:'Alphabet',META:'Meta',AMD:'AMD',TSM:'TSMC',PLTR:'Palantir'}
+const ticker={SPCX:'SpaceX',NVDA:'NVIDIA',AAPL:'Apple',TSLA:'Tesla',MSFT:'Microsoft',AMZN:'Amazon',ASML:'ASML',INTC:'Intel',SOL:'Solana',ETH:'Ethereum',BTC:'Bitcoin',GOOGL:'Alphabet',META:'Meta',AMD:'AMD',TSM:'TSMC',PLTR:'Palantir'}
 const $=s=>document.querySelector(s)
 const day=86400000, spans={1:'1日',7:'1週',30:'1月',90:'3月',365:'1年',999:'全部'}
 const blank='fiat: [USD, TWD, EUR]\ninclude_sol_stake: false\ninclude_spl: true\nsolana:\n  addresses: []\n  tokens: {}\n'
@@ -79,7 +79,7 @@ function derive(){
     cfg=withNodes(parseConfig(state.raw),state)
     cur=state.currency||cfg.fiat[0]?.toUpperCase()||'USD'
     if(!/^[A-Z]{3,5}$/.test(cur)) cur='USD'
-    model=buildPortfolio(cfg,state.holdings,state.rows,(a,c)=>getQuote(a,c,cache),cur,now,state.costs,choice)
+    model=buildPortfolio(cfg,state.holdings,state.rows,(a,c)=>getQuote(a,c,cache),cur,now,state.costs,choice,state.nativeDetails?.solana?.rawBalances)
   }
 }
 async function save(patch,repaint=true){
@@ -606,6 +606,7 @@ function equityDetail(a){
     (a.warning?`<div class="priceAlert" role="status"><b>!</b><span>${warningText(a)}</span></div>`:'')+
     note(hint)+title('合併持倉')+
     `<div class="stats double">${stat('持倉市值',money(a.value))}${stat('等值股數',amount(a.qty))}${valuation}</div>`+
+    (!a.hideCost&&a.qty>0&&!known(a.cost)?note('部分代幣缺少成本。點下方「代幣明細」中的持倉可查看原因。'):'')+
     title('發行商報價',`<small>${a.available} / ${a.issuers.length} 家 · 每股</small>`)+quotes+
     `<div class="observation meanLine"><span>算術平均</span><strong>${money(a.average,true)}</strong></div>`+
     note('每家取一份最新有效報價，依換股比例換算。價差或相對股價偏離達 '+spreadLimit+'% 會提醒。')+
@@ -835,13 +836,21 @@ function tradeSheet(mint,signature){
   const canVerify=personal()&&cfg.include_spl&&endpoints(cfg).solana&&
     /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(signature)&&solKey(mint)
   const query=canVerify?btn('verifyTrade',icon('refresh',17)+'核對這筆交易',signature,'soft'):''
+  const payment=transactionPayment(personal()?state.rows:example.rows,signature)
+  const cashLines=({usdc,usdt})=>[['USDC',usdc],['USDT',usdt]].filter(([,n])=>n)
+    .map(([unit,n])=>`<div class="observation"><span>${unit} ${n>0?'淨支出':'淨收入'}</span><b>${privateText(amount(Math.abs(n)))}</b></div>`).join('')
+  const showCash=t.delta>0&&asset('solana:'+mint)?.stock&&!asset('solana:'+mint)?.hideCost
   const comparison=review?title('鏈上核對 · '+dt(review.at))+
     (lines(review.legs.map(r=>[r.owner,r.delta]))||note('已設定地址沒有淨變化。'))+
-    (review.different?note('鏈上與本機紀錄不同。套用後只更新這筆交易中此代幣的變化，其他代幣和目前餘額會保留。')+
+    (review.payments?note('數量一致，鏈上另有本機缺少的付款。')+
+      (showCash?cashLines(transactionPayment(applyReview(state.rows,review),signature)):'')+
+      btn('applyReview','補回付款紀錄','','primary'):
+    review.different?note('鏈上與本機紀錄不同。套用後只更新這筆交易中此代幣的變化，其他代幣和目前餘額會保留。')+
       btn('applyReview','採用鏈上紀錄','','primary'):note('與本機紀錄一致。')):''
   sheet(name+' · 代幣變化',note(stampFull(t.time)+' · '+esc(short(signature)))+
     title('本機紀錄',`<b class="${dir(t.delta)}">合計 ${deltaLabel(t.delta)}</b>`)+lines([...t.legs])+
-    note('這是交易前後的數量差。轉帳、存入其他帳戶或兌換都可能讓數量減少，無法單憑負數判定賣出。')+
+    (showCash?cashLines(payment)||note('同一筆交易未記錄 USDC／USDT 付款。'):'')+
+    (showCash?'':note('這是交易前後的數量差。轉帳、存入其他帳戶或兌換都可能讓數量減少，無法單憑負數判定賣出。'))+
     comparison+query)
   const verify=$('#modal [data-action="verifyTrade"]')
   if(verify)verify.onclick=e=>{
@@ -995,15 +1004,71 @@ function chainDetail(k){
     (personal()&&!cfg[k]?actionRow('edit','plus','新增 '+symbols[k]+' 公開地址','同步後即可查看原生幣與質押明細',k):'')+
     chainSection(k)
 }
+const costReasons={
+  fx:['缺少換算匯率','目前沒有可用的幣別換算報價。請下拉更新行情，或匯入相同時段的兩種幣別報價。'],
+  balance:['數量與交易對不上','回推這筆入帳前的數量會小於零。請同步 Solana，核對最新餘額及有無漏掉的交易。'],
+  opening:['缺少期初成本','目前持有的數量超過交易紀錄可回推的數量。請同步 Solana 或補入較早的交易。'],
+  empty:['缺少入帳紀錄','請同步 Solana 或匯入包含取得成本的交易紀錄。'],
+  payment:['未找到對應付款','請核對這筆入帳的 USDC／USDT 支出。若付款與入帳分屬不同交易，可依成交紀錄設定總成本。'],
+  multiple:['同筆收到多種代幣','同一筆付款收到多種代幣，無法確認各自的成交金額。'],
+  mixed:['同筆付出多種資產','這筆交易除了 USDC／USDT，還有其他代幣支出，無法確認完整成本。']
+}
+function costSheet(a){
+  const info=a.costInfo
+  if(!info)return
+  const row=(key,v)=>`<div class="observation"><span>${key}</span><b>${privateText(v)}</b></div>`
+  const coverage=info.covered??(known(a.cost)||info.reason==='fx'?a.qty:0)
+  const origin={manual:'依 YML 手動總成本計算。持倉變動後請同步調整此金額。',cache:'來自本機匯入的 CLI 成本快取。'}[a.costSource]
+  const issue=info.reason&&costReasons[info.reason]
+  sheet(a.symbol+' · 成本明細',
+    row('已核對數量',amount(coverage)+' / '+amount(a.qty)+' 枚')+
+    (info.usd&&cur!=='USD'?row('剩餘美元成本','US$'+fmt(info.usd)):'')+
+    (known(info.partCost)?row('部分成本',money(info.partCost))+row('部分未實現損益',money(info.partPnl)):known(a.cost)?row('持倉成本',money(a.cost))+row('未實現損益',money(a.pnl)):'')+
+    (issue?title(issue[0])+note(issue[1]):'')+
+    (info.signature?btn('movement','查看這筆交易'+icon('right',16),info.signature,'soft'):'')+
+    (info.covered?note('部分成本和損益只涵蓋已核對的數量，未納入組合的成本與損益合計。'):'')+
+    (info.covered&&info.partCost===null?note(costReasons.fx[1]):'')+
+    (issue?'':note(origin||'依 USDC／USDT 淨支出估算美元成本，部分轉出時按移動平均成本扣減。'))+
+    (concealed?note('顯示金額後即可設定總成本。'):btn('editCost',info.manual?'修改手動總成本':'設定持倉總成本',a.id,'soft')))
+}
+async function saveCost(a,cost){
+  if(activeSync)throw Error('同步完成後再修改成本')
+  const raw=setHoldingCost(state.raw,a.mint,cost)
+  await save({raw})
+  close()
+  notify(cost?'已儲存手動總成本':'已移除這筆手動成本')
+}
+function editCost(a){
+  const manual=a.costInfo?.manual
+  const currency=manual?.currency.toUpperCase()||cur
+  const units=[...new Set([currency,cur,'USD','TWD'])]
+  sheet(a.symbol+' · 持倉總成本',
+    note('填寫目前持有 '+amount(a.qty)+' 枚的合計取得成本。請勿填單價或目前市值。')+
+    '<label>幣別<select id="costUnit">'+units.map(c=>'<option>'+esc(c)+'</option>').join('')+'</select></label>'+
+    `<label>總成本<input id="basis" inputmode="decimal" autocomplete="off" value="${manual?.amount??''}"></label>`+
+    note('存入本機 YML 的 manual_cost，匯出時會包含此金額。手動成本優先於推算值，持倉改變後需自行調整。')+
+    (manual?btn('clearCost','移除手動成本',a.id,'remove'):''),'儲存總成本',()=>{
+      const value=$('#basis').value.trim()
+      if(!/^\d+(\.\d+)?$/.test(value)||!known(+value))throw Error('請填寫有效的總成本')
+      return saveCost(a,{amount:+value,currency:$('#costUnit').value})
+    })
+}
 function detail(a){
   const trades=a.chain==='solana'?tokenMovements(personal()?state.rows:example.rows,a.mint):[]
   const modes=[['price','價格'],['value','持倉市值'],['qty','數量']]
-  const costLabel={cache:'快取成本',manual:'手動成本',trades:'推算成本'}[a.costSource]||'成本'
+  const info=a.costInfo
+  const partial=a.stock&&known(info?.partCost)
+  const costLabel=partial?'部分成本':{cache:'快取成本',manual:'手動成本',trades:'推算成本'}[a.costSource]||'成本'
+  const profit=partial?info.partPnl:a.pnl
+  const explain=personal()&&info&&a.stock&&a.chain==='solana'
+  const summary=partial?'已核對 '+privateText(amount(info.covered)+' / '+amount(a.qty))+' 枚':
+    info?.reason?costReasons[info.reason]?.[0]:''
   return header(instrumentTitle(a),true)+
     metricSwitch(modes)+graph(a,metric)+
     title('我的持倉',personal()?link('quantity','編輯',a.id):'')+
     `<div class="stats double">${stat('持倉市值',money(a.value))}${stat('持有數量',amount(a.qty))}
-    ${a.hideCost?'':stat(costLabel,money(a.cost))+stat('未實現損益',`<span class="${dir(a.pnl)}">${money(a.pnl)}</span>`)}</div>`+
+    ${a.hideCost?'':stat(costLabel,money(partial?info.partCost:a.cost))+stat(partial?'部分未實現損益':'未實現損益',`<span class="${dir(profit)}">${money(profit)}</span>`)}
+    ${explain?`<div class="basisLine"><span>${summary||'持倉成本來源'}</span>${link('costInfo','成本明細',a.id)}</div>`:''}</div>`+
     (a.mint==='@native'?chainSection(a.chain):a.chain==='osmosis'&&personal()?
       actionRow('orders','list','Osmosis 掛單','查看鎖定金額與成交待領明細'):'')+
     stockStatus(a,trades.length>0)+
@@ -1060,7 +1125,7 @@ function wallet(){
     title('本機資料')+`<div class="fileActions">${files}</div>`+
     actionRow('files','folder','匯入本機資料','CLI 餘額、交易紀錄、歷史價格')+
     actionRow('raw','pen','編輯原始 YML','代幣、投資組合、成本與進階設定')+
-    btn('clear','清除本機資料','','remove')+note('Luma 1.5.6 · 本機加密儲存，僅提供唯讀查詢。')
+    btn('clear','清除本機資料','','remove')+note('Luma 1.5.7 · 本機加密儲存，僅提供唯讀查詢。')
 }
 function render(enter=false){
   const {page,id}=route()
@@ -1190,6 +1255,11 @@ function editQty(a){
       if(a.chain==='solana')delete costs[a.symbol]
       const nativeDetails={...state.nativeDetails}
       if(a.mint==='@native')delete nativeDetails[a.chain]
+      else if(a.chain==='solana'&&nativeDetails.solana?.rawBalances){
+        const rawBalances={...nativeDetails.solana.rawBalances}
+        delete rawBalances[a.mint]
+        nativeDetails.solana={...nativeDetails.solana,rawBalances}
+      }
       await save({holdings,costs,nativeDetails,...(a.chain==='solana'?{splChecked:0}:{}),dates:{...state.dates,[a.chain]:Date.now()}})
       close()
     })
@@ -1693,17 +1763,24 @@ async function followSync(snapshot,expand=true){
     if(expand)open()
     else paint()
     const loaded=new Set()
+    let latestAdded=0,lastRead=0
     while(!snapshot.finished){
       // The foreground service can keep looking for missing transactions
       // for hours. Read each completed balance snapshot without writing it
       // back or disturbing the active sheet or the user's display settings.
       const ready=jobs.filter(j=>j.balancesSaved&&!loaded.has(j.chain))
-      if(ready.length){
+      // A slow archive may leave one signature pending for hours. Read
+      // completed batches without waiting for every deferred transaction.
+      const sol=jobs.find(j=>j.chain==='solana')
+      const added=sol?.added||0
+      if(ready.length||added!==latestAdded&&(!latestAdded||Date.now()-lastRead>=5000||sol.wait||sol.phase==='done')){
         try{
           const latest=JSON.parse(await call('read','profile'))
           for(const j of ready)loaded.add(j.chain)
-          const {holdings,dates,costs,splChecked,nativeDetails}=latest
-          state={...state,holdings,dates,costs,splChecked,nativeDetails}
+          const {holdings,dates,costs,splChecked,nativeDetails,rows,sync,review}=latest
+          state={...state,holdings,dates,costs,splChecked,nativeDetails,rows,sync,review}
+          lastRead=Date.now()
+          latestAdded=added
           derive()
           render()
         }catch{notify('無法讀取最新持倉，結束時會再次讀取')}
@@ -2081,7 +2158,6 @@ async function loadPrices(explicit,force=false,spotOnly=false){
           ()=>current()&&liveStocks()&&!document.hidden):0
       ])
       hits=results[0]+results[1]
-      if(explicit&&unit!=='USD'&&valid())await refreshPrices(model.assets,'USD',local,get,true)
       if(valid()){
         if(requests)await call('prices',JSON.stringify(local))
         if(valid()){derive();renderMarket()}
@@ -2179,6 +2255,9 @@ async function action(key,id){
     case 'priceSource':close();return priceSource(id)
     case 'alerts':return priceWarnings()
     case 'quantity':return editQty(asset(id))
+    case 'costInfo':return costSheet(asset(id))
+    case 'editCost':return editCost(asset(id))
+    case 'clearCost':return confirmBox('移除手動成本？','移除這筆設定，恢復使用其他適用的成本資料。','確認移除',()=>saveCost(asset(id),null))
     case 'showHistory':return historySheet()
     case 'loadHistory':clearTimeout(pendingPrice);loadPrices(false,true).catch(fail);break
     case 'metric':delete route().zoom;metric=id;render();lazyHistory();break
@@ -2214,7 +2293,9 @@ async function action(key,id){
     case 'applyReview':{
       const review=state.review
       if(!review?.different)return
-      return confirmBox('更新這筆代幣紀錄？','將以剛才核對的結果取代這筆交易中此代幣的本機紀錄，包含手動匯入的變化。目前持倉不變。','確認更新',async()=>{
+      return confirmBox(review.payments?'補回這筆交易的付款？':'更新這筆代幣紀錄？',
+        review.payments?'只加入這筆交易缺少的 USDC／USDT 變化，並重新推算成本。持倉餘額不變。':
+        '將以剛才核對的結果取代這筆交易中此代幣的本機紀錄，包含手動匯入的變化。目前持倉不變。','確認更新',async()=>{
         await save({rows:applyReview(state.rows,review),review:null})
         close();notify('已更新交易紀錄，持倉餘額不變')
       })
@@ -2243,7 +2324,7 @@ document.addEventListener('click',async e=>{
     if(key==='syncHide')return call('syncHide').catch(fail)
     if(key==='syncMin')return close()
     if(['syncShow','syncAll','syncOne','approve','recheck'].includes(key))return activeSync.open()
-    if(['new','applyReview','supplement','quantity','add','edit','basket','raw','clear','import','cache','trades','folder','rescan','resetPrompts'].includes(key))
+    if(['new','applyReview','editCost','clearCost','supplement','quantity','add','edit','basket','raw','clear','import','cache','trades','folder','rescan','resetPrompts'].includes(key))
       return notify('正在同步，請先暫停再修改錢包資料')
   }
   if(key==='dismissResult')return clearDock()
