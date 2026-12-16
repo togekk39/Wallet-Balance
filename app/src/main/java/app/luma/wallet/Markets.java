@@ -18,9 +18,14 @@ final class Markets {
         }
     }
     private static final String ID = "(?!0x[0-9a-f]{20})(?![a-z0-9-]*[a-z0-9]{32})[a-z0-9][a-z0-9-]{0,79}";
+    private static final String EQUITY_HOST = "query1.finance.yahoo.com";
     private static boolean allowed(URI u) {
         if (!"https".equals(u.getScheme()) || u.getRawFragment()!=null || u.getRawQuery()==null) return false;
         String p = u.getRawPath();
+        if (EQUITY_HOST.equals(u.getRawAuthority())) {
+            return p.matches("/v8/finance/chart/([A-Z]{1,6}(-[A-Z])?|USD[A-Z]{3}=X)") &&
+                u.getRawQuery().matches("interval=(1m&range=1d|5m&range=5d|30m&range=1mo|1h&range=3mo|1d&range=1y)");
+        }
         String q = u.getRawQuery().replace("%2C",",").replace("%2c",",");
         if (q.length()>2600 || !q.matches("[A-Za-z0-9_,=&-]+")) return false;
         Map<String,String> args = new HashMap<>();
@@ -50,9 +55,10 @@ final class Markets {
             args.getOrDefault("limit","").matches("[0-9]{1,4}") &&
             args.getOrDefault("aggregate","").matches("[0-9]{1,2}");
     }
-    static String download(String url) throws Exception {
+    static String download(String url, boolean stocksAllowed) throws Exception {
         URI u = new URI(url);
-        if (!allowed(u)) throw new IOException();
+        boolean stock = EQUITY_HOST.equals(u.getRawAuthority());
+        if ((stock && !stocksAllowed) || !allowed(u)) throw new IOException();
         HttpsURLConnection c = (HttpsURLConnection) u.toURL().openConnection();
         try {
             c.setConnectTimeout(10000);
@@ -60,6 +66,7 @@ final class Markets {
             c.setUseCaches(false);
             c.setInstanceFollowRedirects(false);
             c.setRequestProperty("Accept", "application/json");
+            if (stock) c.setRequestProperty("User-Agent", "Luma/1.3.6 (Android; public quotes)");
             int status=c.getResponseCode(); if (status!=200) throw new HttpError(status,
                 NodeReader.retryAfterMs(c.getHeaderField("Retry-After"),System.currentTimeMillis()));
             return MainActivity.text(c.getInputStream(),4*1024*1024);

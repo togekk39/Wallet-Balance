@@ -111,6 +111,9 @@ function validateRules(chain, tokens) {
   check(isObject(tokens), `${chain}.tokens 應以代幣識別碼對應代幣設定。`)
   for (const rule of Object.values(tokens)) {
     check(isObject(rule), `${chain} 的代幣設定格式錯誤。`)
+    if(owns(rule,'stock_ticker'))check(isText(rule.stock_ticker)&&/^[A-Za-z]{1,6}(?:[.-][A-Za-z])?$/.test(rule.stock_ticker),'stock_ticker 請填寫股票代號。')
+    if(owns(rule,'shares_per_token'))check(Number.isFinite(rule.shares_per_token)&&rule.shares_per_token>0,'shares_per_token 應為正數。')
+    if(owns(rule,'issuer'))check(isText(rule.issuer)&&rule.issuer.trim().length>0,'issuer 請填寫發行商名稱。')
     if (chain === 'solana' || evm.includes(chain)) {
       check(isText(rule.symbol) && isText(rule.coingecko), `${chain} 的代幣需填寫 symbol 和 coingecko。`)
     } else {

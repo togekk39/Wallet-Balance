@@ -5,7 +5,7 @@ const root=path.join(__dirname,'..')
 const text=p=>fs.readFileSync(path.join(root,p),'utf-8')
 const store={},records=[]
 const owner='A'.repeat(44), mint='M'.repeat(44),sig='B'.repeat(88)
-let batch=null,directoryData=""
+let batch=null,directoryData="",marketReply=null
 let picker='',saved='',now=Date.now(),calls=0,photo=process.env.SCREENS
 async function run(){
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM||undefined})
@@ -35,6 +35,7 @@ async function run(){
    if(op==='file')return text('examples/trades/01-buy.csv')
    if(op==='price'){
      assert(!v.includes(owner)&&!v.includes(mint))
+     if(marketReply)return JSON.stringify(marketReply(v))
      const days=Number(new URL(v).searchParams.get('days'))
      const prices=Array.from({length:101},(_,i)=>[now-(100-i)*864000*days,100+i*0.1])
      return JSON.stringify(v.includes('market_chart')?{prices}:{'nvidia-xstock':{usd:110},solana:{usd:110}})
@@ -127,7 +128,7 @@ async function run(){
    if(op==='display'){
      assert(session)
      display={...display,...JSON.parse(value)}
-     assert(Object.keys(display).every(k=>['currency','online'].includes(k)))
+     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved'].includes(k)))
      store.profile=JSON.stringify({...JSON.parse(store.profile),...display})
      return ''
    }
@@ -166,6 +167,19 @@ async function run(){
  const background=selector=>p.locator(selector).evaluate(el=>getComputedStyle(el).backgroundColor)
  await load()
  await screen('home')
+ assert.equal(await p.locator('#topHoldings .asset').count(),5)
+ await click('holdings')
+ assert.equal(await p.locator('#results .asset').count(),7)
+ await p.fill('#search','TSLA')
+ assert.equal(await p.locator('#results .asset').count(),1)
+ await p.fill('#search','')
+ await click('viewMode','stock')
+ await click('priceSource','stock')
+ assert((await p.innerText('#results')).includes('示範股價'))
+ await click('priceSource','mean')
+ await click('viewMode','token')
+ await click('back')
+ await p.evaluate(()=>scrollTo(0,0))
  await pull()
  assert.equal(count('price'),0)
  assert.equal(count('query'),0)
@@ -895,12 +909,115 @@ solana:
  await click('syncMin')
  await p.locator('[data-action="asset"]').filter({hasText:'2.5 TESTx'}).waitFor()
  assert(!session.finished&&typeof releaseIndex==='function')
+ await click('viewMode','stock')
+ assert.equal(JSON.parse(store.profile).stockView,true)
  releaseIndex()
  await p.getByText('同步完成 · 查看結果').waitFor()
+ assert.equal(JSON.parse(store.profile).stockView,true)
+ assert.equal(JSON.parse(store.profile).holdings.solana[mint],2.5)
  await click('syncShow');await click('close')
 
+ // Stock valuation flow with asymmetric quantities, two issuers and one ticker.
+ const secondaryMint='T'.repeat(44)
+ const eqConfig=`fiat: [USD, TWD]
+include_spl: true
+solana:
+  addresses: [${owner}]
+  portfolio:
+    name: 科技股
+    tokens:
+      ${mint}: {symbol: NVDAx, coingecko: nvidia-xstock, target_pct: 100}
+      ${secondaryMint}: {symbol: NVDAon, coingecko: nvidia-ondo-tokenized-stock, target_pct: 100}
+`
+ const eqProfile={raw:eqConfig,holdings:{solana:{'@native':0,[mint]:9,[secondaryMint]:1}},
+   dates:{},sync:{},costs:{},rows:[],receipts:{},currency:'USD',online:false,approvals:{},solanaAuto:false}
+ const marketTime=Math.floor(Date.now()/1000)-5
+ const issuers={'nvidia-xstock':100,'nvidia-ondo-tokenized-stock':110}
+ const points=Array.from({length:241},(_,i)=>marketTime-(240-i)*10800)
+ const historyFor=price=>points.map((time,i)=>[time*1000,
+   i===240?price:price-8+8*i/240+Math.sin(i/8)*1.6+.6*Math.cos(i/2.3)+.4*Math.sin(i*1.31)])
+ store.profile=JSON.stringify(eqProfile)
+ store.prices=JSON.stringify({entries:Object.fromEntries(Object.entries(issuers).map(([id,price])=>
+   ['USD:'+id,{time:marketTime*1000,series:historyFor(price)}]))})
+ last=null
+ const stockCalls=[]
+ let expired=false
+ marketReply=url=>{
+   stockCalls.push(url)
+   assert(!url.includes(secondaryMint))
+   const request=new URL(url)
+   if(request.hostname==='query1.finance.yahoo.com'){
+     assert.equal(request.pathname,'/v8/finance/chart/NVDA')
+     return {chart:{error:null,result:[{meta:{symbol:'NVDA',currency:'USD',instrumentType:'EQUITY',
+       regularMarketTime:marketTime-(expired?900:0),regularMarketPrice:99,previousClose:98},
+       timestamp:points,indicators:{quote:[{close:historyFor(99).map(p=>p[1])}]}}]}}
+   }
+   if(url.includes('market_chart')){
+     const value=issuers[request.pathname.split('/')[4]]
+     return {prices:historyFor(value)}
+   }
+   return Object.fromEntries(Object.entries(issuers).map(([id,price])=>[id,{usd:price,last_updated_at:marketTime}]))
+ }
+ await p.setViewportSize({width:360,height:800})
+ await load()
+ await click('holdings')
+ assert.equal(await p.locator('#results .asset').count(),2)
+ await click('viewMode','stock')
+ assert.equal(await p.locator('#results .equity').count(),1)
+ assert.match(await p.innerText('#results'),/10 股等值/)
+ assert.match(await p.innerText('#results'),/\$1,050.00/)
+ assert.match(await p.innerText('#results'),/發行商價差 9.52%/)
+ await screen('stock-list')
+ await click('alerts')
+ assert.match(await p.innerText('#modal'),/報價偏離警示/)
+ await p.locator('#modal [data-action="equity"][data-id="equity:NVDA"]').click()
+ assert.match(await p.innerText('.meanLine'),/\$105.00/)
+ assert.equal(await p.locator('[data-action="asset"]').count(),2)
+ await screen('issuer-detail')
+ await click('priceSource','stock')
+ assert.equal(stockCalls.length,0)
+ assert.match(await p.innerText('#modal'),/Yahoo Finance/)
+ await click('ok')
+ await p.locator('.big').filter({hasText:'$99.00'}).waitFor()
+ await screen('stock-reference')
+ assert.equal(stockCalls.filter(url=>url.includes('yahoo.com')).length,1)
+ assert.equal(JSON.parse(store.profile).equityLive,true)
+ await click('back')
+ assert.match(await p.innerText('#results'),/\$990.00/)
+ await click('pie')
+ await click('group','p0')
+ assert.match(await p.innerText('.big'),/\$990.00/)
+ assert.equal(await p.locator('.equity').count(),1)
+ await screen('merged-group')
+ await click('priceSource','mean')
+ assert.match(await p.innerText('.big'),/\$1,050.00/)
+ const startMean=stockCalls.length
+ await p.waitForTimeout(500)
+ assert(!stockCalls.slice(startMean).some(url=>url.includes('yahoo.com')))
+ await click('viewMode','token')
+ assert.match(await p.innerText('.big'),/\$1,010.00/)
+ assert.equal(await p.locator('.equity').count(),0)
+ assert.equal(await p.locator('[data-action="asset"]').count(),2)
+ await click('viewMode','stock');await click('priceSource','stock')
+ await p.waitForTimeout(410)
+ expired=true
+ await p.evaluate(()=>scrollTo(0,0))
+ await pull()
+ await p.locator('.sourceText').filter({hasText:'暫用代幣均價'}).waitFor()
+ assert.match(await p.innerText('.big'),/\$1,050.00/)
+ await screen('quote-fallback')
+ await click('priceSource','mean')
+ await load()
+ assert.equal(await p.locator('[data-action="viewMode"][data-id="stock"]').getAttribute('aria-pressed'),'true')
+ assert.equal(await p.locator('[data-action="priceSource"][data-id="mean"]').getAttribute('aria-pressed'),'true')
+ await click('wallet');await click('appearance');await click('theme','oled')
+ await click('home');await click('holdings')
+ await p.setViewportSize({width:320,height:740})
+ await screen('stock-oled')
+ assert.deepEqual(JSON.parse(store.profile).holdings,eqProfile.holdings)
+
  assert.deepEqual(errors,[])
- console.log('PASS: demo, charts, search, wallet CRUD, file import, YAML roundtrip, cache persistence, themes, touch refresh, scoped consent, separate single and batch sync, worker continuity after screen destruction, 429 cycle, per-chain progress, pause and targeted retries, privacy, narrow viewport, automatic directory refresh, consent on changes, instant 429 switch, deferred detail repair, in-app multitasking during sync, concurrent display preferences, signature page failover and pause/resume, recovering omitted holdings, live balances, single-transaction review and internal transfers')
+ console.log('PASS: demo, charts, search, wallet CRUD, file import, YAML roundtrip, cache persistence, themes, touch refresh, scoped consent, separate single and batch sync, worker continuity after screen destruction, 429 cycle, per-chain progress, pause and targeted retries, privacy, narrow viewport, automatic directory refresh, consent on changes, instant 429 switch, deferred detail repair, in-app multitasking during sync, concurrent display preferences, signature page failover and pause/resume, recovering omitted holdings, live balances, single-transaction review, internal transfers, top five holdings, all holdings, stock aggregation, issuer alerts, live quotes, price selection and expiry')
  } catch(e){
     console.log((await p.locator('body').innerText()).slice(-1200))
     if(photo)await p.screenshot({path:path.join(photo,'failed.png')})

@@ -25,6 +25,11 @@ const stockIds = {
   amznon:'amazon-ondo-tokenized-stock', googlon:'alphabet-class-a-ondo-tokenized-stock'
 }
 
+export function stockAlias(id) {
+  const canonical = canonicalId(id)
+  return Object.keys(stockIds).find(key => stockIds[key] === canonical)
+}
+
 // Avoid pricing an unrelated asset with a matching ticker. In particular,
 // tokenized shares must never fall back to the underlying stock price.
 const ccSymbols = {

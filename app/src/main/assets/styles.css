@@ -253,3 +253,20 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 .trade b{max-width:43%}
 .trade svg{color:var(--muted);flex:none}
 .trade{font-size:15px}
+.viewMode{margin:8px 0 13px}
+.quoteSwitch,.quoteSwitch>div,.priceAlert{display:flex;align-items:center}
+.quoteSwitch{justify-content:space-between;gap:6px;color:var(--secondary);font-size:13px;margin:2px 0 14px}
+.quoteSwitch>div{gap:4px}
+.quoteSwitch button{min-height:36px;border-radius:22px;padding:0 13px;border:1px solid var(--line);font-weight:550}
+.quoteSwitch button[aria-pressed=true]{background:var(--wash);border-color:transparent;color:var(--blue)}
+.valuationInfo{font-size:12px;color:var(--secondary);line-height:1.65;margin-top:9px}
+.priceAlert,.asset .warningText{color:#975007}
+.priceAlert{margin-top:14px;gap:9px;justify-content:flex-start;padding:10px 13px;border-radius:13px;width:100%;background:#fff3de;line-height:1.5;text-align:left;font-size:13px;font-weight:600}
+.priceAlert b{border:1.5px solid currentColor;line-height:15px;min-width:18px;height:18px;border-radius:50%;text-align:center}
+:root:is([data-theme=dark],[data-theme=oled]) .priceAlert{background:#382709;color:#ffce73}
+:root:is([data-theme=dark],[data-theme=oled]) .asset .warningText{color:#ffce73}
+.equity .stretch,.equity .right,.observation span,.asset .stretch{overflow-wrap:anywhere}
+.equity .sourceText,.asset .warningText{font-size:12px;font-weight:550}
+.equity .sourceText{color:var(--secondary)}
+.meanLine{color:var(--blue);font-weight:600}
+@media(max-width:360px){.quoteSwitch button{padding:0 10px}.equity{gap:9px}.equity .mark{height:36px;width:36px}.equity .right strong{font-size:15px}}

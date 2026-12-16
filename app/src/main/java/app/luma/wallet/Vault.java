@@ -71,19 +71,24 @@ final class Vault {
             throw e;
         }
     }
-    // Only the two display settings may change while the service owns the
+    // Only display settings may change while the service owns the
     // profile. Patch the latest committed snapshot under the same vault lock.
     synchronized void updateDisplay(String value) throws Exception {
         JSONObject profile = new JSONObject(read("profile"));
         JSONObject patch = new JSONObject(value);
-        if (patch.length() != 1) throw new IOException();
-        if (patch.opt("online") instanceof Boolean) {
-            profile.put("online", patch.getBoolean("online"));
-        } else if (patch.optString("currency").matches("[A-Z]{3,5}")) {
+        int accepted=0;
+        String[] settings={"online","stockView","equityLive","equityApproved"};
+        for (String key:settings) if (patch.opt(key) instanceof Boolean) {
+            profile.put(key,patch.getBoolean(key));
+            accepted++;
+        }
+        if (patch.optString("currency").matches("[A-Z]{3,5}")) {
             profile.put("currency", patch.getString("currency"));
-        } else throw new IOException();
-        JSONObject display = new JSONObject().put("online", profile.optBoolean("online"))
-            .put("currency", profile.optString("currency", ""));
+            accepted++;
+        }
+        if (accepted==0 || accepted!=patch.length()) throw new IOException();
+        JSONObject display = new JSONObject().put("currency", profile.optString("currency", ""));
+        for (String key:settings) display.put(key,profile.optBoolean(key));
         write("profile", profile.toString());
         pendingDisplay = display;
     }
@@ -92,8 +97,12 @@ final class Vault {
     synchronized String writeCheckpoint(String value) throws Exception {
         JSONObject display = pendingDisplay;
         if (display != null) {
-            value = new JSONObject(value).put("online", display.getBoolean("online"))
-                .put("currency", display.getString("currency")).toString();
+            JSONObject profile=new JSONObject(value);
+            for (java.util.Iterator<String> i=display.keys();i.hasNext();) {
+                String key=i.next();
+                profile.put(key,display.get(key));
+            }
+            value=profile.toString();
         }
         write("profile", value);
         return display == null ? "" : display.toString();

@@ -11,6 +11,16 @@ class MarketsTest {
   String[] fail={s+h+"&test=data",s+q+"&id=info",s+h.replace("nvidia-xstock","1".repeat(32)),s+q.replace("solana","9".repeat(44)),s+q.replace("solana","0x"+"a".repeat(40)),(s+h).replace("api.","foo.api."),s.replace("https:","http:")+h};
   for(String p:pass)if(!(Boolean)test.invoke(null,new URI(p)))throw new Error("rejected "+p);
   for(String p:fail)if((Boolean)test.invoke(null,new URI(p)))throw new Error("accepted "+p);
-  System.out.println("PASS 11 Native Markets URL checks");
+  String base="https://query1.finance.yahoo.com/v8/finance/chart/", suffix="?interval=1m&range=1d";
+  String[] permit={base+"NVDA"+suffix,base+"USDTWD=X"+suffix,base+"BRK-B?interval=5m&range=5d",
+      base+"QQQ?interval=30m&range=1mo",base+"AAPL?interval=1h&range=3mo",base+"SPY?interval=1d&range=1y"};
+  String[] deny={base+"M".repeat(44)+suffix,base+"NVDA"+suffix+"&address=a",base+"nvda"+suffix,
+      base+"NVDA?interval=1d&range=1d",base+"NVDA%2FAAPL"+suffix,base+"NVDA"+suffix+"#fragment",
+      base.replace("query1","any")+"NVDA"+suffix,base+"USDTWD=Z"+suffix};
+  for(String p:permit)if(!(Boolean)test.invoke(null,new URI(p)))throw new Error("rejected "+p);
+  for(String p:deny)if((Boolean)test.invoke(null,new URI(p)))throw new Error("accepted "+p);
+  try { Markets.download(base+"NVDA"+suffix,false);throw new Error("missing permission"); }
+  catch(java.io.IOException expected){ if(expected.getMessage()!=null)throw expected; }
+  System.out.println("PASS "+(pass.length+fail.length+permit.length+deny.length+1)+" Native Markets URL and permission checks");
  }
 }

@@ -35,6 +35,7 @@ public final class MainActivity extends Activity {
     private int pickerId = -1;
     private String exportText;
     private volatile boolean pricesAllowed;
+    private volatile boolean stocksAllowed;
     private Consumer<String> watch;
 
     @Override public void onCreate(Bundle state) {
@@ -285,7 +286,7 @@ public final class MainActivity extends Activity {
                 downloads.execute(() -> {
                     try {
                         if (!pricesAllowed) throw new IOException();
-                        reply(id,true,Markets.download(value));
+                        reply(id,true,Markets.download(value,stocksAllowed));
                     } catch (Markets.HttpError e) {
                         reply(id,false,"行情服務回應 " + e.getMessage(),e.status,e.retryAfterMs);
                     } catch (Exception e) { reply(id,false,"暫時無法取得行情"); }
@@ -307,7 +308,10 @@ public final class MainActivity extends Activity {
                             appearance=value;
                             runOnUiThread(MainActivity.this::applyAppearance);
                             break;
-                        case "allow": pricesAllowed="yes".equals(value); break;
+                        case "allow":
+                            stocksAllowed="stocks".equals(value);
+                            pricesAllowed=stocksAllowed || "yes".equals(value);
+                            break;
                         case "read":
                             if ("sync".equals(value)) throw new IOException();
                             out=vault.read(value);
@@ -321,7 +325,7 @@ public final class MainActivity extends Activity {
                             out=text(getContentResolver().openInputStream(file),12*1024*1024);
                             break;
                         case "retain": releaseFolders(value); break;
-                        case "clear": pricesAllowed=false; releaseFolders(""); vault.clear(); break;
+                        case "clear": pricesAllowed=false; stocksAllowed=false; releaseFolders(""); vault.clear(); break;
                         default: throw new IOException();
                     }
                     reply(id,true,out);

@@ -48,6 +48,11 @@ export function demo(now) {
   })
   return {
     cfg:{solana:{tokens:{},addresses:[],portfolios},ethereum:{addresses:[]},fiat:['USD']},
-    holdings,rows,quote:a=>quotes[a.coingecko]
+    holdings,rows,quote:a=>quotes[a.coingecko],
+    stock(symbol){
+      const id=meta.slice(0,5).find(row=>row[0]===symbol+'x')?.[1]
+      const q=quotes[id]
+      if(q)return {...q,sourceTime:now,price:q.price*1.005,series:q.series.map(([t,p])=>[t,p*1.005])}
+    }
   }
 }

@@ -1,3 +1,5 @@
+import {instrument, compareIssuers} from './equities.js'
+
 // Pure valuation of the local wallet snapshot. Monetary values are display
 // estimates in the selected currency. Null means unknown, including for cost.
 const NATIVE = {
@@ -69,10 +71,10 @@ function descriptors(config, holdings) {
     const base = rule.peg?.base ?? rule.symbol
     const coingecko = rule.coingecko || bases.get(base) || null
     const multiplier = !rule.coingecko && rule.peg ? rule.peg.ratio : 1
-    const stock = /xstock|ondo-tokenized/i.test(coingecko)
-      || (!!rule.coingecko && /^[A-Z0-9.\-]+(?:x|on)$/.test(asset.symbol))
+    const underlying = instrument(rule)
+    const stock = !!underlying || /xstock|ondo-tokenized/i.test(coingecko)
     return {
-      ...asset, coingecko, multiplier, stock,
+      ...asset, coingecko, multiplier, stock, instrument:underlying,
       target_pct: sol ? number(rule.target_pct) : null,
       excluded: sol && !!rule.exclude_from_subtotal_and_total,
       excludePnl: sol && !!(rule.exclude_from_pnl ?? rule.exclude_from_chain_summary),
@@ -280,7 +282,7 @@ function weights(assets, total) {
   let targetConflict = false
   for (const a of assets) {
     if (a.excluded) continue
-    const stock = a.stock ? a.symbol.replace(/(?:on|x)$/, '') : null
+    const stock = a.instrument?.ticker || null
     const key = stock ? 'stock:' + stock : a.id
     if (!rows.has(key)) rows.set(key, {symbol: a.symbol, ids: [], value: 0, target_pct: null})
     const r = rows.get(key)
@@ -342,7 +344,67 @@ function group(id, name, members, costs) {
   }
 }
 
-export function buildPortfolio(config, holdings, rows, quote, currency, now = Date.now(), cachedCosts = {}) {
+// Rebuild amounts and history from the group's own members. Reference prices
+// use the same issuer universe across groups. An excluded position can never
+// leak into the total just because another issuer tracks the same stock.
+function stockView(total, portfolios, costs, tx, prices, now) {
+  const byTicker = new Map()
+  for (const a of total.assets) {
+    if (!a.instrument) continue
+    const {ticker} = a.instrument
+    if (!byTicker.has(ticker)) byTicker.set(ticker,[])
+    byTicker.get(ticker).push(a)
+  }
+  const references = new Map()
+  for (const [ticker,members] of byTicker) {
+    references.set(ticker,compareIssuers(members,prices.get?.(ticker),prices.requested,now))
+  }
+  function reprice(g) {
+    const rows = [], buckets = new Map(), basis = new Map(costs)
+    let conflict = false
+    for (const a of g.assets) {
+      if (!a.instrument) { rows.push(a); continue }
+      const key = 'equity:'+a.instrument.ticker+(a.excluded?':excluded':'')
+      if (!buckets.has(key)) buckets.set(key,[])
+      buckets.get(key).push(a)
+    }
+    for (const [id,members] of buckets) {
+      const symbol = members[0].instrument.ticker
+      const ref = references.get(symbol)
+      const toShares = a => a.qty*a.instrument.ratio
+      const qty = members.every(a=>known(a.qty))?members.reduce((n,a)=>n+toShares(a),0):null
+      const value = qty===0?0:known(qty)&&positive(ref.price)?number(qty*ref.price):null
+      const targets = new Set(members.map(a=>a.target_pct).filter(known))
+      if (targets.size>1 && !members[0].excluded) conflict=true
+      const changes = members.filter(a=>a.chain==='solana').flatMap(a=>
+        (tx.get(a.mint)||[]).map(r=>({...r,delta:r.delta*a.instrument.ratio}))).sort((a,b)=>a.time-b.time)
+      const {usdBasis,...series} = history({qty,series:ref.series},changes,now)
+      const held = members.filter(a=>a.qty!==0)
+      const eligible = held.filter(a=>!a.excludePnl)
+      const includedValue = positive(ref.price)&&eligible.every(a=>known(a.qty))?
+        eligible.reduce((n,a)=>n+toShares(a)*ref.price,0):null
+      const dayPnl = known(includedValue)&&known(ref.change)&&ref.change>-100?
+        number(includedValue*ref.change/(100+ref.change)):null
+      const costOf = list => list.length&&list.every(a=>known(costs.get(a.id).cost))?
+        list.reduce((n,a)=>n+costs.get(a.id).cost,0):null
+      const cost = costOf(held), eligibleCost = costOf(eligible)
+      const pnl = known(includedValue)&&known(eligibleCost)?number(includedValue-eligibleCost):null
+      basis.set(id,{cost,pnl})
+      const hideCost=held.some(a=>a.hideCost)
+      rows.push({...ref,...series,id,symbol,qty,value,dayPnl,members,equity:true,stock:true,
+        excluded:members[0].excluded,excludePnl:!eligible.length,hideCost,
+        cost:hideCost?null:cost,pnl:hideCost?null:pnl,hasMovements:members.some(a=>a.hasMovements),
+        target_pct:targets.size===1?[...targets][0]:null})
+    }
+    const result=group(g.id,g.name,rows,basis)
+    if(conflict){result.targetConflict=true;result.score=null}
+    return result
+  }
+  const all = reprice(total)
+  return {assets:all.assets,total:all,portfolios:portfolios.map(reprice)}
+}
+
+export function buildPortfolio(config, holdings, rows, quote, currency, now = Date.now(), cachedCosts = {}, prices = null) {
   const unit = currency.toUpperCase()
   const tx = movements(rows, now)
   const marketRows = descriptors(config, holdings).map(a => market(a, quote, unit, now))
@@ -392,7 +454,9 @@ export function buildPortfolio(config, holdings, rows, quote, currency, now = Da
     return group('p' + i, p.name, members, costs)
   })
   const total = group('total', '全部資產', assets, costs)
-  return {assets: total.assets, portfolios, total}
+  const result = {assets: total.assets, portfolios, total}
+  if (prices) result.stockView = stockView(total, portfolios, costs, tx, prices, now)
+  return result
 }
 
 // A spot-only position would otherwise collapse the whole portfolio to a single
