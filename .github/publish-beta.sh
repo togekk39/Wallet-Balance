@@ -3,6 +3,7 @@ set -euo pipefail
 : "${TARGETS:?Missing release plan}"
 identity=$(.github/previous-beta.sh "$RUNNER_TEMP/previous-beta")
 previous=()
+published=0
 if [[ -n "$identity" ]]; then
   previous=("$RUNNER_TEMP/previous-beta/Luma-beta.apk")
 fi
@@ -36,4 +37,9 @@ NOTES
     --title "Luma Beta · $expected" --notes-file "$RUNNER_TEMP/notes.md"
   cat "$RUNNER_TEMP/notes.md" >> "$GITHUB_STEP_SUMMARY"
   previous=("$dir/Luma-beta.apk")
+  published=$((published + 1))
 done < <(jq -r '.[] | [.sha, .code] | @tsv' <<< "$TARGETS")
+if (( published == 0 )); then
+  echo '::error::No signed APK matched the release plan.'
+  exit 1
+fi

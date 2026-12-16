@@ -98,10 +98,13 @@ jobs:
             unset LUMA_CENTRAL_MIRROR
             build_apk
           fi
+          # The download action flattens a single matching artifact. Bind the
+          # revision to the file itself, including when just one build passed.
+          cp build/outputs/apk/release/Luma-release-unsigned.apk "build/${{ matrix.sha }}.apk"
       - uses: actions/upload-artifact@v6
         with:
           name: unsigned-beta-${{ matrix.sha }}
-          path: build/outputs/apk/release/Luma-release-unsigned.apk
+          path: build/${{ matrix.sha }}.apk
           if-no-files-found: error
           retention-days: 1
 
@@ -125,6 +128,7 @@ jobs:
       - uses: actions/download-artifact@v7
         with:
           pattern: unsigned-beta-*
+          merge-multiple: true
           path: build/unsigned
       - uses: actions/setup-python@v6
         with:
@@ -136,6 +140,7 @@ jobs:
       - name: Sign only with the persistent beta identity
         id: sign
         env:
+          BUILD_RESULT: ${{ needs.build.result }}
           TARGETS: ${{ needs.plan.outputs.targets }}
           LUMA_BETA_SIGNING_SEED: ${{ secrets.LUMA_BETA_SIGNING_SEED }}
         run: |
@@ -146,8 +151,12 @@ jobs:
           fi
           mkdir -p build/outputs/apk/release build/signed
           while read -r sha; do
-            input="build/unsigned/unsigned-beta-$sha/Luma-release-unsigned.apk"
+            input="build/unsigned/$sha.apk"
             if [[ ! -f "$input" ]]; then
+              if [[ "$BUILD_RESULT" == success ]]; then
+                echo "::error::Missing APK for successful build $sha"
+                exit 1
+              fi
               echo "::warning::No successful build for $sha"
               continue
             fi
