@@ -1,3 +1,4 @@
+import {uiText} from './language.js'
 // The original YAML is the source of truth. Never export the normalized view:
 // Rust accepts repeated portfolios and multiple equivalent token representations.
 import { parseDocument, isMap, isSeq, isScalar, isAlias } from './vendor/yaml.js'
@@ -36,8 +37,8 @@ function tags(schema) {
 }
 
 function documentFor(raw) {
-  check(typeof raw === 'string' && raw.trim(), '請選擇有內容的 YML 設定檔。')
-  check(raw.length <= 2097152, '設定檔過大，請使用 2 MB 以內的 YML。')
+  check(typeof raw === 'string' && raw.trim(), uiText('請選擇有內容的 YML 設定檔。'))
+  check(raw.length <= 2097152, uiText('設定檔過大，請使用 2 MB 以內的 YML。'))
   const doc = parseDocument(raw, {
     schema: 'core', customTags: tags, stringKeys: true, uniqueKeys: false,
     resolveKnownTags: false, logLevel: 'error', prettyErrors: false
@@ -46,9 +47,9 @@ function documentFor(raw) {
   if (issue) {
     const lines = raw.slice(0, issue.pos?.[0] || 0).split('\n')
     const col = lines[lines.length - 1].length + 1
-    throw new ConfigError(`YML 第 ${lines.length} 行、第 ${col} 欄格式錯誤，請檢查縮排、引號和符號。`)
+    throw new ConfigError(`YML ${uiText('第')} ${lines.length} ${uiText('行、第')} ${col} ${uiText('欄格式錯誤，請檢查縮排、引號和符號。')}`)
   }
-  check(isMap(doc.contents), '設定檔最外層應為欄位與值，例如 solana 或 fiat。')
+  check(isMap(doc.contents), uiText('設定檔最外層應為欄位與值，例如 solana 或 fiat。'))
   return doc
 }
 
@@ -58,28 +59,28 @@ function readTree(doc) {
   const anchors = new Map()
   let remaining = 100000, aliases = 100, textBudget = 4194304
   function read(node, scope, depth) {
-    check(depth < 50 && --remaining >= 0, '設定檔層次過深或項目過多。')
+    check(depth < 50 && --remaining >= 0, uiText('設定檔層次過深或項目過多。'))
     if (node == null) return null
     if (isAlias(node)) {
-      check(--aliases >= 0 && anchors.has(node.source), 'YML 引用不存在、循環或數量過多。')
+      check(--aliases >= 0 && anchors.has(node.source), uiText('YML 引用不存在、循環或數量過多。'))
       return read(anchors.get(node.source), scope, depth + 1)
     }
     if (node.anchor) anchors.set(node.anchor, node)
     if (isScalar(node)) {
       if (typeof node.value === 'string') textBudget -= node.value.length
-      check(textBudget >= 0, 'YML 引用展開後過大。')
-      check(typeof node.value !== 'number' || Number.isFinite(node.value), 'YML 含有無效數值。')
+      check(textBudget >= 0, uiText('YML 引用展開後過大。'))
+      check(typeof node.value !== 'number' || Number.isFinite(node.value), uiText('YML 含有無效數值。'))
       return node.value
     }
     if (isSeq(node)) return node.items.map(v => read(v, '', depth + 1))
-    check(isMap(node), '無法讀取 YML 項目。')
+    check(isMap(node), uiText('無法讀取 YML 項目。'))
     const groups = []
     let obj = {}
     for (const pair of node.items) {
       const k = keyOf(pair)
-      check(isText(k) && !unsafe(k), 'YML 欄位名稱無效。')
+      check(isText(k) && !unsafe(k), uiText('YML 欄位名稱無效。'))
       textBudget -= k.length
-      check(textBudget >= 0, 'YML 引用展開後過大。')
+      check(textBudget >= 0, uiText('YML 引用展開後過大。'))
       if (scope === 'portfolio' && k === 'name' && owns(obj, 'name')) {
         // Older files put several name/tokens pairs under one portfolio key.
         groups.push(obj)
@@ -91,7 +92,7 @@ function readTree(doc) {
         if (value != null) for (const entry of [].concat(value)) obj[k].push(entry)
         continue
       }
-      check(!owns(obj, k), 'YML 欄位重複，請確認同一層的設定。')
+      check(!owns(obj, k), uiText('YML 欄位重複，請確認同一層的設定。'))
       const sub = scope === 'root' && k === 'solana' ? 'solana'
         : scope === 'solana' && k === 'tokens' ? 'solana.tokens' : ''
       obj[k] = read(pair.value, sub, depth + 1)
@@ -103,38 +104,38 @@ function readTree(doc) {
 
 function flags(obj, keys) {
   for (const key of keys) {
-    check(!owns(obj, key) || typeof obj[key] === 'boolean', `${key} 請填寫 true 或 false。`)
+    check(!owns(obj, key) || typeof obj[key] === 'boolean', `${key} ${uiText('請填寫 true 或')} false。`)
   }
 }
 
 function validateRules(chain, tokens) {
-  check(isObject(tokens), `${chain}.tokens 應以代幣識別碼對應代幣設定。`)
+  check(isObject(tokens), `${chain}.tokens ${uiText('應以代幣識別碼對應代幣設定。')}`)
   for (const rule of Object.values(tokens)) {
-    check(isObject(rule), `${chain} 的代幣設定格式錯誤。`)
-    if(owns(rule,'stock_ticker'))check(isText(rule.stock_ticker)&&/^[A-Za-z]{1,6}(?:[.-][A-Za-z])?$/.test(rule.stock_ticker),'stock_ticker 請填寫股票代號。')
-    if(owns(rule,'shares_per_token'))check(Number.isFinite(rule.shares_per_token)&&rule.shares_per_token>0,'shares_per_token 應為正數。')
-    if(owns(rule,'issuer'))check(isText(rule.issuer)&&rule.issuer.trim().length>0,'issuer 請填寫發行商名稱。')
+    check(isObject(rule), `${chain} ${uiText('的代幣設定格式錯誤。')}`)
+    if(owns(rule,'stock_ticker'))check(isText(rule.stock_ticker)&&/^[A-Za-z]{1,6}(?:[.-][A-Za-z])?$/.test(rule.stock_ticker),uiText('stock_ticker 請填寫股票代號。'))
+    if(owns(rule,'shares_per_token'))check(Number.isFinite(rule.shares_per_token)&&rule.shares_per_token>0,uiText('shares_per_token 應為正數。'))
+    if(owns(rule,'issuer'))check(isText(rule.issuer)&&rule.issuer.trim().length>0,uiText('issuer 請填寫發行商名稱。'))
     if (chain === 'solana' || evm.includes(chain)) {
-      check(isText(rule.symbol) && isText(rule.coingecko), `${chain} 的代幣需填寫 symbol 和 coingecko。`)
+      check(isText(rule.symbol) && isText(rule.coingecko), `${chain} ${uiText('的代幣需填寫 symbol 和')} coingecko。`)
     } else {
       check((rule.symbol == null || isText(rule.symbol)) && (rule.coingecko == null || isText(rule.coingecko)),
-        `${chain} 的 symbol 和 coingecko 應為文字。`)
+        `${chain} ${uiText('的 symbol 和 coingecko 應為文字。')}`)
       const peg = rule.peg
-      check(peg == null || (isText(peg.base) && Number.isFinite(peg.ratio)), `${chain} 的 peg 需填寫 base 和 ratio。`)
+      check(peg == null || (isText(peg.base) && Number.isFinite(peg.ratio)), `${chain} ${uiText('的 peg 需填寫 base 和')} ratio。`)
     }
     if (evm.includes(chain) && owns(rule, 'decimals')) {
-      check(Number.isInteger(rule.decimals) && rule.decimals >= 0 && rule.decimals <= 255, 'decimals 應為 0 到 255 的整數。')
+      check(Number.isInteger(rule.decimals) && rule.decimals >= 0 && rule.decimals <= 255, uiText('decimals 應為 0 到 255 的整數。'))
     }
     if (chain !== 'solana') continue
     flags(rule, ['exclude_from_pnl', 'exclude_from_chain_summary', 'hide_cost_pnl', 'exclude_from_subtotal_and_total'])
     if (owns(rule, 'exclude_from_chain_summary')) {
-      check(!owns(rule, 'exclude_from_pnl'), '請只保留 exclude_from_pnl 或舊版欄位其中之一。')
+      check(!owns(rule, 'exclude_from_pnl'), uiText('請只保留 exclude_from_pnl 或舊版欄位其中之一。'))
       rule.exclude_from_pnl = rule.exclude_from_chain_summary
       delete rule.exclude_from_chain_summary
     }
     const cost = rule.manual_cost
-    check(cost == null || (Number.isFinite(cost.amount) && isText(cost.currency)), 'manual_cost 需填寫金額 amount 和幣別 currency。')
-    check(rule.target_pct == null || Number.isFinite(rule.target_pct), 'target_pct 應為數字。')
+    check(cost == null || (Number.isFinite(cost.amount) && isText(cost.currency)), uiText('manual_cost 需填寫金額 amount 和幣別 currency。'))
+    check(rule.target_pct == null || Number.isFinite(rule.target_pct), uiText('target_pct 應為數字。'))
   }
 }
 
@@ -142,19 +143,19 @@ function normalizeSolana(sol) {
   flags(sol, ['portfolio_summary_only'])
   if (!owns(sol, 'addresses')) sol.addresses = []
   if (sol.tokens == null) sol.tokens = {}
-  check(isObject(sol.tokens), 'solana.tokens 應以 mint 對應代幣設定。')
-  check(!owns(sol, 'portfolios'), 'CLI 的投資組合欄位為 portfolio，請移除字尾的 s。')
+  check(isObject(sol.tokens), uiText('solana.tokens 應以 mint 對應代幣設定。'))
+  check(!owns(sol, 'portfolios'), uiText('CLI 的投資組合欄位為 portfolio，請移除字尾的 s。'))
   sol.portfolios = [...(sol.portfolio || []), ...(sol.tokens.portfolio || [])]
   delete sol.portfolio
   delete sol.tokens.portfolio
   validateRules('solana', sol.tokens)
   for (const p of sol.portfolios) {
-    check(isObject(p) && typeof p.name === 'string', '每個 portfolio 需填寫 name。')
+    check(isObject(p) && typeof p.name === 'string', uiText('每個 portfolio 需填寫 name。'))
     const tokens = {}
     for (const map of [].concat(p.tokens ?? {})) {
       validateRules('solana', map)
       for (const [mint, rule] of Object.entries(map)) {
-        check(!owns(tokens, mint), '同一個投資組合含有重複的代幣。')
+        check(!owns(tokens, mint), uiText('同一個投資組合含有重複的代幣。'))
         tokens[mint] = rule
       }
     }
@@ -163,29 +164,29 @@ function normalizeSolana(sol) {
 }
 
 function normalize(cfg) {
-  check(!Object.keys(cfg).length || known.some(k => owns(cfg, k)), '找不到錢包設定，請選擇原 CLI 的 YML 檔。')
-  check(!cfg.sol?.tok_agg && !cfg.tia?.tok_agg, '這是餘額快取，請改用 YML 設定檔。')
+  check(!Object.keys(cfg).length || known.some(k => owns(cfg, k)), uiText('找不到錢包設定，請選擇原 CLI 的 YML 檔。'))
+  check(!cfg.sol?.tok_agg && !cfg.tia?.tok_agg, uiText('這是餘額快取，請改用 YML 設定檔。'))
   flags(cfg, ['include_sol_stake', 'include_spl'])
   cfg.include_sol_stake = cfg.include_sol_stake ?? false
   cfg.include_spl = cfg.include_spl ?? false
   cfg.fiat = cfg.fiat ?? ['USD', 'EUR', 'TWD']
-  check(isList(cfg.fiat), 'fiat 應為幣別清單，例如 [USD, TWD]。')
+  check(isList(cfg.fiat), uiText('fiat 應為幣別清單，例如 [USD, TWD]。'))
   for (const chain of chains) {
     if (!owns(cfg, chain)) continue
     const item = cfg[chain]
-    check(isObject(item), `${chain} 需填寫鏈的設定。`)
-    check(item.endpoint == null || typeof item.endpoint === 'string', `${chain}.endpoint 應為網址文字。`)
-    check(!owns(item, 'addresses') || isList(item.addresses), `${chain}.addresses 應為地址清單。`)
+    check(isObject(item), `${chain} ${uiText('需填寫鏈的設定。')}`)
+    check(item.endpoint == null || typeof item.endpoint === 'string', `${chain}.endpoint ${uiText('應為網址文字。')}`)
+    check(!owns(item, 'addresses') || isList(item.addresses), `${chain}.addresses ${uiText('應為地址清單。')}`)
     if (chain !== 'solana' && owns(item, 'tokens')) validateRules(chain, item.tokens)
   }
   if (owns(cfg, 'price')) {
-    check(isObject(cfg.price), 'price 需填寫報價設定。')
+    check(isObject(cfg.price), uiText('price 需填寫報價設定。'))
     flags(cfg.price, ['show_current_prices', 'overlay_solana_prices_from_jupiter'])
     if (owns(cfg.price, 'sources')) {
-      check(Array.isArray(cfg.price.sources), 'price.sources 應為報價來源清單。')
+      check(Array.isArray(cfg.price.sources), uiText('price.sources 應為報價來源清單。'))
       for (const source of cfg.price.sources) {
         check((source?.kind === 'coingecko' && isText(source.simple_price_url))
-          || (source?.kind === 'cryptocompare' && isText(source.price_url)), '請檢查 price.sources 的種類和報價網址。')
+          || (source?.kind === 'cryptocompare' && isText(source.price_url)), uiText('請檢查 price.sources 的種類和報價網址。'))
       }
     }
   }
@@ -199,7 +200,7 @@ function guarded(fn) {
   try { return fn() }
   catch (error) {
     if (error instanceof ConfigError) throw error
-    throw new ConfigError('無法處理此 YML，請檢查結構與欄位。')
+    throw new ConfigError(uiText('無法處理此 YML，請檢查結構與欄位。'))
   }
 }
 
@@ -238,13 +239,13 @@ export function editConfig(raw, ops) {
     for (const {path, value, remove} of ops) {
       check(Array.isArray(path) && path.length && path.length < 50
         && path.every(key => (isText(key) && !unsafe(key)) || (Number.isInteger(key) && key >= 0 && key < 100000)),
-        '欄位路徑無效。')
+        uiText('欄位路徑無效。'))
       check(!(path[0] === 'solana' && (path[1] === 'portfolio' || (path[1] === 'tokens' && path[2] === 'portfolio'))),
-        '投資組合請在 YML 原文中修改。')
+        uiText('投資組合請在 YML 原文中修改。'))
       for (let i = 1; i <= path.length; i++) {
         const item = doc.getIn(path.slice(0, i), true)
-        check(!item?.anchor, '此設定使用共用的 YML 錨點，請在原文中修改。')
-        if (i !== path.length) check(!isAlias(item), '此欄位為 YML 引用，請在原文中修改。')
+        check(!item?.anchor, uiText('此設定使用共用的 YML 錨點，請在原文中修改。'))
+        if (i !== path.length) check(!isAlias(item), uiText('此欄位為 YML 引用，請在原文中修改。'))
       }
       if (remove) {
         if (doc.hasIn(path)) {
@@ -254,7 +255,7 @@ export function editConfig(raw, ops) {
         continue
       }
       const node = doc.getIn(path, true)
-      check(value !== undefined, '請填寫欄位內容。')
+      check(value !== undefined, uiText('請填寫欄位內容。'))
       if (isScalar(node) && (value === null || typeof value !== 'object')) {
         setScalar(node, value)
       } else if (isSeq(node) && node.items.every(isScalar) && isList(value)) {
@@ -263,7 +264,7 @@ export function editConfig(raw, ops) {
         for (let i = 0; i < value.length; i++) {
           if (!node.items[i]) node.add(doc.createNode(value[i]))
           else {
-            check(!node.items[i].anchor, '此地址使用共用的 YML 錨點，請在原文中修改。')
+            check(!node.items[i].anchor, uiText('此地址使用共用的 YML 錨點，請在原文中修改。'))
             setScalar(node.items[i], value[i])
           }
         }
@@ -288,13 +289,13 @@ export function editConfig(raw, ops) {
       }
     }
     const roundTrip = readTree(documentFor(output))
-    check(JSON.stringify(roundTrip) === intended, '無法完整保留原設定，請改在 YML 原文中編輯。')
+    check(JSON.stringify(roundTrip) === intended, uiText('無法完整保留原設定，請改在 YML 原文中編輯。'))
     normalize(roundTrip)
     return output
   })
 }
 
-const rawEdit = '組合使用共用錨點或特殊 YML 格式，請改在 YML 原文中編輯。'
+const rawEdit = uiText('組合使用共用錨點或特殊 YML 格式，請改在 YML 原文中編輯。')
 
 function checkEditable(node) {
   check(!node?.anchor && !isAlias(node), rawEdit)
@@ -420,13 +421,13 @@ function writeGroups(raw, edit) {
     if (!nodes) return raw
     if (edit) {
       const {index,name,tokens} = edit
-      check(Number.isInteger(index) && index >= -1 && index < groups.length, '找不到指定的投資組合。')
-      check(isText(name), '請輸入投資組合名稱。')
-      check(isObject(tokens) && Object.keys(tokens).every(k => isText(k) && !unsafe(k)), '請檢查代幣識別碼。')
+      check(Number.isInteger(index) && index >= -1 && index < groups.length, uiText('找不到指定的投資組合。'))
+      check(isText(name), uiText('請輸入投資組合名稱。'))
+      check(isObject(tokens) && Object.keys(tokens).every(k => isText(k) && !unsafe(k)), uiText('請檢查代幣識別碼。'))
       // Validate copies so alias normalization cannot mutate UI state.
       const updates = {}
       for (const [mint,rule] of Object.entries(tokens)) {
-        check(isObject(rule), '請檢查代幣設定。')
+        check(isObject(rule), uiText('請檢查代幣設定。'))
         updates[mint] = {...rule}
         if (updates[mint].target_pct === undefined) delete updates[mint].target_pct
       }
@@ -486,7 +487,7 @@ export function setHoldingCost(raw, mint, cost) {
     checkEditable(rule)
     if (cost === null) rule.delete('manual_cost')
     else {
-      check(Number.isFinite(cost.amount) && cost.amount >= 0 && /^[A-Z]{3,5}$/.test(cost.currency), '請確認成本和幣別。')
+      check(Number.isFinite(cost.amount) && cost.amount >= 0 && /^[A-Z]{3,5}$/.test(cost.currency), uiText('請確認成本和幣別。'))
       const old = rule.get('manual_cost',true)
       if (isMap(old)) {
         old.set('amount',cost.amount)

@@ -209,6 +209,7 @@ public final class SyncService extends Service {
     private Session run;
     private SyncWorker worker;
     private NotificationManager manager;
+    private AssetPacks packs;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable update = this::updateNotice;
     private long nextNotice, nextSave;
@@ -223,8 +224,9 @@ public final class SyncService extends Service {
         else startForeground(NOTIFICATION,notice);
     }
     private void channel() {
+        if(packs==null)packs=new AssetPacks(this);
         manager = getSystemService(NotificationManager.class);
-        NotificationChannel channel = new NotificationChannel(CHANNEL,"錢包同步",NotificationManager.IMPORTANCE_LOW);
+        NotificationChannel channel = new NotificationChannel(CHANNEL,packs.label("錢包同步"),NotificationManager.IMPORTANCE_LOW);
         channel.setShowBadge(false);
         manager.createNotificationChannel(channel);
     }
@@ -244,7 +246,7 @@ public final class SyncService extends Service {
             try {
                 channel();
                 foreground(new Notification.Builder(this,CHANNEL).setSmallIcon(R.drawable.ic_sync)
-                    .setContentTitle("正在恢復同步").setVisibility(Notification.VISIBILITY_SECRET)
+                    .setContentTitle(packs.label("正在恢復同步")).setVisibility(Notification.VISIBILITY_SECRET)
                     .setOngoing(true).build());
                 restore(id);
                 return START_REDELIVER_INTENT;
@@ -357,7 +359,7 @@ public final class SyncService extends Service {
         SyncProgress.Row active = progress.active;
         Notification.Builder b = new Notification.Builder(this,CHANNEL)
             .setSmallIcon(R.drawable.ic_sync)
-            .setContentTitle(active.compact).setContentText(active.detail).setContentIntent(content)
+            .setContentTitle(packs.label(active.compact)).setContentText(packs.label(active.detail)).setContentIntent(content)
             .setProgress(active.max,active.value,active.indeterminate)
             .setCategory(Notification.CATEGORY_PROGRESS).setVisibility(Notification.VISIBILITY_SECRET)
             .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false);
@@ -366,32 +368,32 @@ public final class SyncService extends Service {
             RemoteViews list = new RemoteViews(getPackageName(),R.layout.sync_progress);
             list.removeAllViews(R.id.chains);
             // Android places the active progress bar below the decorated list.
-            list.setTextViewText(R.id.active_chain,active.title);
+            list.setTextViewText(R.id.active_chain,packs.label(active.title));
             for (SyncProgress.Row row : progress.rows) {
                 RemoteViews line = new RemoteViews(getPackageName(),R.layout.sync_chain);
                 line.setTextViewText(R.id.chain_name,row.name);
-                line.setTextViewText(R.id.chain_status,row.label);
+                line.setTextViewText(R.id.chain_status,packs.label(row.label));
                 line.setProgressBar(R.id.chain_bar,row.max,row.value,row.indeterminate);
-                line.setContentDescription(R.id.chain_bar,row.title + " · " + row.detail);
+                line.setContentDescription(R.id.chain_bar,packs.label(row.title + " · " + row.detail));
                 list.addView(R.id.chains,line);
             }
             b.setStyle(new Notification.DecoratedCustomViewStyle()).setCustomBigContentView(list);
         } else {
-            b.setStyle(new Notification.BigTextStyle().setBigContentTitle(active.title).bigText(active.detail));
+            b.setStyle(new Notification.BigTextStyle().setBigContentTitle(packs.label(active.title)).bigText(packs.label(active.detail)));
         }
         if (Build.VERSION.SDK_INT >= 31)
             b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
         if (run.resumeAt>0) {
             long seconds=(Math.max(0,run.resumeAt-System.currentTimeMillis())+999)/1000;
-            b.setStyle(null).setCustomBigContentView(null).setContentTitle("背景同步正在恢復")
-                .setContentText(("renderer".equals(run.recovery)?"執行元件已關閉":"執行元件逾時")+" · "+seconds+" 秒後接續");
+            b.setStyle(null).setCustomBigContentView(null).setContentTitle(packs.label("背景同步正在恢復"))
+                .setContentText(packs.label(("renderer".equals(run.recovery)?"執行元件已關閉":"執行元件逾時")+" · "+seconds+" 秒後接續"));
         }
         if (!run.paused) {
             Intent pause = new Intent(this,SyncService.class).setAction(PAUSE)
                 .putExtra("id",run.id);
             PendingIntent button = PendingIntent.getService(this,run.id.hashCode(),pause,PendingIntent.FLAG_IMMUTABLE);
             b.addAction(new Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(
-                this,android.R.drawable.ic_media_pause),"暫停同步",button).build());
+                this,android.R.drawable.ic_media_pause),packs.label("暫停同步"),button).build());
         }
         return b.build();
     }
@@ -441,8 +443,8 @@ public final class SyncService extends Service {
         if (alert && manager!=null) {
             try {
                 if (notificationsEnabled()) manager.notify(ERROR_NOTICE,new Notification.Builder(this,CHANNEL)
-                    .setSmallIcon(R.drawable.ic_sync).setContentTitle("同步未完成")
-                    .setContentText(alertText)
+                    .setSmallIcon(R.drawable.ic_sync).setContentTitle(packs.label("同步未完成"))
+                    .setContentText(packs.label(alertText))
                     .setVisibility(Notification.VISIBILITY_SECRET).setAutoCancel(true)
                     .setContentIntent(openSync()).build());
             } catch (RuntimeException ignored) { /* also retained in the wallet */ }

@@ -1,3 +1,4 @@
+import {uiText} from './language.js'
 // No remote HTML is inserted in the page. Proposal links below are built
 // from known destinations and typed IDs, never from third-party metadata.
 const networks={tia:'celestia',sei:'sei',osmosis:'osmosis',ux:'umee'}
@@ -8,17 +9,17 @@ const drafts={solana:'solana-foundation/solana-improvement-documents',ethereum:'
 const snapshot='https://snapshot.box/#/s:arbitrumfoundation.eth'
 const trim=(s,n=160)=>typeof s==='string'?s.replace(/[\u0000-\u001f\u202A-\u202E\u2066-\u2069]/g,' ').replace(/\s+/g,' ').trim().slice(0,n):''
 const idNumber=n=>/^[1-9][0-9]{0,15}$/.test(String(n))
-const requireData=ok=>{if(!ok)throw Error('無法辨識公開資料')}
+const requireData=ok=>{if(!ok)throw Error(uiText('無法辨識公開資料'))}
 const rows=a=>{requireData(Array.isArray(a));return a.slice(0,100)}
 const realTime=x=>Number.isSafeInteger(x)&&x>0&&x<8640000000000000
 const newest=list=>list.filter(x=>x?.title&&realTime(x.time)).sort((a,b)=>b.time-a.time).slice(0,5)
 
 export function portals(k){
-  if(networks[k])return [['Keplr 投票','https://wallet.keplr.app/chains/'+networks[k]+'?tab=governance'],
-    ['查看提案','https://www.mintscan.io/'+networks[k]+'/proposals']]
-  if(k==='arbitrum')return [['鏈上投票','https://vote.arbitrum.foundation/'],['Snapshot 投票',snapshot]]
-  if(k==='solana')return [['Solana 提案與投票','https://governance.solana.com/proposals'],['投票指引','https://docs.governance.solana.com/']]
-  return [['Ethereum 治理流程','https://ethereum.org/zh-tw/governance/']]
+  if(networks[k])return [[uiText('Keplr 投票'),'https://wallet.keplr.app/chains/'+networks[k]+'?tab=governance'],
+    [uiText('查看提案'),'https://www.mintscan.io/'+networks[k]+'/proposals']]
+  if(k==='arbitrum')return [[uiText('鏈上投票'),'https://vote.arbitrum.foundation/'],[uiText('Snapshot 投票'),snapshot]]
+  if(k==='solana')return [[uiText('Solana 提案與投票'),'https://governance.solana.com/proposals'],[uiText('投票指引'),'https://docs.governance.solana.com/']]
+  return [[uiText('Ethereum 治理流程'),'https://ethereum.org/zh-tw/governance/']]
 }
 
 export function readVotes(k,data){
@@ -34,8 +35,8 @@ export function readVotes(k,data){
   return rows(data.proposals).filter(row=>[2,'2','PROPOSAL_STATUS_VOTING_PERIOD'].includes(row?.status)).map(row=>{
     const id=row.id??row.proposal_id,end=Date.parse(row.voting_end_time),start=Date.parse(row.voting_start_time)
     requireData(idNumber(id)&&realTime(end)&&(!realTime(start)||start<end))
-    const title=trim(row.title)||trim(row.content?.title)||trim(row.messages?.[0]?.content?.title)||'治理提案'
-    return {title:'#'+id+' '+title,source:'鏈上治理',end,start:realTime(start)?start:0,
+    const title=trim(row.title)||trim(row.content?.title)||trim(row.messages?.[0]?.content?.title)||uiText('治理提案')
+    return {title:'#'+id+' '+title,source:uiText('鏈上治理'),end,start:realTime(start)?start:0,
       url:'https://www.mintscan.io/'+networks[k]+'/proposals/'+id}
   }).sort((a,b)=>a.end-b.end)
 }
@@ -47,7 +48,7 @@ export function readSolanaProposals(data){
   return data.flatMap(row=>{
     const match=/^sgp-([0-9]{4,8})-([a-z0-9-]{1,120})\.md$/.exec(row?.name)
     if(!match||row.type!=='file')return []
-    return [{id:+match[1],source:'SGP-'+match[1]+' · 提案文件',
+    return [{id:+match[1],source:'SGP-'+match[1]+uiText(' · 提案文件'),
       title:match[2].replaceAll('-',' ').replace(/^\w/,v=>v.toUpperCase()),
       url:'https://github.com/solana-foundation/solana-governance-proposals/blob/main/proposals/'+match[0]}]
   }).sort((a,b)=>b.id-a.id).slice(0,5)
@@ -58,7 +59,7 @@ export function readProject(k,data,discussion){
     const title=trim(row.title||row.name||row.tag_name)
     if(discussion){
       if(!drafts[k]||!idNumber(row.number))return null
-      return {title,time:Date.parse(row.created_at),source:k==='solana'?'SIMD 草案':'EIP 草案',
+      return {title,time:Date.parse(row.created_at),source:k==='solana'?uiText('SIMD 草案'):uiText('EIP 草案'),
         url:'https://github.com/'+drafts[k]+'/pull/'+row.number}
     }
     if(!repos[k]||row.draft||!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(row.tag_name))return null
@@ -79,10 +80,10 @@ export function readRSS(k,xml,discussion){
     if(discussion){
       const found=/^https:\/\/([^/]+)\/t\/(?:[^/?#]+\/)?([1-9][0-9]{0,11})\/?$/.exec(url)
       if(!found||found[1]!==forums[k]||!/propos|vot|governance|SIMD|EIP|AIP|ballot|election|upgrade|RFC/i.test(title+' '+field('category')))return null
-      return {title,time,source:'社群討論',url:'https://'+forums[k]+'/t/'+found[2]}
+      return {title,time,source:uiText('社群討論'),url:'https://'+forums[k]+'/t/'+found[2]}
     }
     if(!/^https:\/\/news\.google\.com\/rss\/articles\/[a-zA-Z0-9_-]{6,1900}(\?oc=5)?$/.test(url))return null
-    const source=field('source',64)||'Google 新聞'
+    const source=field('source',64)||uiText('Google 新聞')
     return {title:title.endsWith(' - '+source)?title.slice(0,-3-source.length):title,time,source,url}
   })
   return newest(items)

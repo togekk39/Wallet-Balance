@@ -1,4 +1,5 @@
-let serial = 0
+// Avoid matching late replies from the previous document after switching languages.
+let serial = Math.floor(Math.random()*0x40000000)
 const open = new Map()
 window.receive = (id, ok, encoded, status=0, retryAfterMs=0) => {
   const pending = open.get(id)

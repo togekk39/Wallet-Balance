@@ -1,3 +1,4 @@
+import {uiText} from './language.js'
 import {CASH,stablePayment,cleanSum} from './chain.js'
 import {instrument, compareIssuers} from './equities.js'
 import {bound,startTolerance} from './chart.js'
@@ -484,7 +485,7 @@ export function buildPortfolio(config, holdings, rows, quote, currency, now = Da
     }))
     return group('p' + i, p.name, members, costs)
   })
-  const total = group('total', '全部資產', assets, costs)
+  const total = group('total', uiText('全部資產'), assets, costs)
   const result = {assets: total.assets, portfolios, total}
   if (prices) result.stockView = stockView(total, portfolios, costs, tx, prices, now)
   return result
@@ -533,7 +534,7 @@ export function chartHoldings(item,from,to){
   if(last&&last.usable.length===usable.length&&usable.every((a,i)=>a===last.usable[i]))return last.result
   const series=combinedHistory(usable)
   if(!coverage(series,from,to,tolerance))return full
-  const result={series,subset:`走勢與漲跌僅含有歷史報價的 ${usable.length} / ${members.length} 項資產`}
+  const result={series,subset:`${uiText('走勢與漲跌僅含有歷史報價的')} ${usable.length} / ${members.length} ${uiText('項資產')}`}
   baskets.set(item,{usable,result})
   return result
 }

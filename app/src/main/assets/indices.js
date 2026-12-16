@@ -1,15 +1,16 @@
+import {uiText} from './language.js'
 // The native bridge has the same fixed list. No ticker, URL or currency from
 // a wallet is accepted by this feed. Values are index points in every locale.
 import {provider, chartPeriod, barSeries, mergeBars} from './equities.js'
 
 export const benchmarks=[
-  ['GSPC','S&P 500','標普 500','標準普爾 sp500 spx'],
-  ['DJI','道瓊工業','道瓊工業平均指數','dow jones djia'],
-  ['IXIC','那斯達克','那斯達克綜合指數','nasdaq composite 納斯達克'],
-  ['SOX','費城半導體','費城半導體指數','費半 phlx semiconductor'],
-  ['NDX','Nasdaq 100','那斯達克 100','納斯達克 nasdaq100'],
-  ['RUT','羅素 2000','羅素 2000','russell 2000'],
-  ['VIX','VIX 恐慌','VIX 波動率指數','恐慌指數 volatility cboe']
+  ['GSPC','S&P 500',uiText('標普 500'),uiText('標準普爾 sp500 spx')],
+  ['DJI',uiText('道瓊工業'),uiText('道瓊工業平均指數'),'dow jones djia'],
+  ['IXIC',uiText('那斯達克'),uiText('那斯達克綜合指數'),uiText('nasdaq composite 納斯達克')],
+  ['SOX',uiText('費城半導體'),uiText('費城半導體指數'),uiText('費半 phlx semiconductor')],
+  ['NDX','Nasdaq 100',uiText('那斯達克 100'),uiText('納斯達克 nasdaq100')],
+  ['RUT',uiText('羅素 2000'),uiText('羅素 2000'),'russell 2000'],
+  ['VIX',uiText('VIX 恐慌'),uiText('VIX 波動率指數'),uiText('恐慌指數 volatility cboe')]
 ].map(([id,name,title,alias])=>({id,name,title,alias}))
 const codes=new Set(benchmarks.map(b=>b.id))
 const minute=60_000, day=1440*minute
@@ -34,15 +35,15 @@ export function parseIndex(data,id,days,now=Date.now(),singleSession=days===1){
 }
 
 export function indexStatus(q,failed=false,now=Date.now()){
-  if(!q)return failed?'無法取得':'更新中'
-  if(failed||now<q.checked-minute||now-q.checked>6*minute||now-q.time>5*day)return '快取'
+  if(!q)return failed?uiText('無法取得'):uiText('更新中')
+  if(failed||now<q.checked-minute||now-q.checked>6*minute||now-q.time>5*day)return uiText('快取')
   const session=q.start>0&&q.end>q.start
-  if(session&&(now<q.start||now>=q.end))return '休市'
-  if(q.delay>0||now-q.time>2*minute)return '延遲'
+  if(session&&(now<q.start||now>=q.end))return uiText('休市')
+  if(q.delay>0||now-q.time>2*minute)return uiText('延遲')
   // An unknown exchange delay is common. Do not advertise a real-time feed
   // based only on the device clock or how often we poll.
-  if(session&&q.time>=q.start&&q.time<=now&&q.delay===0)return '即時'
-  return session?'盤中':'最新報價'
+  if(session&&q.time>=q.start&&q.time<=now&&q.delay===0)return uiText('即時')
+  return session?uiText('盤中'):uiText('最新報價')
 }
 
 export function indexFeed(cache,get,enabled,clock=Date.now){
@@ -92,7 +93,7 @@ export function indexFeed(cache,get,enabled,clock=Date.now){
     if(pending.has(key))return pending.get(key)
     const current=value(id), now=clock()
     const elapsed=now-current?.fetched?.[range]
-    const closed=indexStatus(current,false,now)==='休市'
+    const closed=indexStatus(current,false,now)===uiText('休市')
     const ttl=days!==0?15*minute:closed?5*minute:25_000
     if(!force&&!errors.has(key)&&elapsed>=0&&elapsed<ttl)return false
     const task=load(id,days,range,interval,key).finally(()=>pending.delete(key))

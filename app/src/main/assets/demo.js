@@ -1,3 +1,4 @@
+import {uiText} from './language.js'
 // Entirely synthetic example. Never co-mingled with the user's local profile.
 export function demo(now) {
   const usdc = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
@@ -10,7 +11,7 @@ export function demo(now) {
     ['SOL','solana',145.82,28.5,3.62],
     ['ETH','ethereum',2836.57,0.81,1.52]
   ]
-  const portfolios = [{name:'科技龍頭',tokens:{}},{name:'未來生活',tokens:{}}]
+  const portfolios = [{name:uiText('科技龍頭'),tokens:{}},{name:uiText('未來生活'),tokens:{}}]
   const holdings = {solana:{},ethereum:{}}, rows = [], quotes = {}
   let seed = 1027
   const rand = () => ((seed = (Math.imul(1664525,seed)+1013904223)>>>0)/4294967296)-0.5

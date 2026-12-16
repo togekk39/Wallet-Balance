@@ -611,7 +611,9 @@ async function run(){
  assert((await p.locator('body').textContent()).includes(literal))
  await click('group','p2')
  assert.equal(await p.locator('h1').textContent(),literal)
- assert.equal(await p.locator('img').count(),0)
+ assert.equal(await p.locator('h1 img, img[onerror], img:not(.mark > img)').count(),0)
+ assert(await p.locator('.mark img').evaluateAll(imgs=>imgs.length>0&&imgs.every(i=>
+   i.src.startsWith('data:image/')&&i.complete&&i.naturalWidth>0)))
  // Exercise batch review, actual HTTP error bridge, timers and manual retry.
  const eth='0x'+'a'.repeat(40)
  const config=`include_spl: true
@@ -1441,7 +1443,7 @@ solana:
    assert.match(report,/部分持倉未計價/)
    await click('close')
    assert.deepEqual(await chartRange(),initial)
-   assert.equal(count('price'),beforePrices)
+   assert.deepEqual(records.filter(([op])=>op==='price').slice(beforePrices),[])
    for(const page of ['home','group']){
      const stockView=page==='group',stamp=Date.now()
      const profile={...eqProfile,stockView,online:true,raw:eqProfile.raw

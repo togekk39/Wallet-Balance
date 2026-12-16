@@ -32,6 +32,8 @@ public final class MainActivity extends Activity {
     private FrameLayout frame;
     private volatile String appearance;
     private Vault vault;
+    private AssetPacks packs;
+    private final ExecutorService artwork = Executors.newFixedThreadPool(2);
     private int pickerId = -1;
     private String exportText;
     private volatile boolean pricesAllowed;
@@ -44,6 +46,7 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         vault = Vault.shared(this);
+        packs = new AssetPacks(this);
         appearance = getPreferences(MODE_PRIVATE).getString("appearance", "light");
         web = LocalWeb.create(this, new Bridge(), () -> {
             pricesAllowed = false;
@@ -115,6 +118,7 @@ public final class MainActivity extends Activity {
         bulletinsAllowed = false;
         disposeWeb();
         downloads.shutdownNow();
+        artwork.shutdownNow();
         disk.shutdown();
         super.onDestroy();
     }
@@ -270,6 +274,7 @@ public final class MainActivity extends Activity {
         journal.clear();
     }
     private final class Bridge implements LocalWeb.Bridge {
+        @JavascriptInterface public String language() { return packs.snapshot(); }
         @JavascriptInterface public String appearance() { return appearance; }
 
         @JavascriptInterface public void post(int id, String op, String value) {
@@ -279,6 +284,13 @@ public final class MainActivity extends Activity {
             }
             if (op.startsWith("sync")) {
                 runOnUiThread(() -> syncCommand(id,op,value));
+                return;
+            }
+            if ("logos".equals(op) || "logoAccess".equals(op) || "language".equals(op)) {
+                ("logos".equals(op) ? artwork : downloads).execute(() -> {
+                    try { reply(id,true,packs.request(op,value)); }
+                    catch (Exception e) { reply(id,false,"pack-unavailable"); }
+                });
                 return;
             }
             if ("solanaDirectory".equals(op)) {

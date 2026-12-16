@@ -1,3 +1,4 @@
+import {uiText} from './language.js'
 // Read-only public prices. This module has no access to the wallet or RPC client.
 // Only the public CoinGecko ID and display currency enter the URL builder.
 import {bound,historyGap,startTolerance,periodStart} from './chart.js'
@@ -371,32 +372,32 @@ export async function refreshHistory(asset, currency, cache, get, days = 30, for
 // Import a completely local market history without touching the transport.
 // Stage validation for every ID before modifying any existing chart.
 export function mergePriceFile(rawText, cache) {
-  const invalid = () => new Error('行情格式錯誤，請使用包含 currency 和 prices 的 JSON 檔案')
+  const invalid = () => new Error(uiText('行情格式錯誤，請使用包含 currency 和 prices 的 JSON 檔案'))
   if (typeof rawText !== 'string') throw invalid()
-  if (rawText.length > 12 * 1024 * 1024) throw new Error('行情檔案過大，請分批匯入')
+  if (rawText.length > 12 * 1024 * 1024) throw new Error(uiText('行情檔案過大，請分批匯入'))
   let file
   try { file = JSON.parse(rawText.replace(/^\uFEFF/, '')) }
   catch { throw invalid() }
   const code = fiat(file?.currency)
   if (!code || !file.prices || typeof file.prices !== 'object' || Array.isArray(file.prices)) throw invalid()
   const items = Object.entries(file.prices)
-  if (!items.length) throw new Error('行情檔案沒有價格資料')
-  if (items.length > MAX_ENTRIES) throw new Error('每次最多匯入 128 種資產')
+  if (!items.length) throw new Error(uiText('行情檔案沒有價格資料'))
+  if (items.length > MAX_ENTRIES) throw new Error(uiText('每次最多匯入 128 種資產'))
   const now = Date.now()
   const staged = new Map()
   let total = 0
   for (const [key, rows] of items) {
     const id = canonicalId(key)
-    if (!id || staged.has(id)) throw new Error('行情檔案包含無效或重複的 CoinGecko 代號')
+    if (!id || staged.has(id)) throw new Error(uiText('行情檔案包含無效或重複的 CoinGecko 代號'))
     if (!Array.isArray(rows) || !rows.length) throw invalid()
     total += rows.length
-    if (total > 200_000) throw new Error('每次最多匯入 20 萬筆價格')
+    if (total > 200_000) throw new Error(uiText('每次最多匯入 20 萬筆價格'))
     for (const row of rows) {
       if (!Array.isArray(row) || row.length !== 2 || !positive(row[1])) {
-        throw new Error('每筆行情需為 [毫秒時間戳記, 正數價格]')
+        throw new Error(uiText('每筆行情需為 [毫秒時間戳記, 正數價格]'))
       }
       if (!Number.isSafeInteger(row[0]) || row[0] < now - retention * DAY || row[0] > now + 5 * MIN) {
-        throw new Error('請使用最近 732 天的 Unix 毫秒時間戳記')
+        throw new Error(uiText('請使用最近 732 天的 Unix 毫秒時間戳記'))
       }
     }
     const previous = entry(cache, id, code)

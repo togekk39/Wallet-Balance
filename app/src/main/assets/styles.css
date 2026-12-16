@@ -514,3 +514,22 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 .stats .basisLine{grid-column:1/-1;display:flex;gap:8px;align-items:center;justify-content:space-between;color:var(--secondary);font-size:13px;border-top:1px solid var(--line);padding-top:5px;overflow-wrap:anywhere}
 .basisLine .textbtn{min-height:40px}
 .stats:has(.basisLine){padding-bottom:6px}
+
+.mark{background:var(--monogram);position:relative;direction:ltr}
+.mark.hasLogo{background:white}
+.mark img{width:100%;height:100%;border-radius:50%;object-fit:contain}
+.mark i{position:absolute;right:-2px;bottom:-1px;display:grid;place-items:center;height:16px;min-width:16px;font:700 10px system-ui;border-radius:9px;background:#162439;color:#fff;border:1.5px solid var(--bg)}
+.localeRow{display:flex;width:100%;padding:13px 4px;min-height:50px;gap:10px;font-size:16px}
+.localeRow bdi{flex:1;text-align:start}
+.localeRow.chosen,.localeRow.chosen small{color:var(--blue);font-weight:650}
+html:not(:lang(zh)) :is(button,.note,.sheet,.asset small,.actionrow small,h2){overflow-wrap:anywhere;hyphens:auto}
+html:not(:lang(zh)) .heading{flex-wrap:wrap;gap:6px}
+html:not(:lang(zh)) nav button{font-size:11px;padding-inline:2px}
+html:not(:lang(zh)) .periods button{font-size:12px}
+html:not(:lang(zh)) header .pill{padding:0 9px;font-size:12px}
+html:not(:lang(zh)) .tabs button{font-size:12px}
+html:not(:lang(zh)) .sample{max-width:62px}
+html:not(:lang(zh)) .walletStatus{flex-wrap:wrap}
+[dir=rtl] :is(.actionrow,.asset,.trade,.basket,.sheet,.legend){text-align:start}
+[dir=rtl] :is(#chart,.periods,.spark,.big,.right,.gain,.instrumentName,.brand,input,textarea,.mark){direction:ltr;unicode-bidi:isolate}
+[dir=rtl] :is(.actionrow,.asset,.trade)>.uiIcon:last-child,[dir=rtl] button[data-action=back] svg{transform:scaleX(-1)}

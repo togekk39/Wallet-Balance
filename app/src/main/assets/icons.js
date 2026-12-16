@@ -1,6 +1,7 @@
 // Common 24-unit grid. The four navigation glyphs have closed contours so
 // the selected state can add a tint without filling the spaces between lines.
 const paths={
+  globe:'M22 12A10 10 0 1 1 2 12a10 10 0 1 1 20 0ZM2 12h20M12 2C6 7 6 17 12 22C18 17 18 7 12 2Z',
   home:'M3 10.7q0-1.2 1-2L10.4 3q1.6-1.3 3.2 0L20 8.7q1 .8 1 2V18q0 3-3 3H6q-3 0-3-3ZM9.5 16.8h5',
   market:'M3 10q0-1 1-1h2q1 0 1 1v6q0 1-1 1H4q-1 0-1-1Zm2-4v3m0 8v3M10 6q0-1 1-1h2q1 0 1 1v6q0 1-1 1h-2q-1 0-1-1Zm2-4v3m0 8v3M17 13q0-1 1-1h2q1 0 1 1v4q0 1-1 1h-2q-1 0-1-1Zm2-4v3m0 6v3',
   pie:'M10.5 3a9.1 9.1 0 1 0 10.5 10.5H11.5a1 1 0 0 1-1-1ZM14 2.5a9 9 0 0 1 7.5 7.5H15a1 1 0 0 1-1-1Z',
@@ -51,32 +52,32 @@ export const brand=`<svg class="brandMark" aria-hidden="true" width="32" height=
 export const esc=v=>String(v??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]))
 export const colors=['#2167f6','#12b8a2','#8965ed','#f4a635','#eb628c','#42afe1','#5c78a4','#ed7854','#86b847','#be65b0']
 
-const logos={
-  NVDA:['#76b900','<path fill="white" d="M10 4h12v16H10v-2c3 .1 7-1.4 10-4.6l-2.5-2c-2.3 2.8-5.1 4.3-7.5 4.2v-1.2q3.2-.3 5.6-3.2Q13 8.5 10 8.4V7.1q4.3 0 7.9 3.3l2-1.9Q15.8 5.3 10 5.5Zm0 1.5v1.6q-4 .5-6.7 4.2 2.9 4.1 6.7 4.3V18q-5.5-.7-9.3-6.7Q5 6 10 5.5ZM10 8.4v1.4q-1.5.1-2.3 1.6 1.1 1.4 2.3 1.5v1.5Q7.3 14 5.5 11.4 7.7 8.7 10 8.4Zm0 1.4 2.1 2.4-2.1.7Z"/>'],
-  AAPL:['#16191f','<path fill="white" d="M16.6 1.4c.1 2.3-1.8 4.8-4.4 4.7-.1-2.2 1.7-4.4 4.4-4.7ZM12 7.5C10.8 7.5 9.8 6.4 8 6.5c-3.3.2-5.9 3.4-5 8.2.6 3.2 3.2 7.9 5.5 7.7 1.3 0 2-1 3.9-1s2.5 1.1 4 1c1.9-.1 4.1-3.8 4.8-6-3.9-1.5-4.4-6-.8-8.2-1.4-1.6-3.4-2.1-5.3-1.7-.9.2-2.3 1-3.1 1Z"/>'],
-  MSFT:['#f5f7fb','<path fill="#f35325" d="M4 4h7.5v7.5H4z"/><path fill="#81bc06" d="M12.5 4H20v7.5h-7.5z"/><path fill="#05a6f0" d="M4 12.5h7.5V20H4z"/><path fill="#ffba08" d="M12.5 12.5H20V20h-7.5z"/>'],
-  SOL:['#13151a','<path fill="#3df7c3" d="M6 5h15l-3 3H3Z"/><path fill="#6e9efa" d="M3 10.5h15l3 3H6Z"/><path fill="#b465ff" d="M6 16h15l-3 3H3Z"/>'],
-  ETH:['#607fea','<path fill="white" d="M12 1 5 13l7 4 7-4zm-7 13 7 9 7-9-7 4z"/><path fill="#b7c9ff" d="M12 1v16l7-4zM12 18v5l7-9z"/>'],
-  TSLA:['#df2332','<path fill="white" d="M2 4.5q10-3.5 20 0l-.6 1.3q-9.4-3.3-18.8 0ZM3.2 6.8Q6 5.5 10.5 5.5L12 7l1.5-1.5q4.5 0 7.3 1.3l-2.2 2.6q-.5-1.1-4.3-1.4L12 22 9.7 8q-3.8.3-4.3 1.4Z"/>'],
-  AMZN:['#1f2e43','<path fill="white" fill-rule="evenodd" d="M7.7 6c.4-4 8.6-4.8 8.6.3v5.1q0 1 .9 1.9l-1.9 1.5-1.4-1.4c-2.3 2.3-6.5 1.6-6.5-1.8 0-3.5 3.5-4.1 6.1-4.2v-1c0-1.8-2.8-1.9-3.2.1ZM13.5 9.3q-3.4.1-3.4 2.1c0 1.8 3.4 1.7 3.4-1Z"/><path d="M3.5 16q8.5 5.3 17 0-7 8.2-17 0M17 15q2.7-1.4 5-.4.2 2.2-1.8 4.4l.5-3.4Z" fill="#ffaf22"/>'],
-  BTC:['#f89b1c','<path transform="rotate(14 12 12)" fill="white" fill-rule="evenodd" d="M6 5h3V2h1.7v3h2V2h1.7v3c4.5.4 5.2 5.2 2 6.3 4.1.8 3.3 7.1-2 7.7v3h-1.7v-3h-2v3H9v-3H6v-2l1.7-.1V7L6 6.9Zm4.7 2v3.8c5.7.5 5.8-4.1 0-3.8Zm0 5.9V17c6.9.6 6.7-4.6 0-4.1Z"/>'],
-  USDC:['#2775ca','<path fill="none" stroke="white" stroke-width="1.55" stroke-linecap="round" d="M7.3 3.7a9.6 9.6 0 0 0 0 16.6M16.7 3.7a9.6 9.6 0 0 1 0 16.6M12 5v2m0 10v2m3.3-9.2c-.4-3.9-7.8-3.3-6.5.5 1.1 2.8 7.5.5 6.4 4.9-.9 3-6.1 2.6-6.7-.7"/>'],
-  USDT:['#21aa88','<path fill="white" d="M4 4h16v3H14v4h-4V7H4Zm6 9h4v7h-4Z"/><ellipse fill="none" stroke="white" stroke-width="1.1" cx="12" cy="11.3" rx="9.4" ry="2"/>'],
-  COIN:['#1662ff','<path fill="white" d="M21 10.7a9 9 0 1 0 0 2.6h-4.9a4.3 4.3 0 1 1 0-2.6Z"/>'],
-  META:['#f3f7ff','<path fill="none" stroke="#0879ed" stroke-width="3" d="M12 10.4C8 3.1 3 5 2 14c-.5 5.6 4.2 5.4 6.2 2.7L14 8c3.6-5.5 8 1.7 8 7 0 4.2-4.3 4.2-6.4 1.5Z"/>']
-}
-logos.GOOGL=logos.GOOG=['#f5f7fb','<path stroke-width="3.8" fill="none" stroke="#4285f4" d="M12 11.9h7.8a7.6 7.6 0 0 1-3.2 6.5"/><path stroke="#34a853" stroke-width="3.8" fill="none" d="M16.8 18.3A7.9 7.9 0 0 1 5 15.6"/><path stroke="#fbbc04" stroke-width="3.8" fill="none" d="M5 15.6a7.9 7.9 0 0 1 0-7.2"/><path stroke="#ea4335" stroke-width="3.8" fill="none" d="M5 8.4a7.9 7.9 0 0 1 12.5-2.2"/>']
+import {core,index} from './vendor/marks.js'
 
-// Use the entire ticker to avoid assigning identical colors to stocks that
-// just start with the same letter. Keep white monograms legible in all themes.
-const monograms=['#345cc1','#087b73','#7254ba','#a84d29','#ae466a','#326e8b']
-export function mark(symbol){
-  const ticker=symbol.replace(/x$|on$/,'')||symbol
-  const data=Object.prototype.hasOwnProperty.call(logos,ticker)?logos[ticker]:null
+const palette=['#345cc1','#087b73','#7254ba','#a84d29','#ae466a','#326e8b']
+const listed=key=>!!(core[key]||index[key])
+export function logoKey(asset){
+  const {symbol,instrument,equity}=typeof asset==='string'?{symbol:asset}:asset
+  if(equity)return 'S-'+symbol
+  if(!instrument)return 'C-'+symbol.toUpperCase()
+  const {issuer,ticker}=instrument
+  const name=issuer.toLowerCase()
+  const prefix=name==='xstocks'?'X-':name==='ondo'?'O-':''
+  return prefix&&listed(prefix+ticker)?prefix+ticker:'S-'+ticker
+}
+export function mark(asset){
+  const key=logoKey(asset)
+  const symbol=typeof asset==='string'?asset:asset.symbol
+  const issuer=asset.instrument?.issuer
+  const parent=issuer&&!asset.equity?'S-'+asset.instrument.ticker:''
+  const src=core[key]||core[parent]
+  const badge=parent&&key.startsWith('S-')?'<i>'+esc(issuer==='xStocks'?'x':issuer==='Ondo'?'on':issuer.slice(0,1))+'</i>':''
   let hash=0
-  for(let i=0;i<ticker.length;i++)hash=(hash*31+ticker.charCodeAt(i))>>>0
-  const content=data?`<svg width="32" height="32" viewBox="0 0 24 24">${data[1]}</svg>`:esc(Array.from(ticker).slice(0,3).join(''))
-  return `<span class="mark" aria-hidden="true" style="background:${data?data[0]:monograms[hash%monograms.length]}">${content}</span>`
+  for(let i=0;i<symbol.length;i++)hash=(hash*31+symbol.charCodeAt(i))>>>0
+  const body=src?'<img alt="" src="'+src+'">':'<span>'+esc(Array.from(symbol).slice(0,3).join(''))+'</span>'
+  const lazy=index[key]?' data-logo="'+esc(key)+'"':''
+  return '<span class="mark'+(src?' hasLogo':'')+'" aria-hidden="true"'+lazy+
+    ' style="--monogram:'+palette[hash%palette.length]+'">'+body+badge+'</span>'
 }
 
 export function ring(group,size=46){

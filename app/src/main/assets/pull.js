@@ -1,3 +1,4 @@
+import {uiText} from './language.js'
 import {icon} from './icons.js'
 
 // Decide the direction once so a horizontal chart scrub or carousel swipe
@@ -8,8 +9,8 @@ export function pullToRefresh(main,indicator,enabled,refresh){
   function show(mode,y){
     if(indicator.hidden||mode!==indicator.className){
       indicator.className=mode
-      indicator.innerHTML=mode==='loading'?icon('refresh',18)+'更新行情中…':
-        icon('down',18)+(mode==='ready'?'放開更新價格':'下拉更新價格')
+      indicator.innerHTML=mode==='loading'?icon('refresh',18)+uiText('更新行情中…'):
+        icon('down',18)+(mode==='ready'?uiText('放開更新價格'):uiText('下拉更新價格'))
     }
     indicator.style.transform='translate(-50%,'+y+'px)'
     indicator.hidden=false

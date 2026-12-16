@@ -1,3 +1,4 @@
+import {uiText} from './language.js'
 // Pure parsers for local files and previously fetched transaction objects.
 const chains = ['solana', 'ethereum', 'arbitrum', 'tia', 'sei', 'osmosis'];
 const cosmos = { tia: 'utia', sei: 'usei', osmosis: 'uosmo' };
@@ -45,7 +46,7 @@ const isObject = o => o && typeof o === 'object' && !Array.isArray(o);
 const validKey = k => typeof k === 'string' && k.length > 0 && k.length <= 512 &&
   !['__proto__', 'constructor', 'prototype'].includes(k) && !/[\x00-\x1f]/.test(k);
 
-function requireData(ok, message = '匯入資料格式有誤或數量無效') {
+function requireData(ok, message = uiText('匯入資料格式有誤或數量無效')) {
   if (!ok) throw new Error(message);
 }
 function quantity(n) {
@@ -65,8 +66,8 @@ function add(map, key, n) {
 function parseCache(raw) {
   let cache;
   try { cache = JSON.parse(raw.trim()); }
-  catch { throw new Error('無法讀取 wallet_cache.json'); }
-  requireData(isObject(cache), '無法讀取 wallet_cache.json');
+  catch { throw new Error(uiText('無法讀取 wallet_cache.json')); }
+  requireData(isObject(cache), uiText('無法讀取 wallet_cache.json'));
   return cache;
 }
 
@@ -75,9 +76,9 @@ export function cliCosts(raw) {
   const source = parseCache(raw).sol?.sol_cost_pnl_by_symbol;
   const result = {};
   if (source == null) return result;
-  requireData(isObject(source), '快取的成本欄位格式不符。');
+  requireData(isObject(source), uiText('快取的成本欄位格式不符。'));
   for (const [symbol, row] of Object.entries(source)) {
-    requireData(validKey(symbol) && isObject(row), '快取的成本欄位格式不符。');
+    requireData(validKey(symbol) && isObject(row), uiText('快取的成本欄位格式不符。'));
     result[symbol] = quantity(row.cost_usd);
   }
   return result;
@@ -87,7 +88,7 @@ export function cliCosts(raw) {
  * in Osmosis totals. Its UX entry has fiat aggregates only, no token counts. */
 export function cliBalances(raw, config, breakdown = {}) {
   const cache = parseCache(raw);
-  const message = '找不到符合目前設定的 CLI 餘額快取';
+  const message = uiText('找不到符合目前設定的 CLI 餘額快取');
   const result = {};
   for (const chain of chains) {
     if (!config[chain] || (chain === 'solana' && !hasSolana(config.solana))) continue;
@@ -148,8 +149,8 @@ export function cliBalances(raw, config, breakdown = {}) {
 
 // Journal rows describe a net change for a mint, not one row per fill.
 // A second copy of the same export must not count a trade twice.
-const conflict = '相同交易的時間、區塊或數量互相衝突，請核對原始檔。';
-const badTime = '交易時間請填 Unix 秒、毫秒或含時區的 ISO 8601 日期。';
+const conflict = uiText('相同交易的時間、區塊或數量互相衝突，請核對原始檔。');
+const badTime = uiText('交易時間請填 Unix 秒、毫秒或含時區的 ISO 8601 日期。');
 function milliseconds(input) {
   const value = typeof input === 'string' ? input.trim() : input;
   let ms;
@@ -168,29 +169,29 @@ function milliseconds(input) {
 function signed(n) {
   requireData((typeof n === 'number' || (typeof n === 'string' &&
     /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(n))) && Number.isFinite(+n) && +n !== 0,
-  '交易數量應為非零數字，增加填正數、減少填負數。');
+  uiText('交易數量應為非零數字，增加填正數、減少填負數。'));
   return Number(n);
 }
 function journalRow(entry, owners) {
   let owner = entry.owner;
   if (owner == null || owner === '') {
-    requireData(owners.size <= 1, '設定了多個 Solana 地址，交易檔必須填寫 owner。');
+    requireData(owners.size <= 1, uiText('設定了多個 Solana 地址，交易檔必須填寫 owner。'));
     owner = owners.size ? owners.values().next().value : '';
   }
   requireData((validKey(owner) || owner === '') && (!owners.size || owners.has(owner)),
-    '交易的 owner 不在目前 Solana 地址清單中。');
+    uiText('交易的 owner 不在目前 Solana 地址清單中。'));
   const hasMap = own(entry, 'deltas');
   requireData(hasMap ? isObject(entry.deltas) && !own(entry, 'mint') && !own(entry, 'delta') :
-    validKey(entry.mint) && own(entry, 'delta'), '每筆交易請提供 deltas 或 mint、delta。');
+    validKey(entry.mint) && own(entry, 'delta'), uiText('每筆交易請提供 deltas 或 mint、delta。'));
   const deltas = {};
   for (const [key, amount] of (hasMap ? Object.entries(entry.deltas) : [[entry.mint, entry.delta]])) {
-    requireData(validKey(key) && key.trim() === key, '交易的 mint 無效。');
+    requireData(validKey(key) && key.trim() === key, uiText('交易的 mint 無效。'));
     const mint = own(stable, key) ? stable[key] : key;
     const value = signed(amount);
     requireData(!own(deltas, mint) || value === deltas[mint], conflict);
     deltas[mint] = value;
   }
-  requireData(Object.keys(deltas).length, '交易的 deltas 不可空白。');
+  requireData(Object.keys(deltas).length, uiText('交易的 deltas 不可空白。'));
   return {owner, signature: entry.signature, time: milliseconds(entry.time), deltas, slot: entry.slot};
 }
 
@@ -200,13 +201,13 @@ function tokenUnits(amount) {
   if (amount?.amount != null) {
     const raw = amount.amount;
     requireData((typeof raw === 'string' && /^\d{1,20}$/.test(raw)) ||
-      (Number.isSafeInteger(raw) && raw >= 0), '代幣原始數量無效。');
+      (Number.isSafeInteger(raw) && raw >= 0), uiText('代幣原始數量無效。'));
     const decimals = quantity(amount.decimals);
     requireData(Number.isInteger(decimals) && decimals <= 255);
     return [BigInt(raw), decimals];
   }
   const ui = amount?.uiAmountString ?? amount?.uiAmount;
-  requireData(typeof ui === 'string' || typeof ui === 'number', '交易缺少代幣數量。');
+  requireData(typeof ui === 'string' || typeof ui === 'number', uiText('交易缺少代幣數量。'));
   const m = /^(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(String(ui));
   requireData(m && m[0].length <= 256);
   const d = (m[2]?.length || 0) - Number(m[3] || 0);
@@ -214,22 +215,22 @@ function tokenUnits(amount) {
   return [BigInt(m[1] + (m[2] || '')), d];
 }
 export function solanaRows(tx, owners) {
-  requireData(isObject(tx?.meta), '交易檔缺少可解析的 Solana meta。');
+  requireData(isObject(tx?.meta), uiText('交易檔缺少可解析的 Solana meta。'));
   if (tx.meta.err != null) return [];
-  requireData(owners.size, '請先設定 Solana 地址，以辨識交易中屬於你的持倉。');
+  requireData(owners.size, uiText('請先設定 Solana 地址，以辨識交易中屬於你的持倉。'));
   const totals = new Map();
   for (const [side, sign] of [['preTokenBalances', -1n], ['postTokenBalances', 1n]]) {
     const tokens = tx.meta[side];
-    requireData(Array.isArray(tokens), 'Solana 交易缺少代幣前後餘額。');
+    requireData(Array.isArray(tokens), uiText('Solana 交易缺少代幣前後餘額。'));
     const seen = new Set();
     for (const token of tokens) {
-      requireData(validKey(token?.owner), 'Solana 交易中缺少代幣帳戶的 owner。');
+      requireData(validKey(token?.owner), uiText('Solana 交易中缺少代幣帳戶的 owner。'));
       if (!owners.has(token.owner)) continue;
       const {owner, mint, accountIndex} = token;
-      requireData(validKey(mint) && mint !== '@native', 'Solana 交易中缺少 mint。');
+      requireData(validKey(mint) && mint !== '@native', uiText('Solana 交易中缺少 mint。'));
       if (accountIndex != null) {
         requireData(Number.isInteger(accountIndex) && accountIndex >= 0 && !seen.has(accountIndex),
-          'Solana 代幣帳戶索引有誤或重複。');
+          uiText('Solana 代幣帳戶索引有誤或重複。'));
         seen.add(accountIndex);
       }
       if (!totals.has(owner)) totals.set(owner, new Map());
@@ -273,9 +274,9 @@ function* csvRecords(text) {
           headers = fields.map(name => name.toLowerCase());
           requireData(headers.every(validKey) && new Set(headers).size === headers.length &&
             ['signature', 'time', 'mint', 'delta'].every(name => headers.includes(name)),
-          'CSV 需要 signature、time、mint 和 delta 欄位。');
+          uiText('CSV 需要 signature、time、mint 和 delta 欄位。'));
         } else {
-          requireData(headers.length === fields.length, 'CSV 欄位數與標題不符。');
+          requireData(headers.length === fields.length, uiText('CSV 欄位數與標題不符。'));
           const entry = {};
           for (const key of ['signature','time','mint','delta','owner']) {
             if (headers.includes(key)) entry[key] = fields[headers.indexOf(key)];
@@ -285,14 +286,14 @@ function* csvRecords(text) {
       }
       fields = [];
     } else if (c === '"') {
-      requireData(!closed && !value.length, 'CSV 引號格式有誤。');
+      requireData(!closed && !value.length, uiText('CSV 引號格式有誤。'));
       quoting = true;
     } else {
-      requireData(!closed || /\s/.test(c), 'CSV 引號後有多餘內容。');
+      requireData(!closed || /\s/.test(c), uiText('CSV 引號後有多餘內容。'));
       value += c;
     }
   }
-  requireData(!quoting, 'CSV 引號未結束。');
+  requireData(!quoting, uiText('CSV 引號未結束。'));
 }
 function* records(text) {
   if (text[0] !== '[' && text[0] !== '{') {
@@ -306,7 +307,7 @@ function* records(text) {
       if (!line.trim()) continue;
       let record;
       try { record = JSON.parse(line); }
-      catch { throw new Error('無法解析交易 JSON 或 JSONL，請檢查格式。'); }
+      catch { throw new Error(uiText('無法解析交易 JSON 或 JSONL，請檢查格式。')); }
       yield record;
     }
     return;
@@ -320,15 +321,15 @@ function* records(text) {
  * Repeated imports may add a previously unknown mint, but cannot overwrite
  * a cached amount. Inputs remain untouched if any row conflicts. */
 export function mergeTransactions(raw, config, rows = []) {
-  requireData(hasSolana(config.solana), '請先設定 Solana 地址或代幣。');
-  requireData(typeof raw === 'string' && raw.trim(), '請選擇有內容的交易檔。');
+  requireData(hasSolana(config.solana), uiText('請先設定 Solana 地址或代幣。'));
+  requireData(typeof raw === 'string' && raw.trim(), uiText('請選擇有內容的交易檔。'));
   const owners = new Set(config.solana.addresses || []);
   const merged = new Map(), bySignature = new Map(), changed = new Set(), touched = new Set();
   let skipped = 0, count = 0;
   function put(row, incoming) {
     const {owner, signature, time, slot} = row;
-    requireData(validKey(signature) && signature === signature.trim(), '交易簽章 signature 不可空白。');
-    requireData(slot == null || (Number.isSafeInteger(slot) && slot >= 0), '交易 slot 無效。');
+    requireData(validKey(signature) && signature === signature.trim(), uiText('交易簽章 signature 不可空白。'));
+    requireData(slot == null || (Number.isSafeInteger(slot) && slot >= 0), uiText('交易 slot 無效。'));
     const metadata = bySignature.get(signature) || {time, slot};
     requireData(time === metadata.time && (slot == null || metadata.slot == null || metadata.slot === slot), conflict);
     if (slot != null) metadata.slot = slot;
@@ -349,16 +350,16 @@ export function mergeTransactions(raw, config, rows = []) {
   for (const row of rows) put(row, false);
   for (const entry of records(raw.trim())) {
     count++;
-    requireData(isObject(entry), '每筆交易都應為 JSON 物件。');
+    requireData(isObject(entry), uiText('每筆交易都應為 JSON 物件。'));
     const data = own(entry, 'result') ? entry.result : entry;
-    requireData(isObject(data), '交易缺少可讀取的 result。');
+    requireData(isObject(data), uiText('交易缺少可讀取的 result。'));
     if (own(data, 'meta') || own(data, 'transaction')) {
       const matches = solanaRows(data, owners);
       if (!matches.length) skipped++;
       for (const row of matches) put(row, true);
     } else put(journalRow(data, owners), true);
   }
-  requireData(count > 0, '交易檔沒有任何紀錄。');
+  requireData(count > 0, uiText('交易檔沒有任何紀錄。'));
   const result = [...merged.values()];
   for (const row of result) {
     const {slot} = bySignature.get(row.signature);

@@ -1,3 +1,4 @@
+import {uiText} from './language.js'
 // Only real observations are plotted. Downsample dense plots by pixel bucket,
 // retaining the local extrema in time order.
 function thin(points,limit) {
@@ -231,15 +232,15 @@ export function plot(range,step){
     const d=new Date(from+(to-from)*i/4)
     const label=endpoints&&i%4===0?(years?d.getFullYear()+'/':'')+date(d)+' '+clock(d):
       to-from<4*60_000?clock(d)+':'+pad(d.getSeconds()):
-      to-from<=day?(i%4===0&&dates?date(d)+' ':'')+clock(d):to-from<4*day?date(d)+' '+pad(d.getHours())+'時':
+      to-from<=day?(i%4===0&&dates?date(d)+' ':'')+clock(d):to-from<4*day?date(d)+' '+pad(d.getHours())+uiText('時'):
       to-from>365*day?d.getFullYear()+'/'+pad(d.getMonth()+1):date(d)
     return '<span>'+label+'</span>'
   })
   const last=Math.max(0,points.length-1)
-  const hint=range.base?'輕點兩下還原':'雙指或輕點兩下放大'
+  const hint=range.base?uiText('輕點兩下還原'):uiText('雙指或輕點兩下放大')
   return `<div id="chart" data-from="${from}" data-to="${to}" data-points="${points.length}" tabindex="0" role="slider"
-    aria-valuemin="0" aria-valuemax="${last}" aria-valuenow="${last}" aria-valuetext="${points.length?timestamp(points[last][0]):'此區間無資料'}"
-    aria-label="趨勢圖，右拖看較早、左拖看較新、長按查價、${hint}">
+    aria-valuemin="0" aria-valuemax="${last}" aria-valuenow="${last}" aria-valuetext="${points.length?timestamp(points[last][0]):uiText('此區間無資料')}"
+    aria-label="${uiText('趨勢圖，右拖看較早、左拖看較新、長按查價')}、${hint}">
   <svg class="curve" aria-hidden="true" pointer-events="none" viewBox="0 -14 ${viewWidth} 180" preserveAspectRatio="none">
     <defs><linearGradient id="fade" x1="0" y1="0" x2="0" y2="1">
       <stop stop-color="#1570ff" stop-opacity=".235"/><stop offset=".62" stop-color="#2685ff" stop-opacity=".07"/>
@@ -250,7 +251,7 @@ export function plot(range,step){
     <path d="${path}" stroke="#1570ff" fill="none" stroke-width="2.25" vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"/>
     <circle cx="${right}" cy="${end}" r="9.5" fill="#1570ff" opacity=".16"/>
     <circle cx="${right}" cy="${end}" r="4.7" stroke="var(--bg)" stroke-width="1.75" fill="#1570ff"/>`:
-      '<text x="187" y="76" fill="var(--secondary)" font-size="14" text-anchor="middle">此區間暫無資料</text>'}
+      uiText('<text x="187" y="76" fill="var(--secondary)" font-size="14" text-anchor="middle">此區間暫無資料</text>')}
     <g id="cursor" style="display:none"><path stroke="var(--blue)" opacity=".7" stroke-width="1.2" stroke-dasharray="3 3" d="M0,-14V166"/>
       <circle id="dot" cy="0" r="6" stroke="var(--bg)" stroke-width="2.5" fill="var(--blue)"/></g>
   </svg><div class="axis${endpoints||to-from<4*day&&dates?' detailed':''}" style="pointer-events:none">${labels.join('')}</div><span class="chartStamp" aria-hidden="true" hidden></span></div>`
@@ -411,7 +412,7 @@ export function scrub(range,show,step,onZoom,onSettled=()=>{}){
         stamp.style.setProperty('--position','50%')
         stamp.classList.toggle('below',false)
         stamp.textContent=next.from<=next.timeline.earliest&&next.to===next.timeline.to?
-          '已顯示完整範圍':dx<0?'已到最新，右拖看較早':'已到最早，左拖看較新'
+          uiText('已顯示完整範圍'):dx<0?uiText('已到最新，右拖看較早'):uiText('已到最早，左拖看較新')
         stamp.hidden=false
       }else if(dx)stamp.hidden=true
     }else read(e)
