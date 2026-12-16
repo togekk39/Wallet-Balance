@@ -37,7 +37,16 @@ public final class SyncService extends Service {
             JSONArray jobs = request.getJSONArray("jobs");
             total = jobs.length();
             if (total < 1 || total > 7 || (!all && total != 1)) throw new JSONException("Invalid sync");
-            for (int i=0; i<total; i++) endpoints.add(jobs.getJSONObject(i).getString("endpoint"));
+            for (int i=0; i<total; i++) {
+                JSONObject job = jobs.getJSONObject(i);
+                endpoints.add(job.getString("endpoint"));
+                if ("solana".equals(job.getString("chain"))) {
+                    JSONArray backups = job.optJSONArray("backups");
+                    if (backups != null) {
+                        for (int k=0; k<backups.length(); k++) endpoints.add(backups.getString(k));
+                    }
+                }
+            }
         }
         String token() { return id + "." + revision; }
         String snapshot() {

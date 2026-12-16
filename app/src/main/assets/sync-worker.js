@@ -30,7 +30,7 @@ function publicJob({scope,accounts,error,...job},finished){
 async function start(){
   const {jobs,all,skipped}=JSON.parse(await call('plan'))
   let state=JSON.parse(await call('read'))
-  const config=parseConfig(state.raw)
+  const config={...parseConfig(state.raw),solanaNodes:state.solanaNodes||[]}
   for(const job of jobs){
     if(job.scope!==permissionScope(config,job.chain,job.endpoint,job.tx))throw Error('同步範圍已變更')
   }

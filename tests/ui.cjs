@@ -474,6 +474,61 @@ arbitrum:
  await load()
  assert.equal(session,null)
  assert.deepEqual(hits,{sol:7,eth:3,arb:4})
+ // The SPL option has no three-retry label or manual batch boundary.
+ await click('wallet');await click('edit','solana')
+ await p.fill('#backups','https://sol.test/duplicate')
+ await click('ok');assert(await p.isVisible('#error'))
+ await p.fill('#backups','https://backup.test/token?key=privateKey')
+ await screen('backup-edit')
+ await click('ok')
+ const localProfile=JSON.parse(store.profile)
+ assert(!localProfile.approvals.solana)
+ assert(!localProfile.raw.includes('backup.test'))
+ assert.deepEqual(localProfile.solanaNodes,['https://backup.test/token?key=privateKey'])
+ await click('export');await click('ok')
+ assert(!saved.includes('backup.test'))
+ await click('syncOne');await click('approve','solana')
+ assert((await p.innerText('#modal')).includes('backup.test'))
+ assert(!(await p.innerText('#modal')).includes('privateKey'))
+ await screen('backup-consent')
+ assert(await p.isChecked('#tx'))
+ const signatures=Array.from({length:42},(_,i)=>'s'.repeat(86)+'123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'[i]+'T')
+ const resolved=new Set()
+ let heads=0,throttled=0
+ const hosts=[]
+ batch=(url,body)=>{
+   const {method,params}=JSON.parse(body)
+   hosts.push(new URL(url).host)
+   if(method==='getBalance')return JSON.stringify({result:{value:1e9}})
+   if(method==='getTokenAccountsByOwner')return JSON.stringify({result:{value:[]}})
+   if(method==='getSignaturesForAddress'){
+     heads++
+     return JSON.stringify({result:signatures.map(signature=>({signature}))})
+   }
+   assert.equal(method,'getTransaction')
+   if(throttled++===0)return {status:429,retryAfterMs:60000}
+   if(throttled===2)return {status:429,retryAfterMs:2450}
+   assert(!resolved.has(params[0]))
+   resolved.add(params[0])
+   return JSON.stringify({result:{transaction:{signatures:[params[0]]},blockTime:1700000000,
+      meta:{err:null,preTokenBalances:[],postTokenBalances:[]}}})
+ }
+ await click('ok')
+ await p.locator('[data-chain=solana].waiting').waitFor()
+ assert((await p.innerText('#syncLines')).includes('自動重試'))
+ assert(!(await p.innerText('#syncLines')).includes('/3'))
+ assert((await p.innerText('#syncLines')).includes('backup.test'))
+ assert(!(await p.innerText('#syncLines')).includes('privateKey'))
+ await screen('spl-continuous')
+ await p.goto('about:blank')
+ await worker.waitForTimeout(8000)
+ await load()
+ await p.getByText('Solana 同步結果').waitFor({timeout:36000})
+ assert.deepEqual(hosts.slice(0,5),Array(5).fill('sol.test'))
+ assert(hosts.slice(5).every(h=>h==='backup.test'))
+ assert.equal(resolved.size,42)
+ assert.equal(heads,1)
+ assert.equal(JSON.parse(store.profile).sync[owner].complete,true)
  assert.deepEqual(errors,[])
  console.log('PASS: demo, charts, search, wallet CRUD, file import, YAML roundtrip, cache persistence, themes, touch refresh, scoped consent, separate single and batch sync, worker continuity after screen destruction, 429 countdown, pause and targeted retries, privacy, narrow viewport')
  } catch(e){

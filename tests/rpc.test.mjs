@@ -235,3 +235,31 @@ test('later failed writes cannot mutate the prior persisted snapshot', async () 
   assert.deepEqual(snapshot.rows,[]);
   assert.equal((await syncTransactions(owner,node,clone(snapshot),request)).rows.length,3);
 });
+
+test('continuous backfill drains ranges and does not loop on unavailable details', async () => {
+  const index = {[owner]:Array.from({length:20},(_,i)=>20-i)};
+  const {request,details,calls} = fixture(index,n=>n===20?null:tx(n));
+  const result = await syncTransactions(owner,node,{},request,undefined,{pageSize:2,limit:3,drain:true});
+  assert.equal(details.length,20);
+  assert.equal(result.rows.length,19);
+  assert.equal(result.complete,false);
+  assert.deepEqual(result.pending.map(x=>x.slot),[20]);
+  assert.deepEqual(result.cursors[owner].ranges,[]);
+  assert.equal(calls.filter(c=>c.method==='getSignaturesForAddress'&&!c.params[1].before).length,1);
+  const final = fixture(index);
+  assert((await syncTransactions(owner,node,clone(result),final.request,undefined,{drain:true})).complete);
+  assert.deepEqual(final.details,[20]);
+});
+
+test('a broken node looping between old pages stops without marking history complete', async () => {
+  let checkpoint,reads=0;
+  const request=async(url,{method,params})=>{
+    if(method==='getTransaction')return {result:tx(alphabet.indexOf(params[0][0]))};
+    reads++;
+    if(reads>8)throw Error('unbounded loop');
+    return {result:params[1].before===sig(3)?[header(2),header(1)]:[header(4),header(3)]};
+  };
+  await assert.rejects(syncTransactions(owner,node,{},request,s=>{checkpoint=s},{pageSize:2,limit:2,drain:true}),/重複回傳/);
+  assert.equal(checkpoint.complete,false);
+  assert.equal(reads,3);
+});

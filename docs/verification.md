@@ -8,7 +8,7 @@
 node --test tests/*.test.mjs
 ```
 
-本次 84 項通過。包含原 CLI 範本的重複投資組合、註解和擴充欄位、二次匯入、資產配置回推、報價快取、成本優先順序、失敗續讀、去重與七條鏈的模擬節點回應。另用 Solana 公開系統程式地址呼叫主網 getBalance、getSignaturesForAddress 和 getTransaction，三項均收到有效回覆。沒有使用任何個人錢包進行實測。
+本次 93 項通過。包含原 CLI 範本的重複投資組合、註解和擴充欄位、二次匯入、資產配置回推、報價快取、成本優先順序、失敗續讀、去重與七條鏈的模擬節點回應。另以模擬節點測試連續 9 次限流、155 秒等待、213 筆明細分批完成、暫停與重複分頁防護。已驗證只在 429 後依序切換至核准的 Solana 備援，並在全部限流時選擇最早可用的節點。另用 Solana 公開系統程式地址呼叫主網 getBalance、getSignaturesForAddress 和 getTransaction，三項均收到有效回覆。沒有使用任何個人錢包進行實測。
 
 CoinGecko 實測涵蓋 SOL 與範例的五種股票代幣美元和新台幣報價，以及 NVDAx 日、月和年走勢。CryptoCompare 匿名請求曾收到 401，CoinGecko 有速率限制。上述服務實測使用開發環境的 HTTP 用戶端。其他鏈及 Android 裝置的對外連線未逐一實測。
 

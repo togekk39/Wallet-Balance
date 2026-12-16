@@ -211,3 +211,7 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 .coverage,.historyStatus{color:var(--secondary);line-height:1.5;font-size:12px;margin:8px 0 0}
 .historyStatus{display:flex;justify-content:space-between;align-items:center;gap:9px}
 .historyStatus button{font-size:12px;min-height:34px;flex:none}
+
+.backupReview{padding:13px 15px 1px;background:var(--panel);border-radius:16px;margin-top:12px;font-size:14px}
+.backupReview ol{margin:9px 0;padding-left:22px;color:var(--secondary);line-height:1.6;overflow-wrap:anywhere}
+#backups{font-size:14px}

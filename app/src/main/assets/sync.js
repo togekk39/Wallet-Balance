@@ -1,4 +1,4 @@
-import {endpoints, readBalances, syncTransactions, watchedMints} from './rpc.js'
+import {endpoints, readBalances, syncTransactions, watchedMints, solanaBackups} from './rpc.js'
 import {checkRunning, nodeRequests} from './retry.js'
 
 export const owners=(c,k)=>[...new Set((c[k]?.addresses||[]).map(x=>x.trim()))].sort()
@@ -9,7 +9,9 @@ export function permissionScope(config,chain,url,tx){
   const sol=chain==='solana'
   const contracts=sol&&tx?[...watchedMints(config)].sort():
     ['ethereum','arbitrum'].includes(chain)?Object.keys(config[chain].tokens||{}).sort():[]
-  return JSON.stringify([chain,url,owners(config,chain),contracts,sol&&!!config.include_spl,sol&&!!config.include_sol_stake])
+  const scope=[chain,url,owners(config,chain),contracts,sol&&!!config.include_spl,sol&&!!config.include_sol_stake]
+  if(sol&&config.solanaNodes?.length)scope.push(config.solanaNodes)
+  return JSON.stringify(scope)
 }
 export function validApprovals(config,approvals){
   const valid={}
@@ -25,6 +27,7 @@ export function syncPlan(config,approvals,only){
   return Object.entries(endpoints(config)).filter(([chain])=>!only||chain===only)
     .map(([chain,endpoint])=>({
       chain,endpoint,remembered:!!approved[chain],
+      backups:chain==='solana'?solanaBackups(endpoint,config.solanaNodes):[],
       tx:chain==='solana'&&!!config.include_spl&&(approved[chain]?.tx??true),
       accounts:{},warnings:[],added:0,phase:'queued'
     }))
@@ -74,7 +77,7 @@ async function updateChain(config,job,request,current,commit,signal,report){
       report(job)
       checkRunning(signal)
     }
-    const result=await syncTransactions(owner,endpoint,data,request,update,{accounts:accounts[owner]||[],limit:40,memo})
+    const result=await syncTransactions(owner,endpoint,data,request,update,{accounts:accounts[owner]||[],limit:40,memo,drain:true})
     done=done&&result.complete
   }
   return done
@@ -86,36 +89,41 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
   const network=serialized(), write=serialized()
   const commit=patch=>write(()=>save(patch(current()),false))
   const now=timing.now??Date.now
-  const groups=new Map()
+  const groups=new Map(),paces=new Map()
+  function paceFor(origin){
+    if(!paces.has(origin))paces.set(origin,{next:0,slow:0})
+    return paces.get(origin)
+  }
   for(const job of jobs){
     if(job.phase==='done')continue
     const origin=new URL(job.endpoint).origin
     if(!groups.has(origin))groups.set(origin,[])
     groups.get(origin).push(job)
-    Object.assign(job,{phase:'queued',wait:null,error:null,pending:null})
+    Object.assign(job,{phase:'queued',wait:null,error:null,pending:null,activeHost:null})
   }
   await Promise.all([...groups].map(async([origin,group])=>{
-    const pace={next:0,slow:0}
-    const cooldown=()=>current().cooldowns?.[origin]
-    const remember=block=>commit(state=>{
+    const cooldown=host=>current().cooldowns?.[host]
+    const remember=(block,host)=>commit(state=>{
       const active=Object.entries(state.cooldowns||{}).filter(([,item])=>item.until>now())
-      return {cooldowns:{...Object.fromEntries(active),[origin]:block}}
+      return {cooldowns:{...Object.fromEntries(active),[host]:block}}
     })
     for(const job of group){
       const {chain,endpoint}=job
       try{
         checkRunning(signal)
-        if(endpoints(config)[chain]!==endpoint || (job.tx&&(chain!=='solana'||!config.include_spl))){
+        const backups=chain==='solana'?solanaBackups(endpoint,config.solanaNodes):[]
+        if(endpoints(config)[chain]!==endpoint || JSON.stringify(job.backups||[])!==JSON.stringify(backups) ||
+           (job.tx&&(chain!=='solana'||!config.include_spl))){
           throw Error('請重新確認節點與同步範圍')
         }
         job.phase='balances'
         report(job)
-        const send=(url,body,gap)=>network(async()=>{
+        const send=(url,body,gap,server)=>network(async()=>{
           checkRunning(signal)
           try{
-            await call('node',endpoint)
+            await call('node',server.url)
             checkRunning(signal)
-            pace.next=now()+gap
+            server.pace.next=now()+gap
             const response=await call('query',JSON.stringify({url,body:body?JSON.stringify(body):''}))
             return JSON.parse(response)
           }finally{
@@ -123,7 +131,9 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
           }
         })
         const request=nodeRequests({
-          endpoint,signal,send,pace,cooldown,remember,...timing,
+          endpoint,signal,send,pace:paceFor(origin),backups,paceFor,cooldown,remember,...timing,
+          continuous429:chain==='solana'&&job.tx,
+          onSwitch:host=>{job.activeHost=host;report(job)},
           onWait:wait=>{job.wait=wait;report(job)}
         })
         const complete=await updateChain(config,job,request,current,commit,signal,report)

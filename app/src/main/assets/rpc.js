@@ -59,6 +59,20 @@ function secureEndpoint(value) {
   check(names.every(Boolean) && names.length === new Set(names).size, '節點網址含空白或重複的參數名稱');
   return u.href;
 }
+// Backups are local settings, never supplied by an imported YML. A quota
+// window is shared by all paths on an origin, so require distinct origins.
+export function solanaBackups(primary, entries = []) {
+  if (!entries.length) return [];
+  const used = new Set([new URL(secureEndpoint(primary || defaults.solana)).origin]);
+  return entries.map(value => {
+    const url = secureEndpoint(value);
+    const origin = new URL(url).origin;
+    check(!used.has(origin), '主節點與備援節點請使用不同的 HTTPS 主機');
+    used.add(origin);
+    return url;
+  });
+}
+
 export function endpoints(config) {
   const result = {};
   for (const chain of Object.keys(defaults)) {
@@ -166,13 +180,14 @@ export async function readBalances(config, chain, request, options = {}) {
  * after process death, an unavailable transaction or an interrupted save.
  */
 export async function syncTransactions(owner, endpoint, state, request, onProgress = () => {}, options = {}) {
-  const {limit = 40, pageSize = 100, accounts = [], memo} = options;
+  const {limit = 40, pageSize = 100, accounts = [], memo, drain = false} = options;
   check(solKey(owner) && accounts.every(solKey), '請確認 Solana 錢包或代幣帳戶地址');
   check(!state.owner || state.owner === owner, '交易快取與錢包不符');
   check(Number.isInteger(limit) && limit > 0 && Number.isInteger(pageSize) &&
     pageSize >= 1 && pageSize <= 1000, '同步筆數有誤');
   // The shared request policy also paces balance, stake and cross-owner calls.
-  const read = rpcAt(endpoint, request);
+  let dirty = false;
+  const read = rpcAt(endpoint, (url, body) => request(url, body, () => dirty ? checkpoint() : undefined));
 
   const sources = [...new Set([owner, ...accounts])];
   state.owner = owner;
@@ -191,6 +206,7 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
   });
   const cursor = source => state.cursors[source] || { head: null, ranges: [] };
   function checkpoint() {
+    dirty = false;
     // Don't mutate the caller's last successful save if a later write fails.
     // Rows, queued items and ranges themselves are immutable after creation.
     const cursors = {};
@@ -201,11 +217,17 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
       pending: state.pending.slice()});
   }
 
+  const walked = new Set();
   async function scan(source, older) {
     const current = cursor(source);
     const {before, until} = older ? current.ranges[0] : {until: current.head};
     const params = { ...finalized, limit: pageSize };
-    if (before) params.before = before;
+    if (before) {
+      const key = source + ':' + before;
+      check(!walked.has(key), '節點重複回傳同一頁交易，已保留進度');
+      walked.add(key);
+      params.before = before;
+    }
     if (until) params.until = until;
     const page = await read('getSignaturesForAddress', [source, params]);
     check(Array.isArray(page) && page.length <= pageSize);
@@ -231,15 +253,6 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
   }
   // Fetch new signatures first, even when an older backfill is unfinished.
   for (const source of sources) await scan(source, false);
-  // Bound each refresh, including long stretches of failed or duplicate events.
-  let budget = 3;
-  for (const source of sources) {
-    while (cursor(source).ranges.length && budget > 0 && state.pending.filter(x => !x.retry).length < limit) {
-      budget--;
-      await scan(source, true);
-    }
-  }
-
   const watched = new Set([owner]);
   async function detail(item) {
     let tx = memo?.get(item.signature);
@@ -264,27 +277,46 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
     return solanaRows(tx, watched);
   }
 
-  // Never let a node's unresolvable old signatures prevent further backfill.
-  state.pending.sort((a,b) => Number(!!a.retry) - Number(!!b.retry));
-  const batch = Math.min(limit, state.pending.length);
-  for (let i = 0; i < batch; i++) {
-    const item = state.pending[0];
-    let rows;
-    try { rows = await detail(item); }
-    catch (error) {
-      // Only move signature-specific failures to the back. A node-wide\n      // cooldown or explicit pause should resume this same pending item.
-      if (!error.retryable && error.name !== 'AbortError') state.pending.push({...state.pending.shift(), retry:true});
-      await checkpoint();
-      throw error;
+  // Scan new heads once. Continue from saved ranges between batches so an
+  // active address cannot starve older history. A null archive reply is not
+  // a 429. Leave that signature pending rather than spinning on it forever.
+  const unavailable = new Set();
+  const priority = item => unavailable.has(item.signature) ? 2 : item.retry ? 1 : 0;
+  for (;;) {
+    let pages = 3;
+    for (const source of sources) {
+      while (cursor(source).ranges.length && pages > 0 &&
+             state.pending.filter(x => !x.retry).length < limit) {
+        pages--;
+        await scan(source, true);
+      }
     }
-    state.pending.shift();
-    if (rows == null) state.pending.push({...item,retry:true});
-    else if (rows.length) state.rows.push(...rows);
-    else state.checked.push(item.signature);
-    if ((i + 1) % 5 === 0 && i + 1 < batch) await checkpoint();
+    state.pending.sort((a,b) => priority(a) - priority(b));
+    const batch = Math.min(limit, state.pending.length - unavailable.size);
+    for (let i = 0; i < batch; i++) {
+      const item = state.pending[0];
+      let rows;
+      try { rows = await detail(item); }
+      catch (error) {
+        // An explicit pause or a retryable failure keeps the current signature first.
+        if (!error.retryable && error.name !== 'AbortError') state.pending.push({...state.pending.shift(), retry:true});
+        await checkpoint();
+        throw error;
+      }
+      state.pending.shift();
+      if (rows == null) {
+        unavailable.add(item.signature);
+        state.pending.push({...item,retry:true});
+      } else if (rows.length) state.rows.push(...rows);
+      else state.checked.push(item.signature);
+      dirty = true;
+      if ((i + 1) % 5 === 0 && i + 1 < batch) await checkpoint();
+    }
+    state.rows.sort((a,b) => b.time - a.time || (b.slot || 0) - (a.slot || 0));
+    const hasOlder = sources.some(key => cursor(key).ranges.length);
+    state.complete = !state.pending.length && !hasOlder;
+    await checkpoint();
+    if (!drain || (!hasOlder && state.pending.length === unavailable.size)) break;
   }
-  state.rows.sort((a,b) => b.time - a.time || (b.slot || 0) - (a.slot || 0));
-  state.complete = !state.pending.length && sources.every(key => !cursor(key).ranges.length);
-  await checkpoint();
   return state;
 }

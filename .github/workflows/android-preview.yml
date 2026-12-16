@@ -28,6 +28,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            build.gradle
+            settings.gradle
+            gradle/wrapper/gradle-wrapper.properties
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
@@ -39,7 +44,23 @@ jobs:
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
           fi
       - name: Build and lint unsigned beta
-        run: ./gradlew assembleRelease lintRelease -PlumaBetaCode="$((1000 + GITHUB_RUN_NUMBER))" --no-daemon
+        shell: bash
+        run: |
+          # Shared runners sometimes receive HTTP 429 from Maven Central.
+          # Use the Google-hosted Central mirror only if it is reachable.
+          if curl -fsS --max-time 12 "https://maven-central.storage-download.googleapis.com/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk8/2.1.0/kotlin-stdlib-jdk8-2.1.0.pom" -o /dev/null; then
+            export LUMA_CENTRAL_MIRROR=google
+          fi
+          build_apk() {
+            ./gradlew assembleRelease lintRelease -PlumaBetaCode="$((1000 + GITHUB_RUN_NUMBER))" --no-daemon
+          }
+          set -o pipefail
+          if ! build_apk 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then
+            grep -Eqi 'status code (429|50[0234])|Read timed out|Connection reset' "$RUNNER_TEMP/gradle.log" || exit 1
+            sleep 30
+            unset LUMA_CENTRAL_MIRROR
+            build_apk
+          fi
       - uses: actions/upload-artifact@v6
         with:
           name: unsigned-beta

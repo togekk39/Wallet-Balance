@@ -4,7 +4,7 @@ import {buildPortfolio, chartHoldings} from './portfolio.js'
 import {parseConfig, editConfig, upsertPortfolio, portableConfig} from './config.js'
 import {getQuote, refreshPrices, refreshHistory, mergePriceFile, canonicalId} from './quotes.js'
 import {cliBalances, cliCosts, mergeTransactions} from './chain.js'
-import {endpoints} from './rpc.js'
+import {endpoints, solanaBackups} from './rpc.js'
 import {owners, permissionScope, validApprovals, syncPlan} from './sync.js'
 import {maxRetries} from './retry.js'
 import {demo} from './demo.js'
@@ -16,7 +16,7 @@ const ticker={NVDA:'NVIDIA',AAPL:'Apple',TSLA:'Tesla',MSFT:'Microsoft',AMZN:'Ama
 const $=s=>document.querySelector(s)
 const day=86400000, spans={1:'1日',7:'1週',30:'1月',90:'3月',365:'1年',999:'全部'}
 const blank='fiat: [USD, TWD, EUR]\ninclude_sol_stake: false\ninclude_spl: true\nsolana:\n  addresses: []\n  tokens: {}\n'
-const empty=raw=>({raw,approvals:{},cooldowns:{},rows:[],holdings:{},costs:{},sync:{},dates:{},receipts:{},folder:'',online:false})
+const empty=raw=>({raw,solanaNodes:[],approvals:{},cooldowns:{},rows:[],holdings:{},costs:{},sync:{},dates:{},receipts:{},folder:'',online:false})
 const known=Number.isFinite
 let state, cache, cfg, model, example, cur, stack=[{page:'home'}], span=30, metric='price', sort='value', filter='all', query='', concealed=false
 let sheetAction, busy=false, activeSync, timer, scrubbing, refreshEpoch=0, pendingPrice=null
@@ -57,7 +57,7 @@ function derive(){
     cur='USD'
     model=buildPortfolio(cfg,example.holdings,example.rows,example.quote,cur,now)
   }else{
-    cfg=parseConfig(state.raw)
+    cfg={...parseConfig(state.raw),solanaNodes:state.solanaNodes||[]}
     cur=state.currency||cfg.fiat[0]?.toUpperCase()||'USD'
     if(!/^[A-Z]{3,5}$/.test(cur)) cur='USD'
     model=buildPortfolio(cfg,state.holdings,state.rows,(a,c)=>getQuote(a,c,cache),cur,now,state.costs)
@@ -309,7 +309,7 @@ function wallet(){
     title('YML 設定')+
     actionRow('raw','pen','編輯原始 YML','代幣、投資組合、成本與進階設定')+
     actionRow('import','import','匯入新的 YML')+actionRow('export','export','匯出 YML')+
-    btn('clear','清除本機資料','','remove')+note('Luma 1.3 · 唯讀資產追蹤工具，無交易或簽章功能。')
+    btn('clear','清除本機資料','','remove')+note('Luma 1.3.1 · 唯讀資產追蹤工具，無交易或簽章功能。')
 }
 function render(enter=false){
   const {page,id}=route()
@@ -324,9 +324,10 @@ function render(enter=false){
   if($('#search'))$('#search').oninput=e=>{query=e.target.value;$('#results').innerHTML=marketRows()}
 }
 
-async function setRaw(raw,replacing=false){
+async function setRaw(raw,replacing=false,backups=state.solanaNodes){
   const next=parseConfig(raw)
-  const patch=replacing?empty(raw):{raw}
+  next.solanaNodes=replacing?[]:solanaBackups(next.solana?.endpoint,backups)
+  const patch=replacing?empty(raw):{raw,solanaNodes:next.solanaNodes}
   if(!replacing)patch.approvals=validApprovals(next,state.approvals)
   const changed=Object.keys(names).filter(k=>JSON.stringify(owners(cfg,k))!==JSON.stringify(owners(next,k)))
   const affected=changed.filter(k=>state.holdings[k]||(k==='solana'&&(state.rows.length||Object.keys(state.sync).length)))
@@ -364,8 +365,11 @@ function editor(key){
   const item=cfg[key]||{}
   const list=item.addresses||[]
   const toggle=(id,text)=>`<label class="check"><input type="checkbox" id="${id}" ${cfg[id]?'checked':''}>${text}</label>`
+  const backups=key==='solana'?`<label>備援節點（選填）<textarea id="backups" rows="2" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="每行一個 HTTPS RPC 網址">${esc((state.solanaNodes||[]).join('\n'))}</textarea></label>`+
+    note('先用主節點，遇到 429 才依序切換。備援清單只存本機，不寫入匯出的 YML。'):''
   sheet(names[key],`<label>公開地址，每行一個<textarea id="addresses" rows="4" spellcheck="false" placeholder="貼上公開地址">${esc(list.join('\n'))}</textarea></label>
-    <label>HTTPS 節點<input id="endpoint" type="url" value="${esc(item.endpoint)}" placeholder="${['ethereum','arbitrum'].includes(key)?'查詢前請指定 RPC':'留空使用預設節點'}"></label>
+    <label>${key==='solana'?'主節點（HTTPS）':'HTTPS 節點'}<input id="endpoint" type="url" value="${esc(item.endpoint)}" placeholder="${['ethereum','arbitrum'].includes(key)?'查詢前請指定 RPC':'留空使用預設節點'}"></label>
+    ${backups}
     ${key==='solana'?toggle('include_spl','查詢 SPL 代幣與股票交易')+toggle('include_sol_stake','計入 SOL 質押'):''}`+
     note('移除地址時請刪除該行。儲存設定不會立即連線。'),'儲存',async()=>{
       const entries=$('#addresses').value.split(/\n/).map(t=>t.trim()).filter(Boolean)
@@ -378,7 +382,8 @@ function editor(key){
       if(key==='solana')for(const k of ['include_spl','include_sol_stake']){
         if(cfg[k]!==$('#'+k).checked) ops.push({path:[k],value:!cfg[k]})
       }
-      await setRaw(editConfig(state.raw,ops))
+      const nodes=key==='solana'?$('#backups').value.split(/\n/).map(s=>s.trim()).filter(Boolean):state.solanaNodes
+      await setRaw(editConfig(state.raw,ops),false,nodes)
     })
 }
 function editQty(a){
@@ -506,12 +511,16 @@ function approve(only){
   const all=!only
   if(!pending.length)return sync(jobs,skipped,all)
   const sol=pending.find(j=>j.tx)
+  const backups=jobs.find(j=>j.chain==='solana')?.backups||[]
+  const fallback=backups.length?`<section class="backupReview"><strong>Solana 備援順序</strong>
+    <ol>${backups.map(url=>`<li>${esc(new URL(url).host)}</li>`).join('')}</ol>
+    ${note('只有目前節點回覆 429 才切換。備援節點也可能收到公開地址及交易簽章，本輪後續查詢將沿用切換後的節點。')}</section>`:''
   const startLabel=all?'同步 '+jobs.length+' 條鏈':'同步 '+names[only]
   sheet(all?'同步全部鏈':'單鏈同步 · '+names[only],
     note('各節點會收到你的 IP、該鏈的公開地址及查詢所需的代幣合約、帳戶或交易簽章。請確認你信任這些節點。')+
-    (all?jobs.map(approvalRow).join('')+skippedNote(skipped):singleReview(jobs[0]))+
+    (all?jobs.map(approvalRow).join('')+skippedNote(skipped):singleReview(jobs[0]))+fallback+
     (sol?'<label class="check"><input id="tx" type="checkbox" checked>同步 Solana SPL 交易紀錄</label>'+
-      note('每個地址每次最多讀取 40 筆明細，未完成的部分可接續更新。'):'')+
+      note('自動分批讀取至完成。遇到 429 會等待後持續重試，可隨時從通知暫停。'):'')+
     `<label class="check"><input id="remember" type="checkbox">下次同步${all?'這些鏈':'此鏈'}時不再提示</label>`+
     note('只記住本次的節點、地址和查詢範圍。可在「更新資料」恢復提示。'),startLabel,async()=>{
       if(sol)sol.tx=$('#tx').checked
@@ -537,6 +546,10 @@ function jobDetail(job){
   if(wait){
     const seconds=Math.max(0,Math.ceil((wait.until-Date.now())/1000))
     const reason=wait.status===429?'節點限流（429）':'暫時無法連線'
+    if(wait.continuous){
+      const progress=phase==='transactions'&&pending!=null?'新增 '+added+' 筆 · ':''
+      return progress+reason+' · '+seconds+' 秒後自動重試'+(wait.retry?'（第 '+wait.retry+' 次）':'')
+    }
     return reason+' · '+seconds+' 秒後'+(wait.retry?'重試 '+wait.retry+'/'+maxRetries:'繼續')
   }
   const saved=balancesSaved?'餘額已更新，交易待續。':''
@@ -544,7 +557,7 @@ function jobDetail(job){
     case 'balances':return '查詢餘額中…'
     case 'transactions':return pending==null?'比對新交易…':`新增 ${added} 筆 · 此地址待查 ${pending} 筆`
     case 'done':return '已更新餘額'+(tx?' · 新增 '+added+' 筆交易':'')
-    case 'partial':return `新增 ${added} 筆交易 · 尚有紀錄待查`
+    case 'partial':return `新增 ${added} 筆交易 · 節點尚未提供部分明細`
     case 'paused':return saved+'已暫停，保留進度'
     case 'failed':{
       const message=error instanceof SyntaxError||error instanceof TypeError?'節點回傳資料格式有誤':error.message
@@ -562,6 +575,7 @@ function syncLine(job){
   const glyph=({done:'check',failed:'info',partial:'history',paused:'history',waiting:'history',queued:'more'})[state]||'refresh'
   return `<div class="syncLine ${state}" data-chain="${chain}"><span class="tile">${icon(glyph,19)}</span>
     <div class="stretch"><strong>${names[chain]}</strong><small>${esc(jobDetail(job))}</small>
+    ${job.activeHost?`<small>使用節點 · ${esc(job.activeHost)}</small>`:''}
     ${warnings.map(w=>`<small>${esc(w)}</small>`).join('')}</div></div>`
 }
 
@@ -600,7 +614,7 @@ async function followSync(snapshot){
       }
       const lines=$('#syncLines')
       for(const job of jobs){
-        const key=JSON.stringify([job.phase,job.wait,job.pending,job.added,job.warnings,job.error])
+        const key=JSON.stringify([job.phase,job.wait,job.pending,job.added,job.warnings,job.error,job.activeHost])
         if(drawn.get(job.chain)===key)continue
         drawn.set(job.chain,key)
         const row=lines.querySelector('[data-chain="'+job.chain+'"]')
@@ -860,7 +874,7 @@ function editBasket(id){
     const name=$('#basketName').value.trim()
     if(!name)throw Error('請輸入組合名稱')
     const raw=upsertPortfolio(state.raw,index,name,tokens)
-    await save({raw,approvals:validApprovals(parseConfig(raw),state.approvals)},false)
+    await save({raw,approvals:validApprovals({...parseConfig(raw),solanaNodes:state.solanaNodes},state.approvals)},false)
     derive()
     navigate('pie','',true)
     notify('已儲存投資組合')
