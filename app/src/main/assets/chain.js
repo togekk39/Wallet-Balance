@@ -47,7 +47,7 @@ const validKey = k => typeof k === 'string' && k.length > 0 && k.length <= 512 &
   !['__proto__', 'constructor', 'prototype'].includes(k) && !/[\x00-\x1f]/.test(k);
 
 function requireData(ok, message = uiText('匯入資料格式有誤或數量無效')) {
-  if (!ok) throw new Error(message);
+  if (!ok) throw new Error(typeof message==='function'?message():message);
 }
 function quantity(n) {
   requireData((typeof n === 'number' || (typeof n === 'string' && /^\d+(\.\d+)?$/.test(n))) &&
@@ -149,8 +149,8 @@ export function cliBalances(raw, config, breakdown = {}) {
 
 // Journal rows describe a net change for a mint, not one row per fill.
 // A second copy of the same export must not count a trade twice.
-const conflict = uiText('相同交易的時間、區塊或數量互相衝突，請核對原始檔。');
-const badTime = uiText('交易時間請填 Unix 秒、毫秒或含時區的 ISO 8601 日期。');
+const conflict = () => uiText('相同交易的時間、區塊或數量互相衝突，請核對原始檔。');
+const badTime = () => uiText('交易時間請填 Unix 秒、毫秒或含時區的 ISO 8601 日期。');
 function milliseconds(input) {
   const value = typeof input === 'string' ? input.trim() : input;
   let ms;

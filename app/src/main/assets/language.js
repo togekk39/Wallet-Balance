@@ -4,16 +4,29 @@ export const packs={current:'zh-TW',mode:'system',system:'zh-TW',cached:[],text:
 if(typeof window!=='undefined' && window.Luma?.language){
   try{Object.assign(packs,JSON.parse(window.Luma.language()))}catch{}
 }
-export const locale=packs.current
-if(typeof document!=='undefined'){
+export let locale=packs.current
+function setDirection(){
+  if(typeof document==='undefined')return
   document.documentElement.lang=locale
   document.documentElement.dir=locale==='ar'?'rtl':'ltr'
 }
+setDirection()
 export const languages={
   'zh-TW':'繁體中文','zh-CN':'简体中文',en:'English',es:'Español (España)','es-419':'Español (Latinoamérica)',
   fr:'Français',de:'Deutsch',it:'Italiano',pt:'Português',nl:'Nederlands',pl:'Polski',ru:'Русский',
   tr:'Türkçe',ja:'日本語',ko:'한국어',hi:'हिन्दी',id:'Bahasa Indonesia',vi:'Tiếng Việt',th:'ไทย',
   ar:'العربية',sw:'Kiswahili',af:'Afrikaans',yo:'Yorùbá'
+}
+// Replace the dictionary, including the empty built-in zh-TW dictionary.
+// Preserve independently downloaded logo packs and the device's icon choice.
+export function applyLanguage(mode,selection){
+  const {current,system,text}=selection
+  if(selection.mode!==mode||current!==(mode==='system'?system:mode)||!Object.prototype.hasOwnProperty.call(languages,current)||
+    !text||typeof text!=='object'||Array.isArray(text)||(current!=='zh-TW'&&!text['總覽']))throw Error('language')
+  Object.assign(packs,{current,mode,system,text})
+  if(current!=='zh-TW'&&current!=='en'&&!packs.cached.includes('lang-'+current))packs.cached.push('lang-'+current)
+  locale=current
+  setDirection()
 }
 const phrases=/[\u3400-\u9fff]+(?:(?:[，、。！？：／「」（）]+| [A-Za-z0-9.／\-]+ )?[\u3400-\u9fff]+)*(?:[。！？…]+)?/gu
 // Only static UI fragments go through this function, never a rendered page.
@@ -27,7 +40,7 @@ export function uiText(source){
 }
 
 // Keep the launch setting readable with existing, offline language packs.
-export const launchLabel=({
+const launchLabels={
   'zh-TW':'啟動時同步全部鏈','zh-CN':'启动时同步所有链',en:'Sync all chains at startup',
   es:'Sincronizar todas las cadenas al iniciar','es-419':'Sincronizar todas las redes al abrir la app',
   fr:'Synchroniser toutes les chaînes au démarrage',de:'Beim Start alle Chains synchronisieren',
@@ -39,9 +52,10 @@ export const launchLabel=({
   vi:'Đồng bộ tất cả mạng khi mở ứng dụng',th:'ซิงค์ทุกเครือข่ายเมื่อเปิดแอป',
   ar:'مزامنة كل الشبكات عند بدء التشغيل',sw:'Sawazisha mitandao yote wakati wa kuanza',
   af:'Sinkroniseer alle kettings by aanvang',yo:'Mú gbogbo nẹ́tíwọ́ọ̀kì dọ́gba nígbà ìbẹ̀rẹ̀'
-})[locale]||'Sync all chains at startup'
+}
+export const launchLabel=()=>launchLabels[locale]||launchLabels.en
 
-export const launchHintText=({
+const launchHints={
   'zh-TW':'啟動時會在背景同步已授權的鏈，可在設定中關閉。',
   'zh-CN':'启动时会在后台同步已授权的链，可在设置中关闭。',
   en:'Approved chains sync in the background at startup. Turn this off in Settings.',
@@ -65,4 +79,19 @@ export const launchHintText=({
   sw:'Mitandao iliyoidhinishwa husawazishwa chinichini unapofungua programu. Unaweza kuzima kipengele hiki kwenye mipangilio.',
   af:'Goedgekeurde netwerke sinkroniseer in die agtergrond wanneer jy die toepassing oopmaak. Skakel dit in Instellings af.',
   yo:'Àwọn nẹ́tíwọ́ọ̀kì tí o fọwọ́ sí máa ń bára wọn mu ní abẹ́lẹ̀ nígbà tí o bá ṣí ìṣàfilọ́lẹ̀. O lè pa èyí nínú ètò.'
-})[locale]||'Turn off background sync at startup in Settings.'
+}
+export const launchHintText=()=>launchHints[locale]||launchHints.en
+
+// Short warning also works with previously cached, hash-pinned dictionaries.
+const costWarnings={
+  'zh-TW':'成本尚未完全核對','zh-CN':'成本尚未完全核对',en:'Cost not fully verified',
+  es:'Coste sin verificar por completo','es-419':'Costo sin verificar por completo',
+  fr:'Coût non entièrement vérifié',de:'Kosten nicht vollständig geprüft',it:'Costo non del tutto verificato',
+  pt:'Custo não verificado por completo',nl:'Kosten niet volledig gecontroleerd',pl:'Koszt nie w pełni zweryfikowany',
+  ru:'Стоимость проверена не полностью',tr:'Maliyet tam olarak doğrulanmadı',
+  ja:'取得原価に未確認分があります',ko:'취득 원가 일부 미확인',hi:'लागत की पूरी पुष्टि नहीं हुई है',
+  id:'Biaya belum sepenuhnya diverifikasi',vi:'Giá vốn chưa được xác minh đầy đủ',th:'ยังตรวจสอบต้นทุนไม่ครบ',
+  ar:'لم يتم التحقق من التكلفة بالكامل',sw:'Gharama haijathibitishwa kikamilifu',
+  af:'Koste nie volledig bevestig nie',yo:'A kò tíì jẹ́rìí sí gbogbo iye owó náà'
+}
+export const costWarning=()=>costWarnings[locale]||costWarnings.en

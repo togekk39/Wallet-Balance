@@ -543,3 +543,11 @@ html:not(:lang(zh)) .walletStatus{flex-wrap:wrap}
 .launchHint .textbtn{padding:0 4px;max-width:35%;white-space:normal}
 .launchHint .iconbtn{color:var(--muted)}
 .launchHint .iconbtn svg{width:18px;height:18px}
+.stats .basisLine.costAlert{background:#fff3de;color:#854707;border:0;border-radius:12px;padding:10px 12px;text-align:start;line-height:1.5;flex-wrap:wrap}
+:root:is([data-theme=dark],[data-theme=oled]) .stats .costAlert{background:#382709;color:#ffce73}
+.costAlert .stretch{flex:1 1 154px}
+.costAlert strong{display:flex;align-items:center;gap:6px}
+.costAlert i{font:700 12px/15px Roboto,sans-serif;border:1.5px solid currentColor;border-radius:50%;width:18px;height:18px;text-align:center;flex:none}
+.costAlert .stretch span{display:block;margin-top:3px}
+.costAlert .textbtn{color:inherit;max-width:100%;white-space:normal}
+.costSummary{overflow-wrap:anywhere;text-align:start}

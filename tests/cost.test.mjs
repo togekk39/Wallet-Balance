@@ -149,3 +149,55 @@ test('editing total cost preserves rule order, legacy repeated portfolio keys, o
   assert.throws(()=>setHoldingCost(input,'Q',{...cost,amount:-1}))
   assert.throws(()=>setHoldingCost(input,'Z',cost))
 })
+
+test('SPCXx partial amounts follow the selected price in every stock detail without becoming a total',()=>{
+  const config={...cfg,solana:{...cfg.solana,portfolios:[{name:'Space',tokens:cfg.solana.tokens}]}}
+  for(const currency of ['TWD','USD']){
+    const rate=currency==='USD'?1:32
+    for(const live of [false,true]){
+      const choice={requested:live,get:()=>({price:90*rate,time:now,series:[]})}
+      const model=buildPortfolio(config,{solana:{[mint]:2}},[row(1,100),row(1,null,2)],quote,currency,now,{},choice)
+      const token=model.assets.find(a=>a.mint===mint)
+      assert.equal(token.costInfo.partCost,100*rate)
+      assert.equal(token.costInfo.partPnl,50*rate)
+      for(const group of [model.stockView.total,model.stockView.portfolios[0]]){
+        const a=group.assets.find(a=>a.symbol==='SPCX')
+        assert.equal(a.costInfo.reason,'payment')
+        assert.equal(a.costInfo.covered,1)
+        assert.equal(a.costInfo.partCost,100*rate)
+        assert.equal(a.costInfo.partPnl,(live?-10:50)*rate)
+        assert.equal(a.cost,null)
+        assert.equal(a.pnl,null)
+        assert.equal(group.cost,null)
+        assert.equal(group.pnl,null)
+      }
+    }
+  }
+})
+
+test('partial shares respect issuer ratios, zero manual cost, scoped portfolios, exclusions and hidden amounts',()=>{
+  const second={symbol:'SPCXon',stock_ticker:'SPCX',issuer:'Ondo',shares_per_token:0.5,manual_cost:{amount:0,currency:'USD'}}
+  const shares={...stock,shares_per_token:2}
+  function merged(flags={},quotePrice=100){
+    const tokens={[mint]:shares,O:{...second,...flags}}
+    const config={...cfg,solana:{...cfg.solana,tokens,portfolios:[{name:'Only X',tokens:{[mint]:shares}}]}}
+    const prices={requested:true,get:()=>({price:quotePrice,time:now,series:[]})}
+    return buildPortfolio(config,{solana:{[mint]:3,O:2}},[row(1,100),row(1,null,2)],()=>({}),'USD',now,{},prices,{[mint]:2}).stockView
+  }
+  const find=g=>g.assets.find(a=>a.symbol==='SPCX'&&!a.excluded)
+  const both=merged(), all=find(both), onlyX=find(both.portfolios[0])
+  assert.equal(all.qty,7)
+  assert.equal(all.costInfo.covered,4)
+  assert.equal(all.costInfo.partCost,100)
+  assert.equal(all.costInfo.partPnl,300)
+  assert.equal(onlyX.costInfo.covered,3)
+  assert.equal(onlyX.costInfo.partPnl,200)
+  assert.equal(find(merged({exclude_from_subtotal_and_total:true})).costInfo.covered,3)
+  assert.equal(find(merged({exclude_from_pnl:true})).costInfo.partPnl,200)
+  assert.equal(find(merged({hide_cost_pnl:true})).costInfo,null)
+  assert.equal(find(merged({},null)).costInfo.partPnl,null)
+  const none=run(2,[row(2,null)]).equity
+  assert.equal(none.costInfo.covered,0)
+  assert.equal(none.costInfo.partCost,null)
+  assert.equal(none.costInfo.partPnl,null)
+})

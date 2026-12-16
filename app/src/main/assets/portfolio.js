@@ -361,6 +361,32 @@ function group(id, name, members, costs) {
   }
 }
 
+// A partial basis belongs to the detail view, never to the full-position
+// totals. Convert covered tokens to shares first, then use this view's quote.
+// Summing token P&Ls would silently mix issuer prices and the stock price.
+function equityCoverage(held, price) {
+  let covered=0, partCost=null, partPnl=null, unconverted=0
+  const missing=held.filter(a=>!known(a.cost))
+  for (const a of held) {
+    const basis=a.cost??a.costInfo?.partCost
+    const units=known(a.cost)?a.qty:a.costInfo?.covered
+    if (!positive(units)) continue
+    const shares=units*a.instrument.ratio
+    if (!known(basis)) { unconverted+=shares; continue }
+    covered+=shares
+    partCost=(partCost??0)+basis
+    if (!a.excludePnl && positive(price)) {
+      partPnl=(partPnl??0)+shares*price-basis
+    }
+  }
+  const reasons=new Set(missing.map(a=>a.costInfo?.reason))
+  const reason=reasons.size===1?missing[0]?.costInfo?.reason:null
+  // With no FX quote at all, keep the reconciled quantity visible even
+  // though neither money figure can be shown in the selected currency.
+  return {covered:number(covered||unconverted),partCost:number(partCost),partPnl:number(partPnl),
+    reason,missingFx:unconverted>0||reasons.has('fx')}
+}
+
 // Rebuild amounts and history from the group's own members. Reference prices
 // use the same issuer universe across groups. An excluded position can never
 // leak into the total just because another issuer tracks the same stock.
@@ -408,7 +434,8 @@ function stockView(total, portfolios, costs, tx, prices, now) {
       const pnl = known(includedValue)&&known(eligibleCost)?number(includedValue-eligibleCost):null
       basis.set(id,{cost,pnl})
       const hideCost=held.some(a=>a.hideCost)
-      rows.push({...ref,...series,id,symbol,qty,value,dayPnl,members,equity:true,stock:true,
+      const costInfo=!hideCost && held.length>0 && !known(cost)?equityCoverage(held,ref.price):null
+      rows.push({...ref,...series,id,symbol,qty,value,dayPnl,members,equity:true,stock:true,costInfo,
         excluded:members[0].excluded,excludePnl:!eligible.length,hideCost,
         cost:hideCost?null:cost,pnl:hideCost?null:pnl,hasMovements:members.some(a=>a.hasMovements),
         target_pct:targets.size===1?[...targets][0]:null})

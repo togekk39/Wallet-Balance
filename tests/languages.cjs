@@ -18,7 +18,12 @@ async function run(){
   const languageFiles=fs.readdirSync(path.join(root,'packs')).filter(f=>f.startsWith('lang-'))
   const dict={en:read(path.join(dir,'strings.json')),'zh-TW':{}}
   for(const file of languageFiles)dict[file.slice(5,-5)]=read(path.join(root,'packs',file))
-  let current='en',logos=true
+  let current='en',logos=true,failPack=false
+  const cached=new Set()
+  const selection=mode=>{
+    const code=mode==='system'?'es':mode
+    return JSON.stringify({mode,current:code,text:dict[code],system:'es',logos,cached:[...cached]})
+  }
   await page.exposeFunction('requestPack',(op,id)=>{
     requests.push([op,id])
     if(op==='logos'){
@@ -26,17 +31,23 @@ async function run(){
       return JSON.stringify(read(path.join(root,'packs',id+'.json')))
     }
     if(op==='logoAccess')logos=id==='yes'
-    if(op==='language')current=id
+    if(op==='language'){
+      if(failPack)return null
+      current=id
+      if(!['system','zh-TW','en'].includes(id))cached.add('lang-'+id)
+      return selection(id)
+    }
     return ''
   })
   await page.addInitScript(()=>{
     window.Luma={launchSync:()=>'start',takeLaunchHint:()=>true,appearance:()=>'light',language:()=>localStorage.snapshot||'{}',post:async(id,op,key)=>{
       const response=['logos','logoAccess','language'].includes(op)?await window.requestPack(op,key):''
-      window.receive(id,true,btoa(unescape(encodeURIComponent(response))))
+      if(op==='language'&&response)localStorage.snapshot=response
+      window.receive(id,response!==null,btoa(unescape(encodeURIComponent(response??'pack-unavailable'))))
     }}
   })
   async function show(code){
-    const snapshot=JSON.stringify({mode:code,current:code,text:dict[code],system:'es',logos})
+    const snapshot=selection(code)
     await page.evaluate(value=>localStorage.snapshot=value,snapshot)
     await page.reload()
     await page.waitForSelector('nav button',{timeout:4500})
@@ -96,9 +107,56 @@ async function run(){
   await click('languages')
   await page.locator('[data-action=setLanguage][data-id=es]').click()
   assert.equal(requests.length,2)
+  const choose=code=>page.locator('[data-action=setLanguage][data-id="'+code+'"]').tap()
+  const applied=async mode=>{
+    const locale=mode==='system'?'es':mode
+    await page.waitForSelector('#modal',{state:'hidden',timeout:3000})
+    assert.equal(await page.getAttribute('html','lang'),locale)
+    assert.equal(await page.getAttribute('html','dir'),locale==='ar'?'rtl':'ltr')
+    assert.equal(await page.getAttribute('#main','data-page'),'wallet')
+    assert.equal(await page.innerText('nav button.selected'),dict[locale].錢包||'錢包')
+    assert.equal(current,mode)
+    await click('languages')
+    assert.equal(await page.getAttribute('.localeRow.chosen','data-id'),mode)
+    await click('close')
+  }
+  // Android may block document navigation. A change must update this page.
+  await page.evaluate(()=>{window.initialDocument=true})
   await click('ok')
-  assert.equal(current,'es')
+  await applied('es')
+  await click('languages')
+  await choose('zh-TW')
+  await applied('zh-TW')
+  await click('languages')
+  await choose('en')
+  await applied('en')
+  await click('languages')
+  await choose('es')
+  await applied('es')
+  await click('languages')
+  await choose('system')
+  await applied('system')
+  await click('languages')
+  await choose('ar')
+  failPack=true
+  await click('ok')
+  await page.waitForSelector('#error:not([hidden])',{timeout:3500})
+  assert.equal(current,'system')
+  assert.equal(await page.getAttribute('html','lang'),'es')
+  failPack=false
+  await click('ok')
+  await applied('ar')
+  assert(await page.evaluate(()=>window.initialDocument))
+  await page.reload()
+  await click('wallet')
+  await applied('ar')
+  await click('languages')
+  await choose('en')
+  await applied('en')
+  await click('home')
+  assert.match(await page.innerText('.periods'),/All/)
   assert.deepEqual(errors,[])
+  console.log('PASS live language changes, explicit vs system, offline reuse, failure, retry and relaunch')
   console.log('PASS language consent, default lazy logos, shared stock artwork, badges, opt-out')
  }finally{await browser.close()}
 }

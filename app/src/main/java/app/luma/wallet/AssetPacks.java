@@ -129,10 +129,14 @@ final class AssetPacks {
             case "language":
                 String code=target(value);
                 if(!supported(code))throw new IOException();
-                dictionary(code,true);
+                // Return the exact verified translation that was selected. The screen
+                // can switch in place without navigating or re-reading the wallet.
+                JSONObject selected=dictionary(code,true);
+                String result=new JSONObject().put("mode",value).put("current",code)
+                    .put("system",system()).put("text",selected).toString();
                 if(!prefs.edit().putString("language",value).commit())throw new IOException();
                 new android.os.Handler(android.os.Looper.getMainLooper()).post(SyncService::refreshNotification);
-                return "";
+                return result;
             case "logoAccess":
                 if(!value.equals("yes")&&!value.equals("no"))throw new IOException();
                 if(!prefs.edit().putBoolean("logos",value.equals("yes")).commit())throw new IOException();
@@ -151,8 +155,8 @@ final class AssetPacks {
     String label(String source) {
         String code=target(prefs.getString("language","system"));
         if(!code.equals(loaded)){
-            try{ labels=dictionary(code,false); }catch(Exception e){labels=english;}
-            loaded=code;
+            try{ labels=dictionary(code,false); loaded=code; }
+            catch(Exception e){labels=english; loaded=null;}
         }
         Matcher m=WORDS.matcher(source);
         StringBuffer out=new StringBuffer();

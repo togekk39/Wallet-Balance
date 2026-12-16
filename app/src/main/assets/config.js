@@ -15,7 +15,7 @@ const isText = v => typeof v === 'string' && v.trim().length > 0
 const isList = v => Array.isArray(v) && v.every(isText)
 class ConfigError extends Error {}
 function check(ok, message) {
-  if (!ok) throw new ConfigError(message)
+  if (!ok) throw new ConfigError(typeof message==='function'?message():message)
 }
 
 // Unquoted EVM addresses and all-digit base58 addresses must never become
@@ -295,7 +295,7 @@ export function editConfig(raw, ops) {
   })
 }
 
-const rawEdit = uiText('組合使用共用錨點或特殊 YML 格式，請改在 YML 原文中編輯。')
+const rawEdit = () => uiText('組合使用共用錨點或特殊 YML 格式，請改在 YML 原文中編輯。')
 
 function checkEditable(node) {
   check(!node?.anchor && !isAlias(node), rawEdit)

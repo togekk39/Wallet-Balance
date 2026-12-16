@@ -4,14 +4,16 @@ import {uiText} from './language.js'
 import {provider, chartPeriod, barSeries, mergeBars} from './equities.js'
 
 export const benchmarks=[
-  ['GSPC','S&P 500',uiText('標普 500'),uiText('標準普爾 sp500 spx')],
-  ['DJI',uiText('道瓊工業'),uiText('道瓊工業平均指數'),'dow jones djia'],
-  ['IXIC',uiText('那斯達克'),uiText('那斯達克綜合指數'),uiText('nasdaq composite 納斯達克')],
-  ['SOX',uiText('費城半導體'),uiText('費城半導體指數'),uiText('費半 phlx semiconductor')],
-  ['NDX','Nasdaq 100',uiText('那斯達克 100'),uiText('納斯達克 nasdaq100')],
-  ['RUT',uiText('羅素 2000'),uiText('羅素 2000'),'russell 2000'],
-  ['VIX',uiText('VIX 恐慌'),uiText('VIX 波動率指數'),uiText('恐慌指數 volatility cboe')]
-].map(([id,name,title,alias])=>({id,name,title,alias}))
+  ['GSPC','S&P 500','標普 500','標準普爾 sp500 spx'],
+  ['DJI','道瓊工業','道瓊工業平均指數','dow jones djia'],
+  ['IXIC','那斯達克','那斯達克綜合指數','nasdaq composite 納斯達克'],
+  ['SOX','費城半導體','費城半導體指數','費半 phlx semiconductor'],
+  ['NDX','Nasdaq 100','那斯達克 100','納斯達克 nasdaq100'],
+  ['RUT','羅素 2000','羅素 2000','russell 2000'],
+  ['VIX','VIX 恐慌','VIX 波動率指數','恐慌指數 volatility cboe']
+].map(([id,name,title,alias])=>({
+  id,get name(){return uiText(name)},get title(){return uiText(title)},get alias(){return uiText(alias)}
+}))
 const codes=new Set(benchmarks.map(b=>b.id))
 const minute=60_000, day=1440*minute
 const positive=n=>Number.isFinite(n)&&n>0
