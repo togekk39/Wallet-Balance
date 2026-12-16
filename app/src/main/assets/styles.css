@@ -394,3 +394,30 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
  .zoomTools button{width:39px}
  .zoomContext #zoomPeriod{font-size:12px}
 }
+
+/* US benchmarks are quoted in points, independently of the portfolio currency. */
+#indices h2{display:flex;align-items:center;gap:2px}
+#indices .heading{margin-top:10px}
+.indexGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(45%,156px),1fr));gap:10px}
+.indexCard{flex:0 0 clamp(152px,41vw,188px);scroll-snap-align:start;display:grid;grid-template-columns:minmax(0,1fr);gap:5px;border:1px solid var(--line);background:var(--panel);text-align:left;padding:13px;border-radius:18px;align-content:start}
+.indexCard>span,.indexMeta{display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:13px;font-weight:600}
+.indexCard strong{font-size:21px;letter-spacing:-.6px}
+.indexCard .spark,.indexCard .nospark{width:46%;height:23px;min-width:0;flex:0 1 auto}
+.indexCard small{font-size:11px;line-height:1.4;color:var(--muted)}
+.indexMeta{margin-top:18px;border-radius:14px;background:var(--panel);padding:16px;color:var(--secondary)}
+.indexMeta b{font-size:16px;color:var(--ink)}
+@media(max-width:355px){.indexCard{padding:10px}.indexCard strong{font-size:19px}.indexCard small{font-size:10px}}
+
+.nativeCard{border:1px solid var(--line);border-radius:18px;padding:2px 15px}
+.nativeCard div{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:13px 0;font-size:14px}
+.nativeCard div+div,.headline+.headline{border-top:1px solid var(--line)}
+.nativeCard span{color:var(--secondary);font-size:13px;flex:none}
+.nativeCard b{font-size:15px;text-align:right;overflow-wrap:anywhere}
+#bulletins h3{font-size:15px;margin:18px 0 2px}
+.portals{display:flex;gap:8px;flex-wrap:wrap}
+.portals .pill{flex:auto;min-height:42px;white-space:normal}
+.headline{width:100%;text-align:left;padding:13px 0;gap:12px}
+.headline b,.headline small,.headline em{display:block;font-size:14px;line-height:1.55;overflow-wrap:anywhere}
+.headline small,.headline em{font-size:12px;color:var(--muted);font-weight:500}
+.headline b{margin-top:4px;font-weight:550;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.headline em,.headline svg{color:var(--blue);font-style:normal;margin-top:4px}

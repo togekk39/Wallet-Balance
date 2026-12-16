@@ -4,6 +4,8 @@ const path=require('path'),fs=require('fs'),assert=require('node:assert/strict')
 const root=path.join(__dirname,'..')
 const text=p=>fs.readFileSync(path.join(root,p),'utf-8')
 const store={},records=[]
+const consent={}
+let indexReply,bulletinReply
 const owner='A'.repeat(44), mint='M'.repeat(44),sig='B'.repeat(88)
 let batch=null,directoryData="",marketReply=null
 let picker='',saved='',now=Date.now(),calls=0,photo=process.env.SCREENS
@@ -24,6 +26,19 @@ async function run(){
  await p.route('**/*',assets)
  const native=async(op,v)=>{
    records.push([op,v])
+   if(op==='indexAccess'||op==='bulletinAccess'){
+     if(v)consent[op]=v
+     return consent[op]||'no'
+   }
+   if(op==='indexPrice'){
+     assert.equal(consent.indexAccess,'yes')
+     return JSON.stringify(indexReply(v))
+   }
+   if(op==='bulletin'){
+     assert.equal(consent.bulletinAccess,'yes')
+     return bulletinReply(v)
+   }
+   if(op==='openPublic')return ''
    if(op==='solanaDirectory')return directoryData
    if(op==='read')return store[v]||''
    if(op==='pick')return picker
@@ -156,9 +171,9 @@ async function run(){
  const load=async()=>{await p.goto('https://appassets.androidplatform.net/index.html'); await p.waitForSelector('nav button');await p.waitForTimeout(200)}
  const cdp=await p.context().newCDPSession(p)
  const touch=(type,x,y)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:y?[{x,y}]:[]})
- const pull=async(distance=112,photoName='')=>{
-   await touch('touchStart',180,100)
-   for(let i=1;i<=5;i++)await touch('touchMove',180,100+Math.round(distance*i/5))
+ const pull=async(distance=112,photoName='',y=100)=>{
+   await touch('touchStart',180,y)
+   for(let i=1;i<=5;i++)await touch('touchMove',180,y+Math.round(distance*i/5))
    if(photoName)await screen(photoName)
    await touch('touchEnd')
    await p.waitForTimeout(120)
@@ -1240,7 +1255,108 @@ solana:
  assert.equal(count('price'),afterExtension)
  assert.equal(count('query'),chainCalls)
 
+ // Public indices and bulletin feeds have independent consent and never use wallet queries.
+ const baseRequests=count('query'),basePrices=count('price')
+ const profile={raw:`fiat: [TWD]\ninclude_sol_stake: true\nsolana:\n  addresses: [${owner}]\ntia:\n  addresses: [celestia1${'x'.repeat(38)}]\nethereum:\n  addresses: [0x${'a'.repeat(40)}]\n`,
+    rows:[],dates:{},holdings:{tia:{'@native':142.37},solana:{'@native':2.8},ethereum:{'@native':1.1}},
+    nativeDetails:{tia:{liquid:30,staked:100,unbonding:10,rewards:2.37,time:Date.now(),unlockAt:Date.now()+7*86400000},
+      solana:{liquid:1,staked:1.5,unbonding:0.29,rewards:0.012345,reserve:0.01,epoch:101,time:Date.now()},
+      ethereum:{liquid:1.1,time:Date.now()}},costs:{},receipts:{},sync:{},approvals:{},online:false}
+ store.profile=JSON.stringify(profile)
+ store.prices='{}'
+ indexReply=url=>{
+   assert(!url.includes(owner)&&!url.includes('TWD'))
+   const id=url.split('%5E')[1].split('?')[0]
+   const ts=Math.floor(Date.now()/1000)-8, n=url.endsWith('1d')?90:230,step=n===90?60:86400
+   const level=({GSPC:6280.42,DJI:44720.6,IXIC:20530.14,NDX:22840.1,SOX:5250.25,RUT:2230.3,VIX:16.32})[id]
+   const movement=['SOX','VIX'].includes(id)?-1:1
+   return {chart:{result:[{meta:{symbol:'^'+id,currency:'USD',instrumentType:'INDEX',regularMarketTime:ts,
+     regularMarketPrice:level,previousClose:level*(1-movement*(0.006+level%1/100)),exchangeDataDelayedBy:id==='SOX'?15:0,
+     currentTradingPeriod:{regular:{start:ts-6500,end:ts+6000}}},
+     timestamp:Array.from({length:n},(_,i)=>ts-(n-i)*step),
+     indicators:{quote:[{close:Array.from({length:n},(_,i)=>level*(1+movement*((i-n)/12000+Math.sin(i*.21)*.002+Math.cos(i*1.8)*.0005)))}]}}]}}
+ }
+ bulletinReply=key=>{
+   if(key==='solana:sgp')return JSON.stringify([{type:'file',name:'sgp-0001-solana-constitution.md'}])
+   if(key.endsWith(':news'))return `<rss><channel><item><title>生態系開發團隊公布技術藍圖 - 測試新聞</title><pubDate>${new Date().toUTCString()}</pubDate><source>測試新聞</source><link>https://news.google.com/rss/articles/CBM-testlink?oc=5</link></item><item><title>偽造連結</title><link>https://evil.test/</link><pubDate>${new Date().toUTCString()}</pubDate></item></channel></rss>`
+   if(key.endsWith(':forum'))return `<rss><channel><item><title>Proposal &amp; voting</title><pubDate>${new Date().toUTCString()}</pubDate><link>https://forum.solana.com/t/simd/142</link></item></channel></rss>`
+   return JSON.stringify({proposals:[{id:82,status:2,title:'社群提案範例 · 升級網路參數',metadata:'https://evil.test/',voting_end_time:new Date(Date.now()+86400000).toISOString()}]})
+ }
+ await p.setViewportSize({width:320,height:740})
+ await load()
+ await click('market')
+ assert.equal(count('indexPrice')+count('bulletin'),0)
+ await click('indexSettings');await click('ok')
+ await p.waitForSelector('.indexCard strong:text("6,280.42")')
+ assert.equal(count('indexPrice'),7)
+ await click('toggleIndices')
+ await screen('indices-oled')
+ await p.fill('#search','費半')
+ assert.equal(await p.locator('.indexCard').count(),1)
+ assert.match(await p.innerText('.indexCard'),/延遲/)
+ await click('clearQuery')
+ await click('wallet');await click('appearance');await click('theme','light')
+ await p.setViewportSize({width:400,height:860})
+ await click('market');await screen('benchmarks')
+ await click('index','GSPC')
+ assert.match(await p.innerText('#reading'),/較前收/)
+ assert(!/NT\$|\$/.test(await p.innerText('#reading')))
+ await screen('index')
+ await click('span','365')
+ await p.waitForTimeout(360)
+ assert(records.some(([op,url])=>op==='indexPrice'&&url.endsWith('range=1y')))
+ await click('chartZoom','in')
+ assert(await p.isVisible('#zoomPeriod'))
+ await click('back')
+ await p.evaluate(()=>scrollTo(0,0))
+ const beforeIndexPull=count('indexPrice')
+ await pull(112,'',175)
+ assert.equal(count('indexPrice'),beforeIndexPull+7)
+ await click('indexSettings');await click('stopIndices')
+ assert.equal(consent.indexAccess,'no')
+ await click('chains')
+ assert.equal(await p.locator('[data-action="chain"]').count(),7)
+ await click('chain','tia')
+ assert.match(await p.innerText('.nativeCard'),/質押中\n100/)
+ assert.equal(count('bulletin'),0)
+ await click('newsSettings');await click('ok')
+ await p.waitForSelector('.headline')
+ assert.equal(await p.locator('.headline').count(),2)
+ assert(!/偽造連結|evil/.test(await p.innerText('#bulletins')))
+ await p.locator('.nativeCard').evaluate(x=>window.scrollBy(0,x.getBoundingClientRect().top-60))
+ await screen('chain')
+ const proposal='https://www.mintscan.io/celestia/proposals/82'
+ await click('publicLink',proposal)
+ assert.match(await p.innerText('#modal'),/www.mintscan.io/)
+ assert.equal(count('openPublic'),0)
+ await click('close')
+ await click('publicLink',proposal)
+ await click('ok')
+ assert(records.some(([op,url])=>op==='openPublic'&&url===proposal))
+ await click('back');await click('chain','solana')
+ assert.match(await p.innerText('.nativeCard'),/0\.012345/)
+ assert.match(await p.innerText('#bulletins'),/Proposal & voting/)
+ assert.match(await p.innerText('#bulletins'),/SGP-0001/)
+ assert(await p.isVisible('[data-id="https://governance.solana.com/proposals"]'))
+ await click('metric','qty');await click('eye')
+ assert(!/1\.5|0\.012345/.test(await p.innerText('.nativeCard')))
+ await click('back');await click('chain','ethereum')
+ assert.match(await p.innerText('#bulletins'),/社群共識/)
+ await click('supplement','ethereum')
+ await p.fill('#staked','4.02')
+ await click('ok')
+ assert.equal(JSON.parse(store.profile).supplement.ethereum.staked,4.02)
+ assert.equal(JSON.parse(store.profile).holdings.ethereum['@native'],1.1)
+ await click('newsSettings');await click('stopNews')
+ assert.equal(consent.bulletinAccess,'no')
+ const sent=count('bulletin')
+ await click('back');await click('chain','ux')
+ assert.equal(await p.locator('#bulletins .portals button').count(),2)
+ assert.equal(count('bulletin'),sent)
+ assert.equal(count('query'),baseRequests)
+ assert.equal(count('price'),basePrices)
  assert.deepEqual(errors,[])
+ console.log('PASS: index charts, privacy, independent consent, public bulletins, confirmed links, native breakdowns and manual notes')
  console.log('PASS: demo, chart zoom and pan, search and filters, wallet CRUD, file import, YAML roundtrip, cache persistence, themes, touch refresh, scoped consent, separate single and batch sync, worker continuity after screen destruction, 429 cycle, per-chain progress, pause and targeted retries, privacy, narrow viewport, automatic directory refresh, consent on changes, instant 429 switch, deferred detail repair, in-app multitasking during sync, concurrent display preferences, signature page failover and pause/resume, recovering omitted holdings, live balances, single-transaction review, internal transfers, top five holdings, all holdings, stock aggregation, issuer alerts, live quotes, price selection and expiry')
  } catch(e){
     console.log((await p.locator('body').innerText()).slice(-1200))

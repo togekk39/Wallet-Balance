@@ -94,18 +94,13 @@ export function compareIssuers(members,stock,requested,now){
 // Only the market ticker or USD currency pair is placed in a request.
 // History and spot in the response are read independently. A previous close
 // or a delayed bar must never be presented as a live trade.
-const provider='https://query1.finance.yahoo.com/v8/finance/chart/'
-const period=days=>days<=1?['1d','1m']:days<=7?['5d','5m']:days<=30?['1mo','30m']:
+export const provider='https://query1.finance.yahoo.com/v8/finance/chart/'
+export const chartPeriod=days=>days<=1?['1d','1m']:days<=7?['5d','5m']:days<=30?['1mo','30m']:
   days<=90?['3mo','1h']:['1y','1d']
 const fxSymbol=currency=>currency==='USD'?null:'USD'+currency+'=X'
-function parseChart(data,code,now,range,fx){
-  const row=data?.chart?.result?.[0], meta=row?.meta
-  if(data?.chart?.error||meta?.symbol!==code||meta.currency!==(fx?code.slice(3,6):'USD')||
-    !(fx?meta.instrumentType==='CURRENCY':['EQUITY','ETF'].includes(meta.instrumentType)))return null
-  const time=meta.regularMarketTime*1000, price=meta.regularMarketPrice
-  if(!positive(time)||time>now+minute||!positive(price)||!Number.isFinite(meta.regularMarketTime)||
-    (meta.exchangeDataDelayedBy??0)>0||now-time>(fx?60:5)*minute)return null
+export function barSeries(row,time,price,now){
   const series=[]
+  const meta=row.meta
   const close=row.indicators?.quote?.[0]?.close
   const stamps=row.timestamp
   if(Array.isArray(close)&&Array.isArray(stamps)){
@@ -117,13 +112,39 @@ function parseChart(data,code,now,range,fx){
     }
   }
   series.push([time,price])
+  return [...new Map(series)].sort((a,b)=>a[0]-b[0])
+}
+export function mergeBars(old,quote,now){
+  // Switching ranges changes bar resolution. Preserve older closes and fine
+  // intraday samples for panning, but only a fresh quote can enable them.
+  // Use identical rules for currency pairs to avoid gaps on conversion.
+  if(old?.series){
+    const buckets=new Map()
+    for(const point of [...old.series,...quote.series]){
+      const age=now-point[0]
+      if(age>367*day||point[0]>quote.time)continue
+      const step=age<day?minute:age<7*day?5*minute:age<30*day?30*minute:age<90*day?60*minute:day
+      const key=step+':'+Math.floor(point[0]/step)
+      if(!buckets.has(key)||point[0]>=buckets.get(key)[0])buckets.set(key,point)
+    }
+    quote.series=[...buckets.values()].sort((a,b)=>a[0]-b[0])
+  }
+}
+function parseChart(data,code,now,range,fx){
+  const row=data?.chart?.result?.[0], meta=row?.meta
+  if(data?.chart?.error||meta?.symbol!==code||meta.currency!==(fx?code.slice(3,6):'USD')||
+    !(fx?meta.instrumentType==='CURRENCY':['EQUITY','ETF'].includes(meta.instrumentType)))return null
+  const time=meta.regularMarketTime*1000, price=meta.regularMarketPrice
+  if(!positive(time)||time>now+minute||!positive(price)||!Number.isFinite(meta.regularMarketTime)||
+    (meta.exchangeDataDelayedBy??0)>0||now-time>(fx?60:5)*minute)return null
+  const series=barSeries(row,time,price,now)
   const previous=meta.previousClose??(range==='1d'?meta.chartPreviousClose:null)
   return {price,time,checked:now,range,previous:positive(previous)?previous:null,
-    series:[...new Map(series)].sort((a,b)=>a[0]-b[0])}
+    series}
 }
 export async function refreshStocks(tickers,currency,cache,get,days=1,force=false,valid=()=>true){
   if(!/^[A-Z]{3}$/.test(currency))return 0
-  const [range,interval]=period(days)
+  const [range,interval]=chartPeriod(days)
   const codes=[...new Set(tickers.filter(s=>typeof s==='string'&&tickerPattern.test(s)))]
   if(!codes.length)return 0
   if(!cache.stocks)cache.stocks={}
@@ -142,20 +163,7 @@ export async function refreshStocks(tickers,currency,cache,get,days=1,force=fals
     }
     if(!valid())return false
     if(!quote){delete entries[code];return false}
-    // Switching ranges changes bar resolution. Preserve older closes and fine
-    // intraday samples for panning, but only a fresh quote can enable them.
-    // Use identical rules for currency pairs to avoid gaps on conversion.
-    if(old?.series){
-      const buckets=new Map()
-      for(const point of [...old.series,...quote.series]){
-        const age=now-point[0]
-        if(age>367*day||point[0]>quote.time)continue
-        const step=age<day?minute:age<7*day?5*minute:age<30*day?30*minute:age<90*day?60*minute:day
-        const key=step+':'+Math.floor(point[0]/step)
-        if(!buckets.has(key)||point[0]>=buckets.get(key)[0])buckets.set(key,point)
-      }
-      quote.series=[...buckets.values()].sort((a,b)=>a[0]-b[0])
-    }
+    mergeBars(old,quote,now)
     entries[code]=quote
     return true
   }

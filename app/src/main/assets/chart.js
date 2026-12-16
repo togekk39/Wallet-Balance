@@ -49,13 +49,13 @@ function windowData(timeline,from,to){
 // A fixed preset always uses wall-clock time. Online price charts can reach
 // the provider's history horizon while loading data. Offline charts, quantities
 // and "all" use only the local timeline. Never include future observations.
-export function chartWindow(series,days,now=Date.now(),historyDays=0){
+export function chartWindow(series,days,now=Date.now(),historyDays=0,sessionStart){
   const all=days===999
   const end=bound(series,now,true)
   const points=end===series.length?series:series.slice(0,end)
   const first=points[0]?.[0]??now
   const to=all&&end?points[end-1][0]:now
-  const from=all?first:now-days*day
+  const from=all?first:days===1&&sessionStart>now-day&&sessionStart<to?sessionStart:now-days*day
   const earliest=all?first:Math.min(first,now-historyDays*day)
   const timeline={points,from:Math.min(earliest,from),earliest,to}
   const preset=windowData(timeline,from,to)

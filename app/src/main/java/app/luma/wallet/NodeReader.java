@@ -121,6 +121,14 @@ final class NodeReader {
             case "getGenesisHash":
                 check(params.length()==0);
                 break;
+            case "getInflationReward":
+                JSONArray ids=params.getJSONArray(0);
+                check(params.length()==2 && ids.length()>0 && ids.length()<=100);
+                for (int n=0;n<ids.length();n++)
+                    check(ids.getString(n).matches("[1-9A-HJ-NP-Za-km-z]{32,44}"));
+                JSONObject reward=params.getJSONObject(1);
+                check(reward.length()==1 && "finalized".equals(reward.getString("commitment")));
+                break;
             case "getTokenAccountBalance":
                 check(params.length()==2 && params.getString(0).matches("[1-9A-HJ-NP-Za-km-z]{32,44}"));
                 JSONObject options = params.getJSONObject(1);

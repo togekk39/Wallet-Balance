@@ -110,6 +110,7 @@ test('UX nets uToken collateral and token debt before rounding, retains negative
     calls.push(url)
     const target = new URL(url)
     assert.equal(target.searchParams.get('api-key'),'only+this')
+    if (target.pathname.includes('/cosmos/')) return {balances:[],delegation_responses:[],unbonding_responses:[],total:[]}
     if (target.pathname === '/tenant/umee/leverage/v1/registered_tokens') {
       return {registry:[{base_denom:'uumee',exponent:6}, {base_denom:'ibc/w',exponent:'18'}, {base_denom:'uusd',exponent:6}]}
     }
@@ -119,13 +120,13 @@ test('UX nets uToken collateral and token debt before rounding, retains negative
       borrowed:[{denom:'ibc/w',amount:'10000000000000000000'},{denom:'uusd',amount:'3000000'}]}
   }
   const result = await readOther({},'ux',base,['umee1','umee2'],request)
-  assert.equal(calls.length,3)
+  assert.equal(calls.length,11)
   assert.deepEqual(result,{'@native':2,'ibc/w':2e-18,uusd:-6})
 })
 
 test('UX reports a decimal fallback explicitly or fails if the caller cannot surface it', async () => {
   const request = async url => url.includes('registered_tokens') ? {registry:[]} :
-    {collateral:[{denom:'u/unknown',amount:'1000000'}],borrowed:[]}
+    {collateral:[{denom:'u/unknown',amount:'1000000'}],borrowed:[],balances:[],delegation_responses:[],unbonding_responses:[],total:[]}
   await assert.rejects(readOther({},'ux',base,['umee'],request),/6/)
   let warning
   const result = await readOther({},'ux',base,['umee'],request,{onWarning:async msg=>{warning=msg}})

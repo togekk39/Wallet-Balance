@@ -36,6 +36,8 @@ public final class MainActivity extends Activity {
     private String exportText;
     private volatile boolean pricesAllowed;
     private volatile boolean stocksAllowed;
+    private volatile boolean indicesAllowed;
+    private volatile boolean bulletinsAllowed;
     private Consumer<String> watch;
 
     @Override public void onCreate(Bundle state) {
@@ -45,6 +47,8 @@ public final class MainActivity extends Activity {
         appearance = getPreferences(MODE_PRIVATE).getString("appearance", "light");
         web = LocalWeb.create(this, new Bridge(), () -> {
             pricesAllowed = false;
+            indicesAllowed = false;
+            bulletinsAllowed = false;
             disposeWeb();
             TextView fallback=new TextView(MainActivity.this);
             fallback.setGravity(Gravity.CENTER);
@@ -107,6 +111,8 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onDestroy() {
         pricesAllowed = false;
+        indicesAllowed = false;
+        bulletinsAllowed = false;
         disposeWeb();
         downloads.shutdownNow();
         disk.shutdown();
@@ -282,9 +288,30 @@ public final class MainActivity extends Activity {
                 });
                 return;
             }
-            if ("price".equals(op)) {
+            if ("openPublic".equals(op)) {
+                runOnUiThread(() -> {
+                    try {
+                        if (!Bulletins.canOpen(value)) throw new IOException();
+                        startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(value)).addCategory(Intent.CATEGORY_BROWSABLE));
+                        reply(id,true,"");
+                    } catch(Exception e) { reply(id,false,"無法開啟外部頁面，請確認瀏覽器設定。"); }
+                });
+                return;
+            }
+            if ("bulletin".equals(op)) {
+                downloads.execute(() -> {
+                    try { reply(id,true,Bulletins.read(value,bulletinsAllowed)); }
+                    catch(Exception e) { reply(id,false,"無法取得公開消息"); }
+                });
+                return;
+            }
+            if ("price".equals(op) || "indexPrice".equals(op)) {
                 downloads.execute(() -> {
                     try {
+                        if ("indexPrice".equals(op)) {
+                            reply(id,true,Markets.downloadIndex(value,indicesAllowed));
+                            return;
+                        }
                         if (!pricesAllowed) throw new IOException();
                         reply(id,true,Markets.download(value,stocksAllowed));
                     } catch (Markets.HttpError e) {
@@ -312,6 +339,20 @@ public final class MainActivity extends Activity {
                             stocksAllowed="stocks".equals(value);
                             pricesAllowed=stocksAllowed || "yes".equals(value);
                             break;
+                        case "bulletinAccess":
+                        case "indexAccess":
+                            boolean index="indexAccess".equals(op);
+                            String setting=index?"indices":"bulletins";
+                            if (!value.isEmpty()) {
+                                if (!"yes".equals(value) && !"no".equals(value)) throw new IOException();
+                                if (!getPreferences(MODE_PRIVATE).edit().putBoolean(setting,"yes".equals(value)).commit())
+                                    throw new IOException();
+                            }
+                            boolean enabled=getPreferences(MODE_PRIVATE).getBoolean(setting,false);
+                            if (index) indicesAllowed=enabled;
+                            else bulletinsAllowed=enabled;
+                            out=enabled?"yes":"no";
+                            break;
                         case "read":
                             if ("sync".equals(value)) throw new IOException();
                             out=vault.read(value);
@@ -325,7 +366,13 @@ public final class MainActivity extends Activity {
                             out=text(getContentResolver().openInputStream(file),12*1024*1024);
                             break;
                         case "retain": releaseFolders(value); break;
-                        case "clear": pricesAllowed=false; stocksAllowed=false; releaseFolders(""); vault.clear(); break;
+                        case "clear":
+                            pricesAllowed=false; stocksAllowed=false; indicesAllowed=false;
+                            bulletinsAllowed=false;
+                            if (!getPreferences(MODE_PRIVATE).edit().remove("indices").remove("bulletins").commit()) throw new IOException();
+                            releaseFolders("");
+                            vault.clear();
+                            break;
                         default: throw new IOException();
                     }
                     reply(id,true,out);

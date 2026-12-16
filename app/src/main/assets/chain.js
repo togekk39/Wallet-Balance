@@ -50,7 +50,7 @@ export function cliCosts(raw) {
 
 /** Rust BalanceCache v0.9.0 stores already-normalized units, including escrow
  * in Osmosis totals. Its UX entry has fiat aggregates only, no token counts. */
-export function cliBalances(raw, config) {
+export function cliBalances(raw, config, breakdown = {}) {
   const cache = parseCache(raw);
   const message = '找不到符合目前設定的 CLI 餘額快取';
   const result = {};
@@ -77,6 +77,14 @@ export function cliBalances(raw, config) {
       }
     }
     result[chain] = map;
+    const part = {imported:true};
+    for (const [k,field] of Object.entries({liq:'liquid',stk:chain==='solana'?'stakeAccounts':'staked',
+      unbd:'unbonding',rewards_native:'rewards'})) {
+      if (chain==='solana' && ['unbd','rewards_native'].includes(k)) continue;
+      if (evm && k!=='liq' && !record[k]) continue;
+      if (record[k]!=null) part[field]=quantity(record[k]);
+    }
+    breakdown[chain]=part;
   }
   requireData(Object.keys(result).length, message);
   return result;

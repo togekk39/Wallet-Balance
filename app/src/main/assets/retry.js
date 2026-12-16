@@ -156,7 +156,7 @@ export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait
         else if(reply?.error||reply?.code||body&&!valid){
           const failure=rpcFailure(reply)
           const unsupported=policy?.balanceCheck&&[-32601,-32602,-32010,-32000].includes(failure.code)
-          if(!unsupported&&(nodes.length>1||uncertainRpc.has(failure.code)))throw failure
+          if(!unsupported&&!policy?.optional&&(nodes.length>1||uncertainRpc.has(failure.code)))throw failure
           issue('rpc',failure.code)
         }
         if(history)server.pageBlock=null
@@ -197,6 +197,8 @@ export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait
         else if(!history||server.verify)server.block={status:status||'rpc',until}
         if(checkpoint)await checkpoint()
         retry++
+        // Ancillary epoch data must never stall balances or transaction sync.
+        if(policy?.optional&&retry>=nodes.length)throw error
         advance=true
       }
     }

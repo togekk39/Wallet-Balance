@@ -53,6 +53,10 @@ class NodeSpec {
       accept(base,body(method,"\""+owner+"\",{\"commitment\":\"finalized\"}"));
     }
     accept(base,body("getTokenAccountBalance","\""+owner+"\",{\"commitment\":\"finalized\"}"));
+    accept(base,body("getInflationReward","[\""+owner+"\"],{\"commitment\":\"finalized\"}"));
+    reject(base,body("getInflationReward","[\"bad\"],{\"commitment\":\"finalized\"}"));
+    reject(base,body("getInflationReward","[\""+owner+"\"],{\"commitment\":\"confirmed\"}"));
+    reject(base,body("getInflationReward","[],{\"commitment\":\"finalized\"}"));
     reject(base,body("getTokenAccountBalance","\"not-an-account\",{\"commitment\":\"finalized\"}"));
     reject(base,body("getTokenAccountBalance","\""+owner+"\",{\"commitment\":\"processed\"}"));
     reject(base,body("getTokenAccountBalance","\""+owner+"\",{\"commitment\":\"finalized\",\"other\":true}"));

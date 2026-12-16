@@ -1,4 +1,6 @@
 import {pullToRefresh} from './pull.js'
+import {portals,bulletinFeed} from './bulletins.js'
+import {benchmarks,indexFeed} from './indices.js'
 import {call} from './bridge.js'
 import {buildPortfolio, chartHoldings, tokenMovements} from './portfolio.js'
 import {stockQuote,refreshStocks,spreadLimit} from './equities.js'
@@ -18,7 +20,7 @@ const ticker={NVDA:'NVIDIA',AAPL:'Apple',TSLA:'Tesla',MSFT:'Microsoft',AMZN:'Ama
 const $=s=>document.querySelector(s)
 const day=86400000, spans={1:'1日',7:'1週',30:'1月',90:'3月',365:'1年',999:'全部'}
 const blank='fiat: [USD, TWD, EUR]\ninclude_sol_stake: false\ninclude_spl: true\nsolana:\n  addresses: []\n  tokens: {}\n'
-const empty=raw=>({raw,solanaNodes:[],solanaAuto:null,solanaDirectory:[],approvals:{},cooldowns:{},rows:[],review:null,splChecked:0,holdings:{},costs:{},sync:{},dates:{},receipts:{},folder:'',online:false,stockView:false,equityLive:false,equityApproved:false})
+const empty=raw=>({raw,solanaNodes:[],solanaAuto:null,solanaDirectory:[],approvals:{},cooldowns:{},rows:[],review:null,splChecked:0,holdings:{},nativeDetails:{},supplement:{},costs:{},sync:{},dates:{},receipts:{},folder:'',online:false,stockView:false,equityLive:false,equityApproved:false})
 const known=Number.isFinite
 let state, cache, cfg, model, example, cur, stack=[{page:'home'}], span=30, metric='price', sort='value', filter='all', query='', concealed=false
 let sheetAction, busy=false, activeSync, syncResult, timer, scrubbing, refreshEpoch=0, pendingPrice=null
@@ -143,7 +145,9 @@ function navigate(page,id='',root=false){
   Object.assign(current,{scroll:scrollY,query,metric,rail:$('.rail')?.scrollLeft||0})
   $('#status').hidden=true
   if(root) stack=[]
-  stack.push({page,id})
+  if(current.page==='index')span=current.previousSpan
+  stack.push({page,id,previousSpan:span})
+  if(page==='index')span=1
   if(page==='asset'||page==='equity')metric='price'
   query=''
   close()
@@ -154,6 +158,7 @@ function navigate(page,id='',root=false){
 window.goBack=()=>{
   if(!$('#modal').hidden){close();return true}
   if(stack.length>1){
+    if(route().page==='index')span=route().previousSpan
     stack.pop()
     query=route().query||''
     metric=route().metric||'price'
@@ -172,14 +177,14 @@ function header(name='',sub=false,extra=''){
     sub?'':btn('import',icon('import',16)+'匯入 YML','','pill')
   const logo=`<span class="brand">${brand}Luma</span>${personal()?'':btn('start','示範帳戶','','sample')}`
   return `<header>${sub?ib('back','back','返回'):''}<div class="stretch">${name?`<h1>${name}</h1>`:logo}</div>
-  ${!name?ib('quickSearch','search','搜尋行情'):''}${sub&&personal()?btn('currency',cur+icon('down',14),'','currency'):''}${extra||badge}</header>`
+  ${!name?ib('quickSearch','search','搜尋行情'):''}${sub&&personal()&&route().page!=='index'?btn('currency',cur+icon('down',14),'','currency'):''}${extra||badge}</header>`
 }
 function summary(current,initial,t,kind,shortRange=false,end=current,zoomed=false){
-  const price=kind==='price', quantity=kind==='qty'
-  const format=v=>quantity?amount(v):money(v,price)
+  const index=kind==='index',price=index||kind==='price', quantity=kind==='qty'
+  const format=v=>index?fmt(v):quantity?amount(v):money(v,price)
   const change=known(end)&&known(initial)?end-initial:null
   const ratio=known(change)&&initial>0?100*change/initial:null
-  const label=t?'選取時間':zoomed?'區間變化':end!==current?'部分持倉':shortRange?'可用期間':({1:'近 24 小時',7:'近 1 週',30:'近 1 個月',90:'近 3 個月',365:'近 1 年',999:'全部期間'})[span]
+  const label=t?'選取時間':zoomed?'區間變化':end!==current?'部分持倉':index&&span===1?'較前收':shortRange?'可用期間':({1:'近 24 小時',7:'近 1 週',30:'近 1 個月',90:'近 3 個月',365:'近 1 年',999:'全部期間'})[span]
   const diff=known(change)?`<b class="${dir(change)}">${change===0?'':icon(change<0?'fall':'up',16)}${change<0?'−':change>0?'+':''}${format(Math.abs(change))}${known(ratio)?'<em>'+pc(ratio,false)+'</em>':''}</b>`:''
   const text=price?format(current):privateText(format(current))
   return `<div class="big" data-length="${text.length>15?'long':text.length>11?'medium':'short'}">${text}</div>
@@ -203,33 +208,33 @@ function zoomPeriod(from,to){
 }
 let historyState, chartDetail
 function graph(item,kind='value',home=false){
-  const price=kind==='price', qty=kind==='qty'
-  const now=Date.now()
+  const index=kind==='index',price=index||kind==='price', qty=kind==='qty'
+  const now=index&&item.time?Math.min(item.time,Date.now()):Date.now()
   const {series,subset}=price?{series:item.series}:qty?{series:item.qtySeries}:
     chartHoldings(item,span===999?0:now-span*day,now)
   const noBalance=home&&personal()&&!Object.keys(state.holdings).length
-  const noId=price&&!item.equity&&!canonicalId(item.coingecko)
-  const canLoad=!qty&&!noBalance&&!noId&&personal()
-  const online=canLoad&&state.online
-  const full=chartWindow(series,span,now,online?365:0)
+  const noId=!index&&price&&!item.equity&&!canonicalId(item.coingecko)
+  const canLoad=index?!!feed:!qty&&!noBalance&&!noId&&personal()
+  const online=canLoad&&(index||state.online)
+  const full=chartWindow(series,span,now,online?365:0,index?item.sessionStart:undefined)
   const {points:data,partial,timeline}=full
   const interactive=timeline.points.length>1
   const key=chartKey()
   const saved=route().zoom
   let range=saved?.key===key?restoreRange(full,saved.from,saved.to):full
   const switchable=home||route().page==='group'
-  const chartTitle=home?'總資產':price?(item.equity?sourceLabel(item):'代幣價格'):qty?(item.equity?'等值股數':'持有數量'):'持倉市值'
+  const chartTitle=index?'指數點位':home?'總資產':price?(item.equity?sourceLabel(item):'代幣價格'):qty?(item.equity?'等值股數':'持有數量'):'持倉市值'
   const prev=`<div class="label"><span id="chartTitle">${chartTitle}</span>
     ${home?(personal()?btn('currency',cur+icon('down',14),'','currency'):'<span class="unit">'+cur+'</span>'):''}
     ${!price?privacyButton():''}
     ${switchable?viewSwitch(true):''}</div>${switchable&&state.stockView?priceSwitch():''}`
-  const pending=historyState?.key===chartKey()&&historyState.loading&&!qty
-  const unavailable=historyState?.key===chartKey()&&historyState.missing&&!qty
-  const limited=state.online&&cache.geckoRetry>now&&!liveStocks()
+  const pending=index?feed.loading(item.id):historyState?.key===chartKey()&&historyState.loading&&!qty
+  const unavailable=index?feed.failed(item.id,requestedDays()):historyState?.key===chartKey()&&historyState.missing&&!qty
+  const limited=index?feed.blocked():state.online&&cache.geckoRetry>now&&!liveStocks()
   const help=noBalance?'同步地址或匯入本機餘額，就能查看持倉。':noId?'請在錢包設定這個代幣的 CoinGecko ID':
     qty?'沒有這段期間的持倉紀錄':pending?'正在取得歷史行情…':
-    !state.online?'尚無此期間的歷史價格':limited?'行情服務暫時限制查詢':'此期間的歷史報價不足'
-  const retry=canLoad&&!pending&&!limited?(state.online?btn('loadHistory','重新下載','','textbtn'):btn('prices','開啟公開行情','','textbtn')):''
+    !online?'尚無此期間的歷史價格':limited?'行情服務暫時限制查詢':'此期間的歷史報價不足'
+  const retry=canLoad&&!pending&&!limited?(index?btn('refreshIndices','重新下載','','textbtn'):state.online?btn('loadHistory','重新下載','','textbtn'):btn('prices','開啟公開行情','','textbtn')):''
   const setup=noBalance?(Object.keys(endpoints(cfg)).length?link('files','匯入本機資料'):link('wallet','設定地址或匯入資料')):noId?link('wallet','管理錢包'):retry
   const chart=interactive?plot(range,qty):emptyView(icon('trend',26)+`<span>${help}</span>`,setup)
   const daily=Object.keys(spans).map(n=>toggle('span',n,spans[n],!range.base&&span===+n)).join('')
@@ -238,6 +243,7 @@ function graph(item,kind='value',home=false){
     const initial=visible.length>1?visible[0][1]:null
     const end=visible[visible.length-1]?.[1]
     if(point)return summary(point[1],initial,point[0],kind)
+    if(index&&!range.base)return summary(item.price,span===1?item.previous:initial,0,kind,partial)
     return range.base?summary(end,initial,0,kind,false,end,true):
       summary(item[kind],initial,0,kind,partial,subset?end:undefined)
   }
@@ -246,9 +252,9 @@ function graph(item,kind='value',home=false){
   const syncing=Object.values(state.sync).some(s=>!s.complete)
   const info=noBalance?[]:[item.partial?'僅計入有報價的持倉':'',!price&&mode?mode:'',!price&&syncing?'交易尚未同步完成':'',stamp?'截至 '+dt(stamp):'',
     price&&item.source==='stock'?'Yahoo Finance':'',price&&item.fxTime?'匯率 '+dt(item.fxTime):''].filter(Boolean)
-  const title=price?'歷史價格':qty?'持倉紀錄':'歷史市值'
-  const value=v=>price?money(v,true):privateText(qty?amount(v):money(v))
-  chartDetail={data:range.points,subset,title,value:price?v=>prefix()+fmt(v,2,8):value,zoomed:!!range.base}
+  const title=index?'歷史點位':price?'歷史價格':qty?'持倉紀錄':'歷史市值'
+  const value=v=>index?fmt(v):price?money(v,true):privateText(qty?amount(v):money(v))
+  chartDetail={data:range.points,subset,title,value:price&&!index?v=>prefix()+fmt(v,2,8):value,zoomed:!!range.base}
   const stats=interactive||data.length?btn('showHistory',
     `<span><small>區間最低</small><strong id="low">${value(range.low)}</strong></span><span><small>區間最高</small><strong id="high">${value(range.high)}</strong></span>`+
     `<span>${title}${icon('right',15)}</span>`,'','rangeSummary'):''
@@ -266,9 +272,9 @@ function graph(item,kind='value',home=false){
     const incomplete=range.partial||subset||unavailable
     const older=range.base&&range.from<full.from
     const status=pending?(older?'正在載入較早的走勢…':'正在載入'+spans[span]+'走勢…'):
-      incomplete&&limited?'行情服務暫停查詢至 '+dt(cache.geckoRetry):
+      incomplete&&limited?'行情服務暫停查詢至 '+dt(index?cache.indexRetry:cache.geckoRetry):
       unavailable?'部分歷史報價未能取得，已保留快取':
-      range.partial&&interactive?(!range.points.length?'試著縮小圖表或移至其他日期':range.base?'所選區間僅有部分資料':'僅有 '+dt(data[0][0])+' 起的部分資料'):''
+      range.partial&&interactive&&(!index||range.base)?(!range.points.length?'試著縮小圖表或移至其他日期':range.base?'所選區間僅有部分資料':'僅有 '+dt(data[0][0])+' 起的部分資料'):''
     return status?`<div class="historyStatus" role="status">${status}${interactive?retry:''}</div>`:''
   }
   if(tools)scrubbing=()=>{
@@ -493,12 +499,98 @@ function home(){
     (groups.length?title('投資組合',link('pie','全部組合'))+`<div class="rail">${groups.map(groupCard).join('')}</div>`:'')+
     holdingsTable()+(first?'':note(changeNote()))
 }
+let feed
+async function indexAccess(change=''){
+  const allowed=await call('indexAccess',change)==='yes'
+  const next=allowed?indexFeed(cache,async url=>JSON.parse(await call('indexPrice',url)),()=>feed===next):null
+  feed=next
+}
+function indexSettings(){
+  if(!feed)return confirmBox('開啟美股指數？','透過 Yahoo Finance 查詢七個固定指數。服務可看到 IP，不會收到錢包地址、持倉或搜尋字詞。行情頁在盤中每 30 秒更新，報價可能延遲。','開啟行情',async()=>{
+    await indexAccess('yes')
+    close();render();refreshIndices(true)
+  })
+  sheet('美股指數',(route().page==='market'?actionRow('refreshIndices','refresh','更新指數'):'')+
+    actionRow('stopIndices','offline','關閉美股指數','停止自動查詢，保留本機快取')+
+    note('資料來自 Yahoo Finance。漲跌以最近交易日的前收盤點位計算，時間以裝置時區顯示。僅在瀏覽時更新，盤中約每 30 秒查詢，休市時降低頻率。'))
+}
+function matchingIndices(){
+  const term=query.trim().toLowerCase().replace(/^\^/,'')
+  return benchmarks.filter(b=>[b.id,b.title,b.name,b.alias].join(' ').toLowerCase().includes(term))
+}
+function indexPanel(){
+  const list=matchingIndices()
+  if(!list.length)return ''
+  if(!feed)return actionRow('indexSettings','trend','美股指數','開啟標普 500、道瓊、那斯達克等 7 項行情')
+  const grid=route().expanded||query
+  const cards=list.map(({name,id})=>{
+    const q=feed.quote(id)
+    const bars=q.series.filter(p=>p[0]>=(q.sessionStart&&q.sessionStart<=q.time?q.sessionStart:q.time-day))
+    return btn('index',`<span>${name}</span><strong>${fmt(q.price)}</strong>
+      <span>${pct(q.change)}${spark(bars,q.change)}</span>
+      <small>${q.status}${q.time?' · '+dt(q.time):''}</small>`,id,'indexCard')
+  }).join('')
+  return title('美股指數'+ib('indexSettings','sliders','指數行情設定'),
+    query?'':btn('toggleIndices',grid?'收合':'查看全部', '', 'textbtn'))+
+    `<div class="${grid?'indexGrid':'rail'}">${cards}</div>`+
+    (feed.blocked()?note('來源暫時限制查詢，將於 '+dt(cache.indexRetry)+' 後再試。'):'')
+}
+let touchingBoard=false
+document.addEventListener('touchstart',e=>{touchingBoard=!!e.target.closest('#indices')},{passive:true})
+function finishBoard(){
+  if(!touchingBoard)return
+  touchingBoard=false
+  if(route().repaint){delete route().repaint;setTimeout(paintIndices,100)}
+}
+document.addEventListener('touchend',finishBoard,{passive:true})
+document.addEventListener('touchcancel',finishBoard,{passive:true})
+function paintIndices(){
+  const panel=$('#indices')
+  if(!panel)return
+  if(touchingBoard){route().repaint=true;return}
+  const left=panel.querySelector('.rail')?.scrollLeft||0
+  panel.innerHTML=indexPanel()
+  if(left&&panel.querySelector('.rail'))panel.querySelector('.rail').scrollLeft=left
+}
+function indexDetail(id){
+  const item=benchmarks.find(b=>b.id===id)
+  const q=feed.quote(id)
+  return header(item.title,true,ib('refreshIndices','refresh','更新指數'))+
+    graph(q,'index')+
+    `<div class="indexMeta"><span>前收 <b>${fmt(q.previous)}</b></span><span>${q.status} · ^${id}</span></div>`+
+    note('Yahoo Finance · '+(q.time?'報價時間 '+stampFull(q.time)+'。':'')+'點位以指數單位顯示。盤中每 30 秒更新，報價可能延遲。')
+}
+async function refreshIndices(force=false,history=false){
+  const current=feed, target=route(), single=target.page==='index'
+  const visible=()=>feed===current&&route()===target&&!document.hidden
+  if(!current||!visible()||(!single&&target.page!=='market'))return
+  const ids=single?[target.id]:benchmarks.map(b=>b.id)
+  const days=single&&history?requestedDays():1
+  try{
+    const task=current.refresh(ids,days,force,visible,single?undefined:paintIndices)
+    const pending=current.loading(single?target.id:undefined)
+    if(single&&pending)renderMarket()
+    const changed=await task
+    if(feed!==current)return
+    if(visible()&&(pending||changed||force))single?renderMarket():paintIndices()
+    if(changed||current.blocked())await call('prices',JSON.stringify(cache))
+  }catch(e){fail(e)}
+}
+function pollIndices(){
+  if($('#modal').hidden&&!document.hidden){
+    refreshIndices()
+    if(currentChain()&&notices)refreshBulletins()
+  }
+}
+setInterval(pollIndices,30000)
+document.addEventListener('visibilitychange',pollIndices)
+
 function marketRows(){
   const items=model.assets.filter(a=>(filter==='all'||(filter==='held'?a.qty>0:(filter==='stock')===a.stock))&&matches(a))
-  return items.map(a=>row(a,true)).join('')||noMatches('標的')
+  return items.map(a=>row(a,true)).join('')||(query&&feed&&matchingIndices().length?'':noMatches('標的'))
 }
 function market(){
-  return header('行情')+searchField('搜尋代號、公司或區塊鏈')+
+  return header('行情',false,btn('chains',icon('layers',17)+'區塊鏈','','pill')+ib('refresh','sliders','更新資料與設定'))+searchField('搜尋代號、公司或區塊鏈')+`<section id="indices">${indexPanel()}</section>`+
     `<div class="chips" role="group" aria-label="行情分類">${[['all','全部'],['held','持有中'],['stock','股票代幣'],['coin','加密貨幣']].map(([k,s])=>toggle('filter',k,s,k===filter)).join('')}</div>
     <div class="between dim"><span>追蹤清單</span><span>價格 · 24h 漲跌</span></div>
     <div id="results">${marketRows()}</div>`+note(personal()?'點選標的查看歷史價格，下拉更新行情。':'目前顯示示範行情。匯入 YML 可查看自己的追蹤清單。')
@@ -601,6 +693,131 @@ function instrumentTitle(a){
   const label=[company(a),a.equity?'合併持倉':a.instrument?.issuer||names[a.chain]].filter(Boolean)
   return mark(a.symbol)+`<span class="instrumentName">${esc(a.symbol)}<small>${esc(label.join(' · '))}</small></span>`
 }
+let notices
+const currentChain=()=>route().page==='chain'?route().id:
+  route().page==='asset'&&asset(route().id)?.mint==='@native'?asset(route().id).chain:null
+async function bulletinAccess(change=''){
+  const allowed=await call('bulletinAccess',change)==='yes'
+  const next=allowed?bulletinFeed(cache,key=>call('bulletin',key),()=>notices===next):null
+  notices=next
+}
+function bulletinSettings(){
+  if(!notices)return confirmBox('開啟各鏈新聞與治理公告？','瀏覽鏈詳情時，會向 Google 新聞、GitHub、公開治理論壇、Snapshot 或各鏈公開節點查詢。服務可看到 IP 和鏈別，不會收到錢包地址、交易紀錄或持倉。','開啟並更新',async()=>{
+    await bulletinAccess('yes')
+    close();render();refreshBulletins(true)
+  })
+  sheet('新聞與治理公告',(currentChain()?actionRow('reloadNews','refresh','更新這條鏈的消息'):'')+
+    actionRow('stopNews','offline','停止查詢新聞與治理','只保留本機快取')+
+    note('新聞和社群討論僅供參考。請透過治理入口確認提案內容、投票資格與截止時間。'))
+}
+function bulletinRows(k,section){
+  const {items,time,failed,loading}=notices.view(k,section)
+  const votes=section==='votes',now=Date.now()
+  const head=section==='news'?title('最新消息',ib('reloadNews','refresh','更新此鏈消息')):
+    section==='forum'?'<h3>提案與討論</h3>':section==='sgp'?'<h3>Solana 治理提案</h3>':''
+  const unavailable=failed?(time?'更新失敗 · 快取':'無法取得，請稍後再試'):loading?'正在更新…':''
+  const status=[unavailable,time?'更新於 '+dt(time):''].filter(Boolean).join(' · ')
+  const none=votes?(k==='arbitrum'?'Snapshot 暫無進行中的投票':'目前沒有進行中的投票'):
+    section==='news'?'暫無消息':'暫無新的治理討論'
+  return head+items.map(item=>{
+    const state=now>=item.end?'已截止':now<item.start?'尚未開始':'投票中'
+    const meta=votes?item.source+' · '+state+' · '+stampFull(item.end)+' 截止':esc(item.source)+(item.time?' · '+dt(item.time):'')
+    const label=votes&&state==='投票中'?(k==='arbitrum'?'前往 Snapshot 投票':'前往提案與投票'):''
+    return btn('publicLink',`<span class="stretch"><small>${meta}</small><b>${esc(item.title)}</b>${label?'<em>'+label+'</em>':''}</span>${icon('arrowRight',17)}`,item.url,'headline')
+  }).join('')+(status||!items.length?note((!items.length&&!unavailable&&time?none+' · ':'')+(status||'正在更新…')):'')
+}
+function bulletinContent(k){
+  const tip=k==='ethereum'?'Ethereum 協議透過社群共識決策，沒有全體 ETH 持有人的投票入口。':
+    k==='solana'?'提案文件不代表正在表決。請到官方投票頁確認期限與質押者或驗證者資格。':
+    k==='arbitrum'?'此處列出 Snapshot 表決。請另到鏈上投票頁確認正式提案。':'使用 Keplr 參與治理，或開啟提案查看詳情。'
+  return title('治理投票',notices?ib('newsSettings','sliders','新聞與公告設定'):'')+
+    `<div class="portals">${portals(k).map(([text,url])=>btn('publicLink',text+icon('arrowRight',15),url,'pill')).join('')}</div>`+note(tip)+
+    (notices?notices.sections(k).map(s=>bulletinRows(k,s)).join(''):
+      actionRow('newsSettings','list','開啟新聞與治理公告','查看最新消息、公開提案與投票期限'))
+}
+const bulletins=k=>`<section id="bulletins">${bulletinContent(k)}</section>`
+function paintBulletins(){
+  const k=currentChain(),section=$('#bulletins')
+  if(k&&section)section.innerHTML=bulletinContent(k)
+}
+async function refreshBulletins(force=false){
+  const k=currentChain(),f=notices
+  if(!k||!f||document.hidden)return
+  try{
+    const task=f.refresh(k,force,paintBulletins)
+    paintBulletins()
+    if(await task&&f===notices)await call('prices',JSON.stringify(cache))
+  }catch(e){fail(e)}
+}
+function openPublic(url){
+  const target=new URL(url)
+  const news=target.hostname==='news.google.com'
+  return confirmBox('開啟外部網站？',esc(target.hostname)+(news?' 將轉往新聞媒體網站。':' 將在外部開啟。')+
+    'Luma 不會帶入錢包資料或代你投票。請核對網址與簽署內容，切勿輸入助記詞或私鑰。','前往網站',async()=>{
+      await call('openPublic',url)
+      close()
+    })
+}
+const symbols={solana:'SOL',ethereum:'ETH',arbitrum:'ETH',tia:'TIA',sei:'SEI',osmosis:'OSMO',ux:'UX'}
+const evmChain=k=>k==='ethereum'||k==='arbitrum'
+function nativeCard(k){
+  const d=state.nativeDetails?.[k]||{},sol=k==='solana',evm=evmChain(k)
+  const extra=state.supplement?.[k]
+  const unit=symbols[k]
+  const labels=[['liquid','錢包餘額'],['staked','質押中'],['rewards',sol?'上期獎勵':'待領獎勵'],['unbonding',sol?'解綁中／待提領':'解綁中'],
+    ['reserve','質押帳戶未委託餘額'],['stakeAccounts','質押帳戶合計'],['netLending','借貸淨額']]
+  const rows=labels.map(([key,label],i)=>{
+    const manual=evm&&!known(d[key])&&known(extra?.[key])
+    const value=manual?extra[key]:d[key]
+    if(i>3&&!known(value))return ''
+    return `<div><span>${label}${manual?' · 手動':''}</span><b>${known(value)?privateText(amount(value)):'—'}</b></div>`
+  }).join('')
+  const reason=evm?(k==='arbitrum'?'Arbitrum 的原生幣是 ETH，沒有原生委託機制。':'ETH 執行層地址無法確認驗證者質押與退出狀態。')+'可手動記錄額外部位，僅供參考，不加入持倉總額。':
+    sol&&!cfg.include_sol_stake?'在錢包的 Solana 設定開啟「計入 SOL 質押」並同步，即可查詢。':
+    sol&&known(d.stakeAccounts)?'資料僅有質押帳戶總額，無法拆分委託與解綁。':
+    sol&&known(d.staked)?'獎勵自動再投入，已包含在帳戶總額。解綁欄含已解除委託、尚未提領的金額。'+(d.epoch!=null?'上期為 Epoch '+d.epoch+'。':d.rewards==null?'節點未提供完整獎勵。':''):
+    !d.time?'同步餘額後可查看明細。':sol?'節點未提供完整的質押資料。':'原生幣總額已包含質押、解綁與待領獎勵。'
+  const action=evm?link('supplement','手動記錄',k):sol&&!cfg.include_sol_stake?link('edit','設定',k):
+    endpoints(cfg)[k]?link('approve','同步',k):''
+  return title(unit+' 資產明細',action)+`<div class="nativeCard">${rows}</div>`+
+    (d.unlockAt?note('下一筆預計解綁時間 '+stampFull(d.unlockAt)):'')+
+    note((d.time?(d.imported?'匯入於 ':'同步於 ')+dt(d.time)+' · ':'')+reason+(extra?.time?' 手動紀錄於 '+dt(extra.time)+'。':''))
+}
+function supplement(k){
+  if(!evmChain(k)||!personal())return
+  const inputs={staked:'質押中',rewards:'待領獎勵',unbonding:'解綁中'}
+  sheet(names[k]+' · ETH',note('僅供本機參考，不加入總資產。清空欄位即可移除紀錄。')+
+    Object.entries(inputs).map(([key,label])=>`<label>${label}<input id="${key}" inputmode="decimal" value="${state.supplement?.[k]?.[key]??''}" placeholder="未提供"></label>`).join(''),
+    '儲存',async()=>{
+      const patch={},supplement={...state.supplement}
+      for(const key of Object.keys(inputs)){
+        const v=$('#'+key).value.trim()
+        if(!v)continue
+        if(!/^\d+(\.\d+)?$/.test(v)||!known(+v))throw Error('請輸入有效數量')
+        patch[key]=+v
+      }
+      if(Object.keys(patch).length)supplement[k]={...patch,time:Date.now()}
+      else delete supplement[k]
+      await save({supplement})
+      close()
+    })
+}
+function chainList(){
+  return header('區塊鏈',true)+note('選擇網路查看原生幣明細、治理投票與最新消息。')+
+    Object.keys(names).map(k=>{
+      const a=asset(k+':@native')
+      const qty=personal()&&known(a?.qty)?privateText(amount(a.qty))+' '+symbols[k]:symbols[k]
+      return btn('chain',mark(k==='arbitrum'?'ARB':symbols[k])+`<span class="stretch">${names[k]}</span><small>${qty}</small>`+icon('right',17),k,'actionrow')
+    }).join('')
+}
+function chainSection(k){
+  return (personal()&&cfg[k]?nativeCard(k):'')+bulletins(k)
+}
+function chainDetail(k){
+  return header(names[k],true)+
+    (personal()&&!cfg[k]?actionRow('edit','plus','新增 '+symbols[k]+' 公開地址','同步後即可查看原生幣與質押明細',k):'')+
+    chainSection(k)
+}
 function detail(a){
   const trades=a.chain==='solana'?tokenMovements(personal()?state.rows:example.rows,a.mint):[]
   const modes=[['price','價格'],['value','持倉市值'],['qty','數量']]
@@ -610,6 +827,7 @@ function detail(a){
     title('我的持倉',personal()?link('quantity','編輯',a.id):'')+
     `<div class="stats double">${stat('持倉市值',money(a.value))}${stat('持有數量',amount(a.qty))}
     ${a.hideCost?'':stat(costLabel,money(a.cost))+stat('未實現損益',`<span class="${dir(a.pnl)}">${money(a.pnl)}</span>`)}</div>`+
+    (a.mint==='@native'?chainSection(a.chain):'')+
     stockStatus(a,trades.length>0)+
     note(esc(names[a.chain])+' · '+(a.stock?'股票代幣':'加密貨幣')+(a.excluded?' · 不納入總計':'')+(a.excludePnl?' · 不納入損益小計':'')+(a.historyPartial?' · 歷史紀錄可能不完整':''))+
     (a.chain!=='solana'?'':title('交易紀錄',`<small>${trades.length} 筆</small>`)+
@@ -644,6 +862,7 @@ function wallet(){
     <small>${total} 個地址 · ${Object.keys(eps).length} 條鏈可同步</small></div>
     ${ib('report','history','最近同步紀錄')}</div>${syncActions()}</section>`+
     (hasSPL?actionRow('recheck','search','核對 Solana 持倉','更新代幣餘額，保留交易快取'):'')+
+    actionRow('chains','layers','區塊鏈詳情','原生幣、質押獎勵、治理投票與新聞')+
     title('地址管理',btn('add',icon('plus',17)+'新增地址','','textbtn'))+
     (chains.map(key=>{
       const list=cfg[key].addresses||[]
@@ -657,22 +876,29 @@ function wallet(){
     actionRow('report','history','最近同步紀錄','查看各鏈進度與節點事件')+
     actionRow('refresh','sliders','更新設定',state.rows.length+' 筆本機交易 · 管理同步提示')+
     actionRow('prices','market','公開行情',state.online?'已開啟 · 可查詢歷史走勢':'已關閉 · 僅使用本機價格')+
+    actionRow('newsSettings','list','新聞與治理公告',notices?'已開啟 · 瀏覽時更新':'已關閉')+
+    actionRow('indexSettings','trend','美股指數',feed?'已開啟 · Yahoo Finance':'已關閉 · 七大指數')+
     title('本機資料')+`<div class="fileActions">${files}</div>`+
     actionRow('files','folder','匯入本機資料','CLI 餘額、交易紀錄、歷史價格')+
     actionRow('raw','pen','編輯原始 YML','代幣、投資組合、成本與進階設定')+
-    btn('clear','清除本機資料','','remove')+note('Luma 1.4.2 · 本機加密儲存，僅提供唯讀查詢。')
+    btn('clear','清除本機資料','','remove')+note('Luma 1.5.0 · 本機加密儲存，僅提供唯讀查詢。')
 }
 function render(enter=false){
   const {page,id}=route()
+  if(enter&&notices&&currentChain())queueMicrotask(()=>refreshBulletins())
   const searchResults=page==='holdings'?()=>holdingsRows(true):marketRows
   if(!enter&&['market','holdings'].includes(page)&&document.activeElement===$('#search')){
     $('#results').innerHTML=searchResults()
+    if(page==='market')paintIndices()
     return
   }
   scrubbing=null
   chartDetail=null
   let html
-  if(page==='asset'&&asset(id))html=detail(asset(id))
+  if(page==='index'&&feed)html=indexDetail(id)
+  else if(page==='chains')html=chainList()
+  else if(page==='chain')html=chainDetail(id)
+  else if(page==='asset'&&asset(id))html=detail(asset(id))
   else if(page==='equity'&&equity(id))html=equityDetail(equity(id))
   else if(page==='group'&&group(id))html=overview(group(id))
   else html=({market,pie:pies,wallet,holdings})[page]?.()??home()
@@ -692,6 +918,7 @@ function render(enter=false){
       query=field.value
       $('[data-action="clearQuery"]').hidden=!query
       $('#results').innerHTML=searchResults()
+      if(page==='market')paintIndices()
     }
     field.onkeydown=e=>{if(e.key==='Enter')field.blur()}
   }
@@ -702,10 +929,13 @@ async function setRaw(raw,replacing=false,backups=state.solanaNodes,solanaAuto=s
   const patch=replacing?empty(raw):{raw,review:null,solanaAuto,solanaNodes:solanaBackups(next.solana?.endpoint,backups)}
   if(!replacing)patch.approvals=validApprovals(withNodes(next,{...state,...patch}),state.approvals)
   const changed=Object.keys(names).filter(k=>JSON.stringify(owners(cfg,k))!==JSON.stringify(owners(next,k)))
-  const affected=changed.filter(k=>state.holdings[k]||(k==='solana'&&(state.rows.length||Object.keys(state.sync).length)))
+  const affected=changed.filter(k=>state.holdings[k]||state.supplement?.[k]||(k==='solana'&&(state.rows.length||Object.keys(state.sync).length)))
   if(!replacing&&affected.length){
     patch.holdings={...state.holdings}
     patch.dates={...state.dates}
+    patch.nativeDetails={...state.nativeDetails}
+    patch.supplement={...state.supplement}
+    for(const chain of affected){delete patch.nativeDetails[chain];delete patch.supplement[chain]}
     for(const chain of affected){delete patch.holdings[chain];delete patch.dates[chain]}
     if(affected.includes('solana')){
       const kept=new Set(owners(next,'solana'))
@@ -776,7 +1006,9 @@ function editQty(a){
       const holdings={...state.holdings,[a.chain]:{...state.holdings[a.chain],[a.mint]:+raw}}
       const costs={...state.costs}
       if(a.chain==='solana')delete costs[a.symbol]
-      await save({holdings,costs,...(a.chain==='solana'?{splChecked:0}:{}),dates:{...state.dates,[a.chain]:Date.now()}})
+      const nativeDetails={...state.nativeDetails}
+      if(a.mint==='@native')delete nativeDetails[a.chain]
+      await save({holdings,costs,nativeDetails,...(a.chain==='solana'?{splChecked:0}:{}),dates:{...state.dates,[a.chain]:Date.now()}})
       close()
     })
 }
@@ -816,11 +1048,11 @@ async function fileAction(key){
   const raw=await call('pick')
   if(key==='import')return setRaw(raw,true)
   if(key==='cache'){
-    const holdings=cliBalances(raw,cfg),costs=cliCosts(raw)
+    const nativeDetails={...state.nativeDetails},holdings=cliBalances(raw,cfg,nativeDetails),costs=cliCosts(raw)
     const update=async()=>{
       const dates={...state.dates}
-      for(const k in holdings)dates[k]=Date.now()
-      await save({holdings:{...state.holdings,...holdings},dates,...(holdings.solana?{splChecked:0}:{}),costs:holdings.solana?costs:state.costs})
+      for(const k in holdings)dates[k]=nativeDetails[k].time=Date.now()
+      await save({holdings:{...state.holdings,...holdings},dates,nativeDetails,...(holdings.solana?{splChecked:0}:{}),costs:holdings.solana?costs:state.costs})
       close()
       notify('已匯入 '+Object.keys(holdings).length+' 條鏈的餘額')
     }
@@ -839,6 +1071,8 @@ async function fileAction(key){
     const count=mergePriceFile(raw,next)
     await call('prices',JSON.stringify(next))
     cache=next
+    if(feed)await indexAccess()
+    if(notices)await bulletinAccess()
     derive();render();close()
     notify(`已匯入 ${count} 項價格`)
   }
@@ -942,18 +1176,19 @@ async function approve(only,retry,inspection){
     ${note('遇到限流、連線錯誤、持倉缺漏、交易清單查詢失敗或缺少明細時會切換節點。只向已核准的節點查詢。')}</section>`:''
   const mintNote=solana&&cfg.include_spl&&watchedMints(cfg).size?
     note('代幣清單缺漏時，會用原始帳戶資料核對。節點可能收到公開代幣帳戶地址及待查的 mint 識別碼。'):''
+  const stakeNote=solana&&cfg.include_sol_stake?note('SOL 質押查詢包含質押帳戶公開地址及上期獎勵。'):''
   if(inspection){
     const review=inspection.review
     return sheet(review?'核對這筆交易':'核對 Solana 持倉',
       note(review?'只向節點查詢這筆交易的公開簽章。比對結果存於本機，套用前會再次確認。':
         '查詢所有已設定的 Solana 地址，核對 SPL 與 Token-2022 帳戶，並逐項確認清單缺少的代幣。這次不下載交易紀錄。')+
-      (review?note(esc(short(review.signature))+' · '+esc(new URL(solana.endpoint).host)):singleReview(solana)+mintNote)+fallback,
+      (review?note(esc(short(review.signature))+' · '+esc(new URL(solana.endpoint).host)):singleReview(solana)+stakeNote+mintNote)+fallback,
       '開始核對',()=>sync(jobs,skipped,false))
   }
   const startLabel=all?'同步 '+jobs.length+' 條鏈':'同步 '+names[only]
   sheet(all?'同步全部鏈':'單鏈同步 · '+names[only],
     note('各節點會收到你的 IP、該鏈的公開地址及查詢所需的代幣合約、帳戶或交易簽章。請確認你信任這些節點。')+
-    (all?jobs.map(approvalRow).join('')+skippedNote(skipped):singleReview(jobs[0]))+mintNote+fallback+
+    (all?jobs.map(approvalRow).join('')+skippedNote(skipped):singleReview(jobs[0]))+stakeNote+mintNote+fallback+
     (sol?`<label class="check"><input id="tx" type="checkbox" ${sol.tx?'checked':''}>同步 Solana SPL 交易紀錄</label>`+
       note('自動分批讀取，個別失敗的明細會稍後補查。'):'')+
     `<label class="check"><input id="remember" type="checkbox">下次同步${all?'這些鏈':'此鏈'}時不再提示</label>`+
@@ -1277,8 +1512,8 @@ async function followSync(snapshot,expand=true){
         try{
           const latest=JSON.parse(await call('read','profile'))
           for(const j of ready)loaded.add(j.chain)
-          const {holdings,dates,costs,splChecked}=latest
-          state={...state,holdings,dates,costs,splChecked}
+          const {holdings,dates,costs,splChecked,nativeDetails}=latest
+          state={...state,holdings,dates,costs,splChecked,nativeDetails}
           derive()
           render()
         }catch{notify('無法讀取最新持倉，結束時會再次讀取')}
@@ -1391,6 +1626,12 @@ function updateMarkets(pulling=false){
 pullToRefresh($('#main'),$('#pull'),
   ()=>state&&!busy&&!updating()&&$('#modal').hidden&&route().page!=='wallet',
   ()=>{
+    if(notices&&currentChain()){
+      const task=refreshBulletins(true)
+      if(!personal()||!state.online||route().page==='chain')return task
+    }
+    if(feed&&route().page==='index')return refreshIndices(true,true)
+    if(feed&&route().page==='market')return Promise.all([refreshIndices(true),personal()&&state.online&&updateMarkets(true)])
     if(!personal())return notify('示範帳戶使用模擬行情')
     if(!state.online)return prices()
     return updateMarkets(true)
@@ -1399,6 +1640,10 @@ const stockScreen=()=>state?.stockView&&['home','holdings','pie','group','equity
 function lazyHistory(extend=false){
   clearTimeout(pendingPrice)
   const key=chartKey()
+  if(feed&&['market','index'].includes(route().page)){
+    pendingPrice=setTimeout(()=>{if(key===chartKey())refreshIndices(false,true)},extend?300:100)
+    return
+  }
   const relevant=()=>key===chartKey()&&personal()&&state.online&&
     (stockScreen()||['home','asset','group'].includes(route().page))&&
     !(['asset','equity'].includes(route().page)&&metric==='qty')
@@ -1511,6 +1756,19 @@ async function action(key,id){
   if(navs.some(([k])=>k===key))return navigate(key,'',true)
   if(['cache','trades','pricefile','folder','rescan','import'].includes(key))return fileAction(key)
   switch(key){
+    case 'newsSettings':return bulletinSettings()
+    case 'stopNews':await bulletinAccess('no');close();render();break
+    case 'reloadNews':close();refreshBulletins(true);break
+    case 'publicLink':return openPublic(id)
+    case 'chains':return navigate(key)
+    case 'chain':return asset(id+':@native')?navigate('asset',id+':@native'):navigate('chain',id)
+    case 'supplement':return supplement(id)
+    case 'indexSettings':return indexSettings()
+    case 'index':if(feed)return navigate(key,id)
+      break
+    case 'toggleIndices':route().expanded=!route().expanded;paintIndices();break
+    case 'refreshIndices':close();refreshIndices(true,true);break
+    case 'stopIndices':await indexAccess('no');close();render();break
     case 'start':return start()
     case 'quickSearch':
       filter='all'
@@ -1603,7 +1861,7 @@ async function action(key,id){
     case 'disableStocks':return changeView({equityLive:false,equityApproved:false})
     case 'disable':++refreshEpoch;await call('allow','no');await save({online:false,equityLive:false,equityApproved:false});close();notify('公開行情已關閉');break
     case 'clear':return confirmBox('清除本機資料？','將永久刪除設定、持倉、交易紀錄和價格快取。已匯出的檔案不受影響。','永久清除',async()=>{
-      ++refreshEpoch;await call('syncForget');await call('clear');clearDock();state=empty('');cache={};derive();navigate('home','',true)
+      ++refreshEpoch;await call('syncForget');feed=null;notices=null;await call('clear');clearDock();state=empty('');cache={};derive();navigate('home','',true)
     },'danger')
   }
 }
@@ -1618,7 +1876,7 @@ document.addEventListener('click',async e=>{
     if(key==='syncHide')return call('syncHide').catch(fail)
     if(key==='syncMin')return close()
     if(['syncShow','syncAll','syncOne','approve','recheck'].includes(key))return activeSync.open()
-    if(['new','applyReview','quantity','add','edit','basket','raw','clear','import','cache','trades','folder','rescan','resetPrompts'].includes(key))
+    if(['new','applyReview','supplement','quantity','add','edit','basket','raw','clear','import','cache','trades','folder','rescan','resetPrompts'].includes(key))
       return notify('正在同步，請先暫停再修改錢包資料')
   }
   if(key==='dismissResult')return clearDock()
@@ -1636,6 +1894,8 @@ async function init(){
   try{
     state=JSON.parse(await call('read','profile')||'null')||empty('')
     cache=JSON.parse(await call('read','prices')||'{}')
+    await indexAccess()
+    await bulletinAccess()
     await allowPrices()
     const session=await call('syncWatch')
     derive()

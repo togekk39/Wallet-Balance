@@ -16,6 +16,7 @@ export function permissionScope(config,chain,url,tx){
   // missing details, even if the list of origins has not changed.
   if(sol&&config.solanaNodes?.length)scope.push('provider-failover-v2')
   if(sol&&contracts.length)scope.push('spl-balance-v1',!!tx)
+  if(sol&&config.include_sol_stake||chain==='ux')scope.push('native-stake-v1')
   return JSON.stringify(scope)
 }
 export function validApprovals(config,approvals){
@@ -83,9 +84,9 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
   if(!job.balancesSaved){
     const warnings=new Set()
     const spl=chain==='solana'&&config.include_spl
-    const audit={}
+    const audit={},breakdown={}
     const balances=await readBalances(config,chain,request,{
-      audit,previous:current().holdings?.solana,rows:current().rows,recheck:job.recheck,
+      audit,breakdown,previous:current().holdings?.solana,rows:current().rows,recheck:job.recheck,
       accounts,onWarning:t=>warnings.add(t),
       onBalance:(current,total)=>meter({stage:'balances',current,total})
     })
@@ -95,6 +96,7 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
     const savedAt=Date.now()
     await commit(state=>({
       holdings:{...state.holdings,[chain]:nativeOnly?{...state.holdings?.solana,...balances}:balances},
+      nativeDetails:{...state.nativeDetails,[chain]:{...breakdown,time:savedAt}},
       dates:{...state.dates,[chain]:savedAt},
       ...(spl?{splChecked:savedAt}:{}),
       costs:spl?{}:state.costs

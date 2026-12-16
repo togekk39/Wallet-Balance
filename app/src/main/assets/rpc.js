@@ -5,6 +5,7 @@ import { readOther } from './altchains.js';
 import { solKey, tokenPrograms, watchedMints, readTokens, balanceHints } from './spl.js';
 export { watchedMints } from './spl.js';
 import { mainnet } from './solana-directory.js';
+import { solanaParts, solanaRewards } from './native.js';
 
 const defaults = {
   solana: mainnet,
@@ -126,6 +127,7 @@ async function solanaBalances(config, rpc, owners, options) {
     for (const [mint,qty] of Object.entries(result.balances)) balances[mint] = (balances[mint] || 0) + qty;
     for (const mint of result.uncertain) uncertain.add(mint);
   }
+  const details={liquid:balances['@native']};
   if (config.include_sol_stake) {
     // One stake account may match both authority filters, or several owners.
     // Its lamports include rewards and deactivating stake.
@@ -139,12 +141,25 @@ async function solanaBalances(config, rpc, owners, options) {
           for (const {pubkey, account} of rows) {
             const auth = account?.data?.parsed?.info?.meta?.authorized;
             check(solKey(pubkey) && (auth?.staker === owner || auth?.withdrawer === owner));
-            stakes.set(pubkey, quantity(account.lamports) / 1e9);
+            stakes.set(pubkey, {lamports:quantity(account.lamports),parsed:account.data.parsed});
           }
           options.step();
         }
       }
-      for (const n of stakes.values()) balances['@native'] += n;
+      for (const [key,{lamports}] of stakes) {
+        if (owners.includes(key)) details.liquid-=lamports/1e9;
+        else balances['@native'] += lamports/1e9;
+      }
+      if (options.breakdown) {
+        Object.assign(details,solanaParts(stakes));
+        try {
+          const rewardKeys=[...stakes].filter(([,v])=>v.parsed.type!=='initialized').map(([id])=>id);
+          Object.assign(details,await solanaRewards(rewardKeys,rpc));
+        } catch (e) {
+          if (e.name==='AbortError') throw e;
+        }
+        if (details.rewards==null) options.onWarning?.('上期 SOL 獎勵資料不完整，已保留質押帳戶總額。');
+      }
     } catch (e) {
       // Throttling is temporary. Do not replace a previously complete balance
       // with liquid SOL alone when the node asks us to wait.
@@ -159,6 +174,7 @@ async function solanaBalances(config, rpc, owners, options) {
     for (const mint of uncertain) balances[mint] = null;
   }
   if (options.accounts) Object.assign(options.accounts, accountsByOwner);
+  if (options.breakdown) Object.assign(options.breakdown,details);
   return balances;
 }
 
@@ -171,7 +187,7 @@ export async function readBalances(config, chain, request, options = {}) {
   let total = chain === 'solana' ? owners.length *
     (1 + (config.include_spl ? tokenPrograms.length : 0) + (config.include_sol_stake ? 2 : 0)) :
     isEvm(chain) ? owners.length * (1 + Object.keys(config[chain].tokens || {}).length) :
-    chain === 'ux' ? 1 + owners.length : 4 * owners.length;
+    chain === 'ux' ? 1 + 5 * owners.length : 4 * owners.length;
   let completed = 0;
   options.onBalance?.(completed, total);
   const tracked = {...options, reserve: n => {

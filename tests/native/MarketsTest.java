@@ -21,6 +21,21 @@ class MarketsTest {
   for(String p:deny)if((Boolean)test.invoke(null,new URI(p)))throw new Error("accepted "+p);
   try { Markets.download(base+"NVDA"+suffix,false);throw new Error("missing permission"); }
   catch(java.io.IOException expected){ if(expected.getMessage()!=null)throw expected; }
-  System.out.println("PASS "+(pass.length+fail.length+permit.length+deny.length+1)+" Native Markets URL and permission checks");
+  java.lang.reflect.Method index=Markets.class.getDeclaredMethod("allowedIndex",URI.class);
+  index.setAccessible(true);
+  int count=pass.length+fail.length+permit.length+deny.length+1;
+  for(String code:new String[]{"GSPC","DJI","IXIC","NDX","RUT","SOX","VIX"}){
+    URI u=new URI(base+"%5E"+code+suffix);
+    if(!(Boolean)index.invoke(null,u)||(Boolean)test.invoke(null,u))throw new Error("incorrect scope "+u);
+    count++;
+  }
+  for(String bad:new String[]{base+"NVDA"+suffix,base+"%5EDJI"+suffix+"&id=1",base+"%5EDJI"+suffix+"#id",
+      base+"%5ESOL"+suffix,base.replace("query1","api")+"%5EDJI"+suffix,base+"%5ERUT?interval=1m&range=1y"}){
+    if((Boolean)index.invoke(null,new URI(bad)))throw new Error("accepted "+bad);
+    count++;
+  }
+  try { Markets.downloadIndex(base+"%5EGSPC"+suffix,false);throw new Error("missing index permission"); }
+  catch(java.io.IOException expected){if(expected.getMessage()!=null)throw expected; count++;}
+  System.out.println("PASS "+count+" Native Markets URL and permission checks");
  }
 }

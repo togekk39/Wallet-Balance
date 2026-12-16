@@ -484,7 +484,7 @@ test('per-chain meters count validated balance operations, not pages or retries'
   await h.run()
   assert.equal(bank,3)
   assert(h.jobs.every(j=>j.phase==='done'))
-  for(const [key,total] of Object.entries({solana:5,ethereum:2,arbitrum:1,tia:4,sei:4,osmosis:4,ux:2})){
+  for(const [key,total] of Object.entries({solana:5,ethereum:2,arbitrum:1,tia:4,sei:4,osmosis:4,ux:6})){
     assert.deepEqual([...values[key]],Array.from({length:total+1},(_,i)=>i+'/'+total))
   }
 })

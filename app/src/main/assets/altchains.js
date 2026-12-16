@@ -110,11 +110,17 @@ async function warn(options, message) {
   await options.onWarning(message)
 }
 
-async function cosmos(chain, cfg, owners, get, add, options) {
+async function cosmos(chain, cfg, owners, get, add, options, breakdown) {
   const native = nativeDenom[chain]
   const missing = new Set()
-  function coin(row) {
+  const parts = Object.fromEntries(['liquid','staked','unbonding','rewards'].map(k=>[k,accumulator(chain)]))
+  let unlockAt = Infinity
+  function coin(row, field) {
     const key = denom(row?.denom)
+    // The existing UX position tracks collateral minus debt. Add only native
+    // coins here, never count uTokens as spendable bank balances as well.
+    if (chain === 'ux' && key !== native) return
+    if (key === native) parts[field].add(key, row.amount, 6)
     const known = chain === 'osmosis' && owns(osmosisDecimals, key) ? osmosisDecimals[key] : null
     const decimals = key === native ? 6 : (cfg.tokens?.[key]?.decimals ?? known)
     // Unknown IBC assets can have 18 decimals. Assuming 6 would overstate
@@ -126,25 +132,31 @@ async function cosmos(chain, cfg, owners, get, add, options) {
     add(key, row.amount, decimals ?? 6)
   }
   for (const owner of owners) {
-    await pages(get, '/cosmos/bank/v1beta1/balances/' + owner, 'balances', coin)
+    await pages(get, '/cosmos/bank/v1beta1/balances/' + owner, 'balances', row=>coin(row,'liquid'))
     options.step?.()
     await pages(get, '/cosmos/staking/v1beta1/delegations/' + owner, 'delegation_responses', row => {
       check(row?.balance?.denom === native)
-      coin(row.balance)
+      coin(row.balance,'staked')
     })
     options.step?.()
     const unbonding = '/cosmos/staking/v1beta1/delegators/' + owner + '/unbonding_delegations'
     await pages(get, unbonding, 'unbonding_responses', row => {
       check(Array.isArray(row?.entries))
-      for (const entry of row.entries) add(native, entry?.balance, 6)
+      for (const entry of row.entries) {
+        coin({denom:native,amount:entry?.balance},'unbonding')
+        const end=Date.parse(entry.completion_time ?? entry.completionTime)
+        if (Number.isFinite(end) && end>0 && Number(entry.balance)>0) unlockAt=Math.min(unlockAt,end)
+      }
     })
     options.step?.()
     const rewards = await get('/cosmos/distribution/v1beta1/delegators/' + owner + '/rewards')
     check(Array.isArray(rewards.total))
-    for (const reward of rewards.total) coin(reward)
+    for (const reward of rewards.total) coin(reward,'rewards')
     options.step?.()
   }
   if (missing.size) await warn(options, `Osmosis 有 ${missing.size} 種代幣缺少小數位資訊，未計入餘額。請設定 decimals。`)
+  for (const [k,part] of Object.entries(parts)) breakdown[k]=part.balances()['@native']
+  if (Number.isFinite(unlockAt)) breakdown.unlockAt=unlockAt
 }
 
 async function leverage(cfg, owners, get, add, options) {
@@ -184,8 +196,19 @@ export async function readOther(config, chain, url, owners, request, options = {
     '請使用 HTTPS 節點。')
   const cfg = config[chain] || {}
   const {add, balances} = accumulator(chain)
-  if (isEvm) await evm(cfg, owners, url, request, add, options.step)
-  else if (chain === 'ux') await leverage(cfg, owners, restClient(url, request), add, options)
-  else await cosmos(chain, cfg, owners, restClient(url, request), add, options)
-  return balances()
+  const details = {}
+  if (isEvm) {
+    await evm(cfg, owners, url, request, add, options.step)
+    details.liquid=balances()['@native']
+  } else {
+    const get=restClient(url,request)
+    if (chain==='ux') {
+      await leverage(cfg, owners, get, add, options)
+      details.netLending=balances()['@native']
+    }
+    await cosmos(chain,cfg,owners,get,add,options,details)
+  }
+  const result=balances()
+  if (options.breakdown) Object.assign(options.breakdown,details)
+  return result
 }

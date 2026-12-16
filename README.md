@@ -58,11 +58,34 @@
 2. 若交易看起來不符，打開股票代幣詳情，點該筆「數量減少 → 核對這筆交易 → 開始核對」。完成後點「查看交易比對」，可按地址對照本機和鏈上的增減。只有選「採用鏈上紀錄」並確認才會更新這一筆。持有數量另由餘額查詢取得。
 3. 轉帳也會造成負數。同一筆交易涉及多個已設定地址時，清單會合併顯示淨變化。如果仍有落差，請核對代幣的 mint 識別碼，並確認代幣是否已轉到其他地址或託管合約。詳見[核對方式](docs/rpc.md#核對持倉與單筆交易)。
 
+## 美股指數與區塊鏈詳情
+
+<p>
+  <img src="docs/screens/benchmarks.png" width="30%" alt="示範指數與追蹤清單">
+  <img src="docs/screens/index.png" width="30%" alt="示範盤中指數走勢">
+  <img src="docs/screens/chain.png" width="30%" alt="示範原生幣、投票、新聞">
+</p>
+
+這些截圖使用測試報價、合成持倉及模擬提案。
+
+- **行情 → 美股指數**。開啟後可左右滑動或展開七項指數，點進去查看走勢、前收與報價時間。盤中每 30 秒更新可見頁面，也可下拉重查。供應商報價可能延遲。
+- **行情 → 區塊鏈** 或 **錢包 → 區塊鏈詳情**。可直接選擇網路，也可以在原生幣頁往下滑。同步後會顯示錢包餘額、質押、獎勵、解綁及可取得的解綁時間。舊版只有合計的快取需要重新同步。SOL 需先在「錢包 → Solana」開啟「計入 SOL 質押」。ETH 相關限制見[原生幣明細](docs/rpc.md#原生幣明細)。
+- **治理投票**。投票入口和藍色連結會先顯示目的網站，確認後交由外部程式開啟。請在目的網站核對資格、期限及簽署內容。Luma 不連接你的簽名錢包，也不代投。
+- **新聞與治理公告**。在鏈詳情開啟後即可看到最新消息、公開討論或提案。有可靠期限的公告會標示截止時間。來源失敗時會提示並保留上次取得的內容。可在「錢包」分別關閉指數與公告。
+
+| 網路 | 提案與投票入口 |
+| --- | --- |
+| Solana | [Solana Governance](https://governance.solana.com/proposals) 提供投票頁。[SGP 文件](https://github.com/solana-foundation/solana-governance-proposals/tree/main/proposals)與社群討論不代表投票已開始。 |
+| Arbitrum | [鏈上治理](https://vote.arbitrum.foundation/) 與 [Snapshot](https://snapshot.box/#/s:arbitrumfoundation.eth)。App 內的表決清單來自 Snapshot。 |
+| Celestia、Sei、Osmosis、UX | Keplr 的 [Celestia](https://wallet.keplr.app/chains/celestia?tab=governance)、[Sei](https://wallet.keplr.app/chains/sei?tab=governance)、[Osmosis](https://wallet.keplr.app/chains/osmosis?tab=governance) 和 [Umee](https://wallet.keplr.app/chains/umee?tab=governance) 頁面。另提供依編號開啟的 Mintscan 提案。實際支援依各鏈及錢包為準。 |
+| Ethereum | [協議治理流程](https://ethereum.org/zh-tw/governance/)。以社群共識討論協議升級，沒有通用的 ETH 持有人投票頁。 |
+
 ## 本機資料與連線範圍
 
 - App 初始離線，沒有帳號、廣告、分析 SDK 或自建後端。設定、餘額、交易與報價由 Android Keystore 保護的 AES-256-GCM 金鑰加密，透過 AtomicFile 寫入私有的免備份目錄。已關閉 Android 自動備份及裝置轉移，並限制截圖。選取交易資料夾會保留該目錄的讀取權限。清除資料會刪除金鑰、快取與此權限。
 - **查詢節點**會看到 IP、公開地址、相關代幣帳戶、需要核對的代幣 mint、查詢中的交易簽章或合約。節點可從公開鏈推知餘額及歷史。同一批地址也可能被關聯。App 不傳送設定檔、組合名稱、成本、完整持倉表或交易資料庫。請信任節點後才確認。使用預設 Solana 節點時，每次同步前會從 GitHub 下載公開 HTTPS 備援清單，下載時不會送出錢包資料。清單或備援使用範圍變更時會再次詢問授權。可在「錢包 → Solana」關閉自動更新或手動加入備援。遇到限流、連線失敗或缺少交易資料時，按順序換到下一個已核准的節點，成功後沿用該節點。備援清單不寫入 YML。
 - **公開行情**可單獨開關。啟用後，更新價格及開啟走勢畫面時，CoinGecko 或 CryptoCompare 可看到來源 IP、查詢的標的與幣別。選用「股票報價」後會向 Yahoo Finance 查詢股票代號和必要匯率。行情服務不接收錢包地址。關閉時可使用既有快取和手動匯入的歷史資料。
+- **指數與公告**各自預設關閉，開啟後僅查固定指數代號或公開鏈名。Google 新聞、GitHub、社群論壇、Snapshot 或預設的 Cosmos REST 來源可能看到 IP 與所查鏈別，不會收到地址或持倉。新聞無法取得時嘗試顯示 GitHub 專案發布消息。點開外部連結後，瀏覽器與網站有各自的隱私設定。
 - **本機匯出**產生明文 YML，可能包含節點的 API 金鑰。請避免雲端同步資料夾，先確認系統檔案選擇器的目的地。
 - 目前同時保留一份設定。取代整份設定前會提示清除舊餘額與交易。單獨調整地址時會清除受影響鏈的合計餘額，保留其他地址的 Solana 交易進度。解除安裝會清除所有 App 私有資料。
 - 支援 Solana、Ethereum、Arbitrum、Celestia、Sei、Osmosis、UX。舊檔中的 Namada 與 Secret 欄位可保留供匯出，不進行查詢、估值或顯示。
@@ -71,7 +94,7 @@
 
 歷史價格最多保留約一年，「全部」代表本機可用的期間。歷史市值會從現有餘額和 SPL 淨變化回推。缺乏交易紀錄時會以目前數量推估，畫面會標示。持倉缺價時，合計只納入能估值的項目。成本沒有足夠證據時留空。節點保留期限、速率限制、已關閉的代幣帳戶和時間不同步，都可能影響結果。
 
-即時 Osmosis 查詢不包含 SQS 掛單。UX 使用抵押減借款，舊版 CLI 的 UX 快取只有法幣摘要，無法從中還原數量。公開價格來源不一定涵蓋每種股票代幣。個別標的的 YML 規則若同時存在於頂層與組合，組合未寫明的手動成本及排除欄位會沿用頂層設定。請以鏈上資料核對重要金額。
+即時 Osmosis 查詢不包含 SQS 掛單。UX 合併原生幣與借貸淨額，舊版 CLI 的 UX 快取只有法幣摘要，無法從中還原數量。公開價格來源不一定涵蓋每種股票代幣。個別標的的 YML 規則若同時存在於頂層與組合，組合未寫明的手動成本及排除欄位會沿用頂層設定。請以鏈上資料核對重要金額。
 
 ## 文件與開發
 
