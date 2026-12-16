@@ -117,7 +117,7 @@ export function barSeries(row,time,price,now){
       const open=stamps[i]*1000
       const duration=size||(meta.dataGranularity==='1d'&&session>0&&session<=day?session:Infinity)
       const t=Math.min((stamps[i+1]??meta.regularMarketTime)*1000,time,open+duration)
-      if(positive(t)&&t>=stamps[i]*1000&&t>now-367*day&&positive(close[i]))series.push([t,close[i]])
+      if(positive(t)&&t>=stamps[i]*1000&&t>now-732*day&&positive(close[i]))series.push([t,close[i]])
     }
   }
   series.push([time,price])
@@ -131,7 +131,7 @@ export function mergeBars(old,quote,now){
     const buckets=new Map()
     for(const point of [...old.series,...quote.series]){
       const age=now-point[0]
-      if(age>367*day||point[0]>quote.time)continue
+      if(age>732*day||point[0]>quote.time)continue
       const step=age<day?minute:age<7*day?5*minute:age<30*day?30*minute:age<90*day?60*minute:day
       const key=step+':'+Math.floor(point[0]/step)+':'+(age>=365*day?1:0)
       if(!buckets.has(key)||point[0]>=buckets.get(key)[0])buckets.set(key,point)
@@ -153,7 +153,7 @@ function parseChart(data,code,now,range,fx){
   return {price,time,checked:now,range,previous:positive(previous)?previous:null,
     series}
 }
-export async function refreshStocks(tickers,currency,cache,get,days=1,force=false,valid=()=>true){
+export async function refreshStocks(tickers,currency,cache,get,days=1,force=false,valid=()=>true,historyOnly=false){
   if(!/^[A-Z]{3}$/.test(currency))return 0
   const [range,interval]=chartPeriod(days)
   const codes=[...new Set(tickers.filter(s=>typeof s==='string'&&tickerPattern.test(s)))]
@@ -173,8 +173,16 @@ export async function refreshStocks(tickers,currency,cache,get,days=1,force=fals
       if([401,403,429].includes(e.status))cache.stockRetry=Date.now()+Math.max(minute,e.retryAfterMs||0)
     }
     if(!valid())return false
-    if(!quote){delete entries[code];return false}
-    mergeBars(old,quote,now)
+    if(!quote){
+      if(!historyOnly&&entries[code]===old)delete entries[code]
+      return false
+    }
+    const latest=entries[code]
+    if(latest?.time>quote.time){
+      const newer={...latest}
+      mergeBars(quote,newer,now)
+      quote=newer
+    }else mergeBars(latest,quote,now)
     entries[code]=quote
     return true
   }

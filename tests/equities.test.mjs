@@ -178,3 +178,18 @@ test('stale, delayed, unrelated or unavailable feeds select the issuer average a
   assert.equal(await refreshStocks(['NVDA'],'USD',cache,get),0)
   assert.equal(calls,1)
 })
+test('a stock history request retains the live quote on error and merges older closes without rolling it back',async()=>{
+  const cache={}
+  await refreshStocks(['NVDA'],'USD',cache,async()=>chart())
+  const current=stockQuote(cache,'NVDA','USD')
+  const extend=get=>refreshStocks(['NVDA'],'USD',cache,get,730,true,()=>true,true)
+  assert.equal(await extend(async()=>{throw Error('unavailable')}),0)
+  assert.deepEqual(stockQuote(cache,'NVDA','USD'),current)
+  const data=chart('NVDA',{regularMarketTime:tick-25,regularMarketPrice:50})
+  data.chart.result[0].timestamp=[tick-460*86400,tick-459*86400,tick-25]
+  assert.equal(await extend(async()=>data),1)
+  const wider=stockQuote(cache,'NVDA','USD')
+  assert.equal(wider.time,current.time)
+  assert.equal(wider.price,current.price)
+  assert(wider.series[0][0]<current.time-450*86400000)
+})

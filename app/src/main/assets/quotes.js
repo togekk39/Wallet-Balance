@@ -1,12 +1,13 @@
 // Read-only public prices. This module has no access to the wallet or RPC client.
 // Only the public CoinGecko ID and display currency enter the URL builder.
-import {bound,startTolerance} from './chart.js'
+import {bound,historyGap,startTolerance} from './chart.js'
 const CG = 'https://api.coingecko.com/api/v3'
 const CC = 'https://min-api.cryptocompare.com/data'
 const MIN = 60_000
 const HOUR = 60 * MIN
 const DAY = 24 * HOUR
 const MAX_ENTRIES = 128
+const retention = 732
 const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key)
 const positive = value => Number.isFinite(value) && value > 0
 
@@ -77,14 +78,15 @@ function store(cache, id, currency, data) {
 
 // Keep fine detail near the present and progressively coarser samples with age.
 // Each bucket gets the most recent actual observation. No synthetic prices.
-function mergeSeries(old, rows, now) {
+function mergeSeries(old, rows, now, focus) {
   const buckets = new Map()
   for (const row of [...(old || []), ...rows]) {
     if (!Array.isArray(row)) continue
     const [t, p] = row
     const age = now - t
-    if (!positive(t) || !positive(p) || age > 367 * DAY || age < -5 * MIN) continue
-    const step = age < 25 * HOUR ? 5 * MIN : age < 8 * DAY ? HOUR :
+    if (!positive(t) || !positive(p) || age > retention * DAY || age < -5 * MIN) continue
+    const detailed = focus && t>=focus.from && t<=focus.to
+    const step = age < 25 * HOUR ? 5 * MIN : age < 8 * DAY || detailed ? HOUR :
       age < 31 * DAY ? 3 * HOUR : age < 91 * DAY ? 6 * HOUR : DAY
     // A fixed UTC bucket can straddle a rolling cutoff. Keep the last
     // pre-cutoff price even when a newer sample is in that same bucket.
@@ -137,7 +139,7 @@ function saveSpot(cache, id, currency, price, change, stamp) {
   const previous = entry(cache, id, currency)
   if (!positive(price) || time < now - 367 * DAY || time > now + 5 * MIN ||
       time < previous.time) return false
-  const series = mergeSeries(previous.series, [[time, price]], now)
+  const series = mergeSeries(previous.series, [[time, price]], now, previous.focus)
   store(cache, id, currency, {
     ...previous, checked:now, spotChecked:now, time, series,
     change:Number.isFinite(change) ? change : null
@@ -189,6 +191,72 @@ async function compareHistory(id, code, days, cache, get) {
   if (!Array.isArray(rows)) return []
   return rows.filter(row => positive(row?.time) && positive(row?.close)).map(row =>
     [Math.min(Date.now(), row.time * 1000 + aggregate * interval), row.close])
+}
+
+// Older daily closes are only available for the existing unambiguous CC
+// identifiers. Never look up a token as if it were the underlying stock.
+export function historyDepth(asset){
+  return own(ccSymbols,canonicalId(asset?.coingecko))?730:365
+}
+
+// Per-asset, in-memory suppression of repeated empty replies for the same
+// interval. A different hole in the same preset can be requested immediately.
+const triedWindows=new WeakMap()
+export async function backfillHistory(asset,currency,cache,get,view,force=false,valid=()=>true){
+  const id=canonicalId(asset?.coingecko),code=fiat(currency)
+  if(!valid()||!id||!code)return false
+  const now=Date.now(),cached=entry(cache,id,code)
+  const gap=historyGap(cached.series||[],view.from,view.to,now)
+  if(!gap)return true
+  const key=entryKey(id,code)
+  if(!triedWindows.has(cache))triedWindows.set(cache,new Map())
+  const attempts=triedWindows.get(cache)
+  const last=attempts.get(key)
+  const fine=view.to-view.from<=14*DAY
+  if(!force&&last?.until>now&&last.from<=gap.from&&last.to>=gap.to&&(!fine||last.fine))return false
+  // Read a buffer on the older side for the next drag. The request uses
+  // rounded timestamps and never includes wallet details or precise gesture times.
+  const margin=Math.min(30*DAY,2*Math.max(DAY,view.to-view.from))
+  const from=Math.max(Math.ceil((now-365*DAY+MIN)/HOUR),Math.floor((gap.from-margin)/HOUR))*HOUR
+  const to=Math.min(Math.floor(now/MIN)*MIN,Math.ceil((gap.to+2*HOUR)/HOUR)*HOUR)
+  // Keep at most one small hourly region per asset. Otherwise re-bucketing
+  // to daily closes discards the newly fetched bars before the first paint.
+  const focus=fine?{from:Math.floor(view.from/HOUR)*HOUR-2*DAY,to:Math.ceil(view.to/HOUR)*HOUR+DAY}:null
+  let rows=[]
+  if(from<to&&gap.to>now-365*DAY){
+    const data=await request(CG,'/coins/'+id+'/market_chart/range?vs_currency='+code.toLowerCase()+
+      '&from='+from/1000+'&to='+to/1000,cache,get)
+    if(!valid())return false
+    if(Array.isArray(data?.prices))rows=mergeSeries([],data.prices,now,focus)
+      .filter(([time])=>time>=from&&time<=to)
+    // Some deployments can serve only trailing periods. Do not let a
+    // fresh preset TTL hide a gap in a narrower, translated viewport.
+    if(!rows.length&&data==null&&!(cache.geckoRetry>now)){
+      const days=[1,7,30,90,365].find(n=>now-gap.from<=n*DAY)||365
+      const fallback=await request(CG,'/coins/'+id+'/market_chart?vs_currency='+
+        code.toLowerCase()+'&days='+days,cache,get)
+      if(Array.isArray(fallback?.prices))rows=mergeSeries([],fallback.prices,now,focus)
+    }
+  }
+  if(!valid())return false
+  const older=gap.from<now-365*DAY-HOUR
+  if((older||!rows.length)&&own(ccSymbols,id)){
+    const days=older?732:[1,7,30,90,365].find(n=>now-gap.from<=n*DAY)||365
+    const extra=await compareHistory(id,code,days,cache,get)
+    rows=mergeSeries(extra.filter(([time])=>time>=gap.from-2*DAY&&time<=gap.to+HOUR),rows,now,focus)
+  }
+  // Another task can commit a spot quote or a preset while this is in flight.
+  if(!valid())return false
+  const current=entry(cache,id,code)
+  const detail=focus||current.focus
+  const series=rows.length?mergeSeries(rows,current.series||[],Date.now(),detail):current.series||[]
+  if(rows.length)store(cache,id,code,{...current,series,focus:detail,checked:Date.now()})
+  const missing=historyGap(series,view.from,view.to,now)
+  if(missing){
+    attempts.set(key,{from:older?gap.from:from,to:Math.max(to,gap.to),fine,until:Date.now()+MIN})
+    if(attempts.size>MAX_ENTRIES)attempts.delete(attempts.keys().next().value)
+  }else attempts.delete(key)
+  return !missing
 }
 
 // CoinGecko uses 5-minute, hourly or daily sampling based on the requested span.
@@ -246,7 +314,7 @@ export async function refreshHistory(asset, currency, cache, get, days = 30, for
   const now = Date.now()
   // Re-read the item after the network await so a parallel spot refresh survives.
   const previous = entry(cache, id, code)
-  const series = mergeSeries(previous.series, rows, now)
+  const series = mergeSeries(previous.series, rows, now, previous.focus)
   const complete = series.length>1 && coversStart(series,now) &&
     series[series.length-1][0]>=now-Math.min(span*DAY*.08,1.5*DAY)
   const saved={...previous.history}, shortReply={...previous.shortReply}
@@ -283,12 +351,12 @@ export function mergePriceFile(rawText, cache) {
       if (!Array.isArray(row) || row.length !== 2 || !positive(row[1])) {
         throw new Error('每筆行情需為 [毫秒時間戳記, 正數價格]')
       }
-      if (!Number.isSafeInteger(row[0]) || row[0] < now - 367 * DAY || row[0] > now + 5 * MIN) {
-        throw new Error('請使用最近 367 天的 Unix 毫秒時間戳記')
+      if (!Number.isSafeInteger(row[0]) || row[0] < now - retention * DAY || row[0] > now + 5 * MIN) {
+        throw new Error('請使用最近 732 天的 Unix 毫秒時間戳記')
       }
     }
     const previous = entry(cache, id, code)
-    const series = mergeSeries(previous.series, rows, now)
+    const series = mergeSeries(previous.series, rows, now, previous.focus)
     const update = {...previous, series, checked:now}
     if (rows.some(([time]) => time >= previous.time)) {
       // Replacing the most recent observation invalidates the old daily change.

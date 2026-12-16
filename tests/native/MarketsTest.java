@@ -24,6 +24,17 @@ class MarketsTest {
   java.lang.reflect.Method index=Markets.class.getDeclaredMethod("allowedIndex",URI.class);
   index.setAccessible(true);
   int count=pass.length+fail.length+permit.length+deny.length+1;
+  long end=System.currentTimeMillis()/3600000*3600, start=end-86400;
+  String prefix=s+"coins/solana/market_chart/range?vs_currency=usd&from=";
+  String window=prefix+start+"&to="+end;
+  if(!(Boolean)test.invoke(null,new URI(window)) || (Boolean)index.invoke(null,new URI(window)))throw new Error("range scope");
+  count++;
+  for(String bad:new String[]{window+"&id=1",window+"&to="+end,window+"#asset",prefix+end+"&to="+start,
+      prefix+(start+1)+"&to="+end,prefix+start+"&to="+(end+86400),prefix+(end-366L*86400)+"&to="+end,
+      window.replace("solana","x".repeat(44)),window.replace("usd","USD"),window.replace("from=","wallet=")}){
+    if((Boolean)test.invoke(null,new URI(bad)))throw new Error("accepted "+bad);
+    count++;
+  }
   for(String code:new String[]{"GSPC","DJI","IXIC","NDX","RUT","SOX","VIX"}){
     URI u=new URI(base+"%5E"+code+suffix);
     if(!(Boolean)index.invoke(null,u)||(Boolean)test.invoke(null,u))throw new Error("incorrect scope "+u);

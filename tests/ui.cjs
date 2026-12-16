@@ -24,6 +24,15 @@ async function run(){
    return fs.existsSync(file)?r.fulfill({path:file}):r.abort()
  }
  await p.route('**/*',assets)
+ const intervalReply=url=>{
+   const request=new URL(url),params=request.searchParams
+   assert.equal(request.hostname,'api.coingecko.com')
+   assert.deepEqual([...params.keys()],['vs_currency','from','to'])
+   const from=+params.get('from')*1000,to=+params.get('to')*1000
+   assert(from<to&&to-from<=365*86400000)
+   const step=to-from>90*86400000?86400000:3600000
+   return {prices:Array.from({length:1+Math.floor((to-from)/step)},(_,i)=>[from+i*step,88+i*.012+Math.sin(i/7)])}
+ }
  const native=async(op,v)=>{
    records.push([op,v])
    if(op==='indexAccess'||op==='bulletinAccess'){
@@ -52,6 +61,7 @@ async function run(){
    if(op==='price'){
      assert(!v.includes(owner)&&!v.includes(mint))
      if(marketReply)return JSON.stringify(await marketReply(v))
+     if(v.includes('market_chart/range?'))return JSON.stringify(intervalReply(v))
      const days=Number(new URL(v).searchParams.get('days'))
      const prices=Array.from({length:101},(_,i)=>[now-(100-i)*864000*days,100+i*0.1])
      return JSON.stringify(v.includes('market_chart')?{prices}:{'nvidia-xstock':{usd:110},solana:{usd:110}})
@@ -469,7 +479,7 @@ async function run(){
  // drags and short pulls must not trigger a current-price refresh.
  const olderRequests=records.filter(r=>r[0]==='price').slice(spotCount)
  assert.equal(olderRequests.length,2)
- assert(olderRequests.every(r=>r[1].includes('/market_chart?')&&new URL(r[1]).searchParams.get('days')==='90'))
+ assert(olderRequests.every(r=>r[1].includes('/market_chart/range?')&&Number(new URL(r[1]).searchParams.get('from'))*1000<now-30*86400000))
  assert.equal(count('query'),rpcCount)
  const beforeRefresh=count('price')
  await pull(112,'pull')
@@ -1205,11 +1215,15 @@ solana:
  let acceptHistory
  marketReply=async url=>{
    if(url.startsWith('https://min-api.cryptocompare.com/data/v2/histohour?fsym=SOL&tsym=USD&'))return {}
+   if(url.includes('/coins/solana/market_chart/range?')){
+     loadedPeriods.push('range')
+     await new Promise(resolve=>{acceptHistory=resolve})
+     return intervalReply(url)
+   }
    assert(url.includes('/coins/solana/market_chart?'))
    const days=Number(new URL(url).searchParams.get('days'))
    loadedPeriods.push(days)
-   if(days===7)await new Promise(resolve=>{acceptHistory=resolve})
-   return {prices:days===7?Array.from({length:169},(_,i)=>[Date.now()-(168-i)*3600000-5000,30+i]):localDay}
+   return {prices:localDay}
  }
  await load()
  await click('span','1')
@@ -1229,22 +1243,22 @@ solana:
  const beforeReply=await chartRange()
  assert(beforeReply[0]<requested[0])
  acceptHistory()
- await p.waitForTimeout(160)
- assert(JSON.parse(store.prices).entries['USD:solana'].history[7])
- assert.deepEqual(await chartRange(),beforeReply)
+ await p.waitForFunction(()=>Number(document.querySelector('#chart')?.dataset.points)>30)
+ assert(JSON.parse(store.prices).entries['USD:solana'].series[0][0]<requested[0])
+ assert.deepEqual((await chartRange()).slice(0,2),beforeReply.slice(0,2))
  await touch('touchMove',170,yEarlier)
  await p.waitForFunction(start=>+document.querySelector('#chart').dataset.from<start,beforeReply[0])
  const resting=await chartRange()
  assert(resting[0]<beforeReply[0])
  await touch('touchEnd')
  await p.waitForFunction(()=>Number(document.querySelector('#chart')?.dataset.points)>30)
- assert.deepEqual(loadedPeriods.slice(startRequests),[7])
+ assert.deepEqual(loadedPeriods.slice(startRequests),['range'])
  assert.deepEqual((await chartRange()).slice(0,2),resting.slice(0,2))
  await screen('history-loaded')
  await click('chartZoom','right')
  await click('chartZoom','left')
  await p.waitForTimeout(420)
- assert.deepEqual(loadedPeriods.slice(startRequests),[7])
+ assert.deepEqual(loadedPeriods.slice(startRequests),['range'])
  assert.equal(count('query'),chainCalls)
  const afterExtension=count('price')
  store.profile=JSON.stringify({...priceProfile,online:false})
@@ -1256,6 +1270,103 @@ solana:
  await p.waitForTimeout(420)
  assert.equal(count('price'),afterExtension)
  assert.equal(count('query'),chainCalls)
+
+ // An old isolated quote and a fresh 30-day cache flag used to hide this
+ // hole. Both a left swipe and a pinch must fetch and repaint before lift.
+ {
+   const hour=3600000, day=24*hour, stamp=Date.now()
+   const sparse=()=>JSON.stringify({entries:{'USD:solana':{
+     history:{1:stamp,30:stamp},series:[[stamp-30*day,37],...localDay]}}})
+   store.profile=JSON.stringify(priceProfile)
+   store.prices=sparse()
+   const ranged=[]
+   let release
+   marketReply=async url=>{
+     assert(url.includes('/coins/solana/market_chart/range?'),url)
+     ranged.push(url)
+     await new Promise(resolve=>{release=resolve})
+     return intervalReply(url)
+   }
+   await load()
+   await click('span','1')
+   await p.waitForTimeout(260)
+   const before=await chartRange()
+   const y=Math.round((await p.locator('#chart').boundingBox()).y+64)
+   await touch('touchStart',255,y)
+   await touch('touchMove',160,y)
+   await p.getByText('正在載入較早的走勢…').waitFor()
+   assert.equal(ranged.length,1)
+   const dragged=await chartRange()
+   assert(dragged[0]<before[0])
+   await touch('touchMove',105,y)
+   await p.waitForFunction(t=>+document.querySelector('#chart').dataset.from<t,dragged[0])
+   const held=await chartRange()
+   assert(held[0]<dragged[0])
+   assert.equal(ranged.length,1)
+   release()
+   await p.waitForFunction(n=>+document.querySelector('#chart').dataset.points>n,held[2])
+   assert.deepEqual((await chartRange()).slice(0,2),held.slice(0,2))
+   await touch('touchMove',61,y)
+   await p.waitForFunction(t=>+document.querySelector('#chart').dataset.from<t,held[0])
+   assert((await chartRange())[0]<held[0])
+   assert((await chartRange())[2]>=23)
+   await touch('touchEnd')
+   await p.waitForTimeout(100)
+   assert.equal(ranged.length,1)
+   await click('chartZoom','reset')
+   const pair=(type,d)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:d?
+     [{x:160-d,y,id:1},{x:160+d,y,id:2}]:[]})
+   await pair('touchStart',135)
+   await pair('touchMove',24)
+   await p.getByText('正在載入較早的走勢…').waitFor()
+   assert.equal(ranged.length,2)
+   const pinched=await chartRange()
+   release()
+   await p.waitForFunction(n=>+document.querySelector('#chart').dataset.points>n,pinched[2])
+   assert.deepEqual((await chartRange()).slice(0,2),pinched.slice(0,2))
+   await pair('touchMove',19)
+   await p.waitForFunction(t=>+document.querySelector('#chart').dataset.from<t,pinched[0])
+   assert((await chartRange())[0]<pinched[0])
+   await pair('touchEnd')
+   await p.waitForTimeout(110)
+   assert.equal(ranged.length,2)
+   await screen('moving-history')
+   // Even within the same preset there can be an internal gap between
+   // the old observation and the refreshed prices. Test the zoom control.
+   await click('span','30')
+   await p.waitForTimeout(300)
+   await click('chartZoom','in')
+   await p.getByText('正在載入較早的走勢…').waitFor()
+   assert.equal(ranged.length,3)
+   const inside=await chartRange()
+   release()
+   await p.waitForFunction(n=>+document.querySelector('#chart').dataset.points>n,inside[2])
+   assert.deepEqual((await chartRange()).slice(0,2),inside.slice(0,2))
+   assert.equal(count('query'),chainCalls)
+   // Move beyond the first pending window. Only the newest viewport is
+   // queued, and switching pages while it is pending cannot replace it.
+   await click('chartZoom','out')
+   await click('chartZoom','out')
+   await p.getByText('正在載入較早的走勢…').waitFor()
+   const initial=ranged.length
+   await click('chartZoom','left')
+   await click('chartZoom','left')
+   await click('chartZoom','left')
+   const latest=await chartRange()
+   assert.equal(ranged.length,initial)
+   release()
+   await p.waitForFunction(()=>document.getElementById('chart')?.dataset.points==='0')
+   for(let tries=0;tries<30&&ranged.length===initial;tries++)await p.waitForTimeout(40)
+   assert.equal(ranged.length,initial+1)
+   assert(+new URL(ranged.at(-1)).searchParams.get('from')*1000<latest[0])
+   await click('wallet')
+   release()
+   await p.waitForTimeout(160)
+   assert.equal(await p.locator('#main').getAttribute('data-page'),'wallet')
+   assert.equal(count('query'),chainCalls)
+   assert.deepEqual(errors,[])
+   console.log('PASS: live left swipe and pinch, missing interior prices, latest viewport and stale replies')
+ }
 
  // Public indices and bulletin feeds have independent consent and never use wallet queries.
  const baseRequests=count('query'),basePrices=count('price')
@@ -1269,7 +1380,9 @@ solana:
  indexReply=url=>{
    assert(!url.includes(owner)&&!url.includes('TWD'))
    const id=url.split('%5E')[1].split('?')[0]
-   const ts=Math.floor(Date.now()/1000)-8, n=url.endsWith('1d')?90:230,step=n===90?60:86400
+   const ts=Math.floor(Date.now()/1000)-8
+   const n=url.endsWith('1d')?90:url.endsWith('5d')?145:url.endsWith('2y')?732:230
+   const step=n===90?60:n===145?1200:86400
    const level=({GSPC:6280.42,DJI:44720.6,IXIC:20530.14,NDX:22840.1,SOX:5250.25,RUT:2230.3,VIX:16.32})[id]
    const movement=['SOX','VIX'].includes(id)?-1:1
    return {chart:{result:[{meta:{symbol:'^'+id,currency:'USD',instrumentType:'INDEX',regularMarketTime:ts,
@@ -1307,9 +1420,17 @@ solana:
  assert(records.some(([op,url])=>op==='indexPrice'&&url.endsWith('range=5d')))
  assert(!/NT\$|\$/.test(await p.innerText('#reading')))
  await screen('index')
+ const singleIndex=count('indexPrice')
+ for(let i=0;i<3;i++)await click('chartZoom','out')
+ await p.waitForFunction(()=>+document.getElementById('chart').dataset.points>146)
+ assert.equal(count('indexPrice'),singleIndex+1)
+ assert(records.some(([op,url])=>op==='indexPrice'&&url.endsWith('range=1mo')))
  await click('span','365')
  await p.waitForTimeout(360)
  assert(records.some(([op,url])=>op==='indexPrice'&&url.endsWith('range=2y')))
+ await click('chartZoom','out')
+ assert((await chartRange())[1]-(await chartRange())[0]>=729*86400000)
+ assert((await chartRange())[2]>700)
  await click('chartZoom','in')
  assert(await p.isVisible('#zoomPeriod'))
  await click('back')

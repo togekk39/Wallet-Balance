@@ -40,6 +40,38 @@ export function startTolerance(age,exchange=false){
   const hours=age<=1.05*day?1:age<=8*day?2:age<=31*day?4:age<=91*day?8:36
   return hours*3600000
 }
+// Check what is actually visible, not just the age of the oldest cached
+// observation. Two tiny islands of quotes can bracket a very large hole.
+// Bound the expected density by the chart width and allow market holidays.
+export function historyGap(series,from,to,now,exchange=false){
+  if(!(to>from))return null
+  const i=bound(series,from),end=bound(series,to,true)
+  if(i===end)return {from,to}
+  let first=Infinity,last=-Infinity
+  // Narrow historical windows can be fetched hourly even when a previous
+  // annual request provided just one observation per day.
+  const toleranceAt=time=>!exchange&&to-from<=14*day&&now-time<=365*day?
+    3600000:startTolerance(now-time,exchange)
+  const missing=(a,b,edge)=>{
+    const tolerance=toleranceAt(a)
+    const threshold=exchange?tolerance:Math.max((to-from)/100,edge?tolerance:1.75*tolerance)
+    if(b-a<=threshold)return
+    first=Math.min(first,a)
+    last=Math.max(last,b)
+  }
+  const left=series[i][0]
+  const before=i>0&&from-series[i-1][0]<=toleranceAt(from)
+  const slack=exchange?Math.min(3600000,(to-from)*.025):Math.min(300000,(to-from)*.01)
+  if(!before&&left-from>slack){
+    first=from
+    last=left
+  }else missing(from,left,true)
+  for(let j=i+1;j<end;j++)missing(series[j-1][0],series[j][0],false)
+  missing(series[end-1][0],to,true)
+  if(first<last)return {from:first,to:last}
+  if(end-i===1&&to-from>=toleranceAt(from))return {from,to}
+  return null
+}
 function windowData(timeline,from,to){
   const series=timeline.points
   const start=bound(series,from),end=bound(series,to,true)
@@ -60,8 +92,8 @@ function windowData(timeline,from,to){
 }
 
 // A fixed preset always uses wall-clock time. Online price charts can reach
-// the provider's history horizon while loading data. Offline charts, quantities
-// and "all" use only the local timeline. Never include future observations.
+// the provider's history horizon while loading data. "All" opens on the
+// available samples, but can also move back online. Never plot future data.
 export function chartWindow(series,days,now=Date.now(),historyDays=0,exchange=false){
   const all=days===999
   const end=bound(series,now,true)
@@ -69,8 +101,8 @@ export function chartWindow(series,days,now=Date.now(),historyDays=0,exchange=fa
   const first=points[0]?.[0]??now
   const to=all&&end?points[end-1][0]:now
   const from=all?first:now-days*day
-  const earliest=all?first:Math.min(first,now-historyDays*day)
-  const timeline={points,from:Math.min(earliest,from),earliest,to,exchange}
+  const earliest=Math.min(first,now-historyDays*day)
+  const timeline={points,from:Math.min(earliest,from),earliest,to,now,exchange}
   const preset=windowData(timeline,from,to)
   preset.days=days
   if(all)preset.partial=false
@@ -81,13 +113,12 @@ export function resetRange(range){
   return range.base||range
 }
 
-// Public price services accept trailing periods, not arbitrary start dates.
-// A one-day window centred ten days ago therefore needs a month of history.
+// For providers with trailing periods only, size the request by the oldest
+// visible time. A zoomed view inside a yearly preset may need hourly data.
 export function historyPeriod(range){
-  const preset=resetRange(range)
-  if(range.from>=preset.from||preset.days===999)return preset.days
-  const age=(preset.to-range.from)/day
-  return [7,30,90,365].find(n=>n>=age)||365
+  if(!range.base)return range.days
+  const age=(range.timeline.now-range.from)/day
+  return [1,7,30,90,365,730].find(n=>n>=age)||730
 }
 
 // Save actual timestamps, not a zoom ratio. A translated viewport can have
@@ -230,7 +261,7 @@ function nearest({points,from,to,carry},fraction){
   return l>0&&t-points[l-1][0]<points[l][0]-t?l-1:l
 }
 
-export function scrub(range,show,step,onZoom,onSettled=()=>{}){
+export function scrub(range,show,step,onZoom,onSettled=()=>{},navigation={}){
   let {points}=range
   const chart=document.getElementById('chart')
   if(!chart)return
@@ -340,10 +371,15 @@ export function scrub(range,show,step,onZoom,onSettled=()=>{}){
       }
       const movable=range.from>range.timeline.earliest||range.to<range.timeline.to
       gesture.mode=onZoom&&(movable||range.base)&&e.timeStamp-gesture.start<260?'pan':'read'
+      // At the live edge there is no future to pan into. Accept either a
+      // left swipe or a direct drag to go back. Keep that convention for
+      // subsequent swipes until the user reaches the live edge again.
+      if(gesture.mode==='pan'&&range.timeline.to-range.to<1000)navigation.leftOlder=dx<0
     }
     if(gesture.mode==='pan'){
       select(-1)
-      applyRange(panRange(gesture.range,-dx/chart.getBoundingClientRect().width*viewWidth/width))
+      const shift=(navigation.leftOlder?dx:-dx)/chart.getBoundingClientRect().width
+      applyRange(panRange(gesture.range,shift*viewWidth/width))
     }else read(e)
   }
   chart.onlostpointercapture=chart.onpointercancel=chart.onpointerup=e=>{
@@ -386,6 +422,19 @@ export function scrub(range,show,step,onZoom,onSettled=()=>{}){
   applyRange.defer=redraw=>{
     if(!gesture&&!pinch)return false
     deferred=redraw
+    return true
+  }
+  // Swap the data under an active drag or pinch without replacing the DOM
+  // element holding pointer capture. Retain the gesture's original anchor
+  // too, or the next move would silently restore the old, empty timeline.
+  applyRange.rebase=base=>{
+    if(!pinch&&gesture?.mode!=='pan')return false
+    const updated=view=>restoreRange(base,view.from,view.to)
+    if(gesture)gesture.range=updated(gesture.range)
+    if(pinch)pinch.range=updated(pinch.range)
+    range=updated(range)
+    onZoom(range,true)
+    bind()
     return true
   }
   return applyRange

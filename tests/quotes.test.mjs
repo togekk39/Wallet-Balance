@@ -160,7 +160,7 @@ test('limits memory per chart and bounds the number of cached currency pairs', a
   const result = getQuote(coin,'USD',cache)
   assert.ok(result.series.length < 1250)
   assert.equal(result.time,now)
-  assert.ok(result.series[0][0] >= now - 367 * day)
+  assert.ok(result.series[0][0] >= now - 732 * day)
   const assets = Array.from({length:150},(_,i) => ({coingecko:'coin-' + i}))
   const get = async url => {
     const ids = new URL(url).searchParams.get('ids').split(',')
@@ -189,7 +189,7 @@ test('import local prices atomically, honoring aliases and keeping previous samp
   const copy = JSON.stringify(cache)
   for (const bad of ['{', 'null', '{}', raw({}), raw({...valid,'nvidia-xstock':[[now,9]]}),
     raw({solana:[[now,123]], ['0x'+'a'.repeat(40)]:[[now,7]]}),
-    ...[[], [[now,0]], [[now,'5']], [[now/1000,10]], [[now+hour,1]], [[now-day*368,5]]]
+    ...[[], [[now,0]], [[now,'5']], [[now/1000,10]], [[now+hour,1]], [[now-day*733,5]]]
       .map(rows => raw({solana:[[now,123]],nvdax:rows}))]) {
     assert.throws(() => mergePriceFile(bad,cache))
     assert.equal(JSON.stringify(cache),copy)

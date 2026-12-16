@@ -52,6 +52,13 @@ final class Markets {
                 for (String id : ids) if (!id.matches(ID)) return false;
                 return "true".equals(args.get("include_24hr_change")) && "true".equals(args.get("include_last_updated_at")) && "full".equals(args.get("precision"));
             }
+            if (p.matches("/api/v3/coins/"+ID+"/market_chart/range")) {
+                if (args.size()!=3 || !args.getOrDefault("from","").matches("[1-9][0-9]{9}") ||
+                    !args.getOrDefault("to","").matches("[1-9][0-9]{9}")) return false;
+                long from=Long.parseLong(args.get("from")), to=Long.parseLong(args.get("to"));
+                long now=System.currentTimeMillis()/1000;
+                return from%3600==0 && to%60==0 && from<to && to<=now && from>=now-365L*86400;
+            }
             return p.matches("/api/v3/coins/"+ID+"/market_chart") && args.size()==2 &&
                 args.getOrDefault("days","").matches("[1-9][0-9]{0,2}");
         }
@@ -84,7 +91,7 @@ final class Markets {
             c.setUseCaches(false);
             c.setInstanceFollowRedirects(false);
             c.setRequestProperty("Accept", "application/json");
-            if (stock) c.setRequestProperty("User-Agent", "Luma/1.5.1 (Android; public quotes)");
+            if (stock) c.setRequestProperty("User-Agent", "Luma/1.5.2 (Android; public quotes)");
             int status=c.getResponseCode(); if (status!=200) throw new HttpError(status,
                 NodeReader.retryAfterMs(c.getHeaderField("Retry-After"),System.currentTimeMillis()));
             return MainActivity.text(c.getInputStream(),4*1024*1024);
