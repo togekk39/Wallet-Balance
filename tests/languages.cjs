@@ -30,7 +30,7 @@ async function run(){
     return ''
   })
   await page.addInitScript(()=>{
-    window.Luma={appearance:()=>'light',language:()=>localStorage.snapshot||'{}',post:async(id,op,key)=>{
+    window.Luma={launchSync:()=>'start',takeLaunchHint:()=>true,appearance:()=>'light',language:()=>localStorage.snapshot||'{}',post:async(id,op,key)=>{
       const response=['logos','logoAccess','language'].includes(op)?await window.requestPack(op,key):''
       window.receive(id,true,btoa(unescape(encodeURIComponent(response))))
     }}
@@ -45,6 +45,7 @@ async function run(){
   await page.goto(origin+'/index.html')
   for(const code of Object.keys(dict)){
     await show(code)
+    assert(await page.isVisible('.launchHint'))
     assert.equal(await page.locator('nav button').first().innerText(),dict[code]['總覽']||'總覽')
     assert.equal(await page.getAttribute('html','dir'),code==='ar'?'rtl':'ltr')
     for(const tab of ['home','market','pie','wallet']){

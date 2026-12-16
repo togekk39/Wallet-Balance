@@ -64,7 +64,7 @@ final class SyncRecord {
             for (String field : new String[]{"events","issueCount","added"})
                 if (old.has(field)) job.put(field,old.get(field));
             if ("done".equals(old.optString("phase"))) {
-                for (String field : new String[]{"phase","warnings","progress","balancesSaved","switches"})
+                for (String field : new String[]{"phase","warnings","progress","balancesSaved","switches","needsApproval","source"})
                     if (old.has(field)) job.put(field,old.get(field));
             }
         }

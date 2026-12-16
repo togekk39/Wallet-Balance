@@ -112,6 +112,10 @@ final class SyncWorker {
                         result = vault.writeCheckpoint(value);
                     }
                     break;
+                case "solanaDirectory":
+                    if (paused) throw new IOException();
+                    result=NodeReader.solanaDirectory();
+                    break;
                 case "node":
                     if (!value.isEmpty() && !approved.contains(value)) throw new IOException();
                     node = value;

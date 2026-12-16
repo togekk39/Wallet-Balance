@@ -1,4 +1,4 @@
-import {uiText,locale,packs,languages,launchLabel} from './language.js'
+import {uiText,locale,packs,languages,launchLabel,launchHintText} from './language.js'
 import {observeLogos} from './lazy-logos.js'
 import {orderView} from './order-view.js'
 import {pullToRefresh} from './pull.js'
@@ -144,6 +144,7 @@ function confirmBox(name,text,ok,action,style=''){
   sheet(name,note(text),ok,action,style)
 }
 function navigate(page,id='',root=false){
+  showLaunchHint=false
   const current=route()
   Object.assign(current,{scroll:scrollY,query,metric,rail:$('.rail')?.scrollLeft||0})
   $('#status').hidden=true
@@ -659,7 +660,7 @@ function syncActions(){
 }
 function home(){
   const groups=view().portfolios
-  return header()+graph(view().total,'value',true)+viewNotice(view().assets,true)+syncActions()+
+  return header()+launchHint()+graph(view().total,'value',true)+viewNotice(view().assets,true)+syncActions()+
     (groups.length?title(uiText('投資組合'),link('pie',uiText('全部')))+`<div class="rail">${groups.map(groupCard).join('')}</div>`:'')+
     holdingsTable()
 }
@@ -1177,7 +1178,7 @@ function wallet(){
     title(uiText('本機資料'))+`<div class="fileActions">${files}</div>`+
     actionRow('files','folder',uiText('匯入本機資料'),uiText('CLI 餘額、交易紀錄、歷史價格'))+
     actionRow('raw','pen',uiText('編輯原始 YML'),uiText('代幣、投資組合、成本與進階設定'))+
-    btn('clear',uiText('清除本機資料'),'','remove')+note(uiText('Luma 1.6.2 · 本機加密儲存，僅提供唯讀查詢。'))
+    btn('clear',uiText('清除本機資料'),'','remove')+note(uiText('Luma 1.6.3 · 本機加密儲存，僅提供唯讀查詢。'))
 }
 function render(enter=false){
   const {page,id}=route()
@@ -1400,7 +1401,15 @@ function chooseChain(){
 // This preference belongs to the device. It never changes a node approval
 // or an in-flight job, even when toggled while the worker owns the profile.
 const launchMode=window.Luma?.launchSync?.()||'on'
-let autoSync=launchMode!=='off'
+let autoSync=launchMode!=='off',showLaunchHint=false
+function launchHint(){
+  return showLaunchHint?`<aside class="launchHint"><span class="stretch">${esc(launchHintText)}</span>
+    ${link('launchSettings',uiText('設定'))}${ib('dismissLaunch','close',uiText('關閉'))}</aside>`:''
+}
+function dismissLaunch(){
+  showLaunchHint=false
+  $('.launchHint')?.remove()
+}
 function launchSwitch(){
   return `<button class="actionrow launchSync" data-action="launchSync" role="switch" aria-checked="${autoSync}">
     <span class="tile">${icon('refresh',20)}</span>
@@ -1410,6 +1419,7 @@ async function toggleLaunchSync(){
   const next=!autoSync
   await call('launchSync',next?'on':'off')
   autoSync=next
+  dismissLaunch()
   document.querySelectorAll('.launchSync').forEach(el=>el.setAttribute('aria-checked',String(next)))
 }
 function refreshSheet(){
@@ -1441,7 +1451,7 @@ const sourceName={live:uiText('已更新公共清單'),cache:uiText('下載失�
 
 // Fetch before every Solana run, including remembered approvals and retries.
 // Closing the sheet while the GET is pending must not start a wallet query.
-async function approve(only,retry,inspection,{includeOrders=false,launch=false}={}){
+async function approve(only,retry,inspection,{includeOrders=false}={}){
   if(activeSync)return activeSync.open()
   if(!personal())return start()
   const all=!only
@@ -1491,10 +1501,7 @@ async function approve(only,retry,inspection,{includeOrders=false,launch=false}=
     if(!solana||!cfg.include_spl)throw Error(uiText('請確認 Solana 地址並啟用 SPL 查詢'))
     Object.assign(solana,{remembered:false,tx:!!inspection.review,reviewing:!!inspection.review,...inspection})
   }
-  if(!pending.length&&!inspection){
-    if(launch)close()
-    return sync(jobs,skipped,all,!launch)
-  }
+  if(!pending.length&&!inspection)return sync(jobs,skipped,all)
   const sol=cfg.include_spl&&pending.find(j=>j.chain==='solana')
   const backups=solana?.backups||[]
   const fallback=backups.length?`<section class="backupReview"><strong>Solana ${uiText('備援順序')} · ${backups.length} ${uiText('個')}</strong>
@@ -1515,7 +1522,6 @@ async function approve(only,retry,inspection,{includeOrders=false,launch=false}=
   const startLabel=all?uiText('同步 ')+jobs.length+uiText(' 條鏈'):uiText('同步 ')+names[only]
   sheet(all?uiText('同步全部鏈'):uiText('單鏈同步 · ')+names[only],
     note(uiText('各節點會收到你的 IP、該鏈的公開地址及查詢所需的代幣合約、帳戶或交易簽章。請確認你信任這些節點。'))+
-    (launch?launchSwitch():'')+
     (all?jobs.map(approvalRow).join('')+skippedNote(skipped):singleReview(jobs[0]))+stakeNote+mintNote+fallback+
     (sol?`<label class="check"><input id="tx" type="checkbox" ${sol.tx?'checked':''}>${uiText('同步')} Solana SPL ${uiText('交易紀錄')}</label>`+
       note(uiText('自動分批讀取，個別失敗的明細會稍後補查。')):'')+
@@ -1630,6 +1636,7 @@ async function recentReport(restore=false){
 }
 
 function jobDetail(job){
+  if(job.needsApproval)return uiText('請重新確認節點與同步範圍')
   const {wait,phase,error,tx,added,pending,balancesSaved}=job
   if(wait){
     const seconds=Math.max(0,Math.ceil((wait.until-Date.now())/1000))
@@ -1673,6 +1680,7 @@ function jobDetail(job){
 }
 
 function chainProgress(job){
+  if(job.needsApproval)return {label:uiText('略過'),max:1,value:0}
   const {phase,progress}=job
   const {stage,current=0,total=0,more=false}=progress||{}
   if(phase==='done')return {label:uiText('完成'),max:total||1,value:total||1}
@@ -1684,7 +1692,7 @@ function chainProgress(job){
 }
 function syncLine(job){
   const {phase,warnings=[],wait,chain}=job
-  const state=wait?'waiting':phase
+  const state=job.needsApproval?'paused':wait?'waiting':phase
   const glyph=({done:'check',failed:'info',partial:'history',paused:'history',waiting:'history',queued:'more'})[state]||'refresh'
   const {label,max,value}=chainProgress(job)
   const where=job.nodeIndex?uiText('備援 ')+job.nodeIndex:uiText('主節點')
@@ -1742,14 +1750,14 @@ function paintDock(jobs,all,count,paused){
   else meter.value=value
 }
 
-async function sync(jobs,skipped,all,expand=true){
+async function sync(jobs,skipped,all,automatic=false){
   if(activeSync)return activeSync.open()
-  const plan={skipped,all,jobs:jobs.map(job=>({
+  const plan={skipped,all,automatic,jobs:jobs.map(job=>({
     ...job,scope:permissionScope(cfg,job.chain,job.endpoint,job.tx,job.orders)
   }))}
   const snapshot=JSON.parse(await call('syncStart',JSON.stringify(plan)))
   // Release the click handler as soon as the service has accepted the run.
-  followSync(snapshot,expand).catch(fail)
+  followSync(snapshot,!automatic).catch(fail)
 }
 
 // The service owns wallet data. Minimize/reopen only changes the view, never
@@ -1765,7 +1773,7 @@ function showSavedResult(){
   show()
 }
 async function followSync(snapshot,expand=true){
-  let {jobs,all,skipped}=JSON.parse(snapshot.plan)
+  let {jobs,all,skipped,automatic}=JSON.parse(snapshot.plan)
   const name=names[jobs[0].chain]
   const meter=all?`<div id="progress"><progress id="syncMeter" max="${jobs.length}" value="0" aria-label="${uiText('已完成的鏈')}"></progress><b id="syncCount"></b></div>`:''
   const drawn=new Map()
@@ -1880,7 +1888,8 @@ async function followSync(snapshot,expand=true){
   }
   lazyHistory()
   const left=jobs.filter(j=>j.phase!=='done')
-  if(!snapshot.failed&&!snapshot.reportFailed&&!left.length&&!skipped.length&&jobs.every(j=>j.remembered&&!j.warnings.length)){
+  if(!snapshot.failed&&!snapshot.reportFailed&&!left.length&&!skipped.length&&jobs.every(j=>j.remembered&&!j.needsApproval&&!j.warnings.length)){
+    if(automatic&&!expanded)return
     const sol=jobs.find(j=>j.chain==='solana')
     const switched=sol?.switches?uiText(' · 已切換 ')+sol.switches+uiText(' 次'):''
     const source=sol?.source&&sol.source!=='live'?' · '+sourceName[sol.source]:''
@@ -1901,7 +1910,8 @@ async function followSync(snapshot,expand=true){
   if(expanded)return showResult()
   syncResult=showResult
   showDock(true)
-  const status=snapshot.paused?uiText('同步已暫停'):snapshot.failed?uiText('同步中斷'):left.length?uiText('部分同步未完成'):uiText('同步完成')
+  const status=snapshot.paused?uiText('同步已暫停'):snapshot.failed?uiText('同步中斷'):left.length?uiText('部分同步未完成'):
+    jobs.some(j=>j.needsApproval)?uiText('待確認'):uiText('同步完成')
   $('#dockLabel').textContent=status+(snapshot.failed||left.length&&!snapshot.paused?uiText(' · 查看原因'):uiText(' · 查看結果'))
 }
 async function changeView(settings){
@@ -2313,6 +2323,12 @@ async function action(key,id){
       await call('appearance',id)
       document.documentElement.dataset.theme=id
       close();render();break
+    case 'dismissLaunch':return dismissLaunch()
+    case 'launchSettings':
+      dismissLaunch()
+      if(personal())return refreshSheet()
+      navigate('wallet','',true)
+      return $('.launchSync')?.scrollIntoView({block:'center'})
     case 'launchSync':return toggleLaunchSync()
     case 'resetPrompts':
       await save({approvals:{}})
@@ -2423,19 +2439,19 @@ async function init(){
     await allowPrices()
     const session=await call('syncWatch')
     derive()
+    showLaunchHint=launchMode==='start'&&window.Luma?.takeLaunchHint?.()
     render()
-    if(session)await followSync(JSON.parse(session))
-    else{
-      lazyHistory()
-      if(personal()&&launchMode==='start'&&Object.keys(endpoints(cfg)).length){
-        // Use the same directory refresh and full-scope review as a manual
-        // all-chain sync. A launch never grants new permissions by itself.
-        busy=true
-        try{await approve(null,null,null,{launch:true})}
-        catch(e){fail(e)}
-        finally{busy=false}
-      }else if(personal())recentReport(true).catch(fail)
-    }
+    if(session)return await followSync(JSON.parse(session),!!window.Luma?.openSync?.())
+    lazyHistory()
+    if(!personal())return
+    // Only a manual sync may request consent. One unapproved chain must
+    // never block other chains or open a review sheet at startup.
+    const jobs=launchMode==='start'?syncPlan(cfg,state.approvals).filter(j=>j.remembered):[]
+    if(!jobs.length)return recentReport(true).catch(fail)
+    busy=true
+    try{await sync(jobs,[],true,true)}
+    catch(e){fail(e)}
+    finally{busy=false}
   }catch(e){
     $('#main').innerHTML=emptyView(uiText('暫時無法開啟本機資料，請重新啟動 App。')+esc(uiText(e.message)))
   }

@@ -168,7 +168,7 @@ public final class MainActivity extends Activity {
                 case "syncStart":
                     String snapshot=SyncService.start(this,value);
                     reply(id,true,snapshot);
-                    askForNotifications();
+                    if (!new JSONObject(value).optBoolean("automatic")) askForNotifications();
                     break;
                 case "syncLast":
                     SyncService.last(this,data -> reply(id,data!=null,data==null?"無法讀取本機同步紀錄":data));
@@ -283,6 +283,15 @@ public final class MainActivity extends Activity {
             boolean first=launcherStart.getAndSet(false);
             if (!getPreferences(MODE_PRIVATE).getBoolean("launchSync",true)) return "off";
             return first ? "start" : "on";
+        }
+        @JavascriptInterface public boolean openSync() {
+            return SyncService.SHOW_SYNC.equals(getIntent().getAction());
+        }
+        @JavascriptInterface public boolean takeLaunchHint() {
+            SharedPreferences prefs=getPreferences(MODE_PRIVATE);
+            if (prefs.getBoolean("launchHintShown",false)) return false;
+            prefs.edit().putBoolean("launchHintShown",true).apply();
+            return true;
         }
         @JavascriptInterface public String language() { return packs.snapshot(); }
         @JavascriptInterface public String appearance() { return appearance; }

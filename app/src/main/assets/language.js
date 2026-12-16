@@ -40,3 +40,29 @@ export const launchLabel=({
   ar:'مزامنة كل الشبكات عند بدء التشغيل',sw:'Sawazisha mitandao yote wakati wa kuanza',
   af:'Sinkroniseer alle kettings by aanvang',yo:'Mú gbogbo nẹ́tíwọ́ọ̀kì dọ́gba nígbà ìbẹ̀rẹ̀'
 })[locale]||'Sync all chains at startup'
+
+export const launchHintText=({
+  'zh-TW':'啟動時會在背景同步已授權的鏈，可在設定中關閉。',
+  'zh-CN':'启动时会在后台同步已授权的链，可在设置中关闭。',
+  en:'Approved chains sync in the background at startup. Turn this off in Settings.',
+  es:'Las redes autorizadas se sincronizan en segundo plano al iniciar. Puedes desactivarlo en Ajustes.',
+  'es-419':'Al abrir la app se sincronizan las redes autorizadas en segundo plano. Puedes desactivarlo en Configuración.',
+  fr:'Au démarrage, les réseaux autorisés se synchronisent en arrière-plan. Vous pouvez désactiver cette option dans les réglages.',
+  de:'Autorisierte Netzwerke werden beim Start im Hintergrund synchronisiert. In den Einstellungen kannst du das ausschalten.',
+  it:'All’avvio le reti autorizzate si sincronizzano in background. Puoi disattivare la funzione nelle impostazioni.',
+  pt:'As redes autorizadas são sincronizadas em segundo plano ao iniciar. Você pode desativar isso nas configurações.',
+  nl:'Goedgekeurde netwerken synchroniseren bij het starten op de achtergrond. Je kunt dit uitzetten in de instellingen.',
+  pl:'Po uruchomieniu zatwierdzone sieci synchronizują się w tle. Możesz to wyłączyć w ustawieniach.',
+  ru:'При запуске разрешённые сети синхронизируются в фоне. Это можно отключить в настройках.',
+  tr:'Onaylanan ağlar açılışta arka planda eşitlenir. Bunu ayarlardan kapatabilirsiniz.',
+  ja:'起動時に許可済みのチェーンをバックグラウンドで同期します。設定でオフにできます。',
+  ko:'앱을 시작하면 승인한 체인이 백그라운드에서 동기화됩니다. 설정에서 끌 수 있습니다.',
+  hi:'ऐप खोलने पर अनुमति दी गई चेन बैकग्राउंड में सिंक होती हैं। इसे सेटिंग में बंद कर सकते हैं।',
+  id:'Saat aplikasi dibuka, jaringan yang disetujui disinkronkan di latar belakang. Matikan fitur ini di pengaturan.',
+  vi:'Khi mở ứng dụng, các mạng đã cấp phép sẽ đồng bộ trong nền. Bạn có thể tắt trong phần cài đặt.',
+  th:'เมื่อเปิดแอป เครือข่ายที่อนุญาตจะซิงค์ในเบื้องหลัง ปิดได้ในการตั้งค่า',
+  ar:'تتم مزامنة الشبكات المصرّح بها في الخلفية عند بدء التشغيل. يمكنك إيقاف ذلك في الإعدادات.',
+  sw:'Mitandao iliyoidhinishwa husawazishwa chinichini unapofungua programu. Unaweza kuzima kipengele hiki kwenye mipangilio.',
+  af:'Goedgekeurde netwerke sinkroniseer in die agtergrond wanneer jy die toepassing oopmaak. Skakel dit in Instellings af.',
+  yo:'Àwọn nẹ́tíwọ́ọ̀kì tí o fọwọ́ sí máa ń bára wọn mu ní abẹ́lẹ̀ nígbà tí o bá ṣí ìṣàfilọ́lẹ̀. O lè pa èyí nínú ètò.'
+})[locale]||'Turn off background sync at startup in Settings.'

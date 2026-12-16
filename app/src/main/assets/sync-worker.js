@@ -1,7 +1,7 @@
 import {call} from './bridge.js'
 import {parseConfig} from './config.js'
-import {withNodes} from './solana-directory.js'
-import {permissionScope,runSync} from './sync.js'
+import {withNodes,refreshDirectory} from './solana-directory.js'
+import {permissionScope,validApprovals,runSync} from './sync.js'
 
 const controller=new AbortController()
 const {signal}=controller
@@ -34,13 +34,15 @@ function publicJob({scope,accounts,error,review,...job},finished){
 
 let stage='plan'
 async function start(){
-  const {jobs,all,skipped}=JSON.parse(await call('plan'))
+  const {jobs,all,skipped,automatic}=JSON.parse(await call('plan'))
   stage='read'
   let state=JSON.parse(await call('read'))
   stage='config'
   const config=withNodes(parseConfig(state.raw),state)
   stage='scope'
+  const grants=automatic&&validApprovals(config,state.approvals)
   for(const job of jobs){
+    if(automatic&&grants[job.chain]?.scope!==job.scope)throw Error('同步範圍已變更')
     if(job.scope!==permissionScope(config,job.chain,job.endpoint,job.tx,job.orders))throw Error('同步範圍已變更')
   }
   if(window.Luma.paused())controller.abort()
@@ -51,11 +53,23 @@ async function start(){
     state=next
   }
   const publish=finished=>{
-    const snapshot={all,skipped,jobs:jobs.map(job=>publicJob(job,finished))}
+    const snapshot={all,skipped,automatic,jobs:jobs.map(job=>publicJob(job,finished))}
     window.Luma.progress(JSON.stringify(snapshot),jobs.filter(j=>j.phase==='done').length,
       jobs.some(j=>j.wait),finished)
   }
   stage='worker'
+  // Refresh in the service so leaving the screen cannot interrupt startup.
+  // Never extend a saved grant to a newly discovered provider.
+  const sol=jobs.find(j=>j.chain==='solana'&&j.phase!=='done')
+  if(automatic&&sol&&config.solanaAuto&&!signal.aborted){
+    const fresh=await refreshDirectory(call,state.solanaDirectory,sol.endpoint)
+    sol.source=fresh.source
+    const next=withNodes(parseConfig(state.raw),{...state,solanaDirectory:fresh.urls})
+    if(!validApprovals(next,state.approvals).solana){
+      sol.needsApproval=true
+      sol.phase='done'
+    }
+  }
   await runSync({config,jobs,call,current:()=>state,save,signal,report:()=>publish(false),timing:{pause}})
   publish(true)
 }

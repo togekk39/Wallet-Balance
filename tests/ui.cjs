@@ -119,7 +119,7 @@ async function run(){
      await native(op,JSON.stringify({...JSON.parse(value),...patch}))
      return JSON.stringify(patch)
    }
-   assert(['profile','node','query','orders'].includes(op))
+   assert(['profile','node','query','orders','solanaDirectory'].includes(op))
    return native(op,value)
  })
  await worker.addInitScript(()=>{
@@ -169,6 +169,12 @@ async function run(){
    return native(op,value)
  })
  await p.addInitScript(()=>{window.Luma={appearance:()=>localStorage.theme||'light',
+    takeLaunchHint:()=>{
+      if(localStorage.launchHintShown)return false
+      localStorage.launchHintShown='yes'
+      return true
+    },
+    openSync:()=>sessionStorage.notification==='yes',
     launchSync:()=>{
       const first=sessionStorage.fresh==='yes'
       delete sessionStorage.fresh
@@ -644,13 +650,17 @@ arbitrum:
  }
  // A fresh start must never manufacture wallet approvals.
  await launch()
- assert.equal(await p.locator('.nodeReview').count(),3)
- assert.equal(await p.getAttribute('#modal .launchSync','aria-checked'),'true')
+ assert(!await p.isVisible('#modal'))
+ assert(await p.isVisible('.launchHint'))
  assert.equal(count('query'),startCount)
+ await screen('launch-hint')
+ await click('launchSettings')
+ assert.equal(await p.getAttribute('#modal .launchSync','aria-checked'),'true')
  await click('launchSync')
  await click('close')
  await launch()
  assert(!await p.isVisible('#modal'))
+ assert(!await p.isVisible('.launchHint'))
  assert.equal(count('query'),startCount)
  await click('wallet')
  assert.equal(await p.getAttribute('#main .launchSync','aria-checked'),'false')
@@ -711,6 +721,8 @@ arbitrum:
  await click('syncHide')
  await launch()
  assert.equal(session.id,bulkId)
+ assert(!await p.isVisible('#modal'))
+ await click('syncShow')
  await p.locator('[data-chain=solana].waiting').waitFor()
  assert.equal(await p.locator('#syncCount').innerText(),'1 / 3')
  await p.getByText('全部鏈同步結果').waitFor({timeout:6500})
@@ -735,6 +747,8 @@ arbitrum:
  await launch()
  await p.waitForSelector('#syncDock')
  assert(!await p.isVisible('#modal'))
+ assert(JSON.parse(session.plan).automatic)
+ assert(!await p.isVisible('.launchHint'))
  assert.deepEqual(JSON.parse(session.plan).jobs.map(j=>j.chain),['solana','ethereum','arbitrum'])
  assert(!JSON.parse(session.plan).jobs.find(j=>j.chain==='solana').tx)
  await click('wallet')
@@ -753,9 +767,12 @@ arbitrum:
  const verified=JSON.parse(store.profile)
  store.profile=JSON.stringify({...verified,raw:verified.raw.replace('eth.test','new.test')})
  await launch()
- assert.equal(await p.locator('.nodeReview').count(),3)
- assert.equal(count('query'),afterLaunch)
- await click('close')
+ await p.waitForSelector('#syncDock',{state:'hidden'})
+ assert(!await p.isVisible('#modal'))
+ assert(!await p.isVisible('.launchHint'))
+ assert.deepEqual(hits,{sol:beforeLaunch.sol+2,eth:beforeLaunch.eth+1,arb:beforeLaunch.arb+2})
+ assert.deepEqual(JSON.parse(last.plan).jobs.map(j=>j.chain),['solana','arbitrum'])
+ assert(!(await p.innerText('body')).includes('已同步 2 條鏈'))
  store.profile=JSON.stringify(verified)
  Object.assign(hits,beforeLaunch)
  await load()
@@ -810,7 +827,9 @@ arbitrum:
  await worker.waitForTimeout(200)
  assert.equal(session.finished,true)
  await load()
- await p.getByText('同步已暫停').waitFor()
+ assert(!await p.isVisible('#modal'))
+ await click('syncShow')
+ await p.getByText('同步已暫停',{exact:true}).waitFor()
  assert.equal(session,null)
  assert.deepEqual(hits,{sol:6,eth:3,arb:4})
  await click('ok')
@@ -871,6 +890,10 @@ arbitrum:
  await p.goto('about:blank')
  await worker.waitForTimeout(4250)
  await load()
+ assert(!await p.isVisible('#modal'))
+ await p.evaluate(()=>{sessionStorage.notification='yes'})
+ await load()
+ await p.evaluate(()=>{delete sessionStorage.notification})
  const meter=await p.locator('#syncLines .chainMeter').evaluate(b=>[b.value,b.max])
  assert(meter[0]>3&&meter[0]<42)
  assert.equal(meter[1],42)
@@ -1015,9 +1038,17 @@ arbitrum:
  assert.equal(detailIds.length,4)
  const beforeChanged=rpcEvents.length
  directoryData=catalog(publicNode,official)
+ await launch()
+ await p.locator('#dockLabel').filter({hasText:'待確認'}).waitFor()
+ assert(!await p.isVisible('#modal'))
+ assert.equal(rpcEvents.length,beforeChanged)
+ assert.equal(fetched(),baseFetch+3)
+ await click('syncShow')
+ assert((await p.innerText('#modal')).includes('請重新確認節點與同步範圍'))
+ await click('close')
  await click('syncAll')
  await p.locator('.backupReview').waitFor()
- assert.equal(fetched(),baseFetch+3)
+ assert.equal(fetched(),baseFetch+4)
  assert.equal(await p.locator('.backupReview li').count(),2)
  assert.equal(rpcEvents.length,beforeChanged)
  assert((await p.innerText('.backupReview')).includes('交易清單查詢失敗'))
@@ -1034,7 +1065,7 @@ arbitrum:
  directoryData=catalog(publicNode,tatum,official)
  await click('ok')
  await p.locator('.backupReview').waitFor()
- assert.equal(fetched(),baseFetch+4)
+ assert.equal(fetched(),baseFetch+5)
  assert.equal(rpcEvents.length,beforeRetry)
  assert.equal(await p.locator('.backupReview li').count(),3)
  failScan=false
@@ -1044,7 +1075,7 @@ arbitrum:
  await click('close')
  directoryData='invalid'
  await click('syncOne');await click('approve','solana')
- assert.equal(fetched(),baseFetch+5)
+ assert.equal(fetched(),baseFetch+6)
  assert((await p.innerText('.directoryStatus')).includes('沿用上次清單'))
  await click('close')
  await click('wallet');await click('edit','solana')
@@ -1056,7 +1087,7 @@ arbitrum:
  await click('export');await click('ok')
  assert.equal(saved,primaryOnly)
  await click('syncAll')
- assert.equal(fetched(),baseFetch+5)
+ assert.equal(fetched(),baseFetch+6)
  assert.equal(await p.locator('.backupReview').count(),0)
  await click('close')
  assert(records.filter(([op])=>op==='solanaDirectory').every(([,value])=>value===''))
