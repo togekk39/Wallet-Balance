@@ -98,13 +98,20 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
     const nativeOnly=chain==='solana'&&!spl
     if(nativeOnly&&watchedMints(config).size)warnings.add('未啟用 SPL 查詢，本次只更新 SOL。請到「錢包 → Solana」開啟。')
     const savedAt=Date.now()
-    await commit(state=>({
-      holdings:{...state.holdings,[chain]:nativeOnly?{...state.holdings?.solana,...balances}:balances},
-      nativeDetails:{...state.nativeDetails,[chain]:{...breakdown,time:savedAt}},
-      dates:{...state.dates,[chain]:savedAt},
-      ...(spl?{splChecked:savedAt}:{}),
-      costs:spl?{}:state.costs
-    }))
+    await commit(state=>{
+      const details={...breakdown,time:savedAt}
+      // The raw and display quantities belong to the same SPL snapshot.
+      // Refresh all SOL fields, including removing stale staking details.
+      const rawBalances=state.nativeDetails?.solana?.rawBalances
+      if(nativeOnly&&rawBalances)details.rawBalances=rawBalances
+      return {
+        holdings:{...state.holdings,[chain]:nativeOnly?{...state.holdings?.solana,...balances}:balances},
+        nativeDetails:{...state.nativeDetails,[chain]:details},
+        dates:{...state.dates,[chain]:savedAt},
+        ...(spl?{splChecked:savedAt}:{}),
+        costs:spl?{}:state.costs
+      }
+    })
     if(spl)job.audit=audit
     job.warnings=[...warnings]
     job.balancesSaved=true

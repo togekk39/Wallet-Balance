@@ -2,6 +2,8 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {runSync, syncPlan, permissionScope} from '../app/src/main/assets/sync.js'
 import {nodeRequests} from '../app/src/main/assets/retry.js'
+import {buildPortfolio} from '../app/src/main/assets/portfolio.js'
+import {stable} from '../app/src/main/assets/chain.js'
 
 // Synthetic data only. The harness deliberately yields on every bridge call
 // to exercise the single-endpoint gate and concurrent profile commits.
@@ -936,6 +938,38 @@ test('a SOL-only refresh preserves known token holdings and does not confirm mis
   assert.deepEqual(profile.costs,{TESTx:2})
   assert.match(h.jobs[0].warnings[0],/未啟用 SPL/)
   assert.deepEqual(h.events.map(e=>e.method),['getBalance'])
+})
+
+test('SOL-only sync keeps the raw SPL snapshot with its holdings, and the next SPL update replaces both',async()=>{
+  const mint='M'.repeat(44),now=Date.now()
+  const cfg={solana:{...solana,tokens:{[mint]:{symbol:'NVDAx',coingecko:'nvidia-xstock'}}},include_spl:false}
+  const h=harness(cfg,success,{
+    holdings:{solana:{'@native':7,[mint]:2.1}},
+    nativeDetails:{solana:{liquid:5,staked:2,rawBalances:{[mint]:2}}},
+    rows:[{owner,time:now-1000,signature:'sig',deltas:{[mint]:2,[stable.USDC]:-20}}]
+  })
+  const saved=await h.run()
+  assert.deepEqual(h.events.map(e=>e.method),['getBalance'])
+  assert.equal(saved.nativeDetails.solana.liquid,1)
+  assert.equal(saved.nativeDetails.solana.staked,undefined)
+  assert.deepEqual(saved.nativeDetails.solana.rawBalances,{[mint]:2})
+  const quote=()=>({time:now,price:15,series:[[now-2000,12]]})
+  const book=buildPortfolio(cfg,saved.holdings,saved.rows,quote,'USD',now,{}, {},saved.nativeDetails.solana.rawBalances)
+  for(const asset of [book.assets.find(a=>a.mint===mint),book.stockView.assets.find(a=>a.equity)]){
+    assert.equal(asset.qty,2.1)
+    assert.equal(asset.cost,20)
+    assert.deepEqual(asset.qtySeries.map(p=>p[1]),[0,2.1,2.1])
+    assert.deepEqual(asset.valueSeries.map(p=>p[1]),[0,2.1*12,31.5])
+  }
+  const next=harness({...cfg,include_spl:true},e=>{
+    if(e.method!=='getTokenAccountsByOwner'||!e.params[1].programId?.startsWith('Tokenz'))return success(e)
+    const info={mint,owner,tokenAmount:{amount:'3000000',decimals:6,uiAmountString:'3'}}
+    return {result:{value:[{pubkey:bob,account:{data:{parsed:{info}}}}]}}
+  },saved)
+  next.jobs[0].tx=false
+  const updated=await next.run()
+  assert.equal(updated.holdings.solana[mint],3)
+  assert.equal(updated.nativeDetails.solana.rawBalances,undefined)
 })
 
 test('balance-only permission covers the exact Solana mints, including portfolio tokens',()=>{
