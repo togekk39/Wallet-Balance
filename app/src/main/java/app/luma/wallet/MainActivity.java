@@ -31,6 +31,8 @@ public final class MainActivity extends Activity {
     private WebView web;
     private FrameLayout frame;
     private volatile String appearance;
+    private final java.util.concurrent.atomic.AtomicBoolean launcherStart =
+        new java.util.concurrent.atomic.AtomicBoolean();
     private Vault vault;
     private AssetPacks packs;
     private final ExecutorService artwork = Executors.newFixedThreadPool(2);
@@ -44,6 +46,9 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        // Do not start a second sync on a notification tap, Activity restore,
+        // WebView reload (e.g. language change), or return from another app.
+        launcherStart.set(state==null && Intent.ACTION_MAIN.equals(getIntent().getAction()));
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         vault = Vault.shared(this);
         packs = new AssetPacks(this);
@@ -274,6 +279,11 @@ public final class MainActivity extends Activity {
         journal.clear();
     }
     private final class Bridge implements LocalWeb.Bridge {
+        @JavascriptInterface public String launchSync() {
+            boolean first=launcherStart.getAndSet(false);
+            if (!getPreferences(MODE_PRIVATE).getBoolean("launchSync",true)) return "off";
+            return first ? "start" : "on";
+        }
         @JavascriptInterface public String language() { return packs.snapshot(); }
         @JavascriptInterface public String appearance() { return appearance; }
 
@@ -340,6 +350,11 @@ public final class MainActivity extends Activity {
                         return;
                     }
                     switch(op) {
+                        case "launchSync":
+                            if (!"on".equals(value) && !"off".equals(value)) throw new IOException();
+                            if (!getPreferences(MODE_PRIVATE).edit().putBoolean("launchSync","on".equals(value)).commit())
+                                throw new IOException();
+                            break;
                         case "appearance":
                             if (!Arrays.asList("light", "dark", "oled").contains(value)) throw new IOException();
                             if (!getPreferences(MODE_PRIVATE).edit().putString("appearance",value).commit())

@@ -25,3 +25,18 @@ export function uiText(source){
     return typeof text==='string' && !/[<>"\u0000-\u001f]|&(?:#|\w+;)/.test(text)?text:key
   })
 }
+
+// Keep the launch setting readable with existing, offline language packs.
+export const launchLabel=({
+  'zh-TW':'啟動時同步全部鏈','zh-CN':'启动时同步所有链',en:'Sync all chains at startup',
+  es:'Sincronizar todas las cadenas al iniciar','es-419':'Sincronizar todas las redes al abrir la app',
+  fr:'Synchroniser toutes les chaînes au démarrage',de:'Beim Start alle Chains synchronisieren',
+  it:'Sincronizza tutte le reti all’avvio',pt:'Sincronizar todas as redes ao iniciar',
+  nl:'Alle netwerken synchroniseren bij het opstarten',pl:'Synchronizuj wszystkie sieci przy uruchomieniu',
+  ru:'Синхронизировать все сети при запуске',tr:'Başlangıçta tüm ağları eşitle',
+  ja:'起動時に全チェーンを同期',ko:'앱 시작 시 모든 체인 동기화',
+  hi:'ऐप खोलते ही सभी चेन सिंक करें',id:'Sinkronkan semua jaringan saat aplikasi dibuka',
+  vi:'Đồng bộ tất cả mạng khi mở ứng dụng',th:'ซิงค์ทุกเครือข่ายเมื่อเปิดแอป',
+  ar:'مزامنة كل الشبكات عند بدء التشغيل',sw:'Sawazisha mitandao yote wakati wa kuanza',
+  af:'Sinkroniseer alle kettings by aanvang',yo:'Mú gbogbo nẹ́tíwọ́ọ̀kì dọ́gba nígbà ìbẹ̀rẹ̀'
+})[locale]||'Sync all chains at startup'

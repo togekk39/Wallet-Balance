@@ -533,3 +533,9 @@ html:not(:lang(zh)) .walletStatus{flex-wrap:wrap}
 [dir=rtl] :is(.actionrow,.asset,.trade,.basket,.sheet,.legend){text-align:start}
 [dir=rtl] :is(#chart,.periods,.spark,.big,.right,.gain,.instrumentName,.brand,input,textarea,.mark){direction:ltr;unicode-bidi:isolate}
 [dir=rtl] :is(.actionrow,.asset,.trade)>.uiIcon:last-child,[dir=rtl] button[data-action=back] svg{transform:scaleX(-1)}
+
+.launchSync{text-align:start}
+.launchSync .track{flex:none;width:44px;height:26px;padding:3px;background:var(--muted);border-radius:14px}
+.launchSync .track:before{display:block;content:"";width:20px;height:20px;border-radius:50%;background:var(--bg)}
+.launchSync[aria-checked=true] .track{background:var(--blue)}
+.launchSync[aria-checked=true] .track:before{margin-inline-start:auto}

@@ -168,7 +168,13 @@ async function run(){
    }
    return native(op,value)
  })
- await p.addInitScript(()=>{window.Luma={appearance:()=>localStorage.theme||'light',post:async(id,op,v)=>{
+ await p.addInitScript(()=>{window.Luma={appearance:()=>localStorage.theme||'light',
+    launchSync:()=>{
+      const first=sessionStorage.fresh==='yes'
+      delete sessionStorage.fresh
+      return localStorage.launchSync==='off'?'off':first?'start':'on'
+    },post:async(id,op,v)=>{
+    if(op==='launchSync')localStorage.launchSync=v
     if(op==='appearance')localStorage.theme=v
     const data=await window.native(op,v)
     if(data.status)window.receive(id,false,btoa('HTTP '+data.status),data.status,data.retryAfterMs)
@@ -632,6 +638,28 @@ arbitrum:
  await click('appearance');await click('theme','dark')
  await click('home')
  const startCount=count('query')
+ const launch=async()=>{
+   await p.evaluate(()=>{sessionStorage.fresh='yes'})
+   await load()
+ }
+ // A fresh start must never manufacture wallet approvals.
+ await launch()
+ assert.equal(await p.locator('.nodeReview').count(),3)
+ assert.equal(await p.getAttribute('#modal .launchSync','aria-checked'),'true')
+ assert.equal(count('query'),startCount)
+ await click('launchSync')
+ await click('close')
+ await launch()
+ assert(!await p.isVisible('#modal'))
+ assert.equal(count('query'),startCount)
+ await click('wallet')
+ assert.equal(await p.getAttribute('#main .launchSync','aria-checked'),'false')
+ await click('launchSync')
+ await click('home')
+ await click('refresh')
+ assert.equal(await p.getAttribute('#modal .launchSync','aria-checked'),'true')
+ await screen('launch-settings')
+ await click('close')
  await click('syncOne')
  assert.equal(await p.locator('#modal [data-action=syncAll]').count(),0)
  assert.equal(await p.locator('#modal [data-action=approve]').count(),3)
@@ -681,7 +709,7 @@ arbitrum:
  await click('syncShow')
  assert.equal(await p.locator('#syncCount').innerText(),'1 / 3')
  await click('syncHide')
- await load()
+ await launch()
  assert.equal(session.id,bulkId)
  await p.locator('[data-chain=solana].waiting').waitFor()
  assert.equal(await p.locator('#syncCount').innerText(),'1 / 3')
@@ -698,7 +726,40 @@ arbitrum:
  await p.waitForSelector('#modal',{state:'hidden'})
  assert.deepEqual(hits,{sol:2,eth:1,arb:2})
  assert.deepEqual(Object.keys(JSON.parse(store.profile).holdings).sort(),['arbitrum','ethereum','solana'])
+ // Remembered scopes start one batch, minimized, on a fresh launch only.
+ const beforeLaunch={...hits}
+ const priorBatch=batch
+ let finishLaunch
+ const waiting=new Promise(resolve=>{finishLaunch=resolve})
+ batch=async(url,body)=>{await waiting;return priorBatch(url,body)}
+ await launch()
+ await p.waitForSelector('#syncDock')
+ assert(!await p.isVisible('#modal'))
+ assert.deepEqual(JSON.parse(session.plan).jobs.map(j=>j.chain),['solana','ethereum','arbitrum'])
+ assert(!JSON.parse(session.plan).jobs.find(j=>j.chain==='solana').tx)
+ await click('wallet')
+ await click('launchSync')
+ assert.equal(await p.getAttribute('#main .launchSync','aria-checked'),'false')
+ finishLaunch()
+ await p.waitForSelector('#syncDock',{state:'hidden'})
+ for(const key of Object.keys(hits))assert.equal(hits[key],beforeLaunch[key]+1)
+ batch=priorBatch
+ const afterLaunch=count('query')
+ await launch()
+ assert.equal(count('query'),afterLaunch)
+ await click('refresh');await click('launchSync');await click('close')
  await load()
+ assert.equal(count('query'),afterLaunch)
+ const verified=JSON.parse(store.profile)
+ store.profile=JSON.stringify({...verified,raw:verified.raw.replace('eth.test','new.test')})
+ await launch()
+ assert.equal(await p.locator('.nodeReview').count(),3)
+ assert.equal(count('query'),afterLaunch)
+ await click('close')
+ store.profile=JSON.stringify(verified)
+ Object.assign(hits,beforeLaunch)
+ await load()
+ console.log('PASS: fresh launch consent, settings persistence, minimized all-chain sync, service reattachment, disable during sync, changed endpoints')
  await p.setViewportSize({width:320,height:680})
  await screen('bulk-narrow')
  limited=1
