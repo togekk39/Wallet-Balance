@@ -76,10 +76,9 @@ h2{font-size:19px;line-height:1.4;letter-spacing:-.35px}
 .textbtn{color:var(--blue);font-size:14px;gap:3px;margin-right:-2px;flex:none}
 .rail{overflow-x:auto;scrollbar-width:none;scroll-snap-type:x proximity;gap:12px;margin:0 calc(0px - var(--pad));padding:0 var(--pad) 4px;scroll-padding-inline:var(--pad)}
 .rail::-webkit-scrollbar{display:none}
-.basket{display:grid;grid-template-columns:minmax(0,1fr);flex:1 0 calc(50% - 6px);border-radius:19px;padding:13px 15px;gap:5px;text-align:left;scroll-snap-align:start;background:linear-gradient(135deg,var(--tint),var(--panel));box-shadow:inset 0 0 0 1px var(--line)}
+.basket{display:grid;grid-template-columns:minmax(0,1fr);flex:1 0 calc(50% - 5px);border-radius:16px;padding:12px 14px;gap:3px;align-content:start;text-align:left;scroll-snap-align:start;background:linear-gradient(135deg,var(--tint),var(--panel))}
 .basket:nth-child(even){background:linear-gradient(135deg,var(--violet),var(--panel))}
-.cardHead{display:flex;align-items:center;gap:8px;min-width:0;margin-bottom:4px}
-.cardHead>.uiIcon{margin-left:auto;color:var(--muted)}
+.cardHead{display:flex;align-items:center;gap:8px;min-width:0;margin-bottom:2px}
 .basket strong,.asset strong,.asset small,.basket b,.actionrow small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .basket strong{font-size:14px;line-height:1.4}
 .basket b{font-size:clamp(17px,4.8vw,22px);line-height:1.22;letter-spacing:-.55px}
@@ -200,7 +199,7 @@ textarea{font:14px/1.5 monospace;overflow-wrap:anywhere}
 .enter{animation:enter .18s ease-out}
 @keyframes up{from{transform:translateY(20px);opacity:.7}to{transform:none;opacity:1}}
 @keyframes enter{from{transform:translateY(4px);opacity:.8}to{transform:none;opacity:1}}
-@media(max-width:370px){:root{--pad:16px}.asset{gap:8px}.basket{padding:12px 10px;gap:4px}.cardHead{gap:5px}.cardHead .ring{width:24px;height:24px}.asset strong,.asset .right strong{font-size:14px}.sample{font-size:10px}.pill{font-size:12px;padding:0 10px}.brand{font-size:23px}.stats b{font-size:13px}.spark{width:18%}.gain{gap:5px}.gain b{font-size:13px}}
+@media(max-width:370px){:root{--pad:16px}.asset{gap:8px}.cardHead{gap:5px}.cardHead .ring{width:24px;height:24px}.asset strong,.asset .right strong{font-size:14px}.sample{font-size:10px}.pill{font-size:12px;padding:0 10px}.brand{font-size:23px}.stats b{font-size:13px}.spark{width:18%}.gain{gap:5px}.gain b{font-size:13px}}
 @media(min-width:500px){.basket{padding:18px}.rail{gap:16px}.big{font-size:46px}.basket strong{font-size:16px}.basket b{font-size:19px}.asset{min-height:80px}.stats b{font-size:17px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 
@@ -375,7 +374,7 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
  .asset .mark{width:36px;height:36px}.quoteRow .right small span{font-size:12px}
  .chips{gap:4px}.chips button{font-size:13px;padding:0 7px}
  .quoteRow .spark{width:18%}.legend{font-size:13px;gap:6px}.legend b{font-size:12px}
- .gain{gap:6px}.cardHead>.uiIcon{display:none}
+ .gain{gap:6px}
  .asset.weightRow small{white-space:normal;overflow-wrap:anywhere}
  .stats{padding:13px 10px}.stats b{font-size:13px}.stats small{font-size:12px}
 }
@@ -397,6 +396,42 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
  .zoomTools button{width:39px}
  .zoomContext #zoomPeriod{font-size:12px}
 }
+
+/* Keep the overview focused on the balance and visible curve. */
+[data-page=home] .label{flex-wrap:wrap;margin-bottom:4px}
+[data-page=home] .tabs.compact{flex:none}
+[data-page=home] .tabs.compact button{min-height:38px}
+[data-page=home] .tabs.compact .stockMenu{flex:none;gap:2px;padding:0 9px;white-space:nowrap}
+[data-page=home] .zoomTools{border:none;background:var(--panel);border-radius:24px}
+[data-page=home] .zoomTools button{color:var(--secondary)}
+[data-page=home] .periods{gap:0;margin:12px -4px 4px}
+[data-page=home] .periods button{border-radius:20px}
+[data-page=home] .periods .on{color:var(--blue);background:var(--wash)}
+[data-page=home] .asof{text-wrap:balance}
+.periods .chartDetails{position:relative;margin-left:4px;padding-left:6px;color:var(--blue)}
+.chartDetails:before{position:absolute;content:"";height:16px;width:1px;left:0;background:var(--line)}
+.chartDetails:disabled{color:var(--muted)}
+[data-page=home] .syncActions{margin:14px 0 0}
+[data-page=home] .syncAll{background:var(--wash);color:var(--blue)}
+[data-page=home] .syncOne{background:var(--panel);color:var(--ink)}
+[data-page=home] .heading{margin:12px 0 4px}
+[data-page=home] .rail{align-items:stretch;gap:10px}
+.basket b.wideValue{font-size:clamp(14px,3.9vw,18px)}
+.basket:only-child{grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:12px}
+.basket:only-child .cardHead{grid-row:1/3;margin:0}
+.basket:only-child small{justify-content:flex-end}
+#topHoldings .warningText{white-space:normal;line-height:1.35}
+@media(max-width:374px){
+ [data-page=home] .tabs.compact .stockMenu{padding:0 5px}
+ [data-page=home] .periods button{font-size:13px}
+ .basket{padding:11px}
+}
+.sheet .rangeSummary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin:12px 0}
+.sheet .rangeSummary span:last-child{display:block;white-space:normal;color:inherit}
+.sheet .rangeSummary strong{font-size:16px}
+.chartGuide{margin-top:10px;border-bottom:1px solid var(--line)}
+.chartGuide summary{cursor:pointer;padding:12px 0;color:var(--blue);font-size:14px;font-weight:550}
+.chartGuide .note{margin-top:0}
 
 /* US benchmarks are quoted in points, independently of the portfolio currency. */
 #indices h2{display:flex;align-items:center;gap:2px}
