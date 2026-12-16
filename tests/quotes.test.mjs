@@ -121,7 +121,8 @@ test('cache distinguishes chart resolutions, reuses compatible history, updates 
   const calls = []
   const get = async url => {
     calls.push(new URL(url).searchParams.get('days'))
-    return {prices:[[time - hour,50],[time,52]]}
+    const days=Number(calls.at(-1))
+    return {prices:[[time - days*day,45],[time - hour,50],[time,52]]}
   }
   for (const days of [365,30,7,1,30,1]) await refreshHistory(coin,'USD',cache,get,days)
   assert.deepEqual(calls,['365','30','1'])
@@ -130,6 +131,7 @@ test('cache distinguishes chart resolutions, reuses compatible history, updates 
   await refreshHistory(coin,'USD',persisted,get,30)
   assert.deepEqual(calls,['365','30','1','2'])
   assert.deepEqual(getQuote(coin,'USD',persisted).series,[
+    [now - 365*day,45],[now - 30*day,45],[now - day,45],[now - day + hour,45],
     [now - hour,50],[now,52],[now + day,50],[now + day + hour,52]
   ])
   assert.equal(await refreshHistory(coin,'EUR',persisted,get,30),1)
@@ -201,4 +203,42 @@ test('bundled JSON example can be imported at its observation date', async t => 
   const cache = {}
   assert.equal(mergePriceFile(text,cache),1)
   assert.equal(getQuote(stock,'USD',cache).series.length,6)
+})
+
+test('an old successful annual timestamp with only short history triggers a full backfill',async t=>{
+  t.mock.method(Date,'now',()=>now)
+  const cache={entries:{'USD:nvidia-xstock':{
+    history:{365:now-minute},series:[[now-hour,22],[now,23]]
+  }}}
+  const calls=[]
+  const get=async url=>{
+    calls.push(new URL(url).searchParams.get('days'))
+    return {prices:[[now-365*day,12],[now,23]]}
+  }
+  await refreshHistory(stock,'USD',cache,get,365)
+  await refreshHistory(stock,'USD',cache,get,365)
+  assert.deepEqual(calls,['365'])
+  assert.deepEqual(getQuote(stock,'USD',cache).series,[[now-365*day,12],[now-hour,22],[now,23]])
+})
+
+test('manual history retry can refill a short response but respects the provider holdoff',async t=>{
+  let time=now
+  t.mock.method(Date,'now',()=>time)
+  const cache={}
+  let calls=0
+  const get=async()=>{
+    if(++calls===1)return {prices:[[now-hour,30],[now,33]]}
+    if(calls===2)throw Object.assign(Error('limited'),{status:429,retryAfterMs:3*minute})
+    return {prices:[[now-365*day,25],[now,33]]}
+  }
+  await refreshHistory(stock,'USD',cache,get,365)
+  await refreshHistory(stock,'USD',cache,get,365,true)
+  time+=2*minute
+  await refreshHistory(stock,'USD',cache,get,365,true)
+  assert.equal(calls,2)
+  assert.equal(getQuote(stock,'USD',cache).series.length,2)
+  time+=minute
+  await refreshHistory(stock,'USD',cache,get,365,true)
+  assert.equal(calls,3)
+  assert.equal(getQuote(stock,'USD',cache).series[0][1],25)
 })

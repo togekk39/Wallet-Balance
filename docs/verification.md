@@ -8,7 +8,7 @@
 node --test tests/*.test.mjs
 ```
 
-本次 79 項通過。包含原 CLI 範本的重複投資組合、註解和擴充欄位、二次匯入、資產配置回推、報價快取、成本優先順序、失敗續讀、去重與七條鏈的模擬節點回應。另用 Solana 公開系統程式地址呼叫主網 getBalance、getSignaturesForAddress 和 getTransaction，三項均收到有效回覆。沒有使用任何個人錢包進行實測。
+本次 84 項通過。包含原 CLI 範本的重複投資組合、註解和擴充欄位、二次匯入、資產配置回推、報價快取、成本優先順序、失敗續讀、去重與七條鏈的模擬節點回應。另用 Solana 公開系統程式地址呼叫主網 getBalance、getSignaturesForAddress 和 getTransaction，三項均收到有效回覆。沒有使用任何個人錢包進行實測。
 
 CoinGecko 實測涵蓋 SOL 與範例的五種股票代幣美元和新台幣報價，以及 NVDAx 日、月和年走勢。CryptoCompare 匿名請求曾收到 401，CoinGecko 有速率限制。上述服務實測使用開發環境的 HTTP 用戶端。其他鏈及 Android 裝置的對外連線未逐一實測。
 
@@ -32,13 +32,19 @@ ANDROID_JSON_JAR="$PWD/../android-json.jar" ./tests/native/run.sh
 ./gradlew lintRelease
 ```
 
-模擬連線執行 53 項節點傳輸檢查（含 HTTP 429、秒數與日期形式的 Retry-After）和 11 項公開報價網址驗證。測試目錄的 MainActivity 只提供限長文字讀取方法。實際 App 由 Android Gradle Plugin 建置。Lint 未報告問題，zipalign、apksigner 的 v2 與 v3 檢查均通過。APK 唯一要求的 Android 權限為 INTERNET，檔案透過系統選擇器授權。
+模擬連線執行 53 項節點傳輸檢查（含 HTTP 429、秒數與日期形式的 Retry-After）和 11 項公開報價網址驗證。測試目錄的 MainActivity 只提供限長文字讀取方法。實際 App 由 Android Gradle Plugin 建置。Lint 未報告問題，zipalign、apksigner 的 v2 與 v3 檢查均通過。APK 宣告 `INTERNET`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_DATA_SYNC` 及 `POST_NOTIFICATIONS`。檔案透過系統選擇器授權。
 
 Android 12 軟體模擬器已成功安裝 APK 並完成覆蓋安裝。以相同的 Vault.java 獨立測試 Android Keystore，確認繁中資料讀寫、兩個儲存區隔離、重複儲存產生不同密文、竄改後拒讀和清除。未使用實體手機。
 
 另從原始碼 ZIP 解壓並離線建置，逐檔比對 APK 中的 DEX、Manifest、資源與前端檔案，內容一致。再以 Chromium 載入解壓後的畫面，將檔案橋接替換為記憶體、網路橋接替換為開發機 HTTPS 用戶端，查詢 Solana 公開系統程式的餘額和 CoinGecko SOL 報價，成功顯示包含 370 個取樣點的歷史行情。這項檢查有實際行情資料，未使用 Android 的網路堆疊。
 
 介面另驗證組合名稱中的 HTML 只以文字顯示，以及新增 Solana 地址後仍保留既有地址的交易紀錄和同步進度。
+
+## 區間切換與背景同步
+
+- Chromium 測試把同步程式和錢包畫面分開載入。模擬限流、一鍵同步時重開畫面、從通知暫停、通知未授權、畫面關閉後完成重試，並確認沒有多送查詢。測試使用記憶體橋接與模擬節點。
+- 另以開發機下載 CoinGecko 的 SOL 及 NVDAx 一日與一年美元走勢，提供給 Chromium 的本機橋接。確認總覽、兩個單一標的和股票組合在切換期間時，日期、曲線和高低價均變動。重新開啟快取區間未再下載相同資料。測試持有數量為虛構值。
+- Android 12 模擬器使用測試用工作程式取代無法啟動的 WebView，搭配實際 `SyncService` 驗證畫面銷毀後保留前景服務、通知暫停動作和作業結束後移除服務。完整 Android WebView、Android 13 以上通知授權和廠牌省電限制尚待實機確認。
 
 ## Android 模擬器的限制
 

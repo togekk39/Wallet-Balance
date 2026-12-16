@@ -375,3 +375,17 @@ export function buildPortfolio(config, holdings, rows, quote, currency, now = Da
   const total = group('total', '全部資產', assets, costs)
   return {assets: total.assets, portfolios, total}
 }
+
+// A spot-only position would otherwise collapse the whole portfolio to a single
+// timestamp. Use a consistent, explicitly labelled subset when that happens.
+// Keep the full current value separate from that subset's chart and change.
+export function chartHoldings(item,from,to){
+  const full={series:item.valueSeries,subset:''}
+  if(!item.assets)return full
+  const members=item.assets.filter(a=>!a.excluded&&known(a.value)&&(a.qty!==0||a.historyMode==='trades'))
+  const usable=members.filter(a=>a.series.filter(([t])=>t>=from&&t<=to).length>=2)
+  if(!usable.length||usable.length===members.length)return full
+  const series=combinedHistory(usable)
+  if(series.filter(([t])=>t>=from&&t<=to).length<2)return full
+  return {series,subset:`走勢與漲跌僅含有歷史報價的 ${usable.length} / ${members.length} 項資產`}
+}

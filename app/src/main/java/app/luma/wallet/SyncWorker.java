@@ -1,0 +1,125 @@
+package app.luma.wallet;
+
+import android.os.*;
+import android.webkit.*;
+import java.io.IOException;
+import java.util.Set;
+import java.util.concurrent.*;
+import org.json.JSONObject;
+
+/** Headless, local-only runtime for the same RPC, retry and checkpoint modules.
+ * No reference to the activity, no Chromium timers and no file picker or market bridge. */
+final class SyncWorker {
+    private final SyncService service;
+    private final String plan;
+    private final Set<String> approved;
+    private final Vault vault;
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable timeout = () -> fail();
+    private WebView runtime;
+    private volatile boolean closed, paused;
+    private String node = "";
+
+    SyncWorker(SyncService service, String plan, Set<String> approved) {
+        this.service = service;
+        this.plan = plan;
+        this.approved = approved;
+        vault = Vault.shared(service);
+    }
+
+    void start(boolean paused) {
+        this.paused = paused;
+        watchdog();
+        runtime = LocalWeb.create(service.getApplicationContext(),new Bridge(),this::fail);
+        runtime.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT,false);
+        runtime.loadUrl(LocalWeb.ORIGIN + "sync-worker.html");
+    }
+    void pause() {
+        paused = true;
+        runtime.evaluateJavascript("window.pauseSync && window.pauseSync()",null);
+    }
+    void close() {
+        closed = true;
+        main.removeCallbacksAndMessages(null);
+        io.shutdownNow();
+        if (runtime != null) {
+            runtime.removeJavascriptInterface("Luma");
+            runtime.destroy();
+            runtime = null;
+        }
+    }
+    private void fail() {
+        if (!closed) service.finishRun(true);
+    }
+    private void watchdog() {
+        // Covers a failed module load, stalled renderer or hung transport.
+        // Normal gaps (including Retry-After) never exceed 60 seconds.
+        main.removeCallbacks(timeout);
+        main.postDelayed(timeout,120_000);
+    }
+    private void reply(int id, boolean ok, String value, int status, long delay) {
+        String script = LocalWeb.response(id,ok,value,status,delay);
+        main.post(() -> {
+            if (!closed) runtime.evaluateJavascript(script,null);
+        });
+    }
+
+    private final class Bridge implements LocalWeb.Bridge {
+        @JavascriptInterface public boolean paused() { return paused; }
+        @JavascriptInterface public void failed() { main.post(SyncWorker.this::fail); }
+        @JavascriptInterface public void progress(String snapshot, int done, boolean waiting, boolean finished) {
+            main.post(() -> {
+                if (!closed) {
+                    watchdog();
+                    service.progress(snapshot,done,waiting,finished);
+                }
+            });
+        }
+        @JavascriptInterface public void post(int id, String op, String value) {
+            main.post(() -> {
+                if (closed) return;
+                watchdog();
+                if ("delay".equals(op)) {
+                    long ms = Math.min(60000,Math.max(0,Long.parseLong(value)));
+                    main.postDelayed(() -> reply(id,true,"",0,0),ms);
+                } else io.execute(() -> dispatch(id,op,value));
+            });
+        }
+    }
+
+    private void dispatch(int id, String op, String value) {
+        if (closed) return;
+        try {
+            String result = "";
+            switch (op) {
+                case "plan": result = plan; break;
+                case "read": result = vault.read("profile"); break;
+                case "profile":
+                    synchronized (vault) {
+                        if (closed) return;
+                        vault.write("profile",value);
+                    }
+                    break;
+                case "node":
+                    if (!value.isEmpty() && !approved.contains(value)) throw new IOException();
+                    node = value;
+                    break;
+                case "query":
+                    if (paused || node.isEmpty()) throw new IOException();
+                    JSONObject request = new JSONObject(value);
+                    result = NodeReader.request(node, request.getString("url"), request.optString("body",""));
+                    break;
+                default: throw new IOException();
+            }
+            reply(id,true,result,0,0);
+        } catch (Markets.HttpError e) {
+            reply(id,false,"節點回應 " + e.getMessage(),e.status,e.retryAfterMs);
+        } catch (java.net.SocketTimeoutException | java.net.SocketException | java.net.UnknownHostException e) {
+            reply(id,false,"節點連線中斷或逾時",-1,0);
+        } catch (Exception e) {
+            reply(id,false,"query".equals(op) ? "節點無法連線或拒絕此查詢，請檢查 HTTPS 網址" :
+                "無法存取加密資料，請檢查裝置金鑰或可用空間",0,0);
+        }
+    }
+}

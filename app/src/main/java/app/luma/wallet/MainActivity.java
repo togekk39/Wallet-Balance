@@ -1,6 +1,8 @@
 package app.luma.wallet;
 
-import android.annotation.SuppressLint;
+import android.Manifest;
+import android.content.pm.PackageManager;
+import java.util.function.Consumer;
 import android.app.Activity;
 import android.content.*;
 import android.database.Cursor;
@@ -22,7 +24,6 @@ import java.util.concurrent.*;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 public final class MainActivity extends Activity {
-    private static final String ORIGIN = "https://appassets.androidplatform.net/";
     private static final int PICK = 20, EXPORT = 21, FOLDER = 22;
     private final ExecutorService disk = Executors.newSingleThreadExecutor();
     private final ExecutorService downloads = Executors.newFixedThreadPool(3);
@@ -34,57 +35,23 @@ public final class MainActivity extends Activity {
     private int pickerId = -1;
     private String exportText;
     private volatile boolean pricesAllowed;
-    private volatile String node = "";
+    private Consumer<String> watch;
 
-    @SuppressLint("SetJavaScriptEnabled")
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        vault = new Vault(this);
-        web = new WebView(this);
-        web.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        vault = Vault.shared(this);
         appearance = getPreferences(MODE_PRIVATE).getString("appearance", "light");
-        web.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-        web.setSaveEnabled(false);
-        WebSettings s = web.getSettings();
-        s.setAllowFileAccess(false);
-        s.setAllowContentAccess(false);
-        s.setJavaScriptEnabled(true);
-        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        s.setCacheMode(WebSettings.LOAD_NO_CACHE);
-        s.setGeolocationEnabled(false);
-        s.setDomStorageEnabled(false);
-        CookieManager.getInstance().setAcceptCookie(false);
-        web.setWebViewClient(new WebViewClient() {
-            @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-                node = "";
-                pricesAllowed = false;
-                ((ViewGroup)view.getParent()).removeView(view);
-                view.destroy();
-                web=null;
-                TextView fallback=new TextView(MainActivity.this);
-                fallback.setGravity(Gravity.CENTER);
-                fallback.setText("Android WebView 已停止運作。\n請更新 Android System WebView，然後點此重試。");
-                fallback.setOnClickListener(v -> recreate());
-                setContentView(fallback);
-                return true;
-            }
-            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) { return true; }
-            @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest request) {
-                String url = request.getUrl().toString();
-                if (url.startsWith(ORIGIN)) {
-                    String path = url.substring(ORIGIN.length());
-                    if (path.matches("(vendor/)?[a-zA-Z0-9_-]+\\.(html|js|css|svg)")) {
-                        String mime = path.endsWith(".js") ? "application/javascript" : path.endsWith(".css") ?
-                            "text/css" : path.endsWith(".svg") ? "image/svg+xml" : "text/html";
-                        try { return new WebResourceResponse(mime,"UTF-8",getAssets().open(path)); }
-                        catch (IOException ignored) { /* deny below */ }
-                    }
-                }
-                return new WebResourceResponse("text/plain","UTF-8",403,"Blocked",null,null);
-            }
+        web = LocalWeb.create(this, new Bridge(), () -> {
+            pricesAllowed = false;
+            disposeWeb();
+            TextView fallback=new TextView(MainActivity.this);
+            fallback.setGravity(Gravity.CENTER);
+            fallback.setText("Android WebView 已停止運作。\n請更新 Android System WebView，然後點此重試。");
+            fallback.setOnClickListener(v -> recreate());
+            setContentView(fallback);
         });
-        web.addJavascriptInterface(new Bridge(), "Luma");
+        web.setOverScrollMode(View.OVER_SCROLL_NEVER);
         frame=new FrameLayout(this);
         frame.addView(web);
         if (Build.VERSION.SDK_INT >= 35) {
@@ -97,7 +64,7 @@ public final class MainActivity extends Activity {
         }
         setContentView(frame);
         applyAppearance();
-        web.loadUrl(ORIGIN + "index.html");
+        web.loadUrl(LocalWeb.ORIGIN + "index.html");
     }
 
     private void applyAppearance() {
@@ -133,27 +100,68 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onDestroy() {
         pricesAllowed = false;
-        node = "";
+        disposeWeb();
+        downloads.shutdownNow();
+        disk.shutdown();
+        super.onDestroy();
+    }
+    private void disposeWeb() {
+        SyncService.detach(watch);
+        watch=null;
         if (web!=null) {
             web.removeJavascriptInterface("Luma");
             ((ViewGroup)web.getParent()).removeView(web);
             web.destroy();
             web=null;
         }
-        downloads.shutdownNow();
-        disk.shutdown();
-        super.onDestroy();
     }
     private void reply(int id, boolean ok, String value) {
-        reply(id, ok, value, 0, 0);
+        reply(id,ok,value,0,0);
     }
     private void reply(int id, boolean ok, String value, int status, long retryAfterMs) {
-        String data = Base64.encodeToString(value.getBytes(UTF_8),Base64.NO_WRAP);
+        String script = LocalWeb.response(id,ok,value,status,retryAfterMs);
         runOnUiThread(() -> {
-            if (!isDestroyed() && web!=null) web.evaluateJavascript("window.receive(" + id + "," + ok +
-                ",'" + data + "'," + status + "," + retryAfterMs + ")",null);
+            if (!isDestroyed() && web!=null) web.evaluateJavascript(script,null);
         });
     }
+
+    // Notification permission is optional. Android still allows a user-started
+    // dataSync foreground service if the notification shade is disabled.
+    private void askForNotifications() {
+        if (Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED ||
+            getPreferences(MODE_PRIVATE).getBoolean("askedNotifications", false)) return;
+        getPreferences(MODE_PRIVATE).edit().putBoolean("askedNotifications",true).apply();
+        requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 23);
+    }
+    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
+        super.onRequestPermissionsResult(code,permissions,grants);
+        if (code==23) SyncService.refreshNotification();
+    }
+
+    private void syncCommand(int id, String op, String value) {
+        if (isDestroyed() || web==null) return;
+        try {
+            switch (op) {
+                case "syncStart":
+                    String snapshot=SyncService.start(this,value);
+                    reply(id,true,snapshot);
+                    askForNotifications();
+                    break;
+                case "syncWatch":
+                    watch=result -> reply(id,true,result);
+                    SyncService.watch(value,watch);
+                    break;
+                case "syncPause": SyncService.pause(value); reply(id,true,""); break;
+                case "syncAck": SyncService.acknowledge(value); reply(id,true,""); break;
+                case "syncHide": moveTaskToBack(true); reply(id,true,""); break;
+                default: throw new IOException();
+            }
+        } catch (Exception e) {
+            reply(id,false,"無法啟動同步，請回到 App 後再試。");
+        }
+    }
+
     static String text(InputStream input, int max) throws IOException {
         if (input==null) throw new IOException();
         try (InputStream stream=input; ByteArrayOutputStream data=new ByteArrayOutputStream()) {
@@ -241,7 +249,7 @@ public final class MainActivity extends Activity {
         }
         journal.clear();
     }
-    private final class Bridge {
+    private final class Bridge implements LocalWeb.Bridge {
         @JavascriptInterface public String appearance() { return appearance; }
 
         @JavascriptInterface public void post(int id, String op, String value) {
@@ -249,21 +257,8 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> picker(id,op,value));
                 return;
             }
-            if ("query".equals(op)) {
-                final String target=node;
-                downloads.execute(() -> {
-                    try {
-                        if (target.isEmpty() || !target.equals(node)) throw new IOException();
-                        JSONObject req=new JSONObject(value);
-                        reply(id,true,NodeReader.request(target,req.getString("url"),req.optString("body","")));
-                    } catch (Markets.HttpError e) {
-                        reply(id,false,"節點回應 " + e.getMessage(),e.status,e.retryAfterMs);
-                    }
-                    catch (java.net.SocketTimeoutException | java.net.SocketException | java.net.UnknownHostException e) {
-                        reply(id,false,"節點連線中斷或逾時",-1,0);
-                    }
-                    catch (Exception e) { reply(id,false,"節點無法連線或拒絕此查詢，請檢查 HTTPS 網址"); }
-                });
+            if (op.startsWith("sync")) {
+                runOnUiThread(() -> syncCommand(id,op,value));
                 return;
             }
             if ("price".equals(op)) {
@@ -271,7 +266,8 @@ public final class MainActivity extends Activity {
                     try {
                         if (!pricesAllowed) throw new IOException();
                         reply(id,true,Markets.download(value));
-                    } catch (Markets.HttpError e) { reply(id,false,"行情服務回應 " + e.getMessage());
+                    } catch (Markets.HttpError e) {
+                        reply(id,false,"行情服務回應 " + e.getMessage(),e.status,e.retryAfterMs);
                     } catch (Exception e) { reply(id,false,"暫時無法取得行情"); }
                 });
                 return;
@@ -279,6 +275,10 @@ public final class MainActivity extends Activity {
             disk.execute(() -> {
                 try {
                     String out="";
+                    if (("profile".equals(op) || "clear".equals(op)) && SyncService.hasSession()) {
+                        reply(id,false,"同步中，請等本機資料更新完成");
+                        return;
+                    }
                     switch(op) {
                         case "appearance":
                             if (!Arrays.asList("light", "dark", "oled").contains(value)) throw new IOException();
@@ -287,7 +287,6 @@ public final class MainActivity extends Activity {
                             appearance=value;
                             runOnUiThread(MainActivity.this::applyAppearance);
                             break;
-                        case "node": node=value; break;
                         case "allow": pricesAllowed="yes".equals(value); break;
                         case "read": out=vault.read(value); break;
                         case "profile": case "prices": vault.write(op,value); break;
@@ -298,7 +297,7 @@ public final class MainActivity extends Activity {
                             out=text(getContentResolver().openInputStream(file),12*1024*1024);
                             break;
                         case "retain": releaseFolders(value); break;
-                        case "clear": node=""; pricesAllowed=false; releaseFolders(""); vault.clear(); break;
+                        case "clear": pricesAllowed=false; releaseFolders(""); vault.clear(); break;
                         default: throw new IOException();
                     }
                     reply(id,true,out);

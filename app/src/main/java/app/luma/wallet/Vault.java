@@ -16,7 +16,13 @@ final class Vault {
     private static final String ALIAS = "luma.aes.v1";
     private final File directory;
 
-    Vault(Context context) {
+    private static Vault instance;
+    static synchronized Vault shared(Context context) {
+        if (instance == null) instance = new Vault(context);
+        return instance;
+    }
+
+    private Vault(Context context) {
         directory = context.getNoBackupFilesDir();
     }
     private SecretKey key(boolean create) throws Exception {

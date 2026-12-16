@@ -116,7 +116,7 @@ async function request(provider, path, cache, get) {
     return await get(provider + path)
   } catch (error) {
     const message = String(error?.status || error?.message || '')
-    if (/\b429\b/.test(message)) cache[blocked] = Date.now() + MIN
+    if (/\b429\b/.test(message)) cache[blocked] = Date.now() + Math.max(MIN,error?.retryAfterMs||0)
     if (/\b(401|403)\b/.test(message)) cache[blocked] = Date.now() + HOUR
     return null
   }
@@ -184,18 +184,27 @@ async function compareHistory(id, code, days, cache, get) {
 
 // CoinGecko uses 5-minute, hourly or daily sampling based on the requested span.
 // Cache coverage separately so a daily chart never blocks loading intraday detail.
-export async function refreshHistory(asset, currency, cache, get, days = 30) {
+export async function refreshHistory(asset, currency, cache, get, days = 30, force = false) {
   const id = canonicalId(asset?.coingecko)
   const code = fiat(currency)
   if (!id || !code) return 0
   const span = [1, 7, 30, 90, 365].find(n => n >= days) || 365
-  const history = entry(cache, id, code).history || {}
+  const cached = entry(cache, id, code)
+  const history = cached.history || {}
   const compatible = span === 1 || span === 365 ? [span] : [7, 30, 90].filter(n => n >= span)
   const since = Math.max(...compatible.map(n => history[n] || 0))
   const elapsed = Date.now() - since
   const ttl = span === 1 ? 5 * MIN : span === 365 ? 6 * HOUR : 30 * MIN
-  if (elapsed >= 0 && elapsed < ttl) return 1
-  const gap = since && elapsed > 0 ? Math.ceil((elapsed + MIN) / DAY) : span
+  // Older builds recorded success even for a spot-only or truncated reply.
+  // Never use that timestamp alone as proof that the full range is cached.
+  const samples = cached.series || []
+  const covered = samples.length > 1 && since - samples[0][0] >= span * DAY * .92 &&
+    samples[samples.length - 1][0] >= since - Math.min(span * DAY * .08, 1.5 * DAY)
+  const justTried = cached.attempts?.[span] === since && elapsed < MIN
+  if (!force && elapsed >= 0 && elapsed < ttl && (covered || justTried)) {
+    return samples.length > 1 ? 1 : 0
+  }
+  const gap = covered && !force && elapsed > 0 ? Math.ceil((elapsed + MIN) / DAY) : span
   const windowDays = Math.min(span, gap)
   const response = await request(CG, '/coins/' + id + '/market_chart?vs_currency=' +
     code.toLowerCase() + '&days=' + windowDays, cache, get)
@@ -209,7 +218,8 @@ export async function refreshHistory(asset, currency, cache, get, days = 30) {
   const previous = entry(cache, id, code)
   const series = mergeSeries(previous.series, rows, now)
   store(cache, id, code, {
-    ...previous, series, checked:now, history:{...previous.history, [span]:now}
+    ...previous, series, checked:now, history:{...previous.history, [span]:now},
+    attempts:{...previous.attempts, [span]:now}
   })
   return 1
 }

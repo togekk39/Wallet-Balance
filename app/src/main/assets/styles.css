@@ -174,7 +174,14 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 #pull.loading svg{animation:spin .95s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 
-.syncAll{min-height:40px;white-space:nowrap;gap:7px}
+.syncActions,.syncControls{display:flex;gap:12px}
+.syncActions{margin:0 0 15px}
+.syncActions button,.syncControls button{flex:1;min-height:46px;margin:0;gap:7px;font-weight:600;font-size:14px;border-radius:25px}
+.syncAll{background:#1465ed;color:white}
+.syncOne{background:var(--wash);color:var(--blue)}
+.singleReview{background:var(--panel);border-radius:16px;padding:15px;overflow-wrap:anywhere}
+.singleReview small{display:block;margin-top:4px}
+.syncControls{margin-top:9px}
 .nodeReview,.syncLine{border-bottom:1px solid var(--line)}
 .nodeReview summary,.syncLine,#progress{display:flex;align-items:center;gap:12px;padding:13px 0}
 .nodeReview summary{list-style:none;cursor:pointer}
@@ -193,3 +200,14 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 .syncLine.queued .tile,.syncLine.paused .tile{background:var(--panel);color:var(--muted)}
 .syncLine.waiting small,.syncLine.partial small{color:var(--blue)}
 .syncLine.failed small{color:var(--red)}
+
+.rangeSummary{width:100%;padding:13px 0;gap:10px;justify-content:space-between;font-size:14px;border-bottom:1px solid var(--line);text-align:left}
+.rangeSummary span{min-width:0;overflow-wrap:anywhere}
+.rangeSummary strong{display:block;margin-top:4px;font-weight:600}
+.rangeSummary span:last-child{display:flex;align-items:center;white-space:nowrap;flex:none;color:var(--blue);font-size:13px;font-weight:550}
+.observation{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 0;border-bottom:1px solid var(--line);font-size:14px}
+.observation time{color:var(--secondary)}
+.observation b{text-align:right;overflow-wrap:anywhere}
+.coverage,.historyStatus{color:var(--secondary);line-height:1.5;font-size:12px;margin:8px 0 0}
+.historyStatus{display:flex;justify-content:space-between;align-items:center;gap:9px}
+.historyStatus button{font-size:12px;min-height:34px;flex:none}

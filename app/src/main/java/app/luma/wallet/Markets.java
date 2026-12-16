@@ -60,7 +60,8 @@ final class Markets {
             c.setUseCaches(false);
             c.setInstanceFollowRedirects(false);
             c.setRequestProperty("Accept", "application/json");
-            int status=c.getResponseCode(); if (status!=200) throw new HttpError(status);
+            int status=c.getResponseCode(); if (status!=200) throw new HttpError(status,
+                NodeReader.retryAfterMs(c.getHeaderField("Retry-After"),System.currentTimeMillis()));
             return MainActivity.text(c.getInputStream(),4*1024*1024);
         } finally { c.disconnect(); }
     }

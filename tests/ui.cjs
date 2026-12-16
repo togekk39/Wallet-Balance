@@ -15,13 +15,14 @@ async function run(){
  const errors=[]
  p.on('pageerror',e=>{errors.push(e.message);console.log(e.message)})
  p.on('console',msg=>{if(msg.type()==='error')console.log(msg.text())})
- await p.route('**/*',r=>{
+ const assets=r=>{
    let url=new URL(r.request().url())
    if(url.origin!=='https://appassets.androidplatform.net')throw Error('external request: '+url)
    const file=path.join(root,'app/src/main/assets',url.pathname)
    return fs.existsSync(file)?r.fulfill({path:file}):r.abort()
- })
- await p.exposeFunction('native',async(op,v)=>{
+ }
+ await p.route('**/*',assets)
+ const native=async(op,v)=>{
    records.push([op,v])
    if(op==='read')return store[v]||''
    if(op==='pick')return picker
@@ -33,7 +34,8 @@ async function run(){
    if(op==='file')return text('examples/trades/01-buy.csv')
    if(op==='price'){
      assert(!v.includes(owner)&&!v.includes(mint))
-     const prices=Array.from({length:101},(_,i)=>[now-(100-i)*180000,100+i*0.1])
+     const days=Number(new URL(v).searchParams.get('days'))
+     const prices=Array.from({length:101},(_,i)=>[now-(100-i)*864000*days,100+i*0.1])
      return JSON.stringify(v.includes('market_chart')?{prices}:{'nvidia-xstock':{usd:110},solana:{usd:110}})
    }
    if(op==='query'){
@@ -50,6 +52,66 @@ async function run(){
      return JSON.stringify({result})
    }
    return ''
+ }
+ // Model the Android main-looper session and run the actual service modules
+ // on a separate page. The screen can be destroyed while the worker continues.
+ const worker=await browser.newPage()
+ worker.on('pageerror',e=>errors.push(e.message))
+ await worker.route('**/*',assets)
+ let session,watcher,serial=0,visible=true
+ const publish=changes=>{
+   Object.assign(session,changes,{token:String(++serial)})
+   if(watcher){watcher(JSON.stringify(session));watcher=null}
+ }
+ const pause=async()=>{
+   publish({paused:true})
+   await worker.evaluate(()=>window.pauseSync())
+ }
+ await worker.exposeFunction('workerEvent',(plan,done,waiting,finished)=>{
+   if(!plan)return publish({failed:true,finished:true})
+   publish({plan,done,waiting,finished})
+ })
+ await worker.exposeFunction('workerCall',async(op,value)=>{
+   if(op==='plan')return session.plan
+   if(op==='read')return store.profile
+   if(op==='delay'){
+     await new Promise(resolve=>setTimeout(resolve,Number(value)))
+     return ''
+   }
+   assert(['profile','node','query'].includes(op))
+   return native(op,value)
+ })
+ await worker.addInitScript(()=>{
+   window.Luma={
+     post:async(id,op,v)=>{
+       const data=await window.workerCall(op,v)
+       if(data.status)window.receive(id,false,btoa('HTTP '+data.status),data.status,data.retryAfterMs)
+       else window.receive(id,true,btoa(unescape(encodeURIComponent(data))))
+     },
+     paused:()=>false,
+     failed:()=>window.workerEvent(null),
+     progress:(...args)=>window.workerEvent(...args)
+   }
+ })
+ await p.exposeFunction('native',async(op,value)=>{
+   assert(!['node','query','delay'].includes(op),'only the foreground service may issue RPCs')
+   if(op==='syncStart'){
+     assert(!session)
+     session={id:String(++serial),plan:value,visible}
+     publish({})
+     const snapshot=JSON.stringify(session)
+     await worker.goto('https://appassets.androidplatform.net/sync-worker.html')
+     return snapshot
+   }
+   if(op==='syncWatch'){
+     if(!session)return ''
+     if(session.finished||value!==session.token)return JSON.stringify(session)
+     return new Promise(resolve=>watcher=resolve)
+   }
+   if(op==='syncPause'){assert.equal(session.id,value);await pause();return ''}
+   if(op==='syncAck'){assert.equal(session.id,value);assert(session.finished);session=null;return ''}
+   if(op==='syncHide')return ''
+   return native(op,value)
  })
  await p.addInitScript(()=>{window.Luma={appearance:()=>localStorage.theme||'light',post:async(id,op,v)=>{
     if(op==='appearance')localStorage.theme=v
@@ -148,10 +210,13 @@ async function run(){
  await p.fill('#yaml',yaml.replace(/MINT_ADDR_NVDAx/g,mint));await click('ok')
  assert.equal(records.filter(r=>['query','price'].includes(r[0])).length,0)
  for(let i=0;i<2;i++){
-   await click('refresh');await click('approve','solana')
+   await click('syncOne');await click('approve','solana')
+   assert.equal(await p.locator('#modal .nodeReview').count(),0)
+   assert.equal(await p.locator('.singleReview').count(),1)
+   assert((await p.innerText('.sheettitle')).includes('單鏈同步'))
    if(i===0)await screen('approval')
    await click('ok')
-   await p.getByText('更新結果').waitFor()
+   await p.getByText('Solana 同步結果').waitFor()
    await click('close'); await load()
  }
  assert.equal(JSON.parse(store.profile).rows.length,1)
@@ -160,27 +225,27 @@ async function run(){
  assert(await p.getByText('開啟公開行情？').isVisible())
  assert.equal(count('price'),0)
  await click('close')
- await click('refresh');await click('approve','solana')
+ await click('syncOne');await click('approve','solana')
  assert(!await p.isChecked('#remember'))
  await p.uncheck('#tx');await p.check('#remember');await click('ok')
  assert.equal(JSON.parse(store.profile).approvals.solana.tx,false)
  await load()
  const before=records.length
- await click('refresh');await click('approve','solana')
+ await click('syncOne');await click('approve','solana')
  await p.waitForSelector('#modal',{state:'hidden'})
  const methods=records.slice(before).filter(r=>r[0]==='query').map(r=>JSON.parse(JSON.parse(r[1]).body).method)
  assert(methods.includes('getBalance')&&!methods.includes('getSignaturesForAddress'))
- await click('refresh');await click('resetPrompts');await click('approve','solana')
+ await click('refresh');await click('resetPrompts');await click('close');await click('syncOne');await click('approve','solana')
  assert(await p.isVisible('#remember'))
  await p.check('#remember');await click('ok')
  assert.equal(JSON.parse(store.profile).approvals.solana.tx,true)
  await click('wallet');await click('edit','solana')
  await p.fill('#endpoint','https://node.test/other');await click('ok')
  assert.deepEqual(JSON.parse(store.profile).approvals,{})
- await click('refresh');await click('approve','solana')
+ await click('syncOne');await click('approve','solana')
  assert(await p.isVisible('#remember'));await click('close')
  await click('edit','solana');await p.fill('#endpoint','https://node.test');await click('ok')
- await click('refresh');await click('approve','solana')
+ await click('syncOne');await click('approve','solana')
  await p.check('#remember');await click('ok')
  await click('raw')
  const approvedYaml=await p.inputValue('#yaml')
@@ -190,7 +255,7 @@ async function run(){
  await p.fill('#yaml',approvedYaml.replace(mint,'D'.repeat(44)));await click('ok')
  assert.deepEqual(JSON.parse(store.profile).approvals,{})
  await click('raw');await p.fill('#yaml',approvedYaml);await click('ok')
- await click('refresh');await click('approve','solana')
+ await click('syncOne');await click('approve','solana')
  await p.check('#remember');await click('ok')
  await click('wallet');await click('prices');await click('ok');await p.waitForTimeout(180)
  await click('home')
@@ -208,6 +273,38 @@ async function run(){
  assert(records.filter(r=>r[0]==='price').slice(spotCount).some(r=>r[1].includes('/simple/price')))
  assert.equal(count('query'),rpcCount)
  assert(!await p.isVisible('#pull'))
+ const period=async days=>{
+   await click('span',String(days))
+   await p.waitForFunction(days=>{
+     const chart=document.querySelector('#chart')
+     return chart&&Number(chart.dataset.to)-Number(chart.dataset.from)===days*86400000&&
+       !document.querySelector('.historyStatus')&&Number(chart.dataset.points)>10
+   },days)
+   return await p.locator('#chart .curve>path[stroke="#1570ff"]').getAttribute('d')
+ }
+ const daily=await period(1)
+ const annual=await period(365)
+ assert.notEqual(daily,annual)
+ await screen('total-year')
+ await click('group','p0')
+ assert.notEqual(await period(1),await period(365))
+ await click('asset','solana:'+mint)
+ const firstPrice=await period(1)
+ await screen('price-day')
+ const yearPrice=await period(365)
+ assert.notEqual(firstPrice,yearPrice)
+ await screen('price-year')
+ await click('showHistory')
+ assert.equal(await p.locator('.observation').count(),50)
+ assert((await p.innerText('.sheettitle')).includes('歷史價格'))
+ await screen('price-history')
+ await p.locator('#moreObservations button').click()
+ assert.equal(await p.locator('.observation').count(),100)
+ await click('close')
+ const priceCalls=count('price')
+ await click('span','1');await click('span','365');await p.waitForTimeout(350)
+ assert.equal(count('price'),priceCalls)
+ assert.equal(count('query'),rpcCount)
  await click('wallet');await click('edit','solana')
  await p.fill('#addresses',owner+'\n'+'C'.repeat(44));await click('ok');await click('ok')
  const updated=JSON.parse(store.profile)
@@ -261,7 +358,14 @@ arbitrum:
  await click('appearance');await click('theme','dark')
  await click('home')
  const startCount=count('query')
+ await click('syncOne')
+ assert.equal(await p.locator('#modal [data-action=syncAll]').count(),0)
+ assert.equal(await p.locator('#modal [data-action=approve]').count(),3)
+ assert.equal(await p.locator('.sheettitle h2').innerText(),'單鏈同步')
+ await screen('single-chooser')
+ await click('close')
  await click('syncAll')
+ assert.equal(await p.locator('#modal [data-action=approve]').count(),0)
  assert.equal(await p.locator('.nodeReview').count(),3)
  assert(!(await p.innerText('#modal')).includes('secret-path'))
  assert(!(await p.innerText('#modal')).includes('hidden'))
@@ -294,7 +398,14 @@ arbitrum:
  assert((await p.innerText('#syncLines')).includes('429'))
  assert.equal(hits.sol,1)
  await screen('bulk-wait')
- await p.getByText('更新結果').waitFor({timeout:6500})
+ assert.equal(await p.evaluate(()=>goBack()),false)
+ const bulkId=session.id
+ await click('syncHide')
+ await load()
+ assert.equal(session.id,bulkId)
+ await p.locator('[data-chain=solana].waiting').waitFor()
+ assert.equal(await p.locator('#syncCount').innerText(),'1 / 3')
+ await p.getByText('全部鏈同步結果').waitFor({timeout:6500})
  assert.deepEqual(hits,{sol:2,eth:1,arb:1})
  assert.equal(await p.locator('#modal .primary').textContent(),'重試 Arbitrum')
  await screen('bulk-result')
@@ -331,12 +442,40 @@ arbitrum:
  await click('home');await click('syncAll')
  assert((await p.innerText('#modal')).includes('略過 Sei'))
  await click('ok')
- await p.getByText('更新結果').waitFor()
+ await p.getByText('全部鏈同步結果').waitFor()
  assert.equal(await p.locator('#modal .done').count(),3)
  assert((await p.innerText('#modal')).includes('略過 Sei'))
  assert.deepEqual(hits,{sol:5,eth:3,arb:4})
+ // Pause via notification with the activity gone, then complete the retry
+ // without any visible screen. Reopening must not submit an extra request.
+ await click('close')
+ limited=1
+ visible=false
+ await click('syncOne');await click('approve','solana')
+ await p.locator('[data-chain=solana].waiting').waitFor()
+ assert.equal(await p.locator('#syncCount').count(),0)
+ assert((await p.innerText('#syncHint')).includes('允許'))
+ assert.equal(JSON.parse(session.plan).all,false)
+ await screen('single-wait')
+ await p.goto('about:blank')
+ await pause()
+ await worker.waitForTimeout(200)
+ assert.equal(session.finished,true)
+ await load()
+ await p.getByText('同步已暫停').waitFor()
+ assert.equal(session,null)
+ assert.deepEqual(hits,{sol:6,eth:3,arb:4})
+ await click('ok')
+ await p.locator('[data-chain=solana].waiting').waitFor()
+ await p.goto('about:blank')
+ await worker.waitForTimeout(3400)
+ assert.equal(session.finished,true)
+ assert.deepEqual(hits,{sol:7,eth:3,arb:4})
+ await load()
+ assert.equal(session,null)
+ assert.deepEqual(hits,{sol:7,eth:3,arb:4})
  assert.deepEqual(errors,[])
- console.log('PASS: demo, charts, search, wallet CRUD, file import, YAML roundtrip, cache persistence, themes, touch refresh, scoped consent, bulk sync, 429 countdown, pause and targeted retries, privacy, narrow viewport')
+ console.log('PASS: demo, charts, search, wallet CRUD, file import, YAML roundtrip, cache persistence, themes, touch refresh, scoped consent, separate single and batch sync, worker continuity after screen destruction, 429 countdown, pause and targeted retries, privacy, narrow viewport')
  } catch(e){
     console.log((await p.locator('body').innerText()).slice(-1200))
     if(photo)await p.screenshot({path:path.join(photo,'failed.png')})
