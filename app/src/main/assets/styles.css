@@ -407,7 +407,22 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 [data-page=home] .periods{gap:0;margin:12px -4px 4px}
 [data-page=home] .periods button{border-radius:20px}
 [data-page=home] .periods .on{color:var(--blue);background:var(--wash)}
-[data-page=home] .asof{text-wrap:balance}
+.quoteBadge{position:relative;isolation:isolate;min-width:40px;gap:4px;min-height:40px;padding:0 8px;color:#975007;font-size:12px;font-weight:600}
+.quoteBadge:before{content:"";position:absolute;inset:7px 0;border-radius:14px;background:#fff3de;z-index:-1}
+:root:is([data-theme=dark],[data-theme=oled]) .quoteBadge:not(.loading){color:#ffce73}
+:root:is([data-theme=dark],[data-theme=oled]) .quoteBadge:not(.loading):before{background:#382709}
+.quoteBadge.loading{color:var(--blue)}
+.quoteBadge.loading:before{background:var(--wash)}
+.quoteIssue{padding:14px 0;line-height:1.6;font-size:15px;text-wrap:pretty}
+.quoteIssue+.quoteIssue{border-top:1px solid var(--line)}
+.quoteIssue small{margin-bottom:4px;font-size:13px;color:var(--secondary)}
+.quoteIssue .historyStatus{font:inherit;color:inherit;margin:0;flex-wrap:wrap;gap:4px 12px}
+.quoteIssue .historyStatus button{font-size:14px;min-height:40px}
+@media(max-width:410px){
+ .quoteBadge .uiIcon{display:none}
+ .quoteBadge{padding:0 3px}
+ [data-page=home] .currency{padding:0 1px}
+}
 .periods .chartDetails{position:relative;margin-left:4px;padding-left:6px;color:var(--blue)}
 .chartDetails:before{position:absolute;content:"";height:16px;width:1px;left:0;background:var(--line)}
 .chartDetails:disabled{color:var(--muted)}
@@ -425,6 +440,10 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
  [data-page=home] .tabs.compact .stockMenu{padding:0 5px}
  [data-page=home] .periods button{font-size:13px}
  .basket{padding:11px}
+}
+@media(max-width:350px){
+ [data-page=home] .label{font-size:13px;gap:2px}
+ [data-page=home] .tabs.compact .stockMenu{font-size:12px;padding:0 2px;gap:0}
 }
 .sheet .rangeSummary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin:12px 0}
 .sheet .rangeSummary span:last-child{display:block;white-space:normal;color:inherit}

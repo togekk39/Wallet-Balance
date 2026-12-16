@@ -280,6 +280,7 @@ function graph(item,kind='value',home=false){
   const chartTitle=index?'指數點位':home?'總資產':price?(item.equity?sourceLabel(item):'代幣價格'):qty?(item.equity?'等值股數':'持有數量'):'持倉市值'
   const prev=`<div class="label"><span id="chartTitle">${chartTitle}</span>
     ${home?(personal()?btn('currency',cur+icon('down',14),'','currency'):'<span class="unit">'+cur+'</span>'):''}
+    ${home&&personal()?`<button type="button" ${attr('quoteStatus')} class="quoteBadge" aria-haspopup="dialog" hidden>${icon('info',15)}<span></span></button>`:''}
     ${!price&&!(home&&personal())?privacyButton():''}
     ${switchable?viewSwitch(true):''}</div>${switchable&&!home&&state.stockView?priceSwitch():''}`
   const pending=index?feed.loading(item.id):historyState?.key===chartKey()&&historyState.loading&&!qty
@@ -332,10 +333,6 @@ function graph(item,kind='value',home=false){
   const hasHistory=interactive||data.length
   const more=home&&hasHistory?btn('showHistory','明細','','chartDetails','圖表明細與歷史市值'):''
   const stats=!home&&hasHistory?btn('showHistory',extremes()+`<span>${title}${icon('right',15)}</span>`,'','rangeSummary'):''
-  const homeFlags=[
-    item.partial&&known(item.value)?'部分持倉未計價':'',syncing?'交易同步未完成':'',
-    stamp&&now-stamp>15*60000?'截至 '+dt(stamp):''
-  ].filter(Boolean)
   // Local observations redraw synchronously. Network work is coalesced
   // independently, even while a pointer is still down.
   const zoomButton=(id,label,body)=>btn('chartZoom',body,id,'',label)
@@ -347,9 +344,9 @@ function graph(item,kind='value',home=false){
     ${home?'':`<small>${gestures}</small>`}</div>`:''
   function historyStatus(){
     stopHistoryWake()
-    if(!canLoad)return ''
+    if(!canLoad)return null
     const job=range.base&&backfill?.key===key&&backfill.screen===route()?backfill:null
-    if(job?.loading)return '<div class="historyStatus" role="status">正在載入較早的走勢…</div>'
+    if(job?.loading)return {text:'正在載入較早的走勢…',loading:true}
     const incomplete=range.partial||subset||item.partial||job?.missing||!job&&unavailable
     const limit=online&&incomplete&&historyLimit(index)
     if(limit){
@@ -357,16 +354,48 @@ function graph(item,kind='value',home=false){
       resumeHistory()
       const reason=limit.code===429?'限流（429）':limit.code?'拒絕查詢（'+limit.code+'）':'暫停查詢'
       const time=new Date(limit.at).toLocaleTimeString('zh-TW',{hour12:false})
-      return `<div class="historyStatus" role="status">${limit.name} ${reason} · ${time} 自動補價</div>`
+      return {text:`${limit.name} ${reason} · ${time} 自動補價`,rateLimited:limit.code===429}
     }
-    if(job?.message)return `<div class="historyStatus" role="status">${job.message}${job.retry?btn('retryWindow','重新下載','','textbtn'):''}</div>`
-    if(job&&!range.partial&&!subset)return ''
+    if(job?.message)return {text:job.message,action:job.retry?btn('retryWindow','重新下載','','textbtn'):''}
+    if(job&&!range.partial&&!subset)return null
     const older=range.base&&range.from<full.from
     const status=pending?(older?'正在載入較早的走勢…':'正在載入'+spans[span]+'走勢…'):
       unavailable?'部分歷史報價未能取得，已保留快取':
       range.partial&&interactive?(!range.points.length?(index?'此期間沒有交易報價，可切換較長區間':'試著縮小圖表或移至其他日期'):
         range.lateStart?'僅有 '+dt(range.points[0][0])+' 起的部分資料':'所選區間僅有部分資料'):''
-    return status?`<div class="historyStatus" role="status">${status}${interactive?retry:''}</div>`:''
+    return status?{text:status,action:interactive?retry:'',loading:pending}:null
+  }
+  // The retry timer belongs to the chart. Opening and closing the report
+  // only reads its current state, even before the first quote arrives.
+  chartDetail.status=()=>{
+    const status=historyStatus()
+    const message=status?`<div class="historyStatus" role="status">${esc(status.text)}${status.action||''}</div>`:''
+    if(!home){
+      $('#chartStatus').innerHTML=message
+      return
+    }
+    const badge=$('.quoteBadge')
+    if(!badge)return
+    const missing=item.partial&&known(item.value)
+    const stale=stamp&&now-stamp>15*60000
+    let label=''
+    if(missing||subset)label='缺價'
+    else if(status?.loading)label='補價中'
+    else if(status?.rateLimited)label='限流'
+    else if(status)label='缺價'
+    else if(syncing||stale)label='提醒'
+    badge.hidden=!label
+    badge.querySelector('span').textContent=label
+    badge.classList.toggle('loading',!!status?.loading)
+    badge.setAttribute('aria-label',`報價狀態，${label}，查看詳情`)
+    const line=(name,content)=>content?`<div class="quoteIssue"><small>${name}</small>${content}</div>`:''
+    chartDetail.report=line('持倉估值',missing?'部分持倉未計價，合計只包含有報價的持倉。':'')+
+      line('歷史走勢',subset?`<div id="chartCoverage">${esc(subset)}</div>`:'')+
+      line('行情更新',message?`<div id="chartStatus">${message}</div>`:'')+
+      line('交易紀錄',syncing?'交易同步未完成':'')+
+      line('最近報價',stale?dt(stamp):'')
+    const report=$('#quoteReport')
+    if(report)report.innerHTML=chartDetail.report||note('報價已更新，目前沒有其他提醒。')
   }
   if(tools)scrubbing=()=>{
     let custom
@@ -410,18 +439,17 @@ function graph(item,kind='value',home=false){
         $('#chartStart').innerHTML=baseline()
       }
       subset=chartDetail.subset=next.timeline.subset
-      $('#chartCoverage').textContent=subset||''
+      if(!home)$('#chartCoverage').textContent=subset||''
       chartDetail.carry=next.carry
       chartDetail.data=next.points
       chartDetail.zoomed=!!next.base
       updateTools()
       if(!refreshed&&online)queueBackfill()
     },()=>{
-      $('#chartStatus').innerHTML=historyStatus()
+      chartDetail.status()
       if(!range.base&&Date.now()-now>=60000)render()
     })
     chartDetail.defer=apply.defer
-    chartDetail.status=()=>{$('#chartStatus').innerHTML=historyStatus()}
     chartDetail.rebase=()=>{
       if(!online||key!==chartKey())return
       const {page,id}=route()
@@ -443,10 +471,9 @@ function graph(item,kind='value',home=false){
   return `<div class="hero">${prev}<div class="figure${tools?' hasTools':''}"><div id="reading">${reading()}</div>${tools}</div>${chart}${controls}
     ${noBalance?'':`<div class="periods" role="group" aria-label="圖表期間">${daily}${more}</div>`}${stats}
     ${!home&&yearlyLimit?`<p class="coverage">${yearlyLimit}</p>`:''}
-    ${home?'':`<div id="chartStart">${baseline()}</div>`}
-    <p id="chartCoverage" class="coverage">${subset||''}</p>
-    <div id="chartStatus">${historyStatus()}</div>
-    ${asOf(home?homeFlags:info)}</div>`
+    ${home?'':`<div id="chartStart">${baseline()}</div>
+      <p id="chartCoverage" class="coverage">${subset||''}</p>
+      <div id="chartStatus"></div>${asOf(info)}`}</div>`
 }
 
 function historySheet(){
@@ -1033,7 +1060,7 @@ function wallet(){
     title('本機資料')+`<div class="fileActions">${files}</div>`+
     actionRow('files','folder','匯入本機資料','CLI 餘額、交易紀錄、歷史價格')+
     actionRow('raw','pen','編輯原始 YML','代幣、投資組合、成本與進階設定')+
-    btn('clear','清除本機資料','','remove')+note('Luma 1.5.5 · 本機加密儲存，僅提供唯讀查詢。')
+    btn('clear','清除本機資料','','remove')+note('Luma 1.5.6 · 本機加密儲存，僅提供唯讀查詢。')
 }
 function render(enter=false){
   const {page,id}=route()
@@ -1066,6 +1093,7 @@ function render(enter=false){
     $('nav').innerHTML=navs.map(([key,s])=>`<button ${attr(key)}${key===current?' class="selected" aria-current="page"':''}><span>${icon(key,23)}</span>${s}</button>`).join('')
   }
   if(scrubbing)scrubbing()
+  chartDetail?.status()
   const field=$('#search')
   if(field){
     field.oninput=()=>{
@@ -2147,6 +2175,7 @@ async function action(key,id){
     case 'asset':case 'group':case 'holdings':case 'equity':return navigate(key,id)
     case 'viewMode':return viewMode(id)
     case 'quoteMenu':return quoteMenu()
+    case 'quoteStatus':return sheet('報價狀態',`<div id="quoteReport" aria-live="polite">${chartDetail.report}</div>`)
     case 'priceSource':close();return priceSource(id)
     case 'alerts':return priceWarnings()
     case 'quantity':return editQty(asset(id))

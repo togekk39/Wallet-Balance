@@ -1297,6 +1297,32 @@ solana:
    const points=n=>Array.from({length:n*24+1},(_,i)=>[Date.now()-1500-(n*24-i)*h,100+Math.sin(i/14)])
    const historyCalls=[]
    const baseQueries=count('query')
+   // 27 assets have a spot value, 8 have a full history, and one more
+   // holding is unpriced. The three notices should share one control.
+   const tokens={},holdings={'@native':0},entries={}
+   for(let i=0;i<28;i++){
+     const id='test-'+i
+     tokens[id]={symbol:'TEST'+i,coingecko:id}
+     holdings[id]=1
+     if(i<27)entries['USD:'+id]={series:points(i<8?40:1)}
+   }
+   store.profile=JSON.stringify({...eqProfile,online:true,holdings:{solana:holdings},
+     raw:JSON.stringify({fiat:['USD'],solana:{addresses:[owner],tokens}})})
+   store.prices=JSON.stringify({entries,geckoStatus:429,geckoRetry:Date.now()+600000})
+   const beforePrices=count('price')
+   await load()
+   await p.waitForTimeout(300)
+   assert.equal(await p.innerText('.quoteBadge'),'缺價')
+   assert.doesNotMatch(await p.innerText('#main'),/8 \/ 27|429|部分持倉未計價|自動補價/)
+   const initial=await chartRange()
+   await click('quoteStatus')
+   const report=await p.innerText('#quoteReport')
+   assert.match(report,/8 \/ 27/)
+   assert.match(report,/CoinGecko 限流（429） · \d+:\d+:\d+ 自動補價/)
+   assert.match(report,/部分持倉未計價/)
+   await click('close')
+   assert.deepEqual(await chartRange(),initial)
+   assert.equal(count('price'),beforePrices)
    for(const page of ['home','group']){
      const stockView=page==='group',stamp=Date.now()
      const profile={...eqProfile,stockView,online:true,raw:eqProfile.raw
@@ -1316,11 +1342,14 @@ solana:
      await load()
      if(page==='group')await click('group','p0')
      await p.waitForTimeout(240)
-     assert.equal(await p.innerText('#chartCoverage'),'')
+     if(page==='home')assert(!await p.isVisible('.quoteBadge'))
+     else assert.equal(await p.innerText('#chartCoverage'),'')
      await click('chartZoom','out')
+     if(page==='home')await click('quoteStatus')
      await p.locator('#chartStatus').filter({hasText:'限流（429）'}).waitFor()
      assert.match(await p.innerText('#chartStatus'),/自動補價/)
      assert.match(await p.innerText('#chartCoverage'),/1 \/ 2/)
+     if(page==='home')await click('close')
      const atLeft=async()=>assert.match(await p.locator('.curve path[stroke="#1570ff"]').getAttribute('d'),/^M0,/)
      await atLeft()
      await click('chartZoom','left')
@@ -1329,7 +1358,13 @@ solana:
      assert(target[2]>1200)
      assert.equal(historyCalls.length,1)
      await screen('limited-'+page)
-     await p.waitForFunction(()=>document.querySelector('#chartCoverage')?.textContent===''&&
+     if(page==='home'){
+       await click('quoteStatus')
+       await p.locator('#quoteReport').filter({hasText:'報價已更新'}).waitFor({timeout:6500})
+       assert(!await p.isVisible('.quoteBadge'))
+       assert.doesNotMatch(await p.innerText('#quoteReport'),/429|自動補價|1 \/ 2/)
+       await click('close')
+     }else await p.waitForFunction(()=>document.querySelector('#chartCoverage')?.textContent===''&&
        document.querySelector('#chartStatus')?.textContent==='',null,{timeout:6500})
      assert.equal(historyCalls.length,2)
      assert(historyCalls[1].at-historyCalls[0].at>=1750)
@@ -1346,10 +1381,13 @@ solana:
      await load()
      if(page==='group')await click('group','p0')
      await click('chartZoom','out')
+     if(page==='home')await click('quoteStatus')
      assert.match(await p.innerText('#chartCoverage'),/1 \/ 2/)
+     if(page==='home')await click('close')
      await atLeft()
      await click('chartZoom','reset')
-     assert.equal(await p.innerText('#chartCoverage'),'')
+     if(page==='home')assert(!await p.isVisible('.quoteBadge'))
+     else assert.equal(await p.innerText('#chartCoverage'),'')
      assert.equal(historyCalls.length,2)
    }
    assert.equal(count('query'),baseQueries)
@@ -1370,7 +1408,10 @@ solana:
      return {prices:Array.from({length:2161},(_,i)=>[stamp-(2160-i)*3600000,i+1])}
    }
    await load()
-   await p.locator('#chartStatus').filter({hasText:'自動補價'}).waitFor()
+   await p.locator('.quoteBadge').filter({hasText:'限流'}).waitFor()
+   await click('quoteStatus')
+   assert.match(await p.innerText('#chartStatus'),/自動補價/)
+   await click('close')
    await p.waitForFunction(()=>Number(document.querySelector('#chart')?.dataset.points)>600)
    assert.equal(attempts,2)
    await click('span','7')
@@ -1378,7 +1419,7 @@ solana:
    assert.equal(attempts,2)
    store.prices='{}'
    await load()
-   await p.locator('#chartStatus').filter({hasText:'自動補價'}).waitFor()
+   await p.locator('.quoteBadge').filter({hasText:'限流'}).waitFor()
    await click('wallet')
    await p.waitForTimeout(1600)
    assert.equal(attempts,3)
@@ -1417,7 +1458,7 @@ solana:
  await click('chartZoom','left')
  const requested=await chartRange()
  assert(requested[1]<hours[0])
- await p.getByText('正在載入較早的走勢…').waitFor()
+ await p.locator('.quoteBadge.loading').waitFor()
  const yEarlier=Math.round((await p.locator('#chart').boundingBox()).y+78)
  await touch('touchStart',66,yEarlier)
  await touch('touchMove',102,yEarlier)
@@ -1486,7 +1527,7 @@ solana:
    assert.equal(ranged.length,0)
    await touch('touchStart',65,y)
    await touch('touchMove',160,y)
-   await p.getByText('正在載入較早的走勢…').waitFor()
+   await p.locator('.quoteBadge.loading').waitFor()
    assert.equal(ranged.length,1)
    const dragged=await chartRange()
    assert(dragged[0]<before[0])
@@ -1510,7 +1551,7 @@ solana:
      [{x:160-d,y,id:1},{x:160+d,y,id:2}]:[]})
    await pair('touchStart',135)
    await pair('touchMove',24)
-   await p.getByText('正在載入較早的走勢…').waitFor()
+   await p.locator('.quoteBadge.loading').waitFor()
    assert.equal(ranged.length,2)
    const pinched=await chartRange()
    release()
@@ -1528,7 +1569,7 @@ solana:
    await click('span','30')
    await p.waitForTimeout(300)
    await click('chartZoom','in')
-   await p.getByText('正在載入較早的走勢…').waitFor()
+   await p.locator('.quoteBadge.loading').waitFor()
    assert.equal(ranged.length,3)
    const inside=await chartRange()
    release()
@@ -1539,7 +1580,7 @@ solana:
    // queued, and switching pages while it is pending cannot replace it.
    await click('chartZoom','out')
    await click('chartZoom','out')
-   await p.getByText('正在載入較早的走勢…').waitFor()
+   await p.locator('.quoteBadge.loading').waitFor()
    const initial=ranged.length
    await click('chartZoom','left')
    await click('chartZoom','left')

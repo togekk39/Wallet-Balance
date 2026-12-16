@@ -65,7 +65,7 @@ final class Bulletins {
             c.setUseCaches(false);
             c.setConnectTimeout(8000);
             c.setReadTimeout(12000);
-            c.setRequestProperty("User-Agent","Luma/1.5.5 (Android)");
+            c.setRequestProperty("User-Agent","Luma/1.5.6 (Android)");
             if ("arbitrum:votes".equals(key)) {
                 c.setRequestMethod("POST");
                 c.setDoOutput(true);
