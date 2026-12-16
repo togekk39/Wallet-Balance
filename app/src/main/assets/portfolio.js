@@ -462,27 +462,50 @@ export function buildPortfolio(config, holdings, rows, quote, currency, now = Da
   return result
 }
 
-// Even many quotes since midnight can cut a whole basket down to a few
-// hours. Use a fixed, labelled set of holdings covering the selected start.
-// Keep all positions in the headline value. Never backdate a new quote.
+// The model is immutable between quote updates. Cache the last basket and
+// cumulative unpriced time so a drag needn't re-sum all holdings per pixel.
+const baskets=new WeakMap(),outages=new WeakMap()
+function coverage(values,from,to,tolerance){
+  const start=bound(values,from),end=bound(values,to,true)
+  const carry=start>0&&from-values[start-1][0]<=tolerance&&values[start]?.[0]!==from
+  const i=carry?start-1:start
+  if(end-i<2)return null
+  let gaps=outages.get(values)
+  if(!gaps){
+    gaps=[0]
+    for(let j=1;j<values.length;j++){
+      gaps.push(gaps[j-1]+Math.max(0,values[j][0]-values[j-1][0]-AS_OF_LIMIT))
+    }
+    outages.set(values,gaps)
+  }
+  const first=carry?from:values[i][0]
+  return {first,duration:values[end-1][0]-first-(gaps[end-1]-gaps[i])}
+}
+// Choose a single basket over the *visible* interval. A lone old quote and
+// a fresh cluster must not hide a longer history in another holding.
 export function chartHoldings(item,from,to){
   const full={series:item.valueSeries,subset:''}
   if(!item.assets)return full
   const members=item.assets.filter(a=>!a.excluded&&known(a.value)&&(a.qty!==0||a.historyMode==='trades'))
-  const tolerance=startTolerance(to-from)
-  const earliest=values=>{
-    const start=bound(values,from),end=bound(values,to,true)
-    if(start>=end)return Infinity
-    if(start&&from-values[start-1][0]<=tolerance&&values[start][0]!==from)return from
-    return end-start>=2?values[start][0]:Infinity
-  }
-  const starts=members.map(a=>Math.max(earliest(a.series),earliest(a.valueSeries)))
-  const best=Math.min(...starts)
+  if(members.length<2)return full
+  const tolerance=startTolerance(to-from),slack=Math.min(tolerance,(to-from)*.08)
+  const spans=members.map(a=>{
+    const prices=coverage(a.series,from,to,tolerance)
+    const values=coverage(a.valueSeries,from,to,tolerance)
+    return prices&&values?{first:Math.max(prices.first,values.first),
+      duration:Math.min(prices.duration,values.duration)}:null
+  })
+  const longest=Math.max(...spans.map(s=>s?.duration??-Infinity))
+  const candidates=spans.map(s=>s&&s.duration>=longest-slack?s.first:Infinity)
+  const best=Math.min(...candidates)
   if(!known(best))return full
-  const cutoff=best+Math.min(tolerance,(to-from)*.08)
-  const usable=members.filter((a,i)=>known(starts[i])&&(!from||starts[i]<=cutoff))
+  const usable=members.filter((a,i)=>candidates[i]<=best+slack)
   if(!usable.length||usable.length===members.length)return full
+  const last=baskets.get(item)
+  if(last&&last.usable.length===usable.length&&usable.every((a,i)=>a===last.usable[i]))return last.result
   const series=combinedHistory(usable)
-  if(!known(earliest(series)))return full
-  return {series,subset:`走勢與漲跌僅含有歷史報價的 ${usable.length} / ${members.length} 項資產`}
+  if(!coverage(series,from,to,tolerance))return full
+  const result={series,subset:`走勢與漲跌僅含有歷史報價的 ${usable.length} / ${members.length} 項資產`}
+  baskets.set(item,{usable,result})
+  return result
 }

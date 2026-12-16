@@ -54,7 +54,9 @@ export function historyGap(series,from,to,now,exchange=false){
     3600000:startTolerance(now-time,exchange)
   const missing=(a,b,edge)=>{
     const tolerance=toleranceAt(a)
-    const threshold=exchange?tolerance:Math.max((to-from)/100,edge?tolerance:1.75*tolerance)
+    // A provider can sample just before one UTC hour and just after the
+    // next. Hourly cache buckets then leave a gap of nearly two hours.
+    const threshold=exchange?tolerance:Math.max((to-from)/100,edge?tolerance:2.25*tolerance)
     if(b-a<=threshold)return
     first=Math.min(first,a)
     last=Math.max(last,b)
@@ -73,6 +75,12 @@ export function historyGap(series,from,to,now,exchange=false){
   return null
 }
 function windowData(timeline,from,to){
+  // A portfolio's common history can be much shorter than its members'
+  // cached histories. Resolve again on every pan, pinch, restore and reset.
+  if(timeline.holdings){
+    const {series,subset}=timeline.holdings(from,to)
+    timeline={...timeline,points:series,subset}
+  }
   const series=timeline.points
   const start=bound(series,from),end=bound(series,to,true)
   const duration=to-from
@@ -91,18 +99,30 @@ function windowData(timeline,from,to){
     partial:points.length<2||lateStart||to-points[points.length-1][0]>tail}
 }
 
-// A fixed preset always uses wall-clock time. Online price charts can reach
-// the provider's history horizon while loading data. "All" opens on the
-// available samples, but can also move back online. Never plot future data.
-export function chartWindow(series,days,now=Date.now(),historyDays=0,exchange=false){
+// The preset identifiers 30/90/365 also select the provider's resolution.
+// The visible month, quarter and year are calendar intervals in local time.
+export function periodStart(days,now,first=0){
+  if(days===999)return first
+  const months=days===30?1:days===90?3:days===365?12:0
+  if(!months)return now-days*day
+  const date=new Date(now),dayOfMonth=date.getDate()
+  date.setMonth(date.getMonth()-months,1)
+  const last=new Date(date.getFullYear(),date.getMonth()+1,0).getDate()
+  date.setDate(Math.min(dayOfMonth,last))
+  return date.getTime()
+}
+
+// Even "All" ends at the phone's current time. A stale close remains at
+// its actual timestamp instead of becoming the end of the time axis.
+export function chartWindow(series,days,now=Date.now(),historyDays=0,exchange=false,holdings){
   const all=days===999
   const end=bound(series,now,true)
   const points=end===series.length?series:series.slice(0,end)
   const first=points[0]?.[0]??now
-  const to=all&&end?points[end-1][0]:now
-  const from=all?first:now-days*day
+  const to=now
+  const from=periodStart(days,now,first)
   const earliest=Math.min(first,now-historyDays*day)
-  const timeline={points,from:Math.min(earliest,from),earliest,to,now,exchange}
+  const timeline={points,from:Math.min(earliest,from),earliest,to,now,exchange,holdings}
   const preset=windowData(timeline,from,to)
   preset.days=days
   if(all)preset.partial=false
@@ -204,11 +224,15 @@ function timestamp(time){
 export function plot(range,step){
   const {points,from,to}=range
   const {path,start,end,left,right}=points.length?geometry(points,width,height,step,range):{}
+  const dates=new Date(from).toDateString()!==new Date(to).toDateString()
+  const years=new Date(from).getFullYear()!==new Date(to).getFullYear()
+  const endpoints=!range.base&&to-from>=4*60_000
   const labels=Array.from({length:5},(_,i)=>{
     const d=new Date(from+(to-from)*i/4)
-    const label=to-from<4*60_000?clock(d)+':'+pad(d.getSeconds()):
-      to-from<=day?(i%4===0&&new Date(from).toDateString()!==new Date(to).toDateString()?date(d)+' ':'')+clock(d):to-from<4*day?date(d)+' '+pad(d.getHours())+'時':
-      to-from>180*day?String(d.getFullYear()).slice(-2)+'/'+pad(d.getMonth()+1):date(d)
+    const label=endpoints&&i%4===0?(years?d.getFullYear()+'/':'')+date(d)+' '+clock(d):
+      to-from<4*60_000?clock(d)+':'+pad(d.getSeconds()):
+      to-from<=day?(i%4===0&&dates?date(d)+' ':'')+clock(d):to-from<4*day?date(d)+' '+pad(d.getHours())+'時':
+      to-from>365*day?d.getFullYear()+'/'+pad(d.getMonth()+1):date(d)
     return '<span>'+label+'</span>'
   })
   const last=Math.max(0,points.length-1)
@@ -229,7 +253,7 @@ export function plot(range,step){
       '<text x="187" y="76" fill="var(--secondary)" font-size="14" text-anchor="middle">此區間暫無資料</text>'}
     <g id="cursor" style="display:none"><path stroke="var(--blue)" opacity=".7" stroke-width="1.2" stroke-dasharray="3 3" d="M0,-14V166"/>
       <circle id="dot" cy="0" r="6" stroke="var(--bg)" stroke-width="2.5" fill="var(--blue)"/></g>
-  </svg><div class="axis${to-from<4*day&&new Date(from).toDateString()!==new Date(to).toDateString()?' detailed':''}" style="pointer-events:none">${labels.join('')}</div><span class="chartStamp" aria-hidden="true" hidden></span></div>`
+  </svg><div class="axis${endpoints||to-from<4*day&&dates?' detailed':''}" style="pointer-events:none">${labels.join('')}</div><span class="chartStamp" aria-hidden="true" hidden></span></div>`
 }
 
 // Preserve capture while replacing the graphics under the fingers.

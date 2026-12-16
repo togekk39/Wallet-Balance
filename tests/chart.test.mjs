@@ -1,9 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {chartWindow, plot, scrub, zoomRange, resetRange, panRange, restoreRange, historyPeriod} from '../app/src/main/assets/chart.js'
+import {chartWindow, periodStart, plot, scrub, zoomRange, resetRange, panRange, restoreRange, historyPeriod} from '../app/src/main/assets/chart.js'
 import {chartHoldings, buildPortfolio} from '../app/src/main/assets/portfolio.js'
 
 const now=Date.UTC(2026,1,10,12), day=86400000
+const lengths={1:1,7:7,30:31,90:92,365:365}
 
 test('a cached day cannot fill the x-axis or masquerade as a year',()=>{
   const series=[[now-day,91],[now-day/2,105],[now,92]]
@@ -23,14 +24,14 @@ test('a cached day cannot fill the x-axis or masquerade as a year',()=>{
 
 test('all fixed windows omit stale observations and bound the high and low to that period',()=>{
   const spans=[1,7,30,90,365]
-  const series=[...spans].reverse().map(days=>[now-days*day,days])
+  const series=[...spans].reverse().map(days=>[now-lengths[days]*day,days])
   series.push([now,0.5])
   for(const [i,days] of spans.entries()){
     const range=chartWindow(series,days,now)
     assert.equal(range.points.length,i+2)
     assert.equal(range.high,days)
     assert.equal(range.low,0.5)
-    assert.equal(range.to-range.from,days*day)
+    assert.equal(range.to-range.from,lengths[days]*day)
     assert.equal(range.partial,false)
   }
   assert.equal(chartWindow(series,1,now+2*day).points.length,0)
@@ -117,10 +118,10 @@ test('presets select the initial viewport without limiting panning or zoom-out',
   for(const days of [1,7,30,90,365]){
     const preset=chartWindow([...archive,[now+day,777]],days,now)
     const earlier=panRange(preset,-1)
-    const oldest=Math.min(400,days*2)
+    const duration=lengths[days],oldest=Math.min(400,duration*2)
     assert.equal(earlier.from,now-oldest*day)
-    assert.equal(earlier.to-earlier.from,days*day)
-    assert.equal(earlier.low,oldest-days)
+    assert.equal(earlier.to-earlier.from,duration*day)
+    assert.equal(earlier.low,oldest-duration)
     assert.equal(earlier.high,oldest)
     assert.equal(panRange(earlier,10),preset)
     assert.equal(resetRange(earlier),preset)
@@ -273,10 +274,10 @@ test('pinch, horizontal pan, long press and double tap use the same chart and pr
 
 test('all rolling presets carry the actual quote just before the start, not the first quote today',()=>{
   const days=[1,7,30,90,365]
-  const values=[...days].reverse().map(d=>[now-d*day-5000,d]).concat([[now-day/2,11],[now,15]])
+  const values=[...days].reverse().map(d=>[now-lengths[d]*day-5000,d]).concat([[now-day/2,11],[now,15]])
   for(const d of days){
     const view=chartWindow(values,d,now)
-    assert.equal(view.from,now-d*day)
+    assert.equal(view.from,now-lengths[d]*day)
     assert(view.carry&&!view.partial)
     assert.deepEqual(view.points[0],[view.from-5000,d])
     assert.match(plot(view),/d="M0,/)
@@ -305,4 +306,58 @@ test('a late holding with multiple quotes today cannot shorten the entire histor
     assert.match(view.subset,/1 \/ 2/)
     assert.deepEqual(view.series,[[start-1000,200],[now-day/3,212],[now,220]])
   }
+})
+
+test('calendar presets clamp to a valid local date and preserve time even in leap years',()=>{
+  const local=(year,month,d)=>new Date(year,month-1,d,14,35,27,125).getTime()
+  for(const [at,preset,start] of [
+    [local(2024,3,31),30,local(2024,2,29)],
+    [local(2025,3,31),30,local(2025,2,28)],
+    [local(2026,1,31),30,local(2025,12,31)],
+    [local(2026,5,31),90,local(2026,2,28)],
+    [local(2024,2,29),365,local(2023,2,28)],
+    [local(2024,12,16),365,local(2023,12,16)]
+  ]){
+    const range=chartWindow([[start,21],[at-3600000,22]],preset,at)
+    assert.equal(periodStart(preset,at),start)
+    assert.deepEqual([range.from,range.to],[start,at])
+  }
+})
+test('all ends now, never at the last cached quote, and does not fabricate a current value',()=>{
+  const prices=[[now-31*day,11],[now-3*day,12]]
+  const all=chartWindow([...prices,[now+1,13]],999,now)
+  assert.deepEqual([all.from,all.to],[now-31*day,now])
+  assert.deepEqual(all.points,prices)
+})
+
+test('pan chooses a constant subset at both visible boundaries even without a network reply',()=>{
+  const portfolio={tokens:{X:{symbol:'NVDAx',coingecko:'nvidia-xstock'}}}
+  const config={solana:{portfolios:[portfolio]}}
+  const points=(d,p)=>Array.from({length:d*24+1},(_,i)=>[now-(d*24-i)*3600000,p])
+  const model=buildPortfolio(config,{solana:{'@native':2,X:3}},[],a=>({
+    series:a.stock?points(95,50):points(32,10)
+  }),'USD',now)
+  const home=model.total
+  const holdings=(from,to)=>chartHoldings(home,from,to)
+  const base=chartWindow(home.valueSeries,30,now,365,false,holdings)
+  const wider=zoomRange(base,.5)
+  const past=panRange(wider,-.5)
+  assert.equal(base.high,170)
+  assert.match(past.timeline.subset,/1 \/ 2/)
+  assert.equal(past.points[0][0],past.from)
+  assert.equal(past.points.at(-1)[0],past.to)
+  assert.equal(past.points.length,62*24+1)
+  assert(past.points.every(([,v])=>v===150))
+  assert.equal(restoreRange(past,now-20*day,now-10*day).high,170)
+  assert.equal(resetRange(past).high,170)
+  assert.equal(home.value,170)
+})
+test('a stale isolated point cannot hide another holding’s continuous prices',()=>{
+  const series=Array.from({length:151},(_,i)=>[now-(150-i)*day/5,10])
+  const model=buildPortfolio({solana:{tokens:{X:{symbol:'NVDAx',coingecko:'nvidia-xstock'}}}},
+    {solana:{'@native':4,X:2}},[],a=>({series:a.stock?series:[series[0],...series.slice(-4)]}),'USD',now)
+  const actual=chartHoldings(model.total,now-30*day,now)
+  assert.match(actual.subset,/1 \/ 2/)
+  assert.deepEqual(actual.series,series.map(([time])=>[time,20]))
+  assert.equal(model.total.value,60)
 })

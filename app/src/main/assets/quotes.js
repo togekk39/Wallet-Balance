@@ -1,6 +1,6 @@
 // Read-only public prices. This module has no access to the wallet or RPC client.
 // Only the public CoinGecko ID and display currency enter the URL builder.
-import {bound,historyGap,startTolerance} from './chart.js'
+import {bound,historyGap,startTolerance,periodStart} from './chart.js'
 const CG = 'https://api.coingecko.com/api/v3'
 const CC = 'https://min-api.cryptocompare.com/data'
 const MIN = 60_000
@@ -80,6 +80,7 @@ function store(cache, id, currency, data) {
 // Each bucket gets the most recent actual observation. No synthetic prices.
 function mergeSeries(old, rows, now, focus) {
   const buckets = new Map()
+  const month=periodStart(30,now),quarter=periodStart(90,now),year=periodStart(365,now)
   for (const row of [...(old || []), ...rows]) {
     if (!Array.isArray(row)) continue
     const [t, p] = row
@@ -90,7 +91,7 @@ function mergeSeries(old, rows, now, focus) {
       age < 31 * DAY ? 3 * HOUR : age < 91 * DAY ? 6 * HOUR : DAY
     // A fixed UTC bucket can straddle a rolling cutoff. Keep the last
     // pre-cutoff price even when a newer sample is in that same bucket.
-    const band = age>=365*DAY?5:age>=90*DAY?4:age>=30*DAY?3:age>=7*DAY?2:age>=DAY?1:0
+    const band = t<=year?5:t<=quarter?4:t<=month?3:age>=7*DAY?2:age>=DAY?1:0
     const key = step + ':' + Math.floor(t / step) + ':' + band
     if (!buckets.has(key) || t >= buckets.get(key)[0]) buckets.set(key, [t, p])
   }
@@ -119,16 +120,25 @@ export function getQuote(asset, currency, cache = {}) {
 }
 
 // A provider's rate limit applies to the whole batch, not just a single asset.
-// Keep failures out of the UI and retain all cached observations when offline.
+// Remember only a numeric status and deadline, never a response or URL.
 async function request(provider, path, cache, get) {
-  const blocked = provider === CG ? 'geckoRetry' : 'compareRetry'
+  const source=provider===CG?'gecko':'compare'
+  const blocked=source+'Retry'
   if (cache[blocked] > Date.now()) return null
   try {
-    return await get(provider + path)
+    const data=await get(provider+path)
+    if(Number(data?.status?.error_code)===429)throw Object.assign(Error('429'),{status:429})
+    return data
   } catch (error) {
-    const message = String(error?.status || error?.message || '')
-    if (/\b429\b/.test(message)) cache[blocked] = Date.now() + Math.max(MIN,error?.retryAfterMs||0)
-    if (/\b(401|403)\b/.test(message)) cache[blocked] = Date.now() + HOUR
+    const status=Number(String(error?.status||error?.message||'').match(/\b(429|401|403)\b/)?.[0])
+    if(status){
+      const delay=status===429?(error?.retryAfterMs>0?Math.max(1000,error.retryAfterMs):MIN):HOUR
+      const until=Date.now()+delay
+      if(!(cache[blocked]>until)){
+        cache[blocked]=until
+        cache[source+'Status']=status
+      }
+    }
     return null
   }
 }
@@ -214,14 +224,18 @@ export async function backfillHistory(asset,currency,cache,get,view,force=false,
   const last=attempts.get(key)
   const fine=view.to-view.from<=14*DAY
   if(!force&&last?.until>now&&last.from<=gap.from&&last.to>=gap.to&&(!fine||last.fine))return false
-  // Read a buffer on the older side for the next drag. The request uses
-  // rounded timestamps and never includes wallet details or precise gesture times.
-  const margin=Math.min(30*DAY,2*Math.max(DAY,view.to-view.from))
-  const from=Math.max(Math.ceil((now-365*DAY+MIN)/HOUR),Math.floor((gap.from-margin)/HOUR))*HOUR
+  // One request buys almost 90 days of hourly prices. Crossing 90 days
+  // changes CoinGecko's sampling to daily, so only do that for a large gap.
+  // Extend those daily requests to the beginning of the public year.
+  const earliest=Math.ceil((now-365*DAY+MIN)/HOUR)*HOUR
   const to=Math.min(Math.floor(now/MIN)*MIN,Math.ceil((gap.to+2*HOUR)/HOUR)*HOUR)
-  // Keep at most one small hourly region per asset. Otherwise re-bucketing
-  // to daily closes discards the newly fetched bars before the first paint.
-  const focus=fine?{from:Math.floor(view.from/HOUR)*HOUR-2*DAY,to:Math.ceil(view.to/HOUR)*HOUR+DAY}:null
+  const start=Math.floor(gap.from/HOUR)*HOUR-2*HOUR
+  const from=to-start>90*DAY?earliest:
+    Math.max(earliest,Math.min(start,Math.floor(to/HOUR)*HOUR-89*DAY))
+  // Keep the already visible part detailed as well. Fetching the left
+  // edge must not throw away the hourly prices on the right.
+  const detailTo=view.to-view.from<=90*DAY?Math.max(to,Math.ceil(view.to/HOUR)*HOUR):to
+  const focus=to-from<=90*DAY&&from<to?{from:Math.max(from,detailTo-90*DAY),to:detailTo}:null
   let rows=[]
   if(from<to&&gap.to>now-365*DAY){
     const data=await request(CG,'/coins/'+id+'/market_chart/range?vs_currency='+code.toLowerCase()+
@@ -229,13 +243,14 @@ export async function backfillHistory(asset,currency,cache,get,view,force=false,
     if(!valid())return false
     if(Array.isArray(data?.prices))rows=mergeSeries([],data.prices,now,focus)
       .filter(([time])=>time>=from&&time<=to)
-    // Some deployments can serve only trailing periods. Do not let a
-    // fresh preset TTL hide a gap in a narrower, translated viewport.
-    if(!rows.length&&data==null&&!(cache.geckoRetry>now)){
-      const days=[1,7,30,90,365].find(n=>now-gap.from<=n*DAY)||365
+    // Some deployments can serve only trailing periods. A response
+    // containing only unrelated dates is also a miss.
+    if(data?.prices?.length!==0&&!rows.some(([t])=>t>=gap.from-HOUR&&t<=gap.to+HOUR)&&
+        !(cache.geckoRetry>now)){
+      const days=now-gap.from<=89*DAY?90:365
       const fallback=await request(CG,'/coins/'+id+'/market_chart?vs_currency='+
         code.toLowerCase()+'&days='+days,cache,get)
-      if(Array.isArray(fallback?.prices))rows=mergeSeries([],fallback.prices,now,focus)
+      if(Array.isArray(fallback?.prices))rows=mergeSeries(fallback.prices,rows,now,focus)
     }
   }
   if(!valid())return false
@@ -252,8 +267,10 @@ export async function backfillHistory(asset,currency,cache,get,view,force=false,
   const series=rows.length?mergeSeries(rows,current.series||[],Date.now(),detail):current.series||[]
   if(rows.length)store(cache,id,code,{...current,series,focus:detail,checked:Date.now()})
   const missing=historyGap(series,view.from,view.to,now)
-  if(missing){
-    attempts.set(key,{from:older?gap.from:from,to:Math.max(to,gap.to),fine,until:Date.now()+MIN})
+  if(missing&&!(cache.geckoRetry>Date.now())&&!(own(ccSymbols,id)&&cache.compareRetry>Date.now())){
+    // Suppress only the failed view. The extra prefetch margin was never
+    // evidence that other periods had no data. A 429 is not an empty reply.
+    attempts.set(key,{from:gap.from,to:gap.to,fine,until:Date.now()+MIN})
     if(attempts.size>MAX_ENTRIES)attempts.delete(attempts.keys().next().value)
   }else attempts.delete(key)
   return !missing
@@ -261,7 +278,7 @@ export async function backfillHistory(asset,currency,cache,get,view,force=false,
 
 // CoinGecko uses 5-minute, hourly or daily sampling based on the requested span.
 // Cache coverage separately so a daily chart never blocks loading intraday detail.
-export async function refreshHistory(asset, currency, cache, get, days = 30, force = false) {
+export async function refreshHistory(asset, currency, cache, get, days = 30, force = false, basket = false) {
   const id = canonicalId(asset?.coingecko)
   const code = fiat(currency)
   if (!id || !code) return 0
@@ -276,8 +293,8 @@ export async function refreshHistory(asset, currency, cache, get, days = 30, for
   // Never use that timestamp alone as proof that the full range is cached.
   const samples = cached.series || []
   function coversStart(points,at) {
-    const start=at-span*DAY, i=bound(points,start)
-    const tolerance=startTolerance(span*DAY)
+    const start=periodStart(span,at), i=bound(points,start)
+    const tolerance=startTolerance(at-start)
     return i>0&&start-points[i-1][0]<=tolerance ||
       i<points.length&&points[i][0]-start<=tolerance
   }
@@ -288,39 +305,62 @@ export async function refreshHistory(asset, currency, cache, get, days = 30, for
     return samples.length > 1 ? 1 : 0
   }
   const gap = covered && !force && elapsed > 0 ? Math.ceil((elapsed + MIN) / DAY) : span
-  const windowDays = Math.min(span, gap)
+  // On a portfolio, one week, one month and three months can share a
+  // single hourly download per ID. Still request intraday samples for 1d.
+  const wide=basket&&gap>=span&&[7,30,90].includes(span)
+  // Three calendar months may exceed 90 days. If the hourly page is
+  // already fresh, only fetch the daily page that covers the earlier days.
+  const needDaily=wide&&span===90&&elapsed>=0&&elapsed<ttl&&
+    periodStart(span,since)<since-90*DAY&&samples[0]?.[0]<=since-90*DAY+HOUR
+  const windowDays = needDaily?365:wide?90:Math.min(span, gap)
+  let focus=cached.focus
   async function gecko(n) {
     const response = await request(CG, '/coins/' + id + '/market_chart?vs_currency=' +
       code.toLowerCase() + '&days=' + n, cache, get)
-    return mergeSeries([], Array.isArray(response?.prices) ? response.prices : [], Date.now())
+    const at=Date.now()
+    if(basket&&n===90&&response?.prices?.length)focus={from:at-90*DAY,to:at}
+    return mergeSeries([], Array.isArray(response?.prices) ? response.prices : [], at,focus)
   }
   let rows = await gecko(windowDays)
   // Some successful responses contain only today's readings. Keep intraday
   // samples, but retry once with a padded window, never beyond the API year.
   const needsStart=()=>!coversStart(rows,Date.now())&&!coversStart(samples,Date.now())
-  const start=Date.now()-span*DAY
+  const anchor=Date.now(),start=periodStart(span,anchor)
   const hasReference=points=>{
     const i=bound(points,start,true)-1
-    return i>=0&&start-points[i][0]<=startTolerance(span*DAY)
+    return i>=0&&start-points[i][0]<=startTolerance(anchor-start)
   }
-  if (rows.length && span < 365 && !hasReference(rows) && !hasReference(samples)) {
-    rows = mergeSeries(await gecko(span+1), rows, Date.now())
+  if (rows.length && windowDays<365 && span<365 && !hasReference(rows) && !hasReference(samples)&&
+      (!wide||span===90&&needsStart())) {
+    const extraDays=Math.ceil((anchor-start)/DAY)+1
+    const padding=basket&&span===1?90:wide?365:Math.max(span+1,extraDays)
+    rows=mergeSeries(await gecko(padding),rows,Date.now(),focus)
   }
   if (!rows.length || needsStart()) {
     const extra=await compareHistory(id,code,rows.length?span:windowDays,cache,get)
-    rows = mergeSeries(extra, rows, Date.now())
+    rows = mergeSeries(extra, rows, Date.now(),focus)
   }
   if (!rows.length) return 0
   const now = Date.now()
   // Re-read the item after the network await so a parallel spot refresh survives.
   const previous = entry(cache, id, code)
-  const series = mergeSeries(previous.series, rows, now, previous.focus)
+  if(focus===cached.focus)focus=previous.focus
+  const series = mergeSeries(previous.series, rows, now, focus)
   const complete = series.length>1 && coversStart(series,now) &&
     series[series.length-1][0]>=now-Math.min(span*DAY*.08,1.5*DAY)
   const saved={...previous.history}, shortReply={...previous.shortReply}
-  if(complete){saved[span]=now;delete shortReply[span]}
-  else{delete saved[span];shortReply[span]=now}
-  store(cache,id,code,{...previous,series,checked:now,history:saved,shortReply})
+  if(complete){
+    saved[span]=now
+    delete shortReply[span]
+    if(wide&&rows[0][0]<=now-90*DAY+HOUR)saved[90]=now
+    if(wide&&rows[0][0]<=now-364*DAY)saved[365]=now
+  }
+  else{
+    delete saved[span]
+    if(cache.geckoRetry>now)delete shortReply[span]
+    else shortReply[span]=now
+  }
+  store(cache,id,code,{...previous,series,focus,checked:now,history:saved,shortReply})
   return 1
 }
 

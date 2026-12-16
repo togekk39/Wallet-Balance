@@ -76,7 +76,10 @@ export function indexFeed(cache,get,enabled,clock=Date.now){
       return true
     }catch(error){
       if(enabled()){
-        if([401,403,429].includes(error.status))cache.indexRetry=clock()+Math.max(minute,error.retryAfterMs||0)
+        if([401,403,429].includes(error.status)){
+          cache.indexRetry=clock()+Math.max(minute,error.retryAfterMs||0)
+          cache.indexStatus=error.status
+        }
         errors.add(key)
       }
       return false

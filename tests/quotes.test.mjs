@@ -115,6 +115,7 @@ test('history is ordered, validated, deduplicated and merged with a parallel spo
 })
 
 test('cache distinguishes chart resolutions, reuses compatible history, updates only recent data', async t => {
+  const now=Date.UTC(2025,4,11,12) // April 11 to May 11 spans 30 days.
   let time = now
   t.mock.method(Date,'now',() => time)
   const cache = {}
@@ -276,13 +277,44 @@ test('samples in the same price bucket on opposite sides of a rolling cutoff bot
   const at=now+2*minute
   t.mock.method(Date,'now',()=>at)
   for(const days of [1,7,30,90]){
-    const cache={},calls=[],start=at-days*day
+    const length=({30:31,90:92})[days]||days
+    const cache={},calls=[],start=at-length*day
     await refreshHistory(stock,'USD',cache,async url=>{
       const n=Number(new URL(url).searchParams.get('days'))
       calls.push(n)
       return {prices:n===days?[[start+minute,31],[at,32]]:[[start-minute,30],[at,32]]}
     },days)
-    assert.deepEqual(calls,[days,days+1])
+    assert.deepEqual(calls,[days,length+1])
     assert.deepEqual(getQuote(stock,'USD',cache).series,[[start-minute,30],[start+minute,31],[at,32]])
   }
+})
+
+test('a broad portfolio history is shared across month and week without losing the day resolution',async t=>{
+  const stamp=Date.UTC(2026,3,30,12)
+  t.mock.method(Date,'now',()=>stamp)
+  const cache={},calls=[]
+  const get=async url=>{
+    const days=Number(new URL(url).searchParams.get('days'))
+    calls.push(days)
+    const step=days===1?5*minute:hour
+    return {prices:Array.from({length:days*day/step+1},(_,i)=>[stamp-days*day+i*step,30+i/100])}
+  }
+  for(const span of [30,7,30,90,1,7])await refreshHistory(stock,'USD',cache,get,span,false,true)
+  assert.deepEqual(calls,[90,1])
+  assert(getQuote(stock,'USD',cache).series.length>2200)
+})
+
+test('a 92-day calendar quarter reuses the hourly page and fetches the annual page once',async t=>{
+  const stamp=Date.UTC(2026,9,14,6,35)
+  t.mock.method(Date,'now',()=>stamp)
+  const cache={},calls=[]
+  const get=async url=>{
+    const days=Number(new URL(url).searchParams.get('days'))
+    calls.push(days)
+    const step=days>90?day:hour
+    return {prices:Array.from({length:days*day/step+1},(_,i)=>[stamp-days*day+i*step,100+i/100])}
+  }
+  for(const span of [30,7,90,365,30])await refreshHistory(stock,'USD',cache,get,span,false,true)
+  assert.deepEqual(calls,[90,365])
+  assert(getQuote(stock,'USD',cache).series.length>2400)
 })

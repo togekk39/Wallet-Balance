@@ -60,10 +60,14 @@ async function run(){
    if(op==='file')return text('examples/trades/01-buy.csv')
    if(op==='price'){
      assert(!v.includes(owner)&&!v.includes(mint))
-     if(marketReply)return JSON.stringify(await marketReply(v))
+     if(marketReply){
+       const reply=await marketReply(v)
+       return reply?.status===429?reply:JSON.stringify(reply)
+     }
      if(v.includes('market_chart/range?'))return JSON.stringify(intervalReply(v))
      const days=Number(new URL(v).searchParams.get('days'))
-     const prices=Array.from({length:101},(_,i)=>[now-(100-i)*864000*days,100+i*0.1])
+     const steps=days===90?90*24:100
+     const prices=Array.from({length:steps+1},(_,i)=>[now-(steps-i)*86400000*days/steps,100+i*10/steps])
      return JSON.stringify(v.includes('market_chart')?{prices}:{'nvidia-xstock':{usd:110},solana:{usd:110}})
    }
    if(op==='query'){
@@ -386,6 +390,7 @@ async function run(){
  assert.equal(JSON.parse(store.profile).raw,picker)
  assert.equal(await background('body'),'rgb(0, 0, 0)')
  await screen('wallet')
+ assert((await p.innerText('#main')).includes('Luma '+text('build.gradle').match(/versionName = '([^']+)'/)[1]))
  await click('appearance')
  assert.equal(await background('.sheet'),'rgb(0, 0, 0)')
  await click('theme','light')
@@ -475,18 +480,20 @@ async function run(){
  await touch('touchEnd')
  await pull(30)
  await p.waitForTimeout(420)
- // A pan beyond the cached month may fill older history, but horizontal
- // drags and short pulls must not trigger a current-price refresh.
+ // A month opens with extra cached hourly history. Moving beyond the month
+ // should reuse those prices without triggering a second download.
  const olderRequests=records.filter(r=>r[0]==='price').slice(spotCount)
- assert.equal(olderRequests.length,2)
- assert(olderRequests.every(r=>r[1].includes('/market_chart/range?')&&Number(new URL(r[1]).searchParams.get('from'))*1000<now-30*86400000))
+ assert.deepEqual(olderRequests,[])
+ assert((await chartRange())[0]<now-30*86400000)
+ assert((await chartRange())[2]>600)
+ assert.equal(records.filter(([op,url])=>op==='price'&&url.endsWith('days=90')).length,2)
  assert.equal(count('query'),rpcCount)
  const beforeRefresh=count('price')
  await pull(112,'pull')
  assert(count('price')>beforeRefresh)
  assert(records.filter(r=>r[0]==='price').slice(beforeRefresh).some(r=>r[1].includes('/simple/price')))
  assert.equal(count('query'),rpcCount)
- assert(!await p.isVisible('#pull'))
+ await p.locator('#pull').waitFor({state:'hidden'})
  const period=async days=>{
    await click('span',String(days))
    await p.waitForFunction(days=>{
@@ -1202,6 +1209,100 @@ solana:
  await screen('stock-oled')
  assert.deepEqual(JSON.parse(store.profile).holdings,eqProfile.holdings)
 
+ // A month shared by all positions hides older prices in a longer holding.
+ // Reproduce the 1.5.2 failure on the home and group charts while throttled.
+ {
+   const h=3600000
+   const points=n=>Array.from({length:n*24+1},(_,i)=>[Date.now()-1500-(n*24-i)*h,100+Math.sin(i/14)])
+   const historyCalls=[]
+   const baseQueries=count('query')
+   for(const page of ['home','group']){
+     const stockView=page==='group',stamp=Date.now()
+     const profile={...eqProfile,stockView,online:true,raw:eqProfile.raw
+       .replace('NVDAon','AAPLx').replace('nvidia-ondo-tokenized-stock','apple-xstock')}
+     const cached=n=>({spotChecked:stamp,series:points(n),history:{30:stamp}})
+     const existing={'USD:nvidia-xstock':cached(100),'USD:apple-xstock':cached(32),
+       'USD:solana':{spotChecked:stamp,series:[[stamp,1]]}}
+     store.profile=JSON.stringify(profile)
+     store.prices=JSON.stringify({entries:existing})
+     historyCalls.length=0
+     marketReply=async url=>{
+       assert(url.includes('/coins/apple-xstock/market_chart/range?'),url)
+       historyCalls.push({url,at:Date.now()})
+       if(historyCalls.length===1)return {status:429,retryAfterMs:1800}
+       return intervalReply(url)
+     }
+     await load()
+     if(page==='group')await click('group','p0')
+     await p.waitForTimeout(240)
+     assert.equal(await p.innerText('#chartCoverage'),'')
+     await click('chartZoom','out')
+     await p.locator('#chartStatus').filter({hasText:'限流（429）'}).waitFor()
+     assert.match(await p.innerText('#chartStatus'),/自動補價/)
+     assert.match(await p.innerText('#chartCoverage'),/1 \/ 2/)
+     const atLeft=async()=>assert.match(await p.locator('.curve path[stroke="#1570ff"]').getAttribute('d'),/^M0,/)
+     await atLeft()
+     await click('chartZoom','left')
+     await atLeft()
+     const target=await chartRange()
+     assert(target[2]>1200)
+     assert.equal(historyCalls.length,1)
+     await screen('limited-'+page)
+     await p.waitForFunction(()=>document.querySelector('#chartCoverage')?.textContent===''&&
+       document.querySelector('#chartStatus')?.textContent==='',null,{timeout:6500})
+     assert.equal(historyCalls.length,2)
+     assert(historyCalls[1].at-historyCalls[0].at>=1750)
+     assert(+new URL(historyCalls[1].url).searchParams.get('from')*1000<target[0])
+     assert.deepEqual((await chartRange()).slice(0,2),target.slice(0,2))
+     await atLeft()
+     await click('chartZoom','right')
+     await click('chartZoom','left')
+     assert.equal(historyCalls.length,2)
+     await screen('resumed-'+page)
+     // The same local history is navigable with all price access turned off.
+     store.profile=JSON.stringify({...profile,online:false})
+     store.prices=JSON.stringify({entries:existing})
+     await load()
+     if(page==='group')await click('group','p0')
+     await click('chartZoom','out')
+     assert.match(await p.innerText('#chartCoverage'),/1 \/ 2/)
+     await atLeft()
+     await click('chartZoom','reset')
+     assert.equal(await p.innerText('#chartCoverage'),'')
+     assert.equal(historyCalls.length,2)
+   }
+   assert.equal(count('query'),baseQueries)
+   assert.deepEqual(errors,[])
+   console.log('PASS: portfolio local redraw during 429, latest interval auto-resume, token and stock mode, offline reset')
+ }
+ {
+   // A preset can hit a quota before the first price is displayed.
+   // Expiry must work without a gesture and stop after leaving the chart.
+   const stockOnly={...eqProfile,online:true,holdings:{solana:{'@native':0,[mint]:1}}}
+   store.profile=JSON.stringify(stockOnly)
+   store.prices='{}'
+   let attempts=0
+   marketReply=url=>{
+     assert(url.includes('/nvidia-xstock/market_chart?vs_currency=usd&days=90'))
+     if(++attempts!==2)return {status:429,retryAfterMs:1200}
+     const stamp=Date.now()
+     return {prices:Array.from({length:2161},(_,i)=>[stamp-(2160-i)*3600000,i+1])}
+   }
+   await load()
+   await p.locator('#chartStatus').filter({hasText:'自動補價'}).waitFor()
+   await p.waitForFunction(()=>Number(document.querySelector('#chart')?.dataset.points)>600)
+   assert.equal(attempts,2)
+   await click('span','7')
+   await p.waitForTimeout(330)
+   assert.equal(attempts,2)
+   store.prices='{}'
+   await load()
+   await p.locator('#chartStatus').filter({hasText:'自動補價'}).waitFor()
+   await click('wallet')
+   await p.waitForTimeout(1600)
+   assert.equal(attempts,3)
+ }
+
  // Only one day is cached. Move to a completely earlier interval, then
  // make sure a single authorised price fetch fills that exact interval.
  const priceProfile={...eqProfile,online:true,holdings:{solana:{'@native':1}},
@@ -1285,7 +1386,10 @@ solana:
      assert(url.includes('/coins/solana/market_chart/range?'),url)
      ranged.push(url)
      await new Promise(resolve=>{release=resolve})
-     return intervalReply(url)
+     // Simulate a provider returning partial pages even though the app
+     // asks for a much longer buffer. Each gesture reaches another hole.
+     const depth=[3,10,31,80][ranged.length-1]||365
+     return {prices:intervalReply(url).prices.filter(([at])=>at>=stamp-depth*day)}
    }
    await load()
    await click('span','1')
@@ -1575,7 +1679,8 @@ solana:
  const windows=[1,7,30,90,365]
  const taipeiMidnight=Date.parse('2026-10-14T00:00:00+08:00')
  const today=[[taipeiMidnight,99],[fixed-60000,100]]
- const cross=[...windows].reverse().map(d=>[fixed-d*D-5000,d+10]).concat(today)
+ const cutoff=d=>fixed-(d===90?92:d)*D // Jul 14 to Oct 14.
+ const cross=[...windows].reverse().map(d=>[cutoff(d)-5000,d+10]).concat(today)
  const timedProfile={...orderProfile,raw:`fiat: [USD]\nsolana:\n  addresses: [${owner}]\n`,
    holdings:{solana:{'@native':1}}}
  last=null
@@ -1586,7 +1691,8 @@ solana:
  for(const d of windows){
    await click('span',String(d))
    const strip=await p.locator('#chart').evaluate(c=>[+c.dataset.from,+c.dataset.to])
-   assert.deepEqual(strip,[fixed-d*D,fixed])
+   assert.deepEqual(strip,[cutoff(d),fixed])
+   assert((await p.innerText('.axis')).includes('10/14 14:35'))
    assert.match(await p.innerText('#chartStart'),/起點前最後報價/)
    assert((await p.innerText('#chartStart b')).startsWith('$'+(d+10)+'.'))
    assert((await p.innerText('#reading .gain b')).includes('$'+Math.abs(90-d)+'.'))
@@ -1596,18 +1702,30 @@ solana:
      await screen('rolling-day')
    }
  }
+ await click('span','999')
+ assert.deepEqual((await chartRange()).slice(0,2),[cross[0][0],fixed])
+ await screen('rolling-all')
+ await click('span','1')
+ await click('chartZoom','out')
+ const customDates=await chartRange()
+ await p.clock.setFixedTime(new Date(fixed+3*3600000))
+ await p.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))
+ assert.deepEqual(await chartRange(),customDates)
+ await click('chartZoom','reset')
+ assert.deepEqual((await chartRange()).slice(0,2),[fixed+3*3600000-D,fixed+3*3600000])
+ await p.clock.setFixedTime(new Date(fixed))
  store.profile=JSON.stringify({...timedProfile,online:true})
  store.prices='{}'
  const widened=[]
  marketReply=url=>{
    const d=Number(new URL(url).searchParams.get('days'))
    widened.push(d)
-   return {prices:d===2?[[fixed-D-5000,11],...today]:today}
+   return {prices:d===90&&widened.includes(1)?[[fixed-D-5000,11],...today]:today}
  }
  await load()
  await click('span','1')
  await p.locator('#chartStart').filter({hasText:'$11.00'}).waitFor()
- assert(widened.includes(1)&&widened.includes(2))
+ assert(widened.includes(1)&&widened.includes(90))
  assert.match(await p.innerText('#reading .gain'),/\+.*89\.00/)
  assert.deepEqual(errors,[])
  console.log('PASS: Taipei rolling chart boundaries, start quote, actual returns and backfilling truncated data')

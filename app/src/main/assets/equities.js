@@ -170,7 +170,10 @@ export async function refreshStocks(tickers,currency,cache,get,days=1,force=fals
       const data=await get(provider+code+'?interval='+interval+'&range='+range)
       quote=parseChart(data,code,Date.now(),range,fx===code)
     }catch(e){
-      if([401,403,429].includes(e.status))cache.stockRetry=Date.now()+Math.max(minute,e.retryAfterMs||0)
+      if([401,403,429].includes(e.status)){
+        cache.stockRetry=Date.now()+Math.max(minute,e.retryAfterMs||0)
+        cache.stockStatus=e.status
+      }
     }
     if(!valid())return false
     if(!quote){

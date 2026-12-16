@@ -283,6 +283,7 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 .observation time{color:var(--secondary)}
 .observation b{text-align:right;overflow-wrap:anywhere}
 .coverage,.historyStatus{color:var(--secondary);line-height:1.5;font-size:12px;margin:8px 0 0}
+#chartCoverage:empty{display:none}
 #chartStart:not(:empty){display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:3px 10px;margin-top:10px;color:var(--secondary);font-size:12px;font-variant-numeric:tabular-nums}
 #chartStart b{font-weight:600;overflow-wrap:anywhere}
 .historyStatus{display:flex;justify-content:space-between;align-items:center;gap:9px}

@@ -63,7 +63,8 @@ test('visible gap overrides both preset freshness and failed preset flags, keeps
   assert(await backfillHistory(stock,'USD',cache,get,view))
   assert.equal(quote(cache).price,77)
   assert.equal(quote(cache).time,now)
-  assert.equal(quote(cache).series[0][1],30)
+  assert.deepEqual(quote(cache).series.find(([t])=>t===now-30*day),[now-30*day,30])
+  assert(quote(cache).series[0][0]<now-90*day)
   assert.equal(historyGap(quote(cache).series,view.from,view.to,now),null)
 })
 test('zoom on a day in an old annual chart retains actual intraday prices across spot refresh and reload',async t=>{
@@ -123,4 +124,48 @@ test('extended daily history never sends an out-of-policy request to CoinGecko o
   assert(getQuote(coin,'USD',cache).series.length>50)
   mergePriceFile(JSON.stringify({currency:'USD',prices:{nvdax:[[now-550*day,42]]}}),cache)
   assert.equal(quote(cache).series[0][1],42)
+})
+
+test('one hourly page also serves the next several pans after an app restart',async t=>{
+  t.mock.method(Date,'now',()=>now)
+  const cache=sparse(),urls=[]
+  const get=url=>{urls.push(url);return rangeReply(url)}
+  assert(await backfillHistory(stock,'USD',cache,get,{from:now-2*day,to:now-day}))
+  const saved=JSON.parse(JSON.stringify(cache))
+  for(const n of [5,14,28,47,79]){
+    const view={from:now-n*day,to:now-(n-2)*day}
+    assert(await backfillHistory(stock,'USD',saved,get,view))
+    assert(quote(saved).series.filter(([at])=>at>=view.from&&at<=view.to).length>=47)
+  }
+  assert.equal(urls.length,1)
+  const params=new URL(urls[0]).searchParams
+  const length=(+params.get('to')-params.get('from'))*1000/day
+  assert(length>=89&&length<=90)
+})
+test('a short 429 hold is shared and expires independently of empty replies',async t=>{
+  let at=now,calls=0
+  t.mock.method(Date,'now',()=>at)
+  const cache=sparse(),view={from:now-10*day,to:now-9*day}
+  const get=url=>{
+    if(++calls===1)throw Object.assign(Error('busy'),{status:429,retryAfterMs:3000})
+    return rangeReply(url)
+  }
+  assert(!await backfillHistory(stock,'USD',cache,get,view))
+  assert.equal(cache.geckoStatus,429)
+  at+=2999
+  assert(!await backfillHistory(stock,'USD',cache,get,view,true))
+  assert.equal(calls,1)
+  at++
+  assert(await backfillHistory(stock,'USD',cache,get,view))
+  assert.equal(calls,2)
+})
+test('a large missing span reads the public year as daily prices in one call',async t=>{
+  t.mock.method(Date,'now',()=>now)
+  const cache={},urls=[]
+  const get=url=>{urls.push(url);return rangeReply(url)}
+  await backfillHistory(stock,'USD',cache,get,{from:now-190*day,to:now-40*day})
+  assert.equal(urls.length,1)
+  const first=quote(cache).series[0][0]
+  assert(first>=now-365*day&&first<now-364*day)
+  assert(quote(cache).series.length>315)
 })
