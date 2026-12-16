@@ -1,10 +1,19 @@
 import {mainnetGenesis} from './solana-directory.js'
+import {validRpcReply} from './rpc.js'
 
 // One policy for the read-only JSON-RPC and REST transports. All delays
 // happen outside the native node gate, so other origins can make progress.
 export const maxRetries=3
 const transient=new Set([-1,408,429,500,502,503,504])
 const maxWait=60000
+const refused=new Set([400,401,403,404,405,410,501])
+
+class HistoryPageError extends Error {
+  constructor(code){
+    super('節點暫時無法提供交易清單')
+    this.unsupported=code===-32011||code===-32601
+  }
+}
 
 export function checkRunning(signal){
   if(signal.aborted)throw Object.assign(new Error('已暫停'),{name:'AbortError'})
@@ -42,9 +51,9 @@ function deferred(status,until,retries){
 }
 
 // SPL history and explicitly approved backup rings can span many quota windows.
-// A 429 triggers failover. Skip discovered providers that fail verification.
+// Quota errors and failed signature pages can fail over to approved hosts.
 export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait,continuous429=false,
-                              backups=[],discovered=[],paceFor,onSwitch=()=>{},onUnavailable=()=>{},
+                              backups=[],discovered=[],paceFor,onSwitch=()=>{},onUnavailable=()=>{},onPageRetry=()=>{},
                               now=Date.now,pause=sleep,random=Math.random}){
   const target=new URL(endpoint)
   const nodes=[endpoint,...backups].map((url,i)=>{
@@ -56,43 +65,50 @@ export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait
   let budget=maxWait,index=0
   const rotating=nodes.length>1
   const keepGoing=rotating||continuous429
-  // A 429 always moves forward, even if saving the checkpoint took longer
-  // than the cooldown. Stay on the new node after a successful request.
-  function select(advance){
-    if(!rotating)return nodes[0]
-    const block=cooldown(nodes[index].origin)
-    if(advance||(block?.status===429&&block.until>now())){
-      // Skip blocked hosts if another is ready. If all are blocked keep
-      // the circular order and respect the next host's own Retry-After.
-      let next=advance?-1:index
-      for(let offset=1;offset<nodes.length;offset++){
-        const i=(index+offset)%nodes.length
-        if(nodes[i].disabled)continue
-        if(next<0)next=i
-        const other=cooldown(nodes[i].origin)
-        if(!other||other.until<=now()){next=i;break}
-      }
-      // Only discovered backups can be disabled. The primary is always
-      // eligible again after its own cooldown.
-      if(next>=0&&next!==index){
-        index=next
-        onSwitch(nodes[index].host,index)
-      }
+  // A failed history page only affects this method in this run. A host's
+  // Retry-After still applies across requests, chains and service restarts.
+  function blockFor(server,history){
+    const shared=cooldown(server.origin)
+    const page=history&&server.pageBlock
+    return page&&(!shared||page.until>=shared.until)?page:shared
+  }
+  function select(advance,history){
+    const current=nodes[index]
+    const block=blockFor(current,history)
+    const cooling=block?.until>now()&&(history||block.status===429)
+    if(!advance&&!current.disabled&&!cooling)return current
+    let next=advance||current.disabled||history?-1:index
+    let earliest=Infinity
+    // Prefer a ready host in circular order. When all history providers
+    // are waiting, resume at the earliest deadline instead of idling behind
+    // a provider that does not offer transaction history.
+    for(let offset=1;offset<=nodes.length;offset++){
+      const i=(index+offset)%nodes.length
+      if(nodes[i].disabled)continue
+      const other=blockFor(nodes[i],history)
+      if(!other||other.until<=now()){next=i;break}
+      if(next<0||(history&&other.until<earliest)){next=i;earliest=other.until}
+    }
+    if(next<0)throw Error('已核准的節點皆無法提供交易清單，請檢查權限或更換節點')
+    if(next!==index){
+      index=next
+      onSwitch(nodes[index].host,index)
     }
     return nodes[index]
   }
   return async function request(url,body,checkpoint){
     if(new URL(url).origin!==target.origin||(backups.length&&url!==endpoint))throw Error('節點與授權不符')
+    const history=body?.method==='getSignaturesForAddress'
     let retry=0,throttles=0,errors=0,advance=false
     for(;;){
       checkRunning(signal)
-      const server=select(advance)
+      const server=select(advance,history)
       advance=false
       const {origin,pace,publicSol}=server
-      const block=cooldown(origin)
+      const block=blockFor(server,history)
       if(block?.until>now()){
         const delay=Math.max(0,block.until-now())
-        const continuous=keepGoing&&block.status===429
+        const continuous=history||(keepGoing&&block.status===429)
         if(!continuous){
           if(delay>budget)throw deferred(block.status,block.until,Math.max(0,retry-1))
           budget-=delay
@@ -123,6 +139,11 @@ export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait
         }
         const reply=await send(backups.length?server.url:url,body,Math.max(minimum,pace.slow),server)
         checkQuota(reply)
+        if(history){
+          if(!validRpcReply(reply,body.id)||!Array.isArray(reply.result))throw new HistoryPageError(reply?.error?.code)
+          server.pageBlock=null
+          server.pageFailures=0
+        }
         pace.slow=Math.floor(pace.slow*0.98)
         return reply
       }catch(error){
@@ -133,8 +154,28 @@ export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait
           advance=true
           continue
         }
-        if(!transient.has(error.status))throw error
         const status=error.status
+        if(history&&status!==429&&(error instanceof HistoryPageError||error instanceof SyntaxError||
+           transient.has(status)||refused.has(status))){
+          // Replay the exact request inside the gate. Never advance a cursor,
+          // rescan the head, charge a retry to the balance budget or leak the
+          // provider error. A denied endpoint cannot be fixed by retrying it.
+          if(refused.has(status))server.disabled=true
+          else{
+            server.pageFailures=(server.pageFailures||0)+1
+            const backoff=error.unsupported?maxWait:
+              Math.min(maxWait,2000*2**Math.min(server.pageFailures-1,5)+Math.floor(random()*500))
+            const until=now()+Math.max(backoff,error.retryAfterMs||0)
+            server.pageBlock={status:'history',until}
+            if(error.retryAfterMs>0)await remember({status,until},origin)
+          }
+          if(checkpoint)await checkpoint()
+          onPageRetry()
+          retry++
+          advance=true
+          continue
+        }
+        if(!transient.has(status))throw error
         const limited=status===429
         if(limited)pace.slow=Math.min(2500,Math.max(650,pace.slow*2))
         const continuous=limited&&keepGoing

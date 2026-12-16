@@ -317,7 +317,7 @@ function wallet(){
     title('YML 設定')+
     actionRow('raw','pen','編輯原始 YML','代幣、投資組合、成本與進階設定')+
     actionRow('import','import','匯入新的 YML')+actionRow('export','export','匯出 YML')+
-    btn('clear','清除本機資料','','remove')+note('Luma 1.3.3 · 唯讀資產追蹤工具，無交易或簽章功能。')
+    btn('clear','清除本機資料','','remove')+note('Luma 1.3.4 · 唯讀資產追蹤工具，無交易或簽章功能。')
 }
 function render(enter=false){
   const {page,id}=route()
@@ -379,7 +379,7 @@ function editor(key){
   const backups=key==='solana'?toggle('solanaAuto','同步前自動更新公共備援')+
     note('從 GitHub 下載 Solana 主網節點清單，不附帶錢包資料。新節點會先請你確認。')+
     `<label>手動備援（選填）<textarea id="backups" rows="2" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="每行一個 HTTPS RPC 網址">${esc((state.solanaNodes||[]).join('\n'))}</textarea></label>`+
-    note('遇到 429 時依序切到手動備援、公共備援，再輪回主節點。備援清單只存本機。'):''
+    note('遇到 429 或無法取得交易清單時，依序切到手動備援、公共備援，再輪回主節點。備援清單只存本機。'):''
   sheet(names[key],`<label>公開地址，每行一個<textarea id="addresses" rows="4" spellcheck="false" placeholder="貼上公開地址">${esc(list.join('\n'))}</textarea></label>
     <label>${key==='solana'?'主節點（HTTPS）':'HTTPS 節點'}<input id="endpoint" type="url" value="${esc(item.endpoint)}" placeholder="${['ethereum','arbitrum'].includes(key)?'查詢前請指定 RPC':'留空使用預設節點'}"></label>
     ${backups}
@@ -573,7 +573,7 @@ async function approve(only,retry){
   const fallback=backups.length?`<section class="backupReview"><strong>Solana 備援順序 · ${backups.length} 個</strong>
     ${source?`<small class="directoryStatus">${sourceName[source]}</small>`:''}
     <ol>${backups.map(url=>`<li>${esc(new URL(url).host)}</li>`).join('')}</ol>
-    ${note('只有限流才會切換。核准的備援可能收到公開地址及交易簽章。')}</section>`:''
+    ${note('遇到限流或交易清單查詢失敗會切換節點，接續同一筆查詢。核准的備援可能收到公開地址及交易簽章。')}</section>`:''
   const startLabel=all?'同步 '+jobs.length+' 條鏈':'同步 '+names[only]
   sheet(all?'同步全部鏈':'單鏈同步 · '+names[only],
     note('各節點會收到你的 IP、該鏈的公開地址及查詢所需的代幣合約、帳戶或交易簽章。請確認你信任這些節點。')+
@@ -604,6 +604,10 @@ function jobDetail(job){
   const {wait,phase,error,tx,added,pending,balancesSaved}=job
   if(wait){
     const seconds=Math.max(0,Math.ceil((wait.until-Date.now())/1000))
+    if(wait.status==='history'){
+      const next=job.nodeIndex?'備援 '+job.nodeIndex:'主節點'
+      return `交易清單暫時無法取得 · ${seconds} 秒後從${next}接續同一頁`
+    }
     const reason=wait.status===429?'節點限流（429）':'暫時無法連線'
     if(wait.status===429&&job.backups?.length){
       const next=job.nodeIndex?'備援 '+job.nodeIndex:'主節點'
@@ -655,11 +659,12 @@ function syncLine(job){
   const changed=job.switches?` <span class="switchCount">已切換 ${job.switches} 次</span>`:''
   const node=job.activeHost?`<small class="syncHost">${wait?'接續':''}${where} · ${esc(job.activeHost)}${changed}</small>`:''
   const source=job.source&&job.source!=='live'?`<small>${sourceName[job.source]}</small>`:''
+  const pages=job.pageRetries?`<small>交易清單重查 ${job.pageRetries} 次</small>`:''
   const unavailable=job.unavailable?`<small>略過 ${job.unavailable} 個未通過主網驗證的備援</small>`:''
   return `<div class="syncLine ${state}" data-chain="${chain}"><span class="tile">${icon(glyph,19)}</span>
     <div class="stretch"><div class="chainHeading"><strong>${names[chain]}</strong><span>${label}</span></div>
     <progress class="chainMeter" aria-label="${names[chain]} 同步進度" max="${max}" ${value==null?'':'value="'+value+'"'}></progress>
-    <small class="jobDetail">${esc(jobDetail(job))}</small>${node}${source}${unavailable}
+    <small class="jobDetail">${esc(jobDetail(job))}</small>${node}${pages}${source}${unavailable}
     ${warnings.map(w=>`<small>${esc(w)}</small>`).join('')}</div></div>`
 }
 
@@ -695,7 +700,7 @@ function paintDock(jobs,all,count,paused){
     jobs.find(j=>j.wait)||jobs.find(j=>j.phase==='queued')||jobs[jobs.length-1]
   const {label,max,value}=chainProgress(job)
   const total=all?` · ${count}/${jobs.length} 鏈`:''
-  const stage=job.wait?'等待重試':job.repairing?'補查中':label||'同步中'
+  const stage=job.wait?.status==='history'?'等待續查交易清單':job.wait?'等待重試':job.repairing?'補查中':label||'同步中'
   const text=paused?'正在暫停…':`${names[job.chain]} · ${stage}${total}`
   if($('#dockLabel').textContent!==text)$('#dockLabel').textContent=text
   const meter=$('#syncDock progress')
@@ -743,7 +748,7 @@ async function followSync(snapshot){
       $('#syncMeter').value=count
     }
     for(const job of jobs){
-      const key=JSON.stringify([job.phase,job.wait,job.warnings,job.error,job.activeHost,job.switches,job.unavailable,job.source])
+      const key=JSON.stringify([job.phase,job.wait,job.warnings,job.error,job.activeHost,job.switches,job.unavailable,job.pageRetries,job.source])
       const meter=JSON.stringify([job.progress,job.pending,job.added,job.deferred,job.repairing])
       const last=drawn.get(job.chain)
       if(last?.key===key&&last.meter===meter)continue

@@ -89,12 +89,18 @@ export function endpoints(config) {
 // cancelled request, failed checkpoint or invalid signature must not be hidden.
 class DetailQueryError extends Error {}
 
+// Share the envelope check with node selection, before a failed page can
+// escape the retry loop or be mistaken for the end of transaction history.
+export function validRpcReply(reply, id) {
+  return !!reply && !reply.error && (reply.id === undefined || reply.id === id) && own(reply, 'result');
+}
+
 function rpcAt(endpoint, request) {
   const url = secureEndpoint(endpoint);
   let id = 0;
   return async (method, params) => {
     const result = await request(url, { jsonrpc: '2.0', id: ++id, method, params });
-    const valid = result && !result.error && (result.id === undefined || result.id === id) && own(result, 'result');
+    const valid = validRpcReply(result, id);
     if (!valid && method === 'getTransaction') throw new DetailQueryError('交易明細暫時無法取得');
     check(valid, method + ' 查詢失敗');
     return result.result;

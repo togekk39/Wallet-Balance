@@ -40,6 +40,10 @@ final class SyncProgressTest {
         row = read(single,false,11000).active;
         assert row.detail.contains("3 秒") && row.detail.contains("主節點");
         assert read(single,true,11000).active.title.contains("暫停");
+        sol.getJSONObject("wait").put("status","history");
+        row = read(single,false,11000).active;
+        assert row.detail.contains("交易清單") && row.detail.contains("3 秒後接續同一頁");
+        assert row.label.equals("續查 3秒") && row.value == 13 && row.max == 42;
         sol.remove("wait");
         sol.put("deferred",2);
         assert read(single,false,0).active.detail.contains("稍後補查 2 筆");

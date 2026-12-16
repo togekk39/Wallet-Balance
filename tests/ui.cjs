@@ -602,13 +602,15 @@ arbitrum:
    if(method==='getBalance')return JSON.stringify({result:{value:1e9}})
    if(method==='getTokenAccountsByOwner')return JSON.stringify({result:{value:[]}})
    if(method==='getSignaturesForAddress'){
-     if(failScan)return JSON.stringify({error:{code:-32004}})
+     if(failScan==='once'&&url===mainnet)return {status:429,retryAfterMs:60000}
+     if(failScan==='once'&&url===publicNode)return JSON.stringify({id,error:{code:-32011,message:'PRIVATE_RESPONSE'}})
+     if(failScan==='all')return JSON.stringify({id,error:{code:-32004,message:'PRIVATE_RESPONSE'}})
      return JSON.stringify({result:params[1].until?[]:signatures.slice(0,3).map(signature=>({signature}))})
    }
    assert.equal(method,'getTransaction')
    if(!primaryLimit){
      primaryLimit=Date.now()
-     return {status:429,retryAfterMs:10000}
+     return {status:429,retryAfterMs:60000}
    }
    detailIds.push(signatures.indexOf(params[0]))
    if(detailIds.length===1)return JSON.stringify({id,error:{code:-32015,message:'do not expose node error'}})
@@ -672,8 +674,13 @@ arbitrum:
  assert.deepEqual(detailIds,[0,1,2,0])
  assert.equal(JSON.parse(store.profile).sync[owner].complete,true)
  assert.deepEqual(rpcEvents.slice(4,7),[[mainnet,'getTransaction'],[publicNode,'getGenesisHash'],[publicNode,'getTransaction']])
+ const beforePageFailure=rpcEvents.length
+ failScan='once'
  await click('syncAll')
  await p.waitForSelector('#modal',{state:'hidden'})
+ assert.deepEqual(rpcEvents.slice(beforePageFailure).filter(e=>e[1]==='getSignaturesForAddress').slice(-2),
+   [[publicNode,'getSignaturesForAddress'],[tatum,'getSignaturesForAddress']])
+ assert.equal(JSON.parse(store.profile).sync[owner].complete,true)
  assert.equal(fetched(),baseFetch+2)
  assert.equal(detailIds.length,4)
  const beforeChanged=rpcEvents.length
@@ -683,9 +690,16 @@ arbitrum:
  assert.equal(fetched(),baseFetch+3)
  assert.equal(await p.locator('.backupReview li').count(),2)
  assert.equal(rpcEvents.length,beforeChanged)
- failScan=true
+ assert((await p.innerText('.backupReview')).includes('交易清單查詢失敗'))
+ failScan='all'
  await click('ok')
- await p.getByText('全部鏈同步結果').waitFor()
+ await p.getByText(/交易清單暫時無法取得/).waitFor()
+ assert((await p.innerText('#syncLines')).includes('接續同一頁'))
+ assert(!(await p.innerText('#syncLines')).includes('PRIVATE_RESPONSE'))
+ assert((await p.innerText('#syncLines')).includes('交易清單重查 2 次'))
+ await screen('history-wait')
+ await click('cancel')
+ await p.getByText('同步已暫停').waitFor()
  const beforeRetry=rpcEvents.length
  directoryData=catalog(publicNode,tatum,official)
  await click('ok')
@@ -717,7 +731,7 @@ arbitrum:
  await click('close')
  assert(records.filter(([op])=>op==='solanaDirectory').every(([,value])=>value===''))
  assert.deepEqual(errors,[])
- console.log('PASS: demo, charts, search, wallet CRUD, file import, YAML roundtrip, cache persistence, themes, touch refresh, scoped consent, separate single and batch sync, worker continuity after screen destruction, 429 cycle, per-chain progress, pause and targeted retries, privacy, narrow viewport, automatic directory refresh, consent on changes, instant 429 switch, deferred detail repair, in-app multitasking during sync and concurrent display preferences')
+ console.log('PASS: demo, charts, search, wallet CRUD, file import, YAML roundtrip, cache persistence, themes, touch refresh, scoped consent, separate single and batch sync, worker continuity after screen destruction, 429 cycle, per-chain progress, pause and targeted retries, privacy, narrow viewport, automatic directory refresh, consent on changes, instant 429 switch, deferred detail repair, in-app multitasking during sync, concurrent display preferences, signature page failover and pause/resume')
  } catch(e){
     console.log((await p.locator('body').innerText()).slice(-1200))
     if(photo)await p.screenshot({path:path.join(photo,'failed.png')})

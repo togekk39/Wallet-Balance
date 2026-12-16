@@ -12,6 +12,9 @@ export function permissionScope(config,chain,url,tx){
   const scope=[chain,url,owners(config,chain),contracts,sol&&!!config.include_spl,sol&&!!config.include_sol_stake]
   if(sol&&config.solanaNodes?.length)scope.push(config.solanaNodes)
   if(sol&&config.discovered?.length)scope.push(config.discovered)
+  // Previously backup consent covered throttling only. Review once before
+  // allowing a history provider failure to send a page to the next host.
+  if(sol&&tx&&config.solanaNodes?.length)scope.push('history-page-failover')
   return JSON.stringify(scope)
 }
 export function validApprovals(config,approvals){
@@ -120,7 +123,7 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
     const origin=new URL(job.endpoint).origin
     if(!groups.has(origin))groups.set(origin,[])
     groups.get(origin).push(job)
-    Object.assign(job,{phase:'queued',wait:null,error:null,pending:null,progress:null,activeHost:null,nodeIndex:0,switches:0,unavailable:0,deferred:0,repairing:false})
+    Object.assign(job,{phase:'queued',wait:null,error:null,pending:null,progress:null,activeHost:null,nodeIndex:0,switches:0,unavailable:0,pageRetries:0,deferred:0,repairing:false})
   }
   await Promise.all([...groups].map(async([origin,group])=>{
     const cooldown=host=>current().cooldowns?.[host]
@@ -156,6 +159,7 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
           continuous429:chain==='solana'&&job.tx,
           discovered:chain==='solana'?config.discovered:[],
           onUnavailable:()=>{job.unavailable++},
+          onPageRetry:()=>{job.pageRetries++},
           onSwitch:(host,index)=>{job.activeHost=host;job.nodeIndex=index;job.switches++;report(job)},
           onWait:wait=>{job.wait=wait;report(job)}
         })

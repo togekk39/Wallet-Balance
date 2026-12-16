@@ -93,9 +93,11 @@ final class SyncProgress {
                 if (wait != null) {
                     long seconds = (Math.max(0,wait.optLong("until")-now)+999)/1000;
                     boolean quota = wait.optInt("status") == 429;
-                    String action = quota && ring ? "切至" + node : "自動重試";
-                    info = (quota ? "429 限流" : "連線中斷") + " · " + seconds + " 秒後" + action;
-                    shortLabel = (quota ? "429 · " : "重試 ") + seconds + "秒";
+                    boolean history = "history".equals(wait.optString("status"));
+                    String reason = quota ? "429 限流" : history ? "交易清單暫時無法取得" : "連線中斷";
+                    String action = history ? "接續同一頁" : quota && ring ? "切至" + node : "自動重試";
+                    info = reason + " · " + seconds + " 秒後" + action;
+                    shortLabel = (quota ? "429 · " : history ? "續查 " : "重試 ") + seconds + "秒";
                 }
             } else {
                 switch (phase) {
