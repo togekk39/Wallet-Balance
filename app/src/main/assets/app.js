@@ -1,11 +1,11 @@
-import {uiText,locale,packs,languages,launchLabel,launchHintText,costWarning,applyLanguage} from './language.js'
+import {uiText,locale,packs,languages,launchLabel,launchHintText,costWarning,applyLanguage,receiptText} from './language.js'
 import {observeLogos} from './lazy-logos.js'
 import {orderView} from './order-view.js'
 import {pullToRefresh} from './pull.js'
 import {portals,bulletinFeed} from './bulletins.js'
 import {benchmarks,indexFeed} from './indices.js'
 import {call} from './bridge.js'
-import {buildPortfolio, chartHoldings, tokenMovements} from './portfolio.js'
+import {buildPortfolio, chartHoldings, tokenMovements, receiptExclusions} from './portfolio.js'
 import {stockQuote,refreshStocks,spreadLimit} from './equities.js'
 import {parseConfig, editConfig, upsertPortfolio, portableConfig, setHoldingCost} from './config.js'
 import {getQuote, refreshPrices, refreshHistory, backfillHistory, historyDepth, mergePriceFile, canonicalId} from './quotes.js'
@@ -23,7 +23,7 @@ const ticker={SPCX:'SpaceX',NVDA:'NVIDIA',AAPL:'Apple',TSLA:'Tesla',MSFT:'Micros
 const $=s=>document.querySelector(s)
 const day=86400000, spans={1:'1日',7:'1週',30:'1月',90:'3月',365:'1年',999:'全部'}
 const blank='fiat: [USD, TWD, EUR]\ninclude_sol_stake: false\ninclude_spl: true\nsolana:\n  addresses: []\n  tokens: {}\n'
-const empty=raw=>({raw,solanaNodes:[],solanaAuto:null,solanaDirectory:[],approvals:{},cooldowns:{},rows:[],review:null,splChecked:0,holdings:{},nativeDetails:{},supplement:{},costs:{},sync:{},dates:{},receipts:{},folder:'',online:false,stockView:false,equityLive:false,equityApproved:false})
+const empty=raw=>({raw,solanaNodes:[],solanaAuto:null,solanaDirectory:[],approvals:{},cooldowns:{},rows:[],costExclusions:[],review:null,splChecked:0,holdings:{},nativeDetails:{},supplement:{},costs:{},sync:{},dates:{},receipts:{},folder:'',online:false,stockView:false,equityLive:false,equityApproved:false})
 const known=Number.isFinite
 let state, cache, cfg, model, example, cur, stack=[{page:'home'}], span=30, metric='price', sort='value', filter='all', query='', concealed=false
 let sheetAction, busy=false, activeSync, syncResult, timer, scrubbing, refreshEpoch=0, pendingPrice=null
@@ -66,7 +66,9 @@ function slice(series,days){
   const after=latest(series)-days*day
   return series.filter(pt=>pt[0]>=after)
 }
+let excludedReceipts=new Map()
 function derive(){
+  excludedReceipts=receiptExclusions(state.costExclusions)
   const now=Date.now()
   const choice=state.stockView?{requested:state.equityLive,get:symbol=>{
     if(!personal())return example.stock(symbol)
@@ -81,12 +83,12 @@ function derive(){
     cfg=withNodes(parseConfig(state.raw),state)
     cur=state.currency||cfg.fiat[0]?.toUpperCase()||'USD'
     if(!/^[A-Z]{3,5}$/.test(cur)) cur='USD'
-    model=buildPortfolio(cfg,state.holdings,state.rows,(a,c)=>getQuote(a,c,cache),cur,now,state.costs,choice,state.nativeDetails?.solana?.rawBalances)
+    model=buildPortfolio(cfg,state.holdings,state.rows,(a,c)=>getQuote(a,c,cache),cur,now,state.costs,choice,state.nativeDetails?.solana?.rawBalances,excludedReceipts)
   }
 }
 async function save(patch,repaint=true){
-  const displayOnly=Object.keys(patch).every(k=>['currency','online','stockView','equityLive','equityApproved'].includes(k))
-  if(activeSync&&displayOnly){
+  const preferencesOnly=Object.keys(patch).every(k=>['currency','online','stockView','equityLive','equityApproved','costExclusions'].includes(k))
+  if(activeSync&&preferencesOnly){
     // Patch the latest encrypted snapshot without writing stale wallet data.
     await call('display',JSON.stringify(patch))
     state={...state,...patch}
@@ -95,7 +97,7 @@ async function save(patch,repaint=true){
     await call('profile',JSON.stringify(next))
     state=next
     if('raw' in patch)await call('syncForget')
-    if(!displayOnly)clearDock()
+    if(!preferencesOnly)clearDock()
   }
   if(repaint){derive();render()}
 }
@@ -824,10 +826,37 @@ function stockStatus(a,hasHistory){
 function deltaLabel(n){
   return privateText((n>0?'+':'')+amount(n))
 }
-function tradeRow(t){
+function tradeRow(t,mint){
+  const badge=excludedReceipts.get(mint)?.has(t.signature)?
+    `<small class="excludedReceipt">${receiptText().excluded}</small>`:''
   const label=t.delta===0?uiText('地址間增減 · 淨額為零'):t.delta>0?uiText('數量增加'):uiText('數量減少')
-  return btn('movement',`<span class="tradeMark ${dir(t.delta)}">${icon(t.delta===0?'layers':t.delta>0?'up':'fall',17)}</span><div class="stretch">${label}<small>${dt(t.time)} · ${t.legs.size} ${uiText('個地址')}</small></div>
+  return btn('movement',`<span class="tradeMark ${dir(t.delta)}">${icon(t.delta===0?'layers':t.delta>0?'up':'fall',17)}</span><div class="stretch">${label}<small>${dt(t.time)} · ${t.legs.size} ${uiText('個地址')}</small>${badge}</div>
     <b class="${dir(t.delta)}">${deltaLabel(t.delta)}</b>${icon('right',16)}`,t.signature,'trade')
+}
+function canExclude(a,t,payment){
+  return personal()&&a?.stock&&!a.hideCost&&!a.costInfo?.manual&&t?.delta>0&&payment.reason==='payment'
+}
+function confirmReceipt(id,restore){
+  const [mint,signature]=JSON.parse(id)
+  const item=asset('solana:'+mint)
+  const t=tokenMovements(state.rows,mint).find(r=>r.signature===signature)
+  if(!item||!t)return notify(uiText('找不到這筆交易'))
+  const copy=receiptText()
+  const label=restore?copy.restore:copy.exclude
+  sheet(label,note(esc(item.symbol)+' · '+stampFull(t.time)+' · '+esc(short(signature)))+
+    `<div class="observation"><span>${uiText('數量增加')}</span><b>${deltaLabel(t.delta)}</b></div>`+
+    note(copy.explanation),uiText('確認更新'),async()=>{
+      // A foreground sync may have found a payment since the sheet opened.
+      const latest=tokenMovements(state.rows,mint).find(r=>r.signature===signature)
+      if(!latest||latest.delta!==t.delta||!!excludedReceipts.get(mint)?.has(signature)!==restore||
+        !restore&&!canExclude(asset('solana:'+mint),latest,transactionPayment(state.rows,signature)))
+        throw Error(uiText('付款紀錄已變更，請重新核對'))
+      const old=state.costExclusions||[]
+      const costExclusions=restore?old.filter(([m,s])=>m!==mint||s!==signature):[...old,[mint,signature]]
+      await save({costExclusions})
+      close()
+      notify(uiText('已儲存變更'))
+    })
 }
 function tradeSheet(mint,signature){
   const t=tokenMovements(personal()?state.rows:example.rows,mint).find(r=>r.signature===signature)
@@ -842,7 +871,12 @@ function tradeSheet(mint,signature){
   const payment=transactionPayment(personal()?state.rows:example.rows,signature)
   const cashLines=({usdc,usdt})=>[['USDC',usdc],['USDT',usdt]].filter(([,n])=>n)
     .map(([unit,n])=>`<div class="observation"><span>${unit} ${n>0?uiText('淨支出'):uiText('淨收入')}</span><b>${privateText(amount(Math.abs(n)))}</b></div>`).join('')
-  const showCash=t.delta>0&&asset('solana:'+mint)?.stock&&!asset('solana:'+mint)?.hideCost
+  const item=asset('solana:'+mint)
+  const showCash=t.delta>0&&item?.stock&&!item.hideCost
+  const marked=excludedReceipts.get(mint)?.has(signature)
+  const copy=receiptText()
+  const decision=marked||canExclude(item,t,payment)?
+    btn(marked?'restoreReceipt':'excludeReceipt',marked?copy.restore:copy.exclude,JSON.stringify([mint,signature]),'soft'):''
   const comparison=review?title(uiText('鏈上核對 · ')+dt(review.at))+
     (lines(review.legs.map(r=>[r.owner,r.delta]))||note(uiText('已設定地址沒有淨變化。')))+
     (review.payments?note(uiText('數量一致，鏈上另有本機缺少的付款。'))+
@@ -852,7 +886,8 @@ function tradeSheet(mint,signature){
       btn('applyReview',uiText('採用鏈上紀錄'),'','primary'):note(uiText('與本機紀錄一致。'))):''
   sheet(name+uiText(' · 代幣變化'),note(stampFull(t.time)+' · '+esc(short(signature)))+
     title(uiText('本機紀錄'),`<b class="${dir(t.delta)}">${uiText('合計')} ${deltaLabel(t.delta)}</b>`)+lines([...t.legs])+
-    (showCash?cashLines(payment)||note(uiText('同一筆交易未記錄 USDC／USDT 付款。')):'')+
+    (showCash?cashLines(payment)||(marked?'':note(uiText('同一筆交易未記錄 USDC／USDT 付款。'))):'')+
+    (marked?note(copy.excluded+' · '+uiText('成本')+' / '+uiText('未實現損益')):'')+decision+
     (showCash?'':note(uiText('這是交易前後的數量差。轉帳、存入其他帳戶或兌換都可能讓數量減少，無法單憑負數判定賣出。')))+
     comparison+query)
   const verify=$('#modal [data-action="verifyTrade"]')
@@ -1017,22 +1052,26 @@ const costReasons={
   mixed:['同筆付出多種資產','這筆交易除了 USDC／USDT，還有其他代幣支出，無法確認完整成本。']
 }
 function incompleteCost(a){
-  return personal()&&a.stock&&!a.hideCost&&(a.qty>0||a.members?.some(m=>m.qty>0))&&!known(a.cost)
+  return personal()&&a.stock&&!a.hideCost&&(a.costQty>0||a.members?.some(m=>m.costQty>0))&&!known(a.cost)
+}
+function excludedText(a){
+  if(!(a.ignoredQty>0))return ''
+  return receiptText().excluded+' '+privateText(amount(a.ignoredQty))+' '+(a.equity?uiText('股'):uiText('枚'))
 }
 function coverageText(a){
   const info=a.costInfo
   if(info?.reason==='fx'&&!known(info.partCost))return ''
-  const covered=info?.covered??0
+  const covered=info?.covered??(known(a.cost)?a.costQty:0)
   const unit=a.equity?uiText('股'):uiText('枚')
-  const remaining=known(a.qty)?Math.max(0,a.qty-covered):null
-  return uiText('已核對 ')+privateText(amount(covered)+' / '+amount(a.qty))+' '+unit+
+  const remaining=known(a.costQty)?Math.max(0,a.costQty-covered):null
+  return uiText('已核對 ')+privateText(amount(covered)+' / '+amount(a.costQty))+' '+unit+
     (remaining>0?' · '+uiText('尚缺')+' '+privateText(amount(remaining))+' '+unit:'')
 }
 function holdingCost(a){
   if(a.hideCost)return ''
   const info=a.costInfo
   const partial=a.stock&&known(info?.partCost)
-  const label=a.equity?uiText('合計成本'):
+  const label=a.equity?(a.ignoredQty?uiText('成本'):uiText('合計成本')):
     {cache:uiText('快取成本'),manual:uiText('手動成本'),trades:uiText('推算成本')}[a.costSource]||uiText('成本')
   const partialProfit=partial&&!known(a.pnl)&&(!a.equity||!a.excludePnl)
   const profit=partialProfit?info.partPnl:a.pnl
@@ -1040,7 +1079,7 @@ function holdingCost(a){
     stat(partialProfit?uiText('部分未實現損益'):uiText('未實現損益'),`<span class="${dir(profit)}">${money(profit)}</span>`)
   const details=personal()&&a.stock&&info?link(a.equity?'equityCost':'costInfo',uiText('成本明細'),a.id):''
   if(!incompleteCost(a))return figures+(details?
-    `<div class="basisLine"><span>${uiText('持倉成本來源')}</span>${details}</div>`:'')
+    `<div class="basisLine"><span>${excludedText(a)||uiText('持倉成本來源')}</span>${details}</div>`:'')
   const reason=uiText(costReasons[info?.reason]?.[0])||(!a.equity?uiText('缺少期初成本'):'')
   const fx=info?.missingFx||info?.covered>0&&!partial
   const warning=info?.reason==='fx'&&!partial?reason:costWarning()
@@ -1051,6 +1090,7 @@ function holdingCost(a){
     <div class="stretch"><strong><i aria-hidden="true">!</i>${warning}</strong>
     ${issues.length?`<span>${[...new Set(issues)].join(' · ')}</span>`:''}
     ${coverage?`<span>${coverage}</span>`:''}
+    ${a.ignoredQty?`<span>${excludedText(a)}</span>`:''}
     ${excluded?`<span>${uiText('不納入損益小計')} · ${a.members.filter(m=>m.qty>0&&m.excludePnl).map(m=>esc(m.symbol)).join(' / ')}</span>`:''}</div>${details}</div>`
 }
 function equityCostSheet(a){
@@ -1058,11 +1098,11 @@ function equityCostSheet(a){
   const info=a.costInfo
   const members=a.members.filter(m=>m.qty!==0)
   sheet(a.symbol+uiText(' · 成本明細'),
-    note([coverageText(a),sourceLabel(a)].filter(Boolean).join(' · '))+
+    note([a.costQty===0?'':coverageText(a),excludedText(a),sourceLabel(a)].filter(Boolean).join(' · '))+
     (known(info.partCost)?note(uiText('部分成本和損益只涵蓋已核對的數量，未納入組合的成本與損益合計。')):'')+
     members.map(m=>{
       const detail=uiText(costReasons[m.costInfo?.reason]?.[0])||
-        (known(m.cost)?privateText(money(m.cost)):uiText('缺少期初成本'))
+        (known(m.cost)?privateText(money(m.cost)):excludedText(m)||uiText('缺少期初成本'))
       return actionRow('asset','list',m.symbol,m.instrument.issuer+' · '+detail,m.id)
     }).join(''))
 }
@@ -1070,18 +1110,19 @@ function costSheet(a){
   const info=a.costInfo
   if(!info)return
   const row=(key,v)=>`<div class="observation"><span>${key}</span><b>${privateText(v)}</b></div>`
-  const coverage=info.covered??(known(a.cost)||info.reason==='fx'?a.qty:0)
+  const coverage=info.covered??(known(a.cost)||info.reason==='fx'?a.costQty:0)
   const origin={manual:uiText('依 YML 手動總成本計算。持倉變動後請同步調整此金額。'),cache:uiText('來自本機匯入的 CLI 成本快取。')}[a.costSource]
   const issue=costReasons[info.reason]?.map(uiText)
   sheet(a.symbol+uiText(' · 成本明細'),
-    row(uiText('已核對數量'),amount(coverage)+' / '+amount(a.qty)+uiText(' 枚'))+
+    (a.costQty>0?row(uiText('已核對數量'),amount(coverage)+' / '+amount(a.costQty)+uiText(' 枚')):'')+
+    (a.ignoredQty?row(receiptText().excluded,amount(a.ignoredQty)+uiText(' 枚')):'')+
     (info.usd&&cur!=='USD'?row(uiText('剩餘美元成本'),'US$'+fmt(info.usd)):'')+
     (known(info.partCost)?row(uiText('部分成本'),money(info.partCost))+row(uiText('部分未實現損益'),money(info.partPnl)):known(a.cost)?row(uiText('持倉成本'),money(a.cost))+row(uiText('未實現損益'),money(a.pnl)):'')+
     (issue?title(issue[0])+note(issue[1]):'')+
     (info.signature?btn('movement',uiText('查看這筆交易')+icon('right',16),info.signature,'soft'):'')+
     (info.covered?note(uiText('部分成本和損益只涵蓋已核對的數量，未納入組合的成本與損益合計。')):'')+
     (info.covered&&info.partCost===null?note(uiText(costReasons.fx[1])):'')+
-    (issue?'':note(origin||uiText('依 USDC／USDT 淨支出估算美元成本，部分轉出時按移動平均成本扣減。')))+
+    (issue||a.costQty===0?'':note(origin||uiText('依 USDC／USDT 淨支出估算美元成本，部分轉出時按移動平均成本扣減。')))+
     (concealed?note(uiText('顯示金額後即可設定總成本。')):btn('editCost',info.manual?uiText('修改手動總成本'):uiText('設定持倉總成本'),a.id,'soft')))
 }
 async function saveCost(a,cost){
@@ -1119,7 +1160,7 @@ function detail(a){
     stockStatus(a,trades.length>0)+
     note(esc(names[a.chain])+' · '+(a.stock?uiText('股票代幣'):uiText('加密貨幣'))+(a.excluded?uiText(' · 不納入總計'):'')+(a.excludePnl?uiText(' · 不納入損益小計'):'')+(a.historyPartial?uiText(' · 歷史紀錄可能不完整'):''))+
     (a.chain!=='solana'?'':title(uiText('交易紀錄'),`<small>${trades.length} ${uiText('筆')}</small>`)+
-    (trades.slice(0,route().limit||25).map(tradeRow).join('')||emptyView(uiText('尚無此代幣的交易紀錄'),personal()?link('refresh',uiText('更新資料')):''))+
+    (trades.slice(0,route().limit||25).map(t=>tradeRow(t,a.mint)).join('')||emptyView(uiText('尚無此代幣的交易紀錄'),personal()?link('refresh',uiText('更新資料')):''))+
     (trades.length>(route().limit||25)?btn('more',uiText('顯示更多'),'','soft'):''))+note(uiText('數量按交易淨變化顯示，轉帳不一定代表買賣。'))
 }
 
@@ -1235,7 +1276,7 @@ function wallet(){
     title(uiText('本機資料'))+`<div class="fileActions">${files}</div>`+
     actionRow('files','folder',uiText('匯入本機資料'),uiText('CLI 餘額、交易紀錄、歷史價格'))+
     actionRow('raw','pen',uiText('編輯原始 YML'),uiText('代幣、投資組合、成本與進階設定'))+
-    btn('clear',uiText('清除本機資料'),'','remove')+note(uiText('Luma 1.6.4 · 本機加密儲存，僅提供唯讀查詢。'))
+    btn('clear',uiText('清除本機資料'),'','remove')+note(uiText('Luma 1.6.5 · 本機加密儲存，僅提供唯讀查詢。'))
 }
 function render(enter=false){
   const {page,id}=route()
@@ -1298,7 +1339,12 @@ async function setRaw(raw,replacing=false,backups=state.solanaNodes,solanaAuto=s
       const kept=new Set(owners(next,'solana'))
       const rows=state.rows.filter(r=>kept.has(r.owner))
       const sync=Object.fromEntries(Object.entries(state.sync).filter(([k])=>kept.has(k)))
-      Object.assign(patch,{rows,splChecked:0,costs:{},sync,receipts:{},folder:''})
+      const receipts=receiptExclusions(state.costExclusions)
+      const costExclusions=[]
+      for(const r of rows)for(const [mint,qty] of Object.entries(r.deltas)){
+        if(qty>0&&receipts.get(mint)?.delete(r.signature))costExclusions.push([mint,r.signature])
+      }
+      Object.assign(patch,{rows,costExclusions,splChecked:0,costs:{},sync,receipts:{},folder:''})
     }
   }
   patch.currency=replacing||!next.fiat.includes(cur)?'':cur
@@ -2441,6 +2487,7 @@ async function action(key,id){
     case 'report':return recentReport()
     case 'recheck':return approve('solana',undefined,{recheck:true})
     case 'movement':return tradeSheet(asset(route().id).mint,id)
+    case 'excludeReceipt':case 'restoreReceipt':return confirmReceipt(id,key==='restoreReceipt')
     case 'reviewResult':if(state.review)return tradeSheet(state.review.mint,state.review.signature)
       break
     case 'applyReview':{

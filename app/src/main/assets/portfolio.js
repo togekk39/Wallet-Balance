@@ -100,6 +100,17 @@ export function tokenMovements(rows, mint) {
   return [...groups.values()].sort((a,b) => b.time - a.time || (b.slot || 0) - (a.slot || 0))
 }
 
+// Local decisions are separate from the transaction journal. A signature can
+// have many owners and several received mints, so never key by signature alone.
+export function receiptExclusions(pairs = []) {
+  const index = new Map()
+  for (const [mint, signature] of pairs) {
+    if (!index.has(mint)) index.set(mint, new Set())
+    index.get(mint).add(signature)
+  }
+  return index
+}
+
 function movements(rows, now) {
   const transactions = new Map()
   for (const row of rows) {
@@ -131,8 +142,8 @@ function movements(rows, now) {
 // Undo disposals at the moving average. A sale dilutes all earlier lots
 // equally. Only the surviving fraction of each verified purchase contributes.
 // A missing payment does not erase known purchases or make a transfer free.
-function remainingCost(qty, changes) {
-  let balance = qty, retained = 1, usd = 0, covered = 0
+function remainingCost(qty, changes, exclusions) {
+  let balance = qty, retained = 1, usd = 0, covered = 0, ignored = 0
   let scale = qty, correction = 0, issue = null
   for (let i = changes.length - 1; i >= 0 && balance > 0; i--) {
     const trade = changes[i]
@@ -150,6 +161,8 @@ function remainingCost(qty, changes) {
       break
     }
     if (delta < 0) retained *= balance / before
+    // Still unwind the movement. Only its surviving units leave the P&L basis.
+    else if (exclusions?.has(trade.signature)) ignored += delta * retained
     else if (positive(trade.usd)) {
       usd += trade.usd * retained
       covered += delta * retained
@@ -157,7 +170,10 @@ function remainingCost(qty, changes) {
     balance = before
   }
   if (balance > 0 && !issue) issue = {reason:changes.length ? 'opening' : 'empty'}
-  return {usd:number(usd), fraction:issue ? Math.min(1,covered/qty) : 1, ...issue}
+  // Use the known leg when reconciled so a fully excluded position is
+  // exactly empty after partial disposals, even with floating point dust.
+  const included = !ignored ? 1 : issue ? Math.max(0,1-ignored/qty) : Math.min(1,covered/qty)
+  return {usd:number(usd), fraction:Math.min(included,covered/qty), included, ...issue}
 }
 
 function market(asset, quote, currency, now) {
@@ -338,12 +354,13 @@ function group(id, name, members, costs) {
   const assets = members.map(a => ({
     ...a, actual_pct: !a.excluded && known(a.value) && positive(value) ? 100 * a.value / value : null
   })).sort(byValue)
-  const basis = held.map(a => costs.get(a.id))
-  const eligible = held.filter(a => !a.excludePnl)
+  const counted = held.filter(a => a.costQty !== 0)
+  const basis = counted.map(a => costs.get(a.id))
+  const eligible = counted.filter(a => !a.excludePnl)
   const pnlRows = eligible.map(a => costs.get(a.id))
   const dayRows = eligible.filter(a => known(a.dayPnl))
   const dayPnl = sumOrNull(dayRows, 'dayPnl')
-  const prior = sumOrNull(dayRows, 'value') - dayPnl
+  const prior = sumOrNull(dayRows, 'pnlValue') - dayPnl
   const change = known(dayPnl) && positive(prior) ? number(100 * dayPnl / prior) : null
   const historic = included.filter(a => known(a.value) && (a.qty !== 0 || a.historyMode === 'trades'))
   const historyAssets = historic.filter(a => a.qty !== 0 || a.valueSeries.length)
@@ -369,7 +386,7 @@ function equityCoverage(held, price) {
   const missing=held.filter(a=>!known(a.cost))
   for (const a of held) {
     const basis=a.cost??a.costInfo?.partCost
-    const units=known(a.cost)?a.qty:a.costInfo?.covered
+    const units=known(a.cost)?a.costQty:a.costInfo?.covered
     if (!positive(units)) continue
     const shares=units*a.instrument.ratio
     if (!known(basis)) { unconverted+=shares; continue }
@@ -423,19 +440,25 @@ function stockView(total, portfolios, costs, tx, prices, now) {
         (tx.get(a.mint)||[]).map(r=>({...r,delta:r.delta*a.instrument.ratio}))).sort((a,b)=>a.time-b.time)
       const series = history({qty,series:ref.series},changes,now)
       const held = members.filter(a=>a.qty!==0)
-      const eligible = held.filter(a=>!a.excludePnl)
-      const includedValue = positive(ref.price)&&eligible.every(a=>known(a.qty))?
-        eligible.reduce((n,a)=>n+toShares(a)*ref.price,0):null
+      const counted = held.filter(a=>a.costQty!==0)
+      const costShares = a => a.costQty*a.instrument.ratio
+      const costQty = known(qty)?counted.reduce((n,a)=>n+costShares(a),0):null
+      const ignoredQty = held.reduce((n,a)=>n+a.ignoredQty*a.instrument.ratio,0)
+      const eligible = counted.filter(a=>!a.excludePnl)
+      const includedValue = eligible.length&&positive(ref.price)&&eligible.every(a=>known(a.costQty))?
+        number(eligible.reduce((n,a)=>n+costShares(a)*ref.price,0)):null
       const dayPnl = known(includedValue)&&known(ref.change)&&ref.change>-100?
         number(includedValue*ref.change/(100+ref.change)):null
       const costOf = list => list.length&&list.every(a=>known(costs.get(a.id).cost))?
         list.reduce((n,a)=>n+costs.get(a.id).cost,0):null
-      const cost = costOf(held), eligibleCost = costOf(eligible)
+      const cost = costOf(counted), eligibleCost = costOf(eligible)
       const pnl = known(includedValue)&&known(eligibleCost)?number(includedValue-eligibleCost):null
       basis.set(id,{cost,pnl})
       const hideCost=held.some(a=>a.hideCost)
-      const costInfo=!hideCost && held.length>0 && !known(cost)?equityCoverage(held,ref.price):null
+      const costInfo=!hideCost && counted.length && !known(cost)?equityCoverage(counted,ref.price):
+        !hideCost && ignoredQty>0?{covered:costQty}:null
       rows.push({...ref,...series,id,symbol,qty,value,dayPnl,members,equity:true,stock:true,costInfo,
+        costQty,ignoredQty,pnlValue:includedValue,
         excluded:members[0].excluded,excludePnl:!eligible.length,hideCost,
         cost:hideCost?null:cost,pnl:hideCost?null:pnl,hasMovements:members.some(a=>a.hasMovements),
         target_pct:targets.size===1?[...targets][0]:null})
@@ -448,7 +471,7 @@ function stockView(total, portfolios, costs, tx, prices, now) {
   return {assets:all.assets,total:all,portfolios:portfolios.map(reprice)}
 }
 
-export function buildPortfolio(config, holdings, rows, quote, currency, now = Date.now(), cachedCosts = {}, prices = null, rawBalances = {}) {
+export function buildPortfolio(config, holdings, rows, quote, currency, now = Date.now(), cachedCosts = {}, prices = null, rawBalances = {}, exclusions = new Map()) {
   const unit = currency.toUpperCase()
   const tx = movements(rows, now)
   const marketRows = descriptors(config, holdings).map(a => market(a, quote, unit, now))
@@ -469,7 +492,11 @@ export function buildPortfolio(config, holdings, rows, quote, currency, now = Da
     const raw = a.chain === 'solana' ? rawBalances[a.mint] : null
     const balance = positive(raw) ? raw : a.qty
     const info = positive(balance) && !a.manual && a.chain === 'solana' &&
-      a.mint !== '@native' && !CASH.has(a.mint) ? remainingCost(balance, changes) : null
+      a.mint !== '@native' && !CASH.has(a.mint) ? remainingCost(balance, changes, exclusions.get(a.mint)) : null
+    const costQty = info && positive(a.qty) ? a.qty * info.included : a.qty
+    const ignoredQty = positive(a.qty) ? a.qty - costQty : 0
+    const pnlValue = ignoredQty ? positive(a.price) ? number(costQty*a.price) : null : a.value
+    const dayPnl = ignoredQty ? positive(costQty)&&known(a.dayPnl) ? number(a.dayPnl*info.included) : null : a.dayPnl
     const {manual, ...asset} = a
     let cost = null, source = null
     if (positive(a.qty)) {
@@ -479,7 +506,7 @@ export function buildPortfolio(config, holdings, rows, quote, currency, now = Da
       } else if (positive(info?.usd) && !info.reason) {
         source = 'trades'
         cost = convert(info.usd, 'USD')
-      } else if (a.chain === 'solana' && a.mint !== '@native' && a.coingecko &&
+      } else if (!ignoredQty && a.chain === 'solana' && a.mint !== '@native' && a.coingecko &&
           symbols.get(a.symbol) === 1 && own(cachedCosts, a.symbol)) {
         const entry = cachedCosts[a.symbol]
         const usd = entry?.cost_usd ?? entry
@@ -489,7 +516,7 @@ export function buildPortfolio(config, holdings, rows, quote, currency, now = Da
         }
       }
     }
-    const pnl = cost !== null && known(a.value) ? number(a.value - cost) : null
+    const pnl = cost !== null && known(pnlValue) ? number(pnlValue - cost) : null
     costs.set(a.id, {cost, pnl})
     let costInfo = null
     if (!a.hideCost && positive(a.qty) && (source || info)) {
@@ -502,7 +529,7 @@ export function buildPortfolio(config, holdings, rows, quote, currency, now = Da
         partPnl:known(partCost) && known(a.value) ? number(a.value * info.fraction - partCost) : null}
     }
     const costSource = a.hideCost || cost === null ? null : source
-    return {...asset, ...series, hasMovements: a.chain === 'solana' && tx.has(a.mint),
+    return {...asset, ...series, costQty, ignoredQty, pnlValue, dayPnl, hasMovements: a.chain === 'solana' && tx.has(a.mint),
       costInfo, costSource, cost: a.hideCost ? null : cost, pnl: a.hideCost ? null : pnl}
   }).sort(byValue)
   const sol = new Map(assets.filter(a => a.chain === 'solana').map(a => [a.mint, a]))

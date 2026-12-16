@@ -551,3 +551,4 @@ html:not(:lang(zh)) .walletStatus{flex-wrap:wrap}
 .costAlert .stretch span{display:block;margin-top:3px}
 .costAlert .textbtn{color:inherit;max-width:100%;white-space:normal}
 .costSummary{overflow-wrap:anywhere;text-align:start}
+.trade .excludedReceipt{display:inline-block;border-radius:6px;background:var(--panel);color:var(--secondary);padding:2px 7px;font-weight:550;font-size:12px}

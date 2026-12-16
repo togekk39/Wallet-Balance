@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.AtomicFile;
 import java.io.*;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import java.security.KeyStore;
 import java.util.Arrays;
@@ -71,7 +72,7 @@ final class Vault {
             throw e;
         }
     }
-    // Only display settings may change while the service owns the
+    // Only display settings and local receipt decisions may change while the service owns the
     // profile. Patch the latest committed snapshot under the same vault lock.
     synchronized void updateDisplay(String value) throws Exception {
         JSONObject profile = new JSONObject(read("profile"));
@@ -86,9 +87,25 @@ final class Vault {
             profile.put("currency", patch.getString("currency"));
             accepted++;
         }
+        JSONArray exclusions=patch.optJSONArray("costExclusions");
+        if (exclusions!=null) {
+            for (int i=0;i<exclusions.length();i++) {
+                JSONArray pair=exclusions.getJSONArray(i);
+                if (pair.length()!=2) throw new IOException();
+                for (int j=0;j<2;j++) {
+                    Object part=pair.get(j);
+                    if (!(part instanceof String) || ((String)part).isEmpty() ||
+                            ((String)part).length()>512) throw new IOException();
+                }
+            }
+            profile.put("costExclusions",exclusions);
+            accepted++;
+        }
         if (accepted==0 || accepted!=patch.length()) throw new IOException();
         JSONObject display = new JSONObject().put("currency", profile.optString("currency", ""));
         for (String key:settings) display.put(key,profile.optBoolean(key));
+        // A currency change can follow a receipt edit before the next checkpoint.
+        if (profile.has("costExclusions")) display.put("costExclusions",profile.getJSONArray("costExclusions"));
         write("profile", profile.toString());
         pendingDisplay = display;
     }

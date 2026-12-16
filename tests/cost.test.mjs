@@ -4,7 +4,7 @@ import {solanaRows,stable,transactionPayment} from '../app/src/main/assets/chain
 import {setHoldingCost,parseConfig} from '../app/src/main/assets/config.js'
 import {getQuote,refreshPrices} from '../app/src/main/assets/quotes.js'
 import {readBalances,reviewTransaction,applyReview} from '../app/src/main/assets/rpc.js'
-import {buildPortfolio} from '../app/src/main/assets/portfolio.js'
+import {buildPortfolio,receiptExclusions} from '../app/src/main/assets/portfolio.js'
 
 const mint='Xs3oZwbHvqis4NYcf4YKWmEia2eC84wSiVrcYcTqpH8'
 const owner='A'.repeat(44),payer='B'.repeat(44),signature='C'.repeat(88)
@@ -200,4 +200,101 @@ test('partial shares respect issuer ratios, zero manual cost, scoped portfolios,
   assert.equal(none.costInfo.covered,0)
   assert.equal(none.costInfo.partCost,null)
   assert.equal(none.costInfo.partPnl,null)
+})
+
+function withDecision(qty, rows, decisions, {tokens=cfg.solana.tokens,balances={},raw={},prices={}}={}) {
+  const config={...cfg,solana:{...cfg.solana,tokens,portfolios:[{name:'Space',tokens}]}}
+  const current=(a,unit)=>({...quote(a,unit),change:20})
+  const result=buildPortfolio(config,{solana:{[mint]:qty,...balances}},rows,current,'USD',now,
+    {SPCXx:990},prices,raw,receiptExclusions(decisions))
+  return {...result,token:result.assets.find(a=>a.mint===mint),
+    equity:result.stockView.assets.find(a=>a.symbol==='SPCX')}
+}
+
+test('an excluded receipt keeps its market value and history but contributes no cost, daily or unrealized P&L',()=>{
+  const rows=[row(1,100),row(1,null,2)]
+  const journal=JSON.stringify(rows)
+  const before=withDecision(2,rows,[])
+  const r=withDecision(2,rows,[[mint,rows[1].signature]])
+  assert.deepEqual(r.token.valueSeries,before.token.valueSeries)
+  assert.equal(JSON.stringify(rows),journal)
+  for(const a of [r.token,r.equity]){
+    assert.equal(a.costQty,1)
+    assert.equal(a.ignoredQty,1)
+    assert.equal(a.qty,2)
+    assert.ok(!a.costInfo?.reason)
+  }
+  for(const a of [r.token,r.equity,r.total,r.portfolios[0],r.stockView.total,r.stockView.portfolios[0]]){
+    assert.equal(a.value,300)
+    assert.equal(a.cost,100)
+    assert.equal(a.pnl,50)
+    assert.ok(Math.abs(a.dayPnl-25)<1e-10)
+    assert.ok(Math.abs(a.change-20)<1e-10)
+  }
+})
+
+test('fully excluded receipts never create gains or missing-cost flags, even with legacy CLI cost or a partial sale',()=>{
+  const r=withDecision(0.2,[row(.3,null),row(-.1,-15,2)],[[mint,signature+1]])
+  for(const a of [r.token,r.equity]){
+    assert.equal(a.costQty,0)
+    assert.equal(a.ignoredQty,.2)
+    assert.ok(!a.costInfo?.reason)
+  }
+  for(const a of [r.total,r.stockView.total]){
+    assert.equal(a.value,30)
+    assert.equal(a.cost,null)
+    assert.equal(a.pnl,null)
+    assert.equal(a.dayPnl,null)
+    assert.equal(a.costPartial,false)
+    assert.equal(a.pnlPartial,false)
+    assert.equal(a.dayPartial,false)
+  }
+})
+
+test('decisions are specific to both mint and signature and leave other missing entries visible',()=>{
+  const chosen=row(1,null,2),other=row(1,null,3)
+  chosen.deltas.O=2
+  const tokens={...cfg.solana.tokens,O:{symbol:'NVDAx',coingecko:'nvidia-xstock'}}
+  const r=withDecision(3,[row(1,100),chosen,other],[[mint,chosen.signature]],{tokens,balances:{O:2}})
+  assert.equal(r.token.costInfo.signature,other.signature)
+  assert.equal(r.token.costInfo.reason,'payment')
+  assert.equal(r.token.costInfo.partCost,100)
+  assert.equal(r.token.costInfo.partPnl,50)
+  assert.equal(r.token.costQty,2)
+  assert.equal(r.token.cost,null)
+  assert.equal(r.equity.costInfo.covered,1)
+  assert.equal(r.total.costPartial,true)
+  const separate=r.assets.find(a=>a.mint==='O')
+  assert.equal(separate.ignoredQty,0)
+  assert.equal(separate.costInfo.signature,chosen.signature)
+})
+
+test('sales dilute excluded units proportionally, full exit resets them and manual totals take precedence',()=>{
+  const rows=[row(2,200),row(2,null,2),row(-2,-280,3)], decisions=[[mint,rows[1].signature]]
+  const r=withDecision(2,rows,decisions)
+  assert.equal(r.token.ignoredQty,1)
+  assert.equal(r.token.cost,100)
+  assert.equal(r.token.pnl,50)
+  const b=withDecision(1,[...rows,row(-2,-270,4),row(1,110,5)],decisions)
+  assert.equal(b.token.ignoredQty,0)
+  assert.equal(b.token.cost,110)
+  assert.equal(b.token.pnl,40)
+  const manual=withDecision(2,rows,decisions,{tokens:{[mint]:{...stock,manual_cost:{amount:250,currency:'USD'}}}})
+  assert.equal(manual.token.ignoredQty,0)
+  assert.equal(manual.token.cost,250)
+  assert.equal(manual.token.pnl,50)
+})
+
+test('excluded units use the raw balance ratio, issuer share ratio and selected equity price',()=>{
+  const tokens={[mint]:{...stock,shares_per_token:2},
+    O:{symbol:'SPCXon',stock_ticker:'SPCX',issuer:'Ondo',shares_per_token:.5,manual_cost:{amount:60,currency:'USD'}}}
+  const prices={requested:true,get:()=>({price:90,time:now,series:[]})}
+  const r=withDecision(3,[row(1,100),row(1,null,2)],[[mint,signature+2]],{tokens,balances:{O:2},raw:{[mint]:2},prices})
+  assert.equal(r.token.ignoredQty,1.5)
+  assert.equal(r.equity.qty,7)
+  assert.equal(r.equity.costQty,4)
+  assert.equal(r.equity.ignoredQty,3)
+  assert.equal(r.equity.value,630)
+  assert.equal(r.equity.cost,160)
+  assert.equal(r.equity.pnl,200)
 })

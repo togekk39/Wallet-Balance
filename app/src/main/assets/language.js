@@ -95,3 +95,34 @@ const costWarnings={
   af:'Koste nie volledig bevestig nie',yo:'A kò tíì jẹ́rìí sí gbogbo iye owó náà'
 }
 export const costWarning=()=>costWarnings[locale]||costWarnings.en
+
+// The confirmation must also work offline with an older verified language pack.
+const receiptLabels={
+  'zh-TW':['不計入成本與損益','恢復計入成本與損益','已排除','僅套用於這筆入帳的剩餘數量。持倉、市值和交易紀錄不變，可隨時在此撤銷。'],
+  'zh-CN':['不计入成本与盈亏','恢复计入成本与盈亏','已排除','仅应用于这笔入账的剩余数量。持仓、市值和交易记录不变，可随时在此撤销。'],
+  en:['Exclude from cost and P&L','Restore to cost and P&L','Excluded','Only the remaining units from this receipt are affected. Holdings, value and history stay unchanged. Undo here anytime.'],
+  es:['Excluir del coste y del resultado','Volver a incluir en el coste y el resultado','Excluido','Solo afecta a las unidades restantes de esta entrada. Se conservan las posiciones, el valor y el historial. Puedes deshacerlo aquí.'],
+  'es-419':['Excluir del costo y del resultado','Volver a incluir en el costo y el resultado','Excluido','Solo afecta a las unidades restantes de este ingreso. Se conservan las posiciones, el valor y el historial. Puedes deshacerlo aquí.'],
+  fr:['Exclure du coût et du résultat','Réintégrer au coût et au résultat','Exclu','Seules les unités restantes de cette entrée sont concernées. Positions, valeur et historique inchangés. Annulable ici.'],
+  de:['Von Kosten und Gewinn/Verlust ausschließen','Wieder in Kosten und Gewinn/Verlust einbeziehen','Ausgeschlossen','Betrifft nur die übrigen Einheiten dieses Zugangs. Bestand, Wert und Verlauf bleiben erhalten. Hier jederzeit umkehrbar.'],
+  it:['Escludi da costo e profitti/perdite','Reincludi in costo e profitti/perdite','Escluso','Vale solo per le unità residue di questa entrata. Posizioni, valore e cronologia restano invariati. Puoi annullare qui.'],
+  pt:['Excluir do custo e do resultado','Reincluir no custo e no resultado','Excluído','Apenas as unidades restantes desta entrada são afetadas. Posições, valor e histórico não mudam. Você pode desfazer aqui.'],
+  nl:['Uitsluiten van kosten en resultaat','Weer meetellen bij kosten en resultaat','Uitgesloten','Alleen de resterende eenheden van deze ontvangst. Bezit, waarde en historie blijven gelijk. Hier ongedaan te maken.'],
+  pl:['Pomiń w kosztach i wyniku','Przywróć w kosztach i wyniku','Pominięto','Dotyczy tylko pozostałych jednostek tego wpływu. Pozycje, wartość i historia nie zmienią się. Możesz to tutaj cofnąć.'],
+  ru:['Исключить из затрат и прибыли','Снова учесть в затратах и прибыли','Исключено','Только для остатка этого поступления. Количество, стоимость и история не изменятся. Здесь можно отменить действие.'],
+  tr:['Maliyet ve kâr/zarardan çıkar','Maliyet ve kâr/zarara geri ekle','Hariç','Sadece bu girişten kalan birimleri etkiler. Varlıklar, değer ve geçmiş değişmez. Buradan geri alabilirsiniz.'],
+  ja:['取得原価と損益から除外','取得原価と損益に戻す','除外済み','この入庫の残存分だけが対象です。保有数量・評価額・履歴は変わりません。ここでいつでも元に戻せます。'],
+  ko:['원가 및 손익에서 제외','원가 및 손익에 다시 포함','제외됨','이 입금의 잔여 수량에만 적용됩니다. 보유량, 평가액, 거래 내역은 유지되며 여기서 되돌릴 수 있습니다.'],
+  hi:['लागत और लाभ-हानि से हटाएँ','लागत और लाभ-हानि में फिर जोड़ें','हटाया गया','केवल इस प्राप्ति की शेष इकाइयों पर लागू होगा। होल्डिंग, मूल्य और इतिहास नहीं बदलेंगे। यहाँ से बदलाव वापस ले सकते हैं।'],
+  id:['Kecualikan dari biaya dan laba rugi','Sertakan kembali dalam biaya dan laba rugi','Dikecualikan','Hanya berlaku untuk sisa unit penerimaan ini. Kepemilikan, nilai dan riwayat tetap sama. Dapat dibatalkan di sini.'],
+  vi:['Loại khỏi giá vốn và lãi lỗ','Tính lại vào giá vốn và lãi lỗ','Đã loại','Chỉ áp dụng cho số lượng còn lại của lần nhận này. Số dư, giá trị và lịch sử không đổi. Có thể hoàn tác tại đây.'],
+  th:['ไม่นับในต้นทุนและกำไรขาดทุน','กลับมานับในต้นทุนและกำไรขาดทุน','ไม่นับ','มีผลเฉพาะหน่วยที่เหลือจากรายการรับนี้ ยอดถือครอง มูลค่า และประวัติไม่เปลี่ยนแปลง ย้อนกลับได้ที่นี่'],
+  ar:['استبعاد من التكلفة والربح والخسارة','إعادة احتساب التكلفة والربح والخسارة','مستبعد','ينطبق على الوحدات المتبقية من هذا الإيداع فقط. لا تتغير الحيازات والقيمة والسجل. يمكنك التراجع هنا.'],
+  sw:['Ondoa kwenye gharama na faida au hasara','Jumuisha tena katika gharama na faida au hasara','Imeondolewa','Huhusu tu kiasi kilichobaki cha muamala huu. Salio, thamani na historia havibadiliki. Unaweza kutengua hapa.'],
+  af:['Sluit uit by koste en wins of verlies','Tel weer by koste en wins of verlies','Uitgesluit','Slegs die oorblywende eenhede van dié ontvangs word geraak. Besit, waarde en geskiedenis bly dieselfde. Ontdoen dit hier.'],
+  yo:['Yọ kúrò nínú iye owó àti èrè tàbí àdánù','Dá padà sínú iye owó àti èrè tàbí àdánù','A ti yọ ọ́','Ìyókù ohun tí o gbà yìí nìkan ló kan. Iye tí o ní, iye ọjà àti ìtàn kò yí padà. O lè dá a padà níbí.']
+}
+export function receiptText(){
+  const [exclude,restore,excluded,explanation]=receiptLabels[locale]||receiptLabels.en
+  return {exclude,restore,excluded,explanation}
+}
