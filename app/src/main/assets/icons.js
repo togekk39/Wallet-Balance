@@ -55,23 +55,34 @@ export const colors=['#2167f6','#12b8a2','#8965ed','#f4a635','#eb628c','#42afe1'
 import {core,index} from './vendor/marks.js'
 
 const palette=['#345cc1','#087b73','#7254ba','#a84d29','#ae466a','#326e8b']
-const listed=key=>!!(core[key]||index[key])
+// Both token issuers and the combined equity share the same company image.
+// Keep this mapping independent of portfolio membership and valuation.
 export function logoKey(asset){
-  const {symbol,instrument,equity}=typeof asset==='string'?{symbol:asset}:asset
-  if(equity)return 'S-'+symbol
-  if(!instrument)return 'C-'+symbol.toUpperCase()
-  const {issuer,ticker}=instrument
-  const name=issuer.toLowerCase()
-  const prefix=name==='xstocks'?'X-':name==='ondo'?'O-':''
-  return prefix&&listed(prefix+ticker)?prefix+ticker:'S-'+ticker
+  if(asset.equity&&asset.members?.length)return logoKey(asset.members[0])
+  const {symbol,instrument,equity,coingecko}=typeof asset==='string'?{symbol:asset}:asset
+  const code=symbol.trim().toUpperCase().replace('.','-')
+  const id=String(coingecko||'').toLowerCase()
+  let ticker=equity?code:instrument?.ticker?.toUpperCase().replace('.','-')
+  if(!equity&&(!ticker||ticker===code)){
+    // Some imports uppercase the issuer suffix too. Require an issuer ID so
+    // ordinary coins such as TRX and TON never become stock logos.
+    if(id.includes('xstock')&&code.endsWith('X'))ticker=code.slice(0,-1)
+    if(id.includes('ondo-tokenized')&&code.endsWith('ON'))ticker=code.slice(0,-2)
+  }
+  if(!ticker)return 'C-'+symbol.trim().toUpperCase()
+  // Strategy preferred shares have the same company mark.
+  if(['STRC','STRD','STRF','STRK'].includes(ticker))ticker='MSTR'
+  return 'S-'+ticker
 }
 export function mark(asset){
   const key=logoKey(asset)
   const symbol=typeof asset==='string'?asset:asset.symbol
-  const issuer=asset.instrument?.issuer
-  const parent=issuer&&!asset.equity?'S-'+asset.instrument.ticker:''
-  const src=core[key]||core[parent]
-  const badge=parent&&key.startsWith('S-')?'<i>'+esc(issuer==='xStocks'?'x':issuer==='Ondo'?'on':issuer.slice(0,1))+'</i>':''
+  const id=String(asset.coingecko||'').toLowerCase()
+  const issuer=asset.instrument?.issuer||(id.includes('xstock')?'xStocks':id.includes('ondo-tokenized')?'Ondo':'')
+  const name=issuer.toLowerCase()
+  const src=core[key]
+  const tag=name==='xstocks'?'x':name==='ondo'?'on':issuer.slice(0,1)
+  const badge=!asset.equity&&key.startsWith('S-')&&tag?'<i>'+esc(tag)+'</i>':''
   let hash=0
   for(let i=0;i<symbol.length;i++)hash=(hash*31+symbol.charCodeAt(i))>>>0
   const body=src?'<img alt="" src="'+src+'">':'<span>'+esc(Array.from(symbol).slice(0,3).join(''))+'</span>'

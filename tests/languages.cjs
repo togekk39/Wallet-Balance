@@ -18,7 +18,7 @@ async function run(){
   const languageFiles=fs.readdirSync(path.join(root,'packs')).filter(f=>f.startsWith('lang-'))
   const dict={en:read(path.join(dir,'strings.json')),'zh-TW':{}}
   for(const file of languageFiles)dict[file.slice(5,-5)]=read(path.join(root,'packs',file))
-  let current='en',logos=false
+  let current='en',logos=true
   await page.exposeFunction('requestPack',(op,id)=>{
     requests.push([op,id])
     if(op==='logos'){
@@ -61,30 +61,44 @@ async function run(){
   assert.deepEqual(requests,[])
   await show('en')
   await click('wallet')
-  await click('logoSettings')
-  assert.equal(requests.length,0)
-  await click('ok')
-  assert(logos)
+  assert.match(await page.innerText('[data-action=logoSettings]'),/Download on demand/)
   await page.evaluate(async()=>{
     const {mark}=await import('/icons.js')
     const container=document.createElement('div')
     container.id='lazy'
-    container.style.marginTop='2500px'
-    container.innerHTML=mark('DOGE')+mark('DOGE')
+    container.style.cssText='display:flex;gap:18px;justify-content:center;margin:2500px 0 280px;padding:16px'
+    const item=issuer=>({symbol:issuer==='Ondo'?'COSTon':'COSTx',instrument:{issuer,ticker:'COST'}})
+    container.innerHTML=mark(item('Ondo'))+mark(item('xStocks'))+mark({symbol:'COST',equity:true})
     document.body.appendChild(container)
   })
   await page.waitForTimeout(140)
-  assert.equal(requests.length,1)
+  assert.equal(requests.length,0)
   await page.locator('#lazy').scrollIntoViewIfNeeded()
-  await page.waitForFunction(()=>document.querySelectorAll('#lazy img').length===2,null,{timeout:4000})
-  assert.equal(requests.length,2)
+  await page.waitForFunction(()=>document.querySelectorAll('#lazy img').length===3,null,{timeout:4000})
+  assert.equal(requests.length,1)
+  assert.equal(requests[0][0],'logos')
+  assert.equal(new Set(await page.locator('#lazy img').evaluateAll(imgs=>imgs.map(i=>i.src))).size,1)
+  assert.deepEqual(await page.locator('#lazy i').allTextContents(),['on','x'])
+  if(process.env.SCREENS)await page.locator('#lazy').screenshot({path:path.join(process.env.SCREENS,'stockmarks.png')})
+  await click('logoSettings')
+  await click('ok')
+  assert(!logos)
+  await show('en')
+  await click('wallet')
+  assert.match(await page.innerText('[data-action=logoSettings]'),/Local logos only/)
+  await page.evaluate(async()=>{
+    const {mark}=await import('/icons.js')
+    document.body.insertAdjacentHTML('afterbegin','<div id="disabled">'+mark('DOGE')+'</div>')
+  })
+  await page.waitForTimeout(150)
+  assert.equal(await page.locator('#disabled img').count(),0)
   await click('languages')
   await page.locator('[data-action=setLanguage][data-id=es]').click()
   assert.equal(requests.length,2)
   await click('ok')
   assert.equal(current,'es')
   assert.deepEqual(errors,[])
-  console.log('PASS language download, consent, viewport lazy loading, deduplication')
+  console.log('PASS language consent, default lazy logos, shared stock artwork, badges, opt-out')
  }finally{await browser.close()}
 }
 run().catch(e=>{console.error(e);process.exitCode=1})

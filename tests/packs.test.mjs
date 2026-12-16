@@ -32,15 +32,31 @@ test('all locale choices have matching keys and plain text',()=>{
   }
   assert.notEqual(pack('lang-es').錢包,pack('lang-es-419').錢包)
 })
-test('stock, issuer and coin artwork use separate namespaces',()=>{
+test('token issuers use one stock logo with distinct badges, separate from coins',()=>{
   const asset=issuer=>({instrument:{ticker:'NVDA',issuer},symbol:'NVDA'})
-  assert.equal(logoKey(asset('Ondo')),'O-NVDA')
-  assert.equal(logoKey(asset('xStocks')),'X-NVDA')
+  assert.equal(logoKey(asset('Ondo')),'S-NVDA')
+  assert.equal(logoKey(asset('xStocks')),'S-NVDA')
   assert.equal(logoKey({...asset('Ondo'),equity:true}),'S-NVDA')
+  for(const [issuer,tag] of [['xStocks','x'],['Ondo','on']]){
+    const body=mark(asset(issuer))
+    assert(body.includes(core['S-NVDA'])&&body.includes('<i>'+tag+'</i>'))
+    assert(!mark({...asset(issuer),equity:true}).includes('<i>'))
+  }
   assert.equal(logoKey('SOL'),'C-SOL')
   assert.match(mark({symbol:'SPCXx',instrument:{ticker:'SPCX',issuer:'xStocks'}}),/<img .*<i>x<\/i>/)
   assert(!mark('<a>').includes('<a>'))
   assert(!mark('UNKNOWN').includes('data-logo='))
+})
+test('uppercase stock-token suffixes, share classes and crypto lookalikes',()=>{
+  for(const [symbol,coingecko,ticker] of [['COSTX','costco-xstock','COST'],['COSTON','costco-ondo-tokenized-stock','COST'],['BRK.BON','berkshire-ondo-tokenized-stock','BRK-B']]){
+    const token={symbol,coingecko,instrument:{ticker:symbol,issuer:symbol.endsWith('ON')?'Ondo':'xStocks'}}
+    assert.equal(logoKey(token),'S-'+ticker)
+    assert.equal(logoKey({symbol,equity:true,members:[token]}),'S-'+ticker)
+  }
+  assert.equal(logoKey({symbol:'TRX',coingecko:'tron'}),'C-TRX')
+  assert.equal(logoKey({symbol:'TON',coingecko:'the-open-network'}),'C-TON')
+  assert.equal(logoKey({symbol:'STRD',coingecko:'stride'}),'C-STRD')
+  assert.equal(logoKey({symbol:'STRCx',instrument:{issuer:'xStocks',ticker:'STRC'}}),'S-MSTR')
 })
 test('each deferred logo has one pack and only passive image formats are used',()=>{
   const all={...core}

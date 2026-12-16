@@ -104,6 +104,10 @@ final class AssetPacks {
         if(translated.length()!=english.length())throw new IOException();
         return translated;
     }
+    // Missing on new installs and on upgrades that never touched this setting.
+    // A saved opt-out still blocks network reads, including queued requests.
+    private boolean logosEnabled() { return prefs.getBoolean("logos",true); }
+
     String snapshot() {
         try {
             String mode=prefs.getString("language","system"), code=target(mode);
@@ -117,7 +121,7 @@ final class AssetPacks {
                 if(cache(key).isFile())cached.put(key);
             }
             return new JSONObject().put("mode",mode).put("system",system()).put("current",code)
-                .put("text",dict).put("cached",cached).put("logos",prefs.getBoolean("logos",false)).toString();
+                .put("text",dict).put("cached",cached).put("logos",logosEnabled()).toString();
         } catch(Exception e){return "{}";}
     }
     String request(String op,String value) throws Exception {
@@ -135,7 +139,7 @@ final class AssetPacks {
                 return "";
             case "logos":
                 if(!value.startsWith("marks-"))throw new IOException();
-                return fetch(value,prefs.getBoolean("logos",false));
+                return fetch(value,logosEnabled());
             default:throw new IOException();
         }
     }
