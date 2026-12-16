@@ -239,7 +239,7 @@ export function plot(range,step){
   const hint=range.base?'輕點兩下還原':'雙指或輕點兩下放大'
   return `<div id="chart" data-from="${from}" data-to="${to}" data-points="${points.length}" tabindex="0" role="slider"
     aria-valuemin="0" aria-valuemax="${last}" aria-valuenow="${last}" aria-valuetext="${points.length?timestamp(points[last][0]):'此區間無資料'}"
-    aria-label="趨勢圖，左右滑動平移、長按查價、${hint}">
+    aria-label="趨勢圖，右拖看較早、左拖看較新、長按查價、${hint}">
   <svg class="curve" aria-hidden="true" pointer-events="none" viewBox="0 -14 ${viewWidth} 180" preserveAspectRatio="none">
     <defs><linearGradient id="fade" x1="0" y1="0" x2="0" y2="1">
       <stop stop-color="#1570ff" stop-opacity=".235"/><stop offset=".62" stop-color="#2685ff" stop-opacity=".07"/>
@@ -285,7 +285,7 @@ function nearest({points,from,to,carry},fraction){
   return l>0&&t-points[l-1][0]<points[l][0]-t?l-1:l
 }
 
-export function scrub(range,show,step,onZoom,onSettled=()=>{},navigation={}){
+export function scrub(range,show,step,onZoom,onSettled=()=>{}){
   let {points}=range
   const chart=document.getElementById('chart')
   if(!chart)return
@@ -360,6 +360,7 @@ export function scrub(range,show,step,onZoom,onSettled=()=>{},navigation={}){
     if(e.cancelable)e.preventDefault()
     gesture=tap=null
     select(-1)
+    stamp.hidden=true
     const {span,at}=pair(e.touches)
     pinch={range,span:Math.max(1,span),at}
   }
@@ -395,15 +396,24 @@ export function scrub(range,show,step,onZoom,onSettled=()=>{},navigation={}){
       }
       const movable=range.from>range.timeline.earliest||range.to<range.timeline.to
       gesture.mode=onZoom&&(movable||range.base)&&e.timeStamp-gesture.start<260?'pan':'read'
-      // At the live edge there is no future to pan into. Accept either a
-      // left swipe or a direct drag to go back. Keep that convention for
-      // subsequent swipes until the user reaches the live edge again.
-      if(gesture.mode==='pan'&&range.timeline.to-range.to<1000)navigation.leftOlder=dx<0
     }
     if(gesture.mode==='pan'){
       select(-1)
-      const shift=(navigation.leftOlder?dx:-dx)/chart.getBoundingClientRect().width
-      applyRange(panRange(gesture.range,shift*viewWidth/width))
+      // Keep the observation under the finger. Dragging the line right
+      // moves the visible time window earlier, just like a two-finger pan.
+      const shift=-dx/chart.getBoundingClientRect().width
+      const next=panRange(gesture.range,shift*viewWidth/width)
+      applyRange(next)
+      if(dx<0&&next.to===next.timeline.to||dx>0&&next.from<=next.timeline.earliest){
+        // Discard overscroll so reversing direction works on the next pixel.
+        gesture.x=e.clientX
+        gesture.range=next
+        stamp.style.setProperty('--position','50%')
+        stamp.classList.toggle('below',false)
+        stamp.textContent=next.from<=next.timeline.earliest&&next.to===next.timeline.to?
+          '已顯示完整範圍':dx<0?'已到最新，右拖看較早':'已到最早，左拖看較新'
+        stamp.hidden=false
+      }else if(dx)stamp.hidden=true
     }else read(e)
   }
   chart.onlostpointercapture=chart.onpointercancel=chart.onpointerup=e=>{
@@ -411,6 +421,7 @@ export function scrub(range,show,step,onZoom,onSettled=()=>{},navigation={}){
     const short=onZoom&&e.type==='pointerup'&&!gesture.mode&&e.timeStamp-gesture.start<260
     gesture=null
     select(-1)
+    stamp.hidden=true
     if(short&&tap&&e.timeStamp-tap.time<340&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)<28){
       tap=null
       applyRange(range.base?resetRange(range):zoomRange(range,2,anchor(e.clientX)))

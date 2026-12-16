@@ -261,6 +261,26 @@ async function run(){
  // boundary while magnified, or zoom out directly from the 24-hour chart.
  await click('span','1')
  const oneDay=await chartRange()
+ // The first drag at the live edge cannot choose a different mapping.
+ // Reverse part of that drag without crossing the original touch point.
+ await touch('touchStart',300,yChart)
+ await touch('touchMove',105,yChart)
+ await p.locator('.chartStamp').filter({hasText:'已到最新'}).waitFor()
+ assert.deepEqual(await chartRange(),oneDay)
+ await screen('latest-edge')
+ await touch('touchMove',160,yChart)
+ await p.waitForFunction(t=>+document.querySelector('#chart').dataset.from<t,oneDay[0])
+ const reversed=await chartRange()
+ assert.equal(reversed[1]-reversed[0],86400000)
+ assert(!await p.isVisible('.chartStamp'))
+ await touch('touchEnd')
+ assert.match(await p.innerText('.zoomContext small'),/右拖看較早，左拖看較新/)
+ // A left drag returns to later prices and stops at the present.
+ await touch('touchStart',280,yChart)
+ await touch('touchMove',120,yChart)
+ await touch('touchEnd')
+ assert.deepEqual(await chartRange(),oneDay)
+ assert(!await p.isVisible('.chartStamp'))
  const swipeBack=async()=>{
    await touch('touchStart',64,yChart)
    for(const x of [104,156,228,310])await touch('touchMove',x,yChart)
@@ -275,6 +295,8 @@ async function run(){
  assert.equal(await p.innerText('#reading .big'),'••••')
  await click('eye')
  assert.deepEqual(await chartRange(),translated)
+ await swipeBack()
+ assert((await chartRange())[0]<translated[0])
  await click('chartZoom','reset')
  const anchored=await chartRange()
  await click('chartZoom','in')
@@ -1373,7 +1395,7 @@ solana:
  assert.equal(count('query'),chainCalls)
 
  // An old isolated quote and a fresh 30-day cache flag used to hide this
- // hole. Both a left swipe and a pinch must fetch and repaint before lift.
+ // hole. Both a right drag and a pinch must fetch and repaint before lift.
  {
    const hour=3600000, day=24*hour, stamp=Date.now()
    const sparse=()=>JSON.stringify({entries:{'USD:solana':{
@@ -1396,13 +1418,20 @@ solana:
    await p.waitForTimeout(260)
    const before=await chartRange()
    const y=Math.round((await p.locator('#chart').boundingBox()).y+64)
+   // A left swipe at the live edge should not even start a history request.
    await touch('touchStart',255,y)
+   await touch('touchMove',155,y)
+   await p.locator('.chartStamp').filter({hasText:'已到最新'}).waitFor()
+   await touch('touchEnd')
+   assert.deepEqual(await chartRange(),before)
+   assert.equal(ranged.length,0)
+   await touch('touchStart',65,y)
    await touch('touchMove',160,y)
    await p.getByText('正在載入較早的走勢…').waitFor()
    assert.equal(ranged.length,1)
    const dragged=await chartRange()
    assert(dragged[0]<before[0])
-   await touch('touchMove',105,y)
+   await touch('touchMove',215,y)
    await p.waitForFunction(t=>+document.querySelector('#chart').dataset.from<t,dragged[0])
    const held=await chartRange()
    assert(held[0]<dragged[0])
@@ -1410,7 +1439,7 @@ solana:
    release()
    await p.waitForFunction(n=>+document.querySelector('#chart').dataset.points>n,held[2])
    assert.deepEqual((await chartRange()).slice(0,2),held.slice(0,2))
-   await touch('touchMove',61,y)
+   await touch('touchMove',259,y)
    await p.waitForFunction(t=>+document.querySelector('#chart').dataset.from<t,held[0])
    assert((await chartRange())[0]<held[0])
    assert((await chartRange())[2]>=23)
@@ -1469,7 +1498,7 @@ solana:
    assert.equal(await p.locator('#main').getAttribute('data-page'),'wallet')
    assert.equal(count('query'),chainCalls)
    assert.deepEqual(errors,[])
-   console.log('PASS: live left swipe and pinch, missing interior prices, latest viewport and stale replies')
+   console.log('PASS: consistent pan direction, live right drag and pinch, missing interior prices, latest viewport and stale replies')
  }
 
  // Public indices and bulletin feeds have independent consent and never use wallet queries.

@@ -202,6 +202,58 @@ test('gestures start from a preset and only settle once, keyboard and reset shar
   assert.equal(active,preset)
 })
 
+test('right always moves to earlier prices even after a left swipe at the live edge',t=>{
+  const {chart,pointer}=fixture(t)
+  const preset=chartWindow(archive,7,now)
+  let view=preset
+  const apply=scrub(preset,()=>{},false,next=>{view=next})
+  const drag=(x,to)=>{
+    chart.onpointerdown({...pointer(x),timeStamp:20})
+    chart.onpointermove({...pointer(to),timeStamp:60})
+    chart.onpointerup({...pointer(to),timeStamp:80,type:'pointerup'})
+  }
+  drag(270,90)
+  assert.equal(view,preset)
+  drag(90,180)
+  assert.equal(view.from,preset.from-7*day/4)
+  drag(180,135)
+  assert.equal(view.from,preset.from-7*day/8)
+  drag(180,45)
+  assert.equal(view,preset)
+  apply(zoomRange(view,2))
+  const zoomed=view
+  drag(45,135)
+  assert.equal(view.from,zoomed.from-7*day/8)
+  drag(135,45)
+  assert.equal(view.from,zoomed.from)
+  apply(resetRange(view))
+  drag(100,190)
+  assert.equal(view.from,preset.from-7*day/4)
+})
+
+test('reversing at either time boundary moves at once without lifting or retracing excess drag',t=>{
+  const {chart,pointer,marker}=fixture(t)
+  const preset=chartWindow(archive.slice(-3),1,now)
+  let view=preset
+  scrub(preset,()=>{},false,next=>{view=next})
+  const move=x=>chart.onpointermove({...pointer(x),timeStamp:120})
+  chart.onpointerdown({...pointer(200),timeStamp:100})
+  move(90)
+  assert.equal(view,preset)
+  assert.match(marker.textContent,/最新/)
+  move(126)
+  assert.equal(view.from,preset.from-day/10)
+  move(500)
+  assert.equal(view.from,now-2*day)
+  assert.match(marker.textContent,/最早/)
+  move(464)
+  assert.equal(view.from,now-2*day+day/10)
+  move(0)
+  assert.equal(view,preset)
+  chart.onpointercancel(pointer(0))
+  assert(marker.hidden)
+})
+
 test('zoom keeps its anchor, recomputes extremes, and resets to the original observations',()=>{
   const zoom=zoomRange(dense,2,.25)
   assert.equal(zoom.from,dense.from+day/8)

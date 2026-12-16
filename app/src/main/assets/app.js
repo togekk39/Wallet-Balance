@@ -325,7 +325,7 @@ function graph(item,kind='value',home=false){
   const controls=interactive?`<div class="zoomContext" hidden>
     <div>${zoomButton('left','查看較早時段',icon('back',17))}<span id="zoomPeriod"></span>
     ${zoomButton('right','查看較晚時段',icon('arrowRight',17))}${zoomButton('reset','還原至'+spans[span],'還原')}</div>
-    <small>左右滑動平移，長按查價，連點兩下還原</small></div>`:''
+    <small>右拖看較早，左拖看較新，長按查價，點兩下還原</small></div>`:''
   function historyStatus(){
     stopHistoryWake()
     if(!canLoad)return ''
@@ -370,7 +370,6 @@ function graph(item,kind='value',home=false){
       $('[data-action="showHistory"]').disabled=!points.length
       $('#chartTitle').textContent=zoomed?'區間末值':chartTitle
       if(zoomed){
-        context.querySelector('small').textContent=(route().leftOlder?'左滑':'右滑')+'看更早資料，長按查值，點兩下還原'
         $('#zoomPeriod').textContent=zoomPeriod(range.from,range.to)
         context.querySelector('[data-id="left"]').disabled=range.from<=timeline.earliest
         context.querySelector('[data-id="right"]').disabled=range.to>=timeline.to
@@ -399,7 +398,7 @@ function graph(item,kind='value',home=false){
     },()=>{
       $('#chartStatus').innerHTML=historyStatus()
       if(!range.base&&Date.now()-now>=60000)render()
-    },route())
+    })
     chartDetail.defer=apply.defer
     chartDetail.status=()=>{$('#chartStatus').innerHTML=historyStatus()}
     chartDetail.rebase=()=>{
@@ -990,7 +989,7 @@ function wallet(){
     title('本機資料')+`<div class="fileActions">${files}</div>`+
     actionRow('files','folder','匯入本機資料','CLI 餘額、交易紀錄、歷史價格')+
     actionRow('raw','pen','編輯原始 YML','代幣、投資組合、成本與進階設定')+
-    btn('clear','清除本機資料','','remove')+note('Luma 1.5.3 · 本機加密儲存，僅提供唯讀查詢。')
+    btn('clear','清除本機資料','','remove')+note('Luma 1.5.4 · 本機加密儲存，僅提供唯讀查詢。')
 }
 function render(enter=false){
   const {page,id}=route()
