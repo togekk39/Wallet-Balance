@@ -3,7 +3,7 @@ import {validRpcReply} from './rpc.js'
 
 const transient=new Set([-1,408,425,429,500,502,503,504,520,521,522,523,524])
 const refused=new Set([400,401,402,403,404,405,410,501])
-const uncertainRpc=new Set([-32005,-32004,-32603,408,425,500,502,503,504])
+const uncertainRpc=new Set([-32016,-32005,-32004,-32603,408,425,500,502,503,504])
 const maxWait=60000
 
 export function checkRunning(signal){
@@ -86,13 +86,14 @@ export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait
     }
     return nodes[index]
   }
-  return async function request(url,body,checkpoint){
+  return async function request(url,body,checkpoint,policy){
     if(new URL(url).origin!==target.origin||(backups.length&&url!==endpoint))throw Error('節點與授權不符')
     const method=body?.method||'REST'
     const history=method==='getSignaturesForAddress'
     const detail=method==='getTransaction'
     const sig=detail&&body.params[0]
-    let retry=0,advance=detail&&missed.get(sig)===index
+    // Prefer another approved provider for missing positions, sequentially.
+    let retry=0,advance=policy?.alternate||detail&&missed.get(sig)===index
     for(;;){
       checkRunning(signal)
       const server=select(advance,history)
@@ -125,6 +126,8 @@ export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait
         const reply=await send(backups.length?server.url:url,body,Math.max(minimum,pace.slow),server)
         if(quota(reply))throw Object.assign(Error(),{status:429})
         const valid=body&&validRpcReply(reply,body.id)
+        const floor=policy?.floor||body?.params?.[2]?.minContextSlot
+        if(floor&&valid&&reply.result?.context?.slot<floor)throw rpcFailure({error:{code:-32016}})
         if(history&&(!valid||!Array.isArray(reply.result)))throw rpcFailure(reply)
         if(detail&&(!valid||reply.result==null)){
           missed.set(sig,index)
@@ -132,7 +135,8 @@ export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait
         }else if(detail)missed.delete(sig)
         else if(reply?.error||reply?.code||body&&!valid){
           const failure=rpcFailure(reply)
-          if(nodes.length>1||uncertainRpc.has(failure.code))throw failure
+          const unsupported=policy?.balanceCheck&&[-32601,-32602,-32010,-32000].includes(failure.code)
+          if(!unsupported&&(nodes.length>1||uncertainRpc.has(failure.code)))throw failure
           issue('rpc',failure.code)
         }
         if(history)server.pageBlock=null

@@ -13,7 +13,7 @@ final class SyncRecord {
         JSONArray jobs = plan.getJSONArray("jobs");
         for (int i=0; i<jobs.length(); i++) {
             JSONObject job = jobs.getJSONObject(i);
-            for (String key : new String[]{"scope","endpoint","accounts","backups","activeHost"})
+            for (String key : new String[]{"scope","endpoint","accounts","backups","activeHost","review"})
                 job.remove(key);
         }
         view.put("plan",plan.toString());

@@ -246,3 +246,10 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 .syncEvents li{border-bottom:1px solid var(--line);padding:6px 0;overflow-wrap:anywhere}
 .syncLine .syncEvents small{color:var(--muted);font-size:12px}
 #recovery{background:var(--wash);padding:10px 14px;border-radius:12px}
+.positionStatus{display:flex;align-items:center;gap:12px;font-size:13px;color:var(--secondary);line-height:1.5}
+.positionStatus .textbtn{flex:none}
+.positionStatus small{overflow-wrap:anywhere;margin-bottom:2px}
+.trade b,.trade .stretch{overflow-wrap:anywhere}
+.trade b{max-width:43%}
+.trade svg{color:var(--muted);flex:none}
+.trade{font-size:15px}

@@ -2,6 +2,8 @@
 // redirect, discover a fallback host, or send a configuration file to the node.
 import { solanaRows } from './chain.js';
 import { readOther } from './altchains.js';
+import { solKey, tokenPrograms, watchedMints, readTokens, balanceHints } from './spl.js';
+export { watchedMints } from './spl.js';
 import { mainnet } from './solana-directory.js';
 
 const defaults = {
@@ -13,15 +15,10 @@ const defaults = {
   ethereum: '', arbitrum: ''
 };
 const prefixes = { tia: 'celestia', sei: 'sei', osmosis: 'osmo', ux: 'umee' };
-const tokenPrograms = [
-  'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
-  'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'
-];
 const stakeProgram = 'Stake11111111111111111111111111111111111111';
 const finalized = { commitment: 'finalized' };
 const parsed = { encoding: 'jsonParsed', ...finalized };
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
-const solKey = s => typeof s === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s);
 const solSignature = s => typeof s === 'string' && /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(s);
 const isEvm = chain => chain === 'ethereum' || chain === 'arbitrum';
 
@@ -98,54 +95,33 @@ export function validRpcReply(reply, id) {
 function rpcAt(endpoint, request) {
   const url = secureEndpoint(endpoint);
   let id = 0;
-  return async (method, params) => {
-    const result = await request(url, { jsonrpc: '2.0', id: ++id, method, params });
+  return async (method, params, policy) => {
+    const result = await request(url, { jsonrpc: '2.0', id: ++id, method, params }, undefined, policy);
+    if (policy?.balanceCheck && result?.error) {
+      throw Object.assign(Error('節點不支援代幣帳戶核對'), {unsupportedCheck:true});
+    }
     const valid = validRpcReply(result, id);
     if (!valid && method === 'getTransaction') throw new DetailQueryError('交易明細暫時無法取得');
     check(valid, method + ' 查詢失敗');
     return result.result;
   };
 }
-function tokenQuantity(amount) {
-  if (amount?.amount != null && amount?.decimals != null) {
-    const d = quantity(amount.decimals);
-    check(Number.isInteger(d) && d <= 255);
-    return quantity(amount.amount) / 10 ** d;
-  }
-  return quantity(amount?.uiAmountString ?? amount?.uiAmount);
-}
-
-export function watchedMints(config) {
-  const watched = new Set(Object.keys(config.solana.tokens || {}));
-  for (const group of config.solana.portfolios || []) {
-    for (const key of Object.keys(group.tokens || {})) watched.add(key);
-  }
-  return watched;
-}
-
 async function solanaBalances(config, rpc, owners, options) {
   const watched = watchedMints(config);
   const balances = { '@native': 0 };
   const accountsByOwner = {};
+  const uncertain = new Set();
+  const tokenOptions = {...options,hints:balanceHints(options)};
+  if (options.audit) Object.assign(options.audit,{recovered:0,lookups:0});
   for (const owner of owners) {
     const native = await rpc('getBalance', [owner, finalized]);
     balances['@native'] += quantity(native?.value) / 1e9;
     options.step();
     if (!config.include_spl) continue;
-    const accounts = new Set();
-    for (const programId of tokenPrograms) {
-      const response = await rpc('getTokenAccountsByOwner', [owner, { programId }, parsed]);
-      check(Array.isArray(response?.value));
-      for (const entry of response.value) {
-        const info = entry?.account?.data?.parsed?.info;
-        check(solKey(info?.mint) && (!info.owner || info.owner === owner));
-        if (watched.has(info.mint) && solKey(entry.pubkey)) accounts.add(entry.pubkey);
-        const n = tokenQuantity(info.tokenAmount);
-        if (n) balances[info.mint] = (balances[info.mint] || 0) + n;
-      }
-      options.step();
-    }
-    accountsByOwner[owner] = [...accounts];
+    const result = await readTokens(owner, watched, rpc, tokenOptions);
+    accountsByOwner[owner] = result.accounts;
+    for (const [mint,qty] of Object.entries(result.balances)) balances[mint] = (balances[mint] || 0) + qty;
+    for (const mint of result.uncertain) uncertain.add(mint);
   }
   if (config.include_sol_stake) {
     // One stake account may match both authority filters, or several owners.
@@ -174,6 +150,11 @@ async function solanaBalances(config, rpc, owners, options) {
     }
   }
   check(Object.values(balances).every(Number.isFinite));
+  if (uncertain.size) {
+    check(options.onWarning, '節點不支援代幣帳戶核對');
+    options.onWarning(uncertain.size + ' 種代幣未能核對持倉，請更換節點後再查。');
+    for (const mint of uncertain) balances[mint] = null;
+  }
   if (options.accounts) Object.assign(options.accounts, accountsByOwner);
   return balances;
 }
@@ -184,18 +165,72 @@ export async function readBalances(config, chain, request, options = {}) {
   check(own(defaults, chain) && url, '請先確認地址與 HTTPS 節點');
   const owners = addresses(config, chain);
   // Count validated logical operations, not HTTP attempts or pagination.
-  const total = chain === 'solana' ? owners.length *
+  let total = chain === 'solana' ? owners.length *
     (1 + (config.include_spl ? tokenPrograms.length : 0) + (config.include_sol_stake ? 2 : 0)) :
     isEvm(chain) ? owners.length * (1 + Object.keys(config[chain].tokens || {}).length) :
     chain === 'ux' ? 1 + owners.length : 4 * owners.length;
   let completed = 0;
   options.onBalance?.(completed, total);
-  const tracked = {...options, step: () => {
+  const tracked = {...options, reserve: n => {
+    total += n;
+    options.onBalance?.(completed, total);
+  }, step: () => {
     // Only publish completion after the whole chain has been saved.
     if (++completed < total) options.onBalance?.(completed, total);
   }};
   if (chain === 'solana') return solanaBalances(config, rpcAt(url, request), owners, tracked);
   return readOther(config, chain, url, owners, request, tracked);
+}
+
+// Explicit single-signature review bypasses the incremental cache without
+// moving a cursor. The result stays separate until the user accepts the diff.
+export async function reviewTransaction(config, request, rows, review) {
+  const {signature, mint} = review;
+  const owners = new Set(addresses(config,'solana'));
+  const local = rows.filter(row => row.signature === signature && owners.has(row.owner));
+  check(solSignature(signature) && solKey(mint) && local.some(row => row.deltas[mint]),
+    '找不到指定的本機交易');
+  const read = rpcAt(endpoints(config).solana, request);
+  let tx;
+  try {
+    tx = await read('getTransaction',[signature,{...parsed,maxSupportedTransactionVersion:0}]);
+  } catch (error) {
+    if (error instanceof DetailQueryError) return null;
+    throw error;
+  }
+  if (tx == null) return null;
+  check(tx.transaction?.signatures?.[0] === signature && Number.isSafeInteger(tx.slot) &&
+    tx.slot >= 0 && local.every(row=>row.slot==null || row.slot===tx.slot),'交易簽章或區塊不符');
+  check(tx.meta && tx.meta.err === null && Array.isArray(tx.meta.preTokenBalances) &&
+    Array.isArray(tx.meta.postTokenBalances) &&
+    [...tx.meta.preTokenBalances,...tx.meta.postTokenBalances].some(t=>t.mint===mint && owners.has(t.owner)),
+    '無法核對此代幣的交易前後餘額，保留原紀錄');
+  const matches = solanaRows({...tx,blockTime:tx.blockTime ?? local[0].time},owners).filter(row=>row.deltas[mint]);
+  const legs = matches.map(row=>({owner:row.owner,delta:row.deltas[mint]}));
+  const prior = local.filter(row=>row.deltas[mint]);
+  const different = prior.length !== legs.length ||
+    legs.some(leg=>!prior.some(row=>row.owner===leg.owner && row.deltas[mint]===leg.delta));
+  return {signature,mint,legs,different,slot:tx.slot,time:matches[0]?.time || local[0].time,at:Date.now()};
+}
+
+export function applyReview(rows, review) {
+  const {signature,mint,legs,slot,time} = review;
+  const changes = new Map(legs.map(leg=>[leg.owner,leg.delta]));
+  const updated = [];
+  for (const row of rows) {
+    if (row.signature !== signature) {
+      updated.push(row);
+      continue;
+    }
+    const deltas = {...row.deltas};
+    delete deltas[mint];
+    if (changes.has(row.owner)) deltas[mint] = changes.get(row.owner);
+    changes.delete(row.owner);
+    if (Object.keys(deltas).length) updated.push({...row,deltas});
+  }
+  const stamp = rows.find(row=>row.signature===signature)?.time ?? time;
+  for (const [owner,delta] of changes) updated.push({signature,owner,slot,time:stamp,deltas:{[mint]:delta}});
+  return updated.sort((a,b)=>b.time-a.time || (b.slot||0)-(a.slot||0));
 }
 
 /**
@@ -289,7 +324,7 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
   }
   // Fetch new signatures first, even when an older backfill is unfinished.
   if (!options.repairOnly) for (const source of sources) await scan(source, false);
-  const watched = new Set([owner]);
+  const watched = new Set([owner,...(options.owners || [])]);
   async function detail(item) {
     let tx = memo?.get(item.signature);
     if (!tx) {
@@ -310,7 +345,11 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
       }
     }
     check(tx.slot == null || (Number.isSafeInteger(tx.slot) && tx.slot >= 0));
-    return solanaRows(tx, watched);
+    // A transfer can be indexed only under the sending wallet and
+    // the recipient's token account. Keep both sides when known.
+    const changes = solanaRows(tx, watched);
+    for (const row of changes) if (row.owner !== owner) options.onRelated?.(row);
+    return changes.filter(row => row.owner === owner);
   }
 
   // Scan new heads once. Continue from saved ranges between batches so an

@@ -1,4 +1,4 @@
-import {endpoints, readBalances, syncTransactions, watchedMints, solanaBackups} from './rpc.js'
+import {endpoints, readBalances, syncTransactions, watchedMints, solanaBackups, reviewTransaction} from './rpc.js'
 import {checkRunning, nodeRequests, sleep} from './retry.js'
 
 export const owners=(c,k)=>[...new Set((c[k]?.addresses||[]).map(x=>x.trim()))].sort()
@@ -7,7 +7,7 @@ export const owners=(c,k)=>[...new Set((c[k]?.addresses||[]).map(x=>x.trim()))].
 // displayed because a path or query can contain a node API key.
 export function permissionScope(config,chain,url,tx){
   const sol=chain==='solana'
-  const contracts=sol&&tx?[...watchedMints(config)].sort():
+  const contracts=sol&&config.include_spl?[...watchedMints(config)].sort():
     ['ethereum','arbitrum'].includes(chain)?Object.keys(config[chain].tokens||{}).sort():[]
   const scope=[chain,url,owners(config,chain),contracts,sol&&!!config.include_spl,sol&&!!config.include_sol_stake]
   if(sol&&config.solanaNodes?.length)scope.push(config.solanaNodes)
@@ -15,6 +15,7 @@ export function permissionScope(config,chain,url,tx){
   // Reconfirm old grants before using backups for transport failures or
   // missing details, even if the list of origins has not changed.
   if(sol&&config.solanaNodes?.length)scope.push('provider-failover-v2')
+  if(sol&&contracts.length)scope.push('spl-balance-v1',!!tx)
   return JSON.stringify(scope)
 }
 export function validApprovals(config,approvals){
@@ -64,18 +65,41 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
     job.progress=progress
     report(job)
   }
+  if(job.reviewing){
+    if(chain!=='solana'||!job.tx||!job.review)throw Error('請重新選擇要核對的交易')
+    job.phase='transactions'
+    meter({stage:'transactions',current:0,total:1})
+    let delay=2000, review
+    while(!(review=await reviewTransaction(config,request,current().rows,job.review))){
+      await wait(delay,1)
+      delay=Math.min(60000,delay*2)
+    }
+    checkRunning(signal)
+    await commit(()=>({review}))
+    job.different=review.different
+    job.progress.current=1
+    return true
+  }
   if(!job.balancesSaved){
     const warnings=new Set()
+    const spl=chain==='solana'&&config.include_spl
+    const audit={}
     const balances=await readBalances(config,chain,request,{
+      audit,previous:current().holdings?.solana,rows:current().rows,recheck:job.recheck,
       accounts,onWarning:t=>warnings.add(t),
       onBalance:(current,total)=>meter({stage:'balances',current,total})
     })
     checkRunning(signal)
+    const nativeOnly=chain==='solana'&&!spl
+    if(nativeOnly&&watchedMints(config).size)warnings.add('未啟用 SPL 查詢，本次只更新 SOL。請到「錢包 → Solana」開啟。')
+    const savedAt=Date.now()
     await commit(state=>({
-      holdings:{...state.holdings,[chain]:balances},
-      dates:{...state.dates,[chain]:Date.now()},
-      costs:chain==='solana'?{}:state.costs
+      holdings:{...state.holdings,[chain]:nativeOnly?{...state.holdings?.solana,...balances}:balances},
+      dates:{...state.dates,[chain]:savedAt},
+      ...(spl?{splChecked:savedAt}:{}),
+      costs:spl?{}:state.costs
     }))
+    if(spl)job.audit=audit
     job.warnings=[...warnings]
     job.balancesSaved=true
     job.progress.current=job.progress.total
@@ -90,10 +114,14 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
     checkRunning(signal)
     const state=current()
     const other=state.rows.filter(r=>r.owner!==owner)
+    const included=new Set(other.map(r=>r.owner+'\0'+r.signature))
     const data=JSON.parse(JSON.stringify({...state.sync[owner],rows:state.rows.filter(r=>r.owner===owner)}))
     const update=async({rows,...cursor})=>{
       const count=current().rows.length
-      await commit(latest=>({rows:[...other,...rows],sync:{...latest.sync,[owner]:cursor}}))
+      // Drop a pending comparison if newly discovered rows changed either
+      // side. A future manual correction should always use the latest data.
+      await commit(latest=>({rows:[...other,...rows],sync:{...latest.sync,[owner]:cursor},
+        ...(latest.review && other.length+rows.length!==count ? {review:null} : {})}))
       job.added+=current().rows.length-count
       report(job)
       checkRunning(signal)
@@ -107,7 +135,13 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
       meter(progress)
     }
     const result=await syncTransactions(owner,endpoint,data,request,update,{
-      accounts:accounts[owner]||[],limit:40,memo,drain:true,onMeter,repairOnly
+      accounts:accounts[owner]||[],limit:40,memo,drain:true,onMeter,repairOnly,
+      owners:list,onRelated:row=>{
+        const key=row.owner+'\0'+row.signature
+        if(included.has(key))return
+        included.add(key)
+        other.push(row)
+      }
     })
     // Count checked details, including those with no SPL delta. Keep missing
     // archive entries in the denominator while moving to subsequent owners.

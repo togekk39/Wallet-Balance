@@ -63,7 +63,7 @@ async function run(){
  const publish=changes=>{
    Object.assign(session,changes,{token:String(++serial),updated:Date.now()})
    const report=JSON.parse(session.plan)
-   for(const job of report.jobs)for(const key of ['scope','accounts','activeHost','endpoint','backups'])delete job[key]
+   for(const job of report.jobs)for(const key of ['scope','accounts','activeHost','endpoint','backups','review'])delete job[key]
    last={...session,plan:JSON.stringify(report)}
    if(watcher){watcher(JSON.stringify(session));watcher=null}
  }
@@ -811,8 +811,96 @@ arbitrum:
  assert((await p.innerText('#modal')).includes('已更新餘額'))
  assert(!JSON.stringify(last).includes(missing))
  await screen('saved-recovery')
+ // A previous version recorded a negative transfer leg but omitted the
+ // balance. Index queries on this mock provider silently omit the position.
+ await click('close')
+ const bob='C'.repeat(44)
+ const configReview=`include_spl: true
+solana:
+  endpoint: https://verify.test/
+  addresses: [${owner}, ${bob}]
+  portfolio:
+    name: Portfolio
+    tokens:
+      ${mint}: {symbol: TESTx, coingecko: test-xstock}
+`
+ const oldRow={signature:sig,owner,slot:123,time:1700000000000,deltas:{[mint]:-2}}
+ const oldState={...JSON.parse(store.profile),solanaAuto:false,solanaNodes:[],solanaDirectory:[],raw:configReview,
+   holdings:{solana:{'@native':0}},currency:'USD',rows:[oldRow],sync:{},approvals:{},cooldowns:{},online:false,splChecked:0,review:null}
+ store.profile=JSON.stringify(oldState)
+ last=null
+ const checks=[]
+ let releaseIndex
+ batch=async(url,body)=>{
+   assert.equal(url,'https://verify.test/')
+   const {id,method,params}=JSON.parse(body)
+   checks.push(method)
+   if(method==='getBalance')return JSON.stringify({id,result:{value:0}})
+   if(method==='getTokenAccountsByOwner'){
+     const hit=params[1].mint===mint&&params[0]===bob
+     const info={owner:bob,mint,tokenAmount:{amount:'2500000',decimals:6}}
+     return JSON.stringify({id,result:{value:hit?[{pubkey:'J'.repeat(44),account:{data:{parsed:{info}}}}]:[]}})
+   }
+   if(method==='getSignaturesForAddress'){
+     if(!releaseIndex)await new Promise(resolve=>{releaseIndex=resolve})
+     return JSON.stringify({id,result:[]})
+   }
+   assert.equal(method,'getTransaction')
+   assert.equal(params[0],sig)
+   const leg=(w,i)=>({accountIndex:i,owner:w,mint,uiTokenAmount:{amount:'2',decimals:0}})
+   return JSON.stringify({id,result:{slot:123,transaction:{signatures:[sig]},blockTime:1700000000,
+     meta:{err:null,preTokenBalances:[leg(owner,0)],postTokenBalances:[leg(bob,1)]}}})
+ }
+ await load()
+ await click('asset','solana:'+mint)
+ assert((await p.innerText('.stats.double')).includes('持有數量\n0'))
+ assert((await p.innerText('.trade')).includes('數量減少'))
+ await click('recheck')
+ assert((await p.innerText('#modal')).includes('mint'))
+ assert.equal(checks.length,0)
+ await click('ok')
+ await p.getByText('持倉核對結果',{exact:true}).waitFor({timeout:7000})
+ assert((await p.innerText('#modal')).includes('已補回 1 項代幣持倉'))
+ assert(!checks.includes('getTransaction')&&!checks.includes('getSignaturesForAddress'))
+ await click('close')
+ assert((await p.innerText('.stats.double')).includes('持有數量\n2.5'))
+ await screen('restored-holding')
+ await click('movement')
+ assert((await p.innerText('#modal')).includes('無法單憑負數判定賣出'))
+ await click('verifyTrade')
+ assert((await p.innerText('#modal')).includes('公開簽章'))
+ const startAudit=checks.length
+ await click('ok')
+ await p.getByText('交易核對結果',{exact:true}).waitFor()
+ assert.deepEqual(checks.slice(startAudit),['getTransaction'])
+ assert.deepEqual(JSON.parse(store.profile).rows,[oldRow])
+ assert(!JSON.stringify(last).includes(sig))
+ await click('reviewResult')
+ assert((await p.innerText('#modal')).includes('鏈上與本機紀錄不同'))
+ await screen('trade-review')
+ await click('applyReview');await click('ok')
+ assert.equal(JSON.parse(store.profile).rows.length,2)
+ assert((await p.innerText('.trade')).includes('淨額為零'))
+ assert((await p.innerText('.stats.double')).includes('持有數量\n2.5'))
+ await click('back');await click('group','p0')
+ assert((await p.innerText('[data-action="asset"]')).includes('2.5 單位'))
+ await screen('group-unpriced')
+ const fixed=JSON.parse(store.profile)
+ // A regular sync must also check the receiving address when a legacy cache
+ // only contains a decrease on the sending address.
+ store.profile=JSON.stringify({...fixed,rows:[oldRow],holdings:{solana:{'@native':0}},splChecked:0})
+ await load()
+ await click('syncOne');await click('approve','solana');await click('ok')
+ await p.getByText('掃描中',{exact:true}).waitFor({timeout:7000})
+ await click('syncMin')
+ await p.locator('[data-action="asset"]').filter({hasText:'2.5 TESTx'}).waitFor()
+ assert(!session.finished&&typeof releaseIndex==='function')
+ releaseIndex()
+ await p.getByText('同步完成 · 查看結果').waitFor()
+ await click('syncShow');await click('close')
+
  assert.deepEqual(errors,[])
- console.log('PASS: demo, charts, search, wallet CRUD, file import, YAML roundtrip, cache persistence, themes, touch refresh, scoped consent, separate single and batch sync, worker continuity after screen destruction, 429 cycle, per-chain progress, pause and targeted retries, privacy, narrow viewport, automatic directory refresh, consent on changes, instant 429 switch, deferred detail repair, in-app multitasking during sync, concurrent display preferences, signature page failover and pause/resume')
+ console.log('PASS: demo, charts, search, wallet CRUD, file import, YAML roundtrip, cache persistence, themes, touch refresh, scoped consent, separate single and batch sync, worker continuity after screen destruction, 429 cycle, per-chain progress, pause and targeted retries, privacy, narrow viewport, automatic directory refresh, consent on changes, instant 429 switch, deferred detail repair, in-app multitasking during sync, concurrent display preferences, signature page failover and pause/resume, recovering omitted holdings, live balances, single-transaction review and internal transfers')
  } catch(e){
     console.log((await p.locator('body').innerText()).slice(-1200))
     if(photo)await p.screenshot({path:path.join(photo,'failed.png')})

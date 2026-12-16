@@ -56,7 +56,8 @@ function descriptors(config, holdings) {
     }
     for (const [mint, rule] of tokens) {
       const key = mint === '@native' && denom && !own(balances, mint) ? denom : mint
-      const qty = !balances ? null : own(balances, key) ? number(balances[key]) : 0
+      const skipped = chain === 'solana' && mint !== '@native' && config.include_spl === false
+      const qty = !balances ? null : own(balances, key) ? number(balances[key]) : skipped ? null : 0
       const label = rule.symbol || (mint.length > 16 ? mint.slice(0, 6) + '…' + mint.slice(-4) : mint)
       if (rule.symbol && rule.coingecko) bases.set(rule.symbol, rule.coingecko)
       all.push({id: chain + ':' + mint, chain, mint, symbol: label, rule, qty})
@@ -83,6 +84,23 @@ function descriptors(config, holdings) {
 
 // An RPC signature can occur on multiple watched accounts. Deduplicate each
 // owner first, then net watched owners together to cancel internal transfers.
+// Detail rows and cost/quantity charts must agree about the same signature.
+export function tokenMovements(rows, mint) {
+  const groups = new Map()
+  for (const row of rows) {
+    const delta = row.deltas[mint]
+    if (!known(delta) || !delta) continue
+    if (!groups.has(row.signature)) groups.set(row.signature, {
+      signature: row.signature, time: row.time, slot: row.slot, delta: 0, legs: new Map()
+    })
+    const entry = groups.get(row.signature)
+    if (entry.legs.has(row.owner)) continue
+    entry.delta = cleanSum(entry.delta, delta)
+    entry.legs.set(row.owner,delta)
+  }
+  return [...groups.values()].sort((a,b) => b.time - a.time || (b.slot || 0) - (a.slot || 0))
+}
+
 function movements(rows, now) {
   const transactions = new Map()
   for (const row of rows) {
@@ -107,8 +125,8 @@ function movements(rows, now) {
       else if (delta > 0 && mint !== '@native') received++
     }
     for (const [mint, delta] of deltas) {
-      if (!delta) continue
       if (!index.has(mint)) index.set(mint, [])
+      if (!delta) continue
       const buy = received === 1 && spent > 0 && delta > 0 && !CASH.has(mint) && mint !== '@native'
       index.get(mint).push({time, delta, usd: buy ? spent : null})
     }
@@ -363,7 +381,8 @@ export function buildPortfolio(config, holdings, rows, quote, currency, now = Da
     const pnl = cost !== null && known(a.value) ? number(a.value - cost) : null
     costs.set(a.id, {cost, pnl})
     const costSource = a.hideCost || cost === null ? null : source
-    return {...asset, ...series, costSource, cost: a.hideCost ? null : cost, pnl: a.hideCost ? null : pnl}
+    return {...asset, ...series, hasMovements: a.chain === 'solana' && tx.has(a.mint),
+      costSource, cost: a.hideCost ? null : cost, pnl: a.hideCost ? null : pnl}
   }).sort(byValue)
   const sol = new Map(assets.filter(a => a.chain === 'solana').map(a => [a.mint, a]))
   const portfolios = (config.solana?.portfolios || []).map((p, i) => {

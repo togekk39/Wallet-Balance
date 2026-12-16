@@ -796,3 +796,82 @@ test('backup remains untrusted while its RPC is unhealthy and rotates on malform
   assert.deepEqual(h.jobs[0].events.map(e=>e.kind),['quota','rpc','rpc'])
   assert.equal(h.jobs[0].phase,'done')
 })
+
+test('an older transfer cached for the sender triggers a balance check on the other approved owner, including 429 failover',async()=>{
+  const mint='M'.repeat(44), signature='D'.repeat(88)
+  const rows=[{owner,signature,deltas:{[mint]:-35},time:1700000000000}]
+  const config={solana:{...solana,addresses:[owner,bob],tokens:{[mint]:{}}},include_spl:true,solanaNodes:backups}
+  let attempts=0
+  const h=harness(config,event=>{
+    const {method,params}=event
+    if(method!=='getTokenAccountsByOwner'||!params[1].mint||params[0]!==bob)return success(event)
+    if(!attempts++)throw failure(429)
+    const info={owner:bob,mint,tokenAmount:{amount:'1234',decimals:2}}
+    return {result:{value:[{pubkey:'C'.repeat(44),account:{data:{parsed:{info}}}}]}}
+  },{rows,holdings:{solana:{'@native':10}}})
+  h.jobs[0].tx=false
+  const profile=await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.equal(profile.holdings.solana[mint],12.34)
+  assert.equal(h.jobs[0].audit.recovered,1)
+  assert.deepEqual(profile.rows,rows)
+  const lookups=h.events.filter(e=>e.params?.[1]?.mint)
+  assert.deepEqual(lookups.map(e=>e.url),[...backups,solana.endpoint])
+  assert.deepEqual(lookups.map(e=>e.params[0]),[owner,bob,bob])
+  assert.deepEqual(lookups[1].params,lookups[2].params)
+  assert(!h.events.some(e=>e.method==='getTransaction'||e.method==='getSignaturesForAddress'))
+})
+
+test('a single indexed transaction keeps both configured owners and does not fetch the archived signature again',async()=>{
+  const mint='M'.repeat(44), signature='D'.repeat(88)
+  const config={solana:{...solana,addresses:[owner,bob]},include_spl:true}
+  const leg=(owner,accountIndex)=>({accountIndex,owner,mint,uiTokenAmount:{amount:'100',decimals:1}})
+  const h=harness(config,e=>{
+    if(e.method==='getSignaturesForAddress')return {result:e.params[0]===owner?[{signature}]:[]}
+    if(e.method==='getTransaction')return {result:{slot:111,blockTime:1700000000,transaction:{signatures:[signature]},
+      meta:{err:null,preTokenBalances:[leg(owner,0)],postTokenBalances:[leg(bob,1)]}}}
+    return success(e)
+  })
+  const result=await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.deepEqual(result.rows.map(r=>[r.owner,r.deltas[mint]]).sort(),[[owner,-10],[bob,10]])
+  assert.equal(h.events.filter(e=>e.method==='getTransaction').length,1)
+  h.options.jobs=syncPlan(config)
+  assert.deepEqual((await h.run()).rows,result.rows)
+  assert.equal(h.events.filter(e=>e.method==='getTransaction').length,1)
+})
+
+test('a SOL-only refresh preserves known token holdings and does not confirm missing amounts',async()=>{
+  const mint='M'.repeat(44), extra='D'.repeat(44)
+  const h=harness({solana:{...solana,tokens:{[mint]:{},[extra]:{}}},include_spl:false},success,
+    {holdings:{solana:{'@native':7,[mint]:2}},splChecked:100,costs:{TESTx:2}})
+  const profile=await h.run()
+  assert.deepEqual(profile.holdings.solana,{'@native':1,[mint]:2})
+  assert.equal(profile.splChecked,100)
+  assert.deepEqual(profile.costs,{TESTx:2})
+  assert.match(h.jobs[0].warnings[0],/未啟用 SPL/)
+  assert.deepEqual(h.events.map(e=>e.method),['getBalance'])
+})
+
+test('balance-only permission covers the exact Solana mints, including portfolio tokens',()=>{
+  const cfg={solana:{...solana,tokens:{['M'.repeat(44)]:{}}},include_spl:true}
+  const scope=permissionScope(cfg,'solana',solana.endpoint,false)
+  const approvals={solana:{tx:false,scope}}
+  assert(syncPlan(cfg,approvals)[0].remembered)
+  cfg.solana.portfolios=[{tokens:{['D'.repeat(44)]:{}}}]
+  assert(!syncPlan(cfg,approvals)[0].remembered)
+})
+
+test('a lagging RPC cannot silently replace newer inventory with zero balances',async()=>{
+  const h=harness({solana,include_spl:true,solanaNodes:backups},(e,n)=>{
+    if(e.method==='getBalance')return success(e)
+    return {result:{context:{slot:n===3?75:76},value:[]}}
+  })
+  h.jobs[0].tx=false
+  await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.equal(h.events.length,4)
+  assert.deepEqual(h.events[2].params,h.events[3].params)
+  assert.equal(h.events[2].params[2].minContextSlot,76)
+  assert.equal(h.events[3].url,backups[0])
+})

@@ -121,6 +121,11 @@ final class NodeReader {
             case "getGenesisHash":
                 check(params.length()==0);
                 break;
+            case "getTokenAccountBalance":
+                check(params.length()==2 && params.getString(0).matches("[1-9A-HJ-NP-Za-km-z]{32,44}"));
+                JSONObject options = params.getJSONObject(1);
+                check(options.length()==1 && "finalized".equals(options.getString("commitment")));
+                break;
             case "getBalance":
             case "getTokenAccountsByOwner":
             case "getProgramAccounts":

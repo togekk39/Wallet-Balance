@@ -52,6 +52,10 @@ class NodeSpec {
     for (String method : Arrays.asList("getBalance","getTokenAccountsByOwner","getProgramAccounts","getSignaturesForAddress")) {
       accept(base,body(method,"\""+owner+"\",{\"commitment\":\"finalized\"}"));
     }
+    accept(base,body("getTokenAccountBalance","\""+owner+"\",{\"commitment\":\"finalized\"}"));
+    reject(base,body("getTokenAccountBalance","\"not-an-account\",{\"commitment\":\"finalized\"}"));
+    reject(base,body("getTokenAccountBalance","\""+owner+"\",{\"commitment\":\"processed\"}"));
+    reject(base,body("getTokenAccountBalance","\""+owner+"\",{\"commitment\":\"finalized\",\"other\":true}"));
     accept(base,body("getTransaction", "\""+owner+owner+"\""));
     accept(base, body("eth_getBalance","\""+evm+"\",\"latest\""));
     accept(base,body("eth_call","{\"to\":\""+evm+"\",\"data\":\"0x70a08231000000000000000000000000"+evm.substring(2)+"\"},\"latest\""));

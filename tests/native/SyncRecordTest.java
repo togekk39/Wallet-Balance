@@ -14,6 +14,7 @@ final class SyncRecordTest {
         for (String chain : new String[]{"solana","ethereum"}) {
             jobs.put(new JSONObject().put("chain",chain).put("phase","queued")
                 .put("endpoint","PRIVATE_URL").put("backups",new JSONArray().put("PRIVATE_KEY"))
+                .put("review",new JSONObject().put("signature","PRIVATE_SIGNATURE").put("mint","PRIVATE_MINT"))
                 .put("scope","PRIVATE_SCOPE").put("accounts",new JSONObject().put("PRIVATE_WALLET",true)));
         }
         JSONObject plan=new JSONObject().put("jobs",jobs);

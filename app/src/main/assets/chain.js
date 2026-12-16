@@ -104,7 +104,7 @@ function milliseconds(input) {
 function signed(n) {
   requireData((typeof n === 'number' || (typeof n === 'string' &&
     /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(n))) && Number.isFinite(+n) && +n !== 0,
-  '交易數量應為非零數字，買入填正數、賣出填負數。');
+  '交易數量應為非零數字，增加填正數、減少填負數。');
   return Number(n);
 }
 function journalRow(entry, owners) {
