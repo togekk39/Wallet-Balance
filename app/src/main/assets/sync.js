@@ -47,9 +47,16 @@ function serialized(){
 
 async function updateChain(config,job,request,current,commit,signal,report){
   const {chain,endpoint,accounts}=job
+  const meter=progress=>{
+    job.progress=progress
+    report(job)
+  }
   if(!job.balancesSaved){
     const warnings=new Set()
-    const balances=await readBalances(config,chain,request,{accounts,onWarning:t=>warnings.add(t)})
+    const balances=await readBalances(config,chain,request,{
+      accounts,onWarning:t=>warnings.add(t),
+      onBalance:(current,total)=>meter({stage:'balances',current,total})
+    })
     checkRunning(signal)
     await commit(state=>({
       holdings:{...state.holdings,[chain]:balances},
@@ -58,13 +65,14 @@ async function updateChain(config,job,request,current,commit,signal,report){
     }))
     job.warnings=[...warnings]
     job.balancesSaved=true
+    job.progress.current=job.progress.total
   }
   if(!job.tx)return true
   job.phase='transactions'
-  report(job)
-  let done=true
+  let done=true,processed=0,known=0
   const memo=new Map()
-  for(const owner of owners(config,'solana')){
+  const list=owners(config,'solana')
+  for(const [i,owner] of list.entries()){
     checkRunning(signal)
     const state=current()
     const other=state.rows.filter(r=>r.owner!==owner)
@@ -73,11 +81,21 @@ async function updateChain(config,job,request,current,commit,signal,report){
       const count=current().rows.length
       await commit(latest=>({rows:[...other,...rows],sync:{...latest.sync,[owner]:cursor}}))
       job.added+=current().rows.length-count
-      job.pending=cursor.pending.length
       report(job)
       checkRunning(signal)
     }
-    const result=await syncTransactions(owner,endpoint,data,request,update,{accounts:accounts[owner]||[],limit:40,memo,drain:true})
+    const onMeter=({current,total,more})=>{
+      const progress={stage:'transactions',current:processed+current,total:known+total,more:more||i+1<list.length}
+      job.pending=progress.total-progress.current
+      meter(progress)
+    }
+    const result=await syncTransactions(owner,endpoint,data,request,update,{
+      accounts:accounts[owner]||[],limit:40,memo,drain:true,onMeter
+    })
+    // Count checked details, including those with no SPL delta. Keep missing
+    // archive entries in the denominator while moving to subsequent owners.
+    processed=job.progress.current
+    known=job.progress.total
     done=done&&result.complete
   }
   return done
@@ -99,7 +117,7 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
     const origin=new URL(job.endpoint).origin
     if(!groups.has(origin))groups.set(origin,[])
     groups.get(origin).push(job)
-    Object.assign(job,{phase:'queued',wait:null,error:null,pending:null,activeHost:null})
+    Object.assign(job,{phase:'queued',wait:null,error:null,pending:null,progress:null,activeHost:null,nodeIndex:0})
   }
   await Promise.all([...groups].map(async([origin,group])=>{
     const cooldown=host=>current().cooldowns?.[host]
@@ -116,8 +134,7 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
            (job.tx&&(chain!=='solana'||!config.include_spl))){
           throw Error('請重新確認節點與同步範圍')
         }
-        job.phase='balances'
-        report(job)
+        job.phase=job.balancesSaved&&job.tx?'transactions':'balances'
         const send=(url,body,gap,server)=>network(async()=>{
           checkRunning(signal)
           try{
@@ -133,7 +150,7 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
         const request=nodeRequests({
           endpoint,signal,send,pace:paceFor(origin),backups,paceFor,cooldown,remember,...timing,
           continuous429:chain==='solana'&&job.tx,
-          onSwitch:host=>{job.activeHost=host;report(job)},
+          onSwitch:(host,index)=>{job.activeHost=host;job.nodeIndex=index;report(job)},
           onWait:wait=>{job.wait=wait;report(job)}
         })
         const complete=await updateChain(config,job,request,current,commit,signal,report)

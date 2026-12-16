@@ -309,7 +309,7 @@ function wallet(){
     title('YML 設定')+
     actionRow('raw','pen','編輯原始 YML','代幣、投資組合、成本與進階設定')+
     actionRow('import','import','匯入新的 YML')+actionRow('export','export','匯出 YML')+
-    btn('clear','清除本機資料','','remove')+note('Luma 1.3.1 · 唯讀資產追蹤工具，無交易或簽章功能。')
+    btn('clear','清除本機資料','','remove')+note('Luma 1.3.2 · 唯讀資產追蹤工具，無交易或簽章功能。')
 }
 function render(enter=false){
   const {page,id}=route()
@@ -366,7 +366,7 @@ function editor(key){
   const list=item.addresses||[]
   const toggle=(id,text)=>`<label class="check"><input type="checkbox" id="${id}" ${cfg[id]?'checked':''}>${text}</label>`
   const backups=key==='solana'?`<label>備援節點（選填）<textarea id="backups" rows="2" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="每行一個 HTTPS RPC 網址">${esc((state.solanaNodes||[]).join('\n'))}</textarea></label>`+
-    note('先用主節點，遇到 429 才依序切換。備援清單只存本機，不寫入匯出的 YML。'):''
+    note('先用主節點，遇到 429 就換下一個，最後一個限流時輪回主節點。備援清單只存本機，不寫入匯出的 YML。'):''
   sheet(names[key],`<label>公開地址，每行一個<textarea id="addresses" rows="4" spellcheck="false" placeholder="貼上公開地址">${esc(list.join('\n'))}</textarea></label>
     <label>${key==='solana'?'主節點（HTTPS）':'HTTPS 節點'}<input id="endpoint" type="url" value="${esc(item.endpoint)}" placeholder="${['ethereum','arbitrum'].includes(key)?'查詢前請指定 RPC':'留空使用預設節點'}"></label>
     ${backups}
@@ -514,13 +514,13 @@ function approve(only){
   const backups=jobs.find(j=>j.chain==='solana')?.backups||[]
   const fallback=backups.length?`<section class="backupReview"><strong>Solana 備援順序</strong>
     <ol>${backups.map(url=>`<li>${esc(new URL(url).host)}</li>`).join('')}</ol>
-    ${note('只有目前節點回覆 429 才切換。備援節點也可能收到公開地址及交易簽章，本輪後續查詢將沿用切換後的節點。')}</section>`:''
+    ${note('遇到 429 就切到下一個節點，依序循環。查詢成功後會沿用該節點。備援節點也可能收到公開地址及交易簽章。')}</section>`:''
   const startLabel=all?'同步 '+jobs.length+' 條鏈':'同步 '+names[only]
   sheet(all?'同步全部鏈':'單鏈同步 · '+names[only],
     note('各節點會收到你的 IP、該鏈的公開地址及查詢所需的代幣合約、帳戶或交易簽章。請確認你信任這些節點。')+
     (all?jobs.map(approvalRow).join('')+skippedNote(skipped):singleReview(jobs[0]))+fallback+
     (sol?'<label class="check"><input id="tx" type="checkbox" checked>同步 Solana SPL 交易紀錄</label>'+
-      note('自動分批讀取至完成。遇到 429 會等待後持續重試，可隨時從通知暫停。'):'')+
+      note('自動分批讀取至完成。所有可用節點都限流時，會在冷卻後自動繼續。可隨時從通知暫停。'):'')+
     `<label class="check"><input id="remember" type="checkbox">下次同步${all?'這些鏈':'此鏈'}時不再提示</label>`+
     note('只記住本次的節點、地址和查詢範圍。可在「更新資料」恢復提示。'),startLabel,async()=>{
       if(sol)sol.tx=$('#tx').checked
@@ -546,6 +546,10 @@ function jobDetail(job){
   if(wait){
     const seconds=Math.max(0,Math.ceil((wait.until-Date.now())/1000))
     const reason=wait.status===429?'節點限流（429）':'暫時無法連線'
+    if(wait.status===429&&job.backups?.length){
+      const next=job.nodeIndex?'備援 '+job.nodeIndex:'主節點'
+      return `429 限流 · ${seconds} 秒後從${next}繼續`
+    }
     if(wait.continuous){
       const progress=phase==='transactions'&&pending!=null?'新增 '+added+' 筆 · ':''
       return progress+reason+' · '+seconds+' 秒後自動重試'+(wait.retry?'（第 '+wait.retry+' 次）':'')
@@ -555,7 +559,9 @@ function jobDetail(job){
   const saved=balancesSaved?'餘額已更新，交易待續。':''
   switch(phase){
     case 'balances':return '查詢餘額中…'
-    case 'transactions':return pending==null?'比對新交易…':`新增 ${added} 筆 · 此地址待查 ${pending} 筆`
+    case 'transactions':
+      if(pending==null||!pending&&job.progress?.more)return '正在掃描交易紀錄…'
+      return `新增 ${added} 筆 · 待查 ${pending} 筆`+(job.progress?.more?' · 尚有紀錄待掃描':'')
     case 'done':return '已更新餘額'+(tx?' · 新增 '+added+' 筆交易':'')
     case 'partial':return `新增 ${added} 筆交易 · 節點尚未提供部分明細`
     case 'paused':return saved+'已暫停，保留進度'
@@ -569,14 +575,39 @@ function jobDetail(job){
   }
 }
 
+function chainProgress(job){
+  const {phase,progress}=job
+  const {stage,current=0,total=0,more=false}=progress||{}
+  if(phase==='done')return {label:'完成',max:total||1,value:total||1}
+  const running=phase==='transactions'||phase==='balances'
+  const unknown=!total||more&&current===total
+  const label=total?`${stage==='transactions'?'明細':'餘額'} ${current} / ${total}${more?'+':''}`:
+    phase==='transactions'?'掃描中':''
+  return {label,max:total||1,value:unknown&&running?null:unknown?0:current}
+}
 function syncLine(job){
   const {phase,warnings,wait,chain}=job
   const state=wait?'waiting':phase
   const glyph=({done:'check',failed:'info',partial:'history',paused:'history',waiting:'history',queued:'more'})[state]||'refresh'
+  const {label,max,value}=chainProgress(job)
+  const node=job.activeHost?`<small class="syncHost">${wait?'接續節點':'使用節點'} · ${esc(job.activeHost)}</small>`:''
   return `<div class="syncLine ${state}" data-chain="${chain}"><span class="tile">${icon(glyph,19)}</span>
-    <div class="stretch"><strong>${names[chain]}</strong><small>${esc(jobDetail(job))}</small>
-    ${job.activeHost?`<small>使用節點 · ${esc(job.activeHost)}</small>`:''}
+    <div class="stretch"><div class="chainHeading"><strong>${names[chain]}</strong><span>${label}</span></div>
+    <progress class="chainMeter" aria-label="${names[chain]} 同步進度" max="${max}" ${value==null?'':'value="'+value+'"'}></progress>
+    <small class="jobDetail">${esc(jobDetail(job))}</small>${node}
     ${warnings.map(w=>`<small>${esc(w)}</small>`).join('')}</div></div>`
+}
+
+// Keep the same progress element across individual details so the bar moves
+// smoothly and the status icon doesn't restart its animation on each tick.
+function updateMeter(row,job){
+  const {label,max,value}=chainProgress(job)
+  row.querySelector('.chainHeading span').textContent=label
+  const bar=row.querySelector('progress')
+  bar.max=max
+  if(value==null)bar.removeAttribute('value')
+  else bar.value=value
+  row.querySelector('.jobDetail').textContent=jobDetail(job)
 }
 
 async function sync(jobs,skipped,all){
@@ -602,7 +633,7 @@ async function followSync(snapshot){
   const drawn=new Map()
   const tick=setInterval(()=>{
     for(const job of jobs){
-      if(job.wait)$('#syncLines [data-chain="'+job.chain+'"] small').textContent=jobDetail(job)
+      if(job.wait)$('#syncLines [data-chain="'+job.chain+'"] .jobDetail').textContent=jobDetail(job)
     }
   },1000)
   try{
@@ -614,11 +645,14 @@ async function followSync(snapshot){
       }
       const lines=$('#syncLines')
       for(const job of jobs){
-        const key=JSON.stringify([job.phase,job.wait,job.pending,job.added,job.warnings,job.error,job.activeHost])
-        if(drawn.get(job.chain)===key)continue
-        drawn.set(job.chain,key)
+        const key=JSON.stringify([job.phase,job.wait,job.warnings,job.error,job.activeHost])
+        const meter=JSON.stringify([job.progress,job.pending,job.added])
+        const last=drawn.get(job.chain)
+        if(last?.key===key&&last.meter===meter)continue
+        drawn.set(job.chain,{key,meter})
         const row=lines.querySelector('[data-chain="'+job.chain+'"]')
         if(!row)lines.insertAdjacentHTML('beforeend',syncLine(job))
+        else if(last?.key===key)updateMeter(row,job)
         else row.outerHTML=syncLine(job)
       }
       $('#syncHint').textContent=snapshot.paused?'正在暫停，等待目前的查詢結束…':

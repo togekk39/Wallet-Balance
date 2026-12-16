@@ -6,6 +6,7 @@ import android.content.*;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.os.*;
+import android.widget.RemoteViews;
 import java.util.*;
 import java.util.function.Consumer;
 import org.json.*;
@@ -159,15 +160,32 @@ public final class SyncService extends Service {
         Intent open = new Intent(this,MainActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent content = PendingIntent.getActivity(this,0,open,PendingIntent.FLAG_IMMUTABLE);
-        String detail = run.paused ? "正在暫停，保留已下載的進度" :
-            run.waiting ? "節點忙碌，稍後自動重試" : "可切換到其他 App，點此查看進度";
+        SyncProgress progress = new SyncProgress(run.plan,run.paused,System.currentTimeMillis());
+        SyncProgress.Row active = progress.active;
         Notification.Builder b = new Notification.Builder(this,CHANNEL)
             .setSmallIcon(R.drawable.ic_sync)
-            .setContentTitle(run.all ? "同步全部鏈  " + run.done + " / " + run.total : "單鏈同步中")
-            .setContentText(detail).setContentIntent(content)
-            .setProgress(run.total,run.done,!run.all)
+            .setContentTitle(active.compact).setContentText(active.detail).setContentIntent(content)
+            .setProgress(active.max,active.value,active.indeterminate)
             .setCategory(Notification.CATEGORY_PROGRESS).setVisibility(Notification.VISIBILITY_SECRET)
             .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false);
+        if (run.all) b.setSubText(run.done + "/" + run.total + " 鏈");
+        if (progress.rows.size() > 1) {
+            RemoteViews list = new RemoteViews(getPackageName(),R.layout.sync_progress);
+            list.removeAllViews(R.id.chains);
+            // Android places the active progress bar below the decorated list.
+            list.setTextViewText(R.id.active_chain,active.title);
+            for (SyncProgress.Row row : progress.rows) {
+                RemoteViews line = new RemoteViews(getPackageName(),R.layout.sync_chain);
+                line.setTextViewText(R.id.chain_name,row.name);
+                line.setTextViewText(R.id.chain_status,row.label);
+                line.setProgressBar(R.id.chain_bar,row.max,row.value,row.indeterminate);
+                line.setContentDescription(R.id.chain_bar,row.title + " · " + row.detail);
+                list.addView(R.id.chains,line);
+            }
+            b.setStyle(new Notification.DecoratedCustomViewStyle()).setCustomBigContentView(list);
+        } else {
+            b.setStyle(new Notification.BigTextStyle().setBigContentTitle(active.title).bigText(active.detail));
+        }
         if (Build.VERSION.SDK_INT >= 31)
             b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
         if (!run.paused) {
@@ -187,6 +205,8 @@ public final class SyncService extends Service {
         if (run.visible) {
             try { manager.notify(NOTIFICATION,notification()); }
             catch (SecurityException revoked) { run.visible = false; }
+            // No new worker events arrive during a long Retry-After.
+            if (run.visible && run.waiting && !run.paused) handler.postAtTime(update,nextNotice);
         }
     }
 

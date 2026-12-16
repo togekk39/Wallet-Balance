@@ -8,7 +8,7 @@
 node --test tests/*.test.mjs
 ```
 
-本次 93 項通過。包含原 CLI 範本的重複投資組合、註解和擴充欄位、二次匯入、資產配置回推、報價快取、成本優先順序、失敗續讀、去重與七條鏈的模擬節點回應。另以模擬節點測試連續 9 次限流、155 秒等待、213 筆明細分批完成、暫停與重複分頁防護。已驗證只在 429 後依序切換至核准的 Solana 備援，並在全部限流時選擇最早可用的節點。另用 Solana 公開系統程式地址呼叫主網 getBalance、getSignaturesForAddress 和 getTransaction，三項均收到有效回覆。沒有使用任何個人錢包進行實測。
+本次 98 項通過。包含原 CLI 範本的重複投資組合、註解和擴充欄位、二次匯入、資產配置回推、報價快取、成本優先順序、失敗續讀、去重與七條鏈的模擬節點回應。另以模擬節點測試連續 9 次限流、155 秒等待、213 筆明細分批完成、暫停與重複分頁防護。另測同一筆明細連續收到 15 次 HTTP 或 JSON 限流，確認依序輪過主節點與兩個核准的備援共五圈後成功，整個過程只計入一筆明細。已檢查只查餘額時也會持續輪替、所有節點限流時自動回到主節點、手動暫停可中止倒數，以及已核對與待查的交易筆數。另用 Solana 公開系統程式地址呼叫主網 getBalance、getSignaturesForAddress 和 getTransaction，三項均收到有效回覆。沒有使用任何個人錢包進行實測。
 
 CoinGecko 實測涵蓋 SOL 與範例的五種股票代幣美元和新台幣報價，以及 NVDAx 日、月和年走勢。CryptoCompare 匿名請求曾收到 401，CoinGecko 有速率限制。上述服務實測使用開發環境的 HTTP 用戶端。其他鏈及 Android 裝置的對外連線未逐一實測。
 
@@ -32,7 +32,7 @@ ANDROID_JSON_JAR="$PWD/../android-json.jar" ./tests/native/run.sh
 ./gradlew lintRelease
 ```
 
-模擬連線執行 53 項節點傳輸檢查（含 HTTP 429、秒數與日期形式的 Retry-After）和 11 項公開報價網址驗證。測試目錄的 MainActivity 只提供限長文字讀取方法。實際 App 由 Android Gradle Plugin 建置。Lint 未報告問題，zipalign、apksigner 的 v2 與 v3 檢查均通過。APK 宣告 `INTERNET`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_DATA_SYNC` 及 `POST_NOTIFICATIONS`。檔案透過系統選擇器授權。
+模擬連線執行 53 項節點傳輸檢查（含 HTTP 429、秒數與日期形式的 Retry-After）和 11 項公開報價網址驗證。另驗證單鏈及七鏈通知的計數、分頁、限流倒數、暫停和隱私欄位。測試目錄的 MainActivity 只提供限長文字讀取方法。實際 App 由 Android Gradle Plugin 建置。Lint 未報告問題，zipalign、apksigner 的 v2 與 v3 檢查均通過。APK 宣告 `INTERNET`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_DATA_SYNC` 及 `POST_NOTIFICATIONS`。檔案透過系統選擇器授權。
 
 Android 12 軟體模擬器已成功安裝 APK 並完成覆蓋安裝。以相同的 Vault.java 獨立測試 Android Keystore，確認繁中資料讀寫、兩個儲存區隔離、重複儲存產生不同密文、竄改後拒讀和清除。未使用實體手機。
 
@@ -42,9 +42,9 @@ Android 12 軟體模擬器已成功安裝 APK 並完成覆蓋安裝。以相同�
 
 ## 區間切換與背景同步
 
-- Chromium 測試把同步程式和錢包畫面分開載入。模擬限流、一鍵同步時重開畫面、從通知暫停、通知未授權、畫面關閉後完成重試，並確認沒有多送查詢。測試使用記憶體橋接與模擬節點。
+- Chromium 測試把同步程式和錢包畫面分開載入。模擬限流、一鍵同步時重開畫面、從通知暫停、通知未授權、畫面關閉後完成重試，並確認沒有多送查詢。另驗證單鏈與全部鏈的進度條、處理 42 筆交易時遇到 429 輪回主節點、重開畫面後明細進度繼續增加。測試使用記憶體橋接與模擬節點。
 - 另以開發機下載 CoinGecko 的 SOL 及 NVDAx 一日與一年美元走勢，提供給 Chromium 的本機橋接。確認總覽、兩個單一標的和股票組合在切換期間時，日期、曲線和高低價均變動。重新開啟快取區間未再下載相同資料。測試持有數量為虛構值。
-- Android 12 模擬器使用測試用工作程式取代無法啟動的 WebView，搭配實際 `SyncService` 驗證畫面銷毀後保留前景服務、通知暫停動作和作業結束後移除服務。完整 Android WebView、Android 13 以上通知授權和廠牌省電限制尚待實機確認。
+- Android 12 模擬器使用測試用工作程式取代無法啟動的 WebView，搭配實際 `SyncService` 驗證畫面銷毀後保留前景服務、收合與展開通知、七條鏈各自的進度條、429 倒數、通知暫停動作和作業結束後移除服務。完整 Android WebView、Android 13 以上通知授權和廠牌省電限制尚待實機確認。
 
 ## Android 模擬器的限制
 

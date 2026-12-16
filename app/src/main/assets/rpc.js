@@ -118,6 +118,7 @@ async function solanaBalances(config, rpc, owners, options) {
   for (const owner of owners) {
     const native = await rpc('getBalance', [owner, finalized]);
     balances['@native'] += quantity(native?.value) / 1e9;
+    options.step();
     if (!config.include_spl) continue;
     const accounts = new Set();
     for (const programId of tokenPrograms) {
@@ -130,6 +131,7 @@ async function solanaBalances(config, rpc, owners, options) {
         const n = tokenQuantity(info.tokenAmount);
         if (n) balances[info.mint] = (balances[info.mint] || 0) + n;
       }
+      options.step();
     }
     accountsByOwner[owner] = [...accounts];
   }
@@ -148,6 +150,7 @@ async function solanaBalances(config, rpc, owners, options) {
             check(solKey(pubkey) && (auth?.staker === owner || auth?.withdrawer === owner));
             stakes.set(pubkey, quantity(account.lamports) / 1e9);
           }
+          options.step();
         }
       }
       for (const n of stakes.values()) balances['@native'] += n;
@@ -168,8 +171,19 @@ export async function readBalances(config, chain, request, options = {}) {
   const url = endpoints(config)[chain];
   check(own(defaults, chain) && url, '請先確認地址與 HTTPS 節點');
   const owners = addresses(config, chain);
-  if (chain === 'solana') return solanaBalances(config, rpcAt(url, request), owners, options);
-  return readOther(config, chain, url, owners, request, options);
+  // Count validated logical operations, not HTTP attempts or pagination.
+  const total = chain === 'solana' ? owners.length *
+    (1 + (config.include_spl ? tokenPrograms.length : 0) + (config.include_sol_stake ? 2 : 0)) :
+    isEvm(chain) ? owners.length * (1 + Object.keys(config[chain].tokens || {}).length) :
+    chain === 'ux' ? 1 + owners.length : 4 * owners.length;
+  let completed = 0;
+  options.onBalance?.(completed, total);
+  const tracked = {...options, step: () => {
+    // Only publish completion after the whole chain has been saved.
+    if (++completed < total) options.onBalance?.(completed, total);
+  }};
+  if (chain === 'solana') return solanaBalances(config, rpcAt(url, request), owners, tracked);
+  return readOther(config, chain, url, owners, request, tracked);
 }
 
 /**
@@ -217,6 +231,11 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
       pending: state.pending.slice()});
   }
 
+  let processed = 0, scanned = 0, more = true;
+  function meter() {
+    options.onMeter?.({current:processed, total:processed + state.pending.length, more});
+  }
+  meter();
   const walked = new Set();
   async function scan(source, older) {
     const current = cursor(source);
@@ -249,6 +268,9 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
     state.cursors[source] = current;
     if (older) state.pending.push(...queue);
     else state.pending.unshift(...queue);
+    if (!older) scanned++;
+    more = scanned < sources.length || sources.some(key => cursor(key).ranges.length > 0);
+    meter();
     if (page.length || older) await checkpoint();
   }
   // Fetch new signatures first, even when an older backfill is unfinished.
@@ -307,8 +329,12 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
       if (rows == null) {
         unavailable.add(item.signature);
         state.pending.push({...item,retry:true});
-      } else if (rows.length) state.rows.push(...rows);
-      else state.checked.push(item.signature);
+      } else {
+        if (rows.length) state.rows.push(...rows);
+        else state.checked.push(item.signature);
+        processed++;
+        meter();
+      }
       dirty = true;
       if ((i + 1) % 5 === 0 && i + 1 < batch) await checkpoint();
     }

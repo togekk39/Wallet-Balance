@@ -49,7 +49,7 @@ function accumulator(chain) {
   return {add, balances}
 }
 
-async function evm(cfg, owners, url, request, add) {
+async function evm(cfg, owners, url, request, add, step) {
   const tokens = Object.entries(cfg.tokens || {})
   const unique = new Set()
   for (const [contract, rule] of tokens) {
@@ -69,9 +69,11 @@ async function evm(cfg, owners, url, request, add) {
   }
   for (const owner of owners) {
     add('@native', await rpc('eth_getBalance', [owner, 'latest']), 18)
+    step?.()
     const data = '0x70a08231' + owner.slice(2).padStart(64,'0')
     for (const [to, rule] of tokens) {
       add(to, await rpc('eth_call', [{to, data}, 'latest']), rule.decimals ?? 18)
+      step?.()
     }
   }
 }
@@ -125,18 +127,22 @@ async function cosmos(chain, cfg, owners, get, add, options) {
   }
   for (const owner of owners) {
     await pages(get, '/cosmos/bank/v1beta1/balances/' + owner, 'balances', coin)
+    options.step?.()
     await pages(get, '/cosmos/staking/v1beta1/delegations/' + owner, 'delegation_responses', row => {
       check(row?.balance?.denom === native)
       coin(row.balance)
     })
+    options.step?.()
     const unbonding = '/cosmos/staking/v1beta1/delegators/' + owner + '/unbonding_delegations'
     await pages(get, unbonding, 'unbonding_responses', row => {
       check(Array.isArray(row?.entries))
       for (const entry of row.entries) add(native, entry?.balance, 6)
     })
+    options.step?.()
     const rewards = await get('/cosmos/distribution/v1beta1/delegators/' + owner + '/rewards')
     check(Array.isArray(rewards.total))
     for (const reward of rewards.total) coin(reward)
+    options.step?.()
   }
   if (missing.size) await warn(options, `Osmosis 有 ${missing.size} 種代幣缺少小數位資訊，未計入餘額。請設定 decimals。`)
 }
@@ -149,6 +155,7 @@ async function leverage(cfg, owners, get, add, options) {
   for (const row of registry.registry) {
     if (row?.exponent != null) metadata.set(denom(row.base_denom), exponent(row.exponent))
   }
+  options.step?.()
   let assumed = false
   for (const address of owners) {
     const wallet = await get(base + 'account_balances', {address})
@@ -162,6 +169,7 @@ async function leverage(cfg, owners, get, add, options) {
         add(asset, coin.amount, decimals ?? 6, sign)
       }
     }
+    options.step?.()
   }
   if (assumed) await warn(options, 'UX 部分代幣缺少小數位資訊，依 CLI 預設採用 6 位。')
 }
@@ -176,7 +184,7 @@ export async function readOther(config, chain, url, owners, request, options = {
     '請使用 HTTPS 節點。')
   const cfg = config[chain] || {}
   const {add, balances} = accumulator(chain)
-  if (isEvm) await evm(cfg, owners, url, request, add)
+  if (isEvm) await evm(cfg, owners, url, request, add, options.step)
   else if (chain === 'ux') await leverage(cfg, owners, restClient(url, request), add, options)
   else await cosmos(chain, cfg, owners, restClient(url, request), add, options)
   return balances()

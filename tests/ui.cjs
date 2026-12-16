@@ -397,6 +397,8 @@ arbitrum:
  await p.locator('[data-chain=arbitrum].failed').waitFor()
  assert((await p.innerText('#syncLines')).includes('429'))
  assert.equal(hits.sol,1)
+ assert.deepEqual(await p.locator('#syncLines .chainMeter').evaluateAll(bars=>bars.map(b=>[b.value,b.max])),[[0,3],[1,1],[0,1]])
+ assert.equal(await p.locator('#syncMeter').evaluate(b=>b.value),1)
  await screen('bulk-wait')
  assert.equal(await p.evaluate(()=>goBack()),false)
  const bulkId=session.id
@@ -454,6 +456,8 @@ arbitrum:
  await click('syncOne');await click('approve','solana')
  await p.locator('[data-chain=solana].waiting').waitFor()
  assert.equal(await p.locator('#syncCount').count(),0)
+ assert.equal(await p.locator('#syncLines .chainMeter').count(),1)
+ assert.equal(await p.locator('#syncLines .chainMeter').evaluate(b=>b.max),3)
  assert((await p.innerText('#syncHint')).includes('允許'))
  assert.equal(JSON.parse(session.plan).all,false)
  await screen('single-wait')
@@ -474,7 +478,7 @@ arbitrum:
  await load()
  assert.equal(session,null)
  assert.deepEqual(hits,{sol:7,eth:3,arb:4})
- // The SPL option has no three-retry label or manual batch boundary.
+ // Verify an in-flight detail survives an entire circuit of throttled providers.
  await click('wallet');await click('edit','solana')
  await p.fill('#backups','https://sol.test/duplicate')
  await click('ok');assert(await p.isVisible('#error'))
@@ -495,6 +499,7 @@ arbitrum:
  const signatures=Array.from({length:42},(_,i)=>'s'.repeat(86)+'123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'[i]+'T')
  const resolved=new Set()
  let heads=0,throttled=0
+ visible=true
  const hosts=[]
  batch=(url,body)=>{
    const {method,params}=JSON.parse(body)
@@ -506,8 +511,7 @@ arbitrum:
      return JSON.stringify({result:signatures.map(signature=>({signature}))})
    }
    assert.equal(method,'getTransaction')
-   if(throttled++===0)return {status:429,retryAfterMs:60000}
-   if(throttled===2)return {status:429,retryAfterMs:2450}
+   if(resolved.size===3&&throttled++<2)return {status:429,retryAfterMs:3200}
    assert(!resolved.has(params[0]))
    resolved.add(params[0])
    return JSON.stringify({result:{transaction:{signatures:[params[0]]},blockTime:1700000000,
@@ -515,22 +519,28 @@ arbitrum:
  }
  await click('ok')
  await p.locator('[data-chain=solana].waiting').waitFor()
- assert((await p.innerText('#syncLines')).includes('自動重試'))
- assert(!(await p.innerText('#syncLines')).includes('/3'))
- assert((await p.innerText('#syncLines')).includes('backup.test'))
+ assert((await p.innerText('#syncLines')).includes('主節點'))
  assert(!(await p.innerText('#syncLines')).includes('privateKey'))
- await screen('spl-continuous')
+ assert(!(await p.innerText('#syncLines')).includes('secret-path'))
+ assert.deepEqual(await p.locator('#syncLines .chainMeter').evaluate(b=>[b.value,b.max]),[3,42])
+ await screen('spl-cycle')
  await p.goto('about:blank')
- await worker.waitForTimeout(8000)
+ await worker.waitForTimeout(4250)
  await load()
+ const meter=await p.locator('#syncLines .chainMeter').evaluate(b=>[b.value,b.max])
+ assert(meter[0]>3&&meter[0]<42)
+ assert.equal(meter[1],42)
+ await screen('spl-progress')
  await p.getByText('Solana 同步結果').waitFor({timeout:36000})
- assert.deepEqual(hosts.slice(0,5),Array(5).fill('sol.test'))
- assert(hosts.slice(5).every(h=>h==='backup.test'))
+ assert.deepEqual(await p.locator('.done .chainMeter').evaluate(b=>[b.value,b.max]),[42,42])
+ assert.deepEqual(hosts.slice(0,8),Array(8).fill('sol.test'))
+ assert.equal(hosts[8],'backup.test')
+ assert(hosts.slice(9).every(h=>h==='sol.test'))
  assert.equal(resolved.size,42)
  assert.equal(heads,1)
  assert.equal(JSON.parse(store.profile).sync[owner].complete,true)
  assert.deepEqual(errors,[])
- console.log('PASS: demo, charts, search, wallet CRUD, file import, YAML roundtrip, cache persistence, themes, touch refresh, scoped consent, separate single and batch sync, worker continuity after screen destruction, 429 countdown, pause and targeted retries, privacy, narrow viewport')
+ console.log('PASS: demo, charts, search, wallet CRUD, file import, YAML roundtrip, cache persistence, themes, touch refresh, scoped consent, separate single and batch sync, worker continuity after screen destruction, 429 cycle, per-chain progress, pause and targeted retries, privacy, narrow viewport')
  } catch(e){
     console.log((await p.locator('body').innerText()).slice(-1200))
     if(photo)await p.screenshot({path:path.join(photo,'failed.png')})

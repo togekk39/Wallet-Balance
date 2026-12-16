@@ -39,8 +39,8 @@ function deferred(status,until,retries){
   return Object.assign(new Error(message),{status,retryable:true,retryAt:until,retries})
 }
 
-// A user-approved Solana transaction sync can outlast many quota windows.
-// Only its 429s bypass the normal retry count and cumulative delay budget.
+// SPL history and explicitly approved backup rings can span many quota windows.
+// Only 429 responses may advance the ring or bypass the normal retry budget.
 export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait,continuous429=false,
                               backups=[],paceFor,onSwitch=()=>{},now=Date.now,pause=sleep,random=Math.random}){
   const target=new URL(endpoint)
@@ -50,36 +50,41 @@ export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait
       pace:i?paceFor(address.origin):pace}
   })
   let budget=maxWait,index=0
-  // Stay on the current node until it is throttled. Never fan out the
-  // same signature. When all are cooling down, wait for the earliest one.
-  function select(){
+  const rotating=nodes.length>1
+  const keepGoing=rotating||continuous429
+  // A 429 always moves forward, even if saving the checkpoint took longer
+  // than the cooldown. Stay on the new node after a successful request.
+  function select(advance){
+    if(!rotating)return nodes[0]
     const block=cooldown(nodes[index].origin)
-    if(nodes.length>1&&block?.status===429&&block.until>now()){
-      let next=index,earliest=block.until
+    if(advance||(block?.status===429&&block.until>now())){
+      // Skip blocked hosts if another is ready. If all are blocked keep
+      // the circular order and respect the next host's own Retry-After.
+      let next=advance?(index+1)%nodes.length:index
       for(let offset=1;offset<nodes.length;offset++){
         const i=(index+offset)%nodes.length
         const other=cooldown(nodes[i].origin)
         if(!other||other.until<=now()){next=i;break}
-        if(other.status===429&&other.until<earliest){next=i;earliest=other.until}
       }
       if(next!==index){
         index=next
-        onSwitch(nodes[index].host)
+        onSwitch(nodes[index].host,index)
       }
     }
     return nodes[index]
   }
   return async function request(url,body,checkpoint){
     if(new URL(url).origin!==target.origin||(backups.length&&url!==endpoint))throw Error('節點與授權不符')
-    let retry=0,throttles=0,errors=0
+    let retry=0,throttles=0,errors=0,advance=false
     for(;;){
       checkRunning(signal)
-      const server=select()
+      const server=select(advance)
+      advance=false
       const {origin,pace,publicSol}=server
       const block=cooldown(origin)
       if(block?.until>now()){
         const delay=Math.max(0,block.until-now())
-        const continuous=continuous429&&block.status===429
+        const continuous=keepGoing&&block.status===429
         if(!continuous){
           if(delay>budget)throw deferred(block.status,block.until,Math.max(0,retry-1))
           budget-=delay
@@ -108,9 +113,11 @@ export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait
         const status=error.status
         const limited=status===429
         if(limited)pace.slow=Math.min(2500,Math.max(650,pace.slow*2))
-        const continuous=limited&&continuous429
+        const continuous=limited&&keepGoing
+        advance=rotating&&limited
         retry=continuous?++throttles:++errors
-        const base=(limited?2000:1000)*2**Math.min(retry-1,5)
+        // One host's 429 must not increase the delay for the next host.
+        const base=advance?2000:(limited?2000:1000)*2**Math.min(retry-1,5)
         const backoff=Math.min(maxWait,base+Math.floor(random()*500))
         const until=now()+Math.max(backoff,error.retryAfterMs||0)
         await remember({status,until},origin)
