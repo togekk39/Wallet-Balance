@@ -12,15 +12,15 @@
 
 ## 在手機下載測試版
 
-開啟 [GitHub Releases](https://github.com/togekk39/Wallet-Balance/releases)，選擇需要的 Luma Preview 版本，點「下載 Luma Preview APK」。Android 8.0 以上可以直接安裝，請先更新 Android System WebView。測試版使用獨立的應用程式 ID，與 Luma 的本機資料分開。請先用示範資料測試。
+開啟 [GitHub Releases](https://github.com/togekk39/Wallet-Balance/releases)，選擇需要的 Luma Beta 版本，點「下載 Luma Beta APK」。Android 8.0 以上可以直接安裝，請先更新 Android System WebView。測試版使用獨立的應用程式 ID，與 Luma 的本機資料分開。請先用示範資料測試。
 
-預設簽章每次不同，更新前請參閱 [測試版簽章說明](BUILD.md#github-actions)。
+**升級**：已有 Luma Beta 時，直接安裝版本代碼更高的 Beta 即可。若使用舊的 Luma Preview，請保留舊版，匯出 YML 後在 Beta 匯入。兩個 App 可並存，本機快取不共用。請重新同步或匯入交易來源檔。首次發布請參閱 [手機設定簽章](BUILD.md#github-actions)。
 
 ## 開始使用
 
 在「錢包 → 外觀」可切換淺色、深色或 OLED 純黑。外觀偏好只存於裝置，更換 YML 仍會保留。
 
-1. 在 Android 8.0 以上的裝置安裝 `Luma-preview.apk`，並將 Android System WebView 或 Chrome 更新至裝置可用的最新版。此版介面使用隨 APK 提供的 HTML、CSS 和 JavaScript，需要支援 ES 模組和 BigInt 的現代 WebView，建議使用可取得的最新穩定版。
+1. 在 Android 8.0 以上的裝置安裝 `Luma-beta.apk`，並將 Android System WebView 或 Chrome 更新至裝置可用的最新版。此版介面使用隨 APK 提供的 HTML、CSS 和 JavaScript，需要支援 ES 模組和 BigInt 的現代 WebView，建議使用可取得的最新穩定版。
 2. 點總覽右上角的「匯入 YML」選擇原本的 `.yml` 或 `.yaml`，或在「錢包」手動建立。只需要公開地址。請勿輸入助記詞或私鑰。原始檔不會被覆寫，日後變更保存在 App 內。
 3. 在「錢包」確認各鏈的公開地址及 HTTPS 節點。Solana 股票代幣請勾選「查詢 SPL 代幣與股票交易」。Ethereum 和 Arbitrum 需要自行指定節點。若沒有可選節點，請檢查每個地址格式，原 CLI 範本的示意地址不能直接查詢。
 4. 點「更新餘額與交易」，選取鏈並確認接收資料的節點。預設每次都會詢問。勾選「下次同步此鏈時不再提示」後，再點選該鏈就會送出公開地址。可在「更新資料 → 恢復同步提示」重設。Solana 預設也會讀取交易明細，每個地址每批最多 40 筆，可按「繼續同步交易」。後續先取新簽章，再補齊待查或先前失敗的紀錄。完成進度會保存在本機。

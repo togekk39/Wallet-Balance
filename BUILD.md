@@ -37,17 +37,24 @@ Android 會拒絕使用不同簽章的同名 App 覆蓋安裝。原始碼不包�
 
 ## GitHub Actions
 
-推送至 `main` 或 `codex/luma-android` 時，[Android Preview](.github/workflows/android-preview.yml) 會執行資料測試、Lint、APK 對齊與簽章驗證，並將 APK 和 SHA-256 校驗檔發到公開的預發行版本。手機可從 [Releases](https://github.com/togekk39/Wallet-Balance/releases) 或成功執行的 Actions 摘要直接下載。每次發行會標示分支與提交。工作流程進入預設分支後也可手動執行。
+### 手機首次設定
 
-其他送往 main 的 PR 只產生保留 14 天的 Actions artifact，不會發布版本。上傳的檔案只有 APK 和校驗檔。測試版使用 `app.luma.wallet.preview`，可以與正式版並存。使用本機 Android SDK 時可執行 `.github/build-preview.sh` 重現建置。
+僅限儲存庫管理者。先在 Termux 執行 `pkg install -y curl`，再執行以下指令。可先查看 [設定腳本](scripts/setup-beta.sh) 的內容。
 
-### 測試版簽章
+```sh
+curl -fsSL https://raw.githubusercontent.com/togekk39/Wallet-Balance/codex/luma-android/scripts/setup-beta.sh -o "$HOME/setup-beta.sh" && bash "$HOME/setup-beta.sh"
+```
 
-預設使用單次簽章。Android 無法直接覆蓋簽章不同的測試版。請先匯出 YML、另存需要的交易來源檔，再解除安裝舊的 Luma Preview。YML 不包括本機快取。
+依提示用手機瀏覽器登入 GitHub。腳本透過 GitHub CLI 設定這個儲存庫的 `LUMA_BETA_SIGNING_SEED`，並重新執行該分支最近一次推送的 Android Preview 工作流程。已有同名 Secret 時不會取代它。
 
-若要持續覆蓋更新，請用上面的 keytool 步驟另建專供 Preview 使用的 PKCS#12 金鑰，別名為 `luma`，私鑰密碼和金鑰庫密碼相同。在 GitHub Actions 的 repository secrets 設定下列兩項。
+首次產生的 256 位元隨機值存於 Termux 私有目錄 `~/.luma-beta/signing-seed`，只有本機使用者可讀寫。請另行備份到密碼管理器。解除安裝 Termux 會移除本機副本，GitHub 也無法讀回已存的 Secret。這個值可用來簽署更新，請像保護私鑰一樣保護它。請勿使用錢包私鑰、助記詞或帳號密碼。
 
-- `LUMA_PREVIEW_KEYSTORE_B64` 存放測試用 PKCS#12 檔的單行 Base64。
-- `LUMA_PREVIEW_KEYSTORE_PASSWORD` 存放測試用金鑰庫密碼。
+也可以在 GitHub 的 Actions repository secrets 手動新增同名 Secret，使用密碼管理器產生並安全保存至少 32 個隨機英數字元，再重新執行所有工作。兩種設定方式擇一即可。
 
-請勿使用正式版金鑰。只有上述兩個分支的 push 和手動執行會讀取這些值。請限制可推送的成員，勿把金鑰或密碼提交到 Git。
+### 建置與覆蓋更新
+
+[Android Preview](.github/workflows/android-preview.yml) 會在推送至 `main` 或 `codex/luma-android` 時自動測試、建置及簽署，通過更新檢查後發布到 [Releases](https://github.com/togekk39/Wallet-Balance/releases)。只有這兩個分支的推送及手動執行可以使用簽署步驟。請限制寫入權限。PR 檢查只建置未簽章 APK。若未設定 Secret，工作流程會顯示警告並略過發布，請勿安裝未簽章的檔案。
+
+Luma Beta 的套件名稱固定為 `app.luma.wallet.beta`，版本代碼取工作流程序號加 1000。請保留工作流程的序號延續性。簽署工作與 Gradle 建置分開執行。`.github/beta-key.py` 用固定的 scrypt 參數及 P-256 金鑰產生相同的自簽憑證，使用 RFC 6979 確保憑證位元組一致。暫存私鑰會在簽署後清除。`tests/signing.py` 驗證公開測試向量。發布前會核對新舊 APK 的套件名稱、簽署憑證及版本代碼。若憑證改變，請恢復原始 Secret。
+
+舊的 `app.luma.wallet.preview` 採用已銷毀的單次簽署金鑰。Beta 可與 Preview 並存。第一次轉移請先匯出 YML，再於 Beta 匯入並重新同步。交易、價格快取、本機手動餘額與偏好不在 YML 內，請保留舊版直到確認資料完整。

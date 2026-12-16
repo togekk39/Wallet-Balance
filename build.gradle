@@ -8,16 +8,16 @@ android {
 
     defaultConfig {
         applicationId = 'app.luma.wallet'
-        def preview = providers.gradleProperty('lumaPreview').isPresent()
-        manifestPlaceholders = [appLabel: preview ? 'Luma Preview' : 'Luma']
-        if (preview) {
-            applicationIdSuffix = '.preview'
-            versionNameSuffix = '-preview'
+        def beta = providers.gradleProperty('lumaBetaCode')
+        manifestPlaceholders = [appLabel: beta.isPresent() ? 'Luma Beta' : 'Luma']
+        if (beta.isPresent()) {
+            applicationIdSuffix = '.beta'
+            versionNameSuffix = '-beta'
         }
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = '1.1.0'
+        versionCode = beta.isPresent() ? beta.get().toInteger() : 3
+        versionName = '1.1.1'
     }
 
     sourceSets {
