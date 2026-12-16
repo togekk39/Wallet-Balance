@@ -142,6 +142,20 @@ export async function refreshStocks(tickers,currency,cache,get,days=1,force=fals
     }
     if(!valid())return false
     if(!quote){delete entries[code];return false}
+    // Switching ranges changes bar resolution. Preserve older closes and fine
+    // intraday samples for panning, but only a fresh quote can enable them.
+    // Use identical rules for currency pairs to avoid gaps on conversion.
+    if(old?.series){
+      const buckets=new Map()
+      for(const point of [...old.series,...quote.series]){
+        const age=now-point[0]
+        if(age>367*day||point[0]>quote.time)continue
+        const step=age<day?minute:age<7*day?5*minute:age<30*day?30*minute:age<90*day?60*minute:day
+        const key=step+':'+Math.floor(point[0]/step)
+        if(!buckets.has(key)||point[0]>=buckets.get(key)[0])buckets.set(key,point)
+      }
+      quote.series=[...buckets.values()].sort((a,b)=>a[0]-b[0])
+    }
     entries[code]=quote
     return true
   }

@@ -11,7 +11,7 @@ import {owners, permissionScope, validApprovals, syncPlan} from './sync.js'
 import {automaticSolana,withNodes,refreshDirectory} from './solana-directory.js'
 import {demo} from './demo.js'
 import {esc, icon, mark, brand, ring, colors} from './icons.js'
-import {chartWindow, plot, scrub, spark, zoomRange, panRange, resetRange, repaintChart} from './chart.js'
+import {chartWindow, plot, scrub, spark, zoomRange, panRange, resetRange, restoreRange, historyPeriod, repaintChart} from './chart.js'
 
 const names={solana:'Solana',ethereum:'Ethereum',arbitrum:'Arbitrum',tia:'Celestia',sei:'Sei',osmosis:'Osmosis',ux:'UX / Umee'}
 const ticker={NVDA:'NVIDIA',AAPL:'Apple',TSLA:'Tesla',MSFT:'Microsoft',AMZN:'Amazon',ASML:'ASML',INTC:'Intel',SOL:'Solana',ETH:'Ethereum',BTC:'Bitcoin',GOOGL:'Alphabet',META:'Meta',AMD:'AMD',TSM:'TSMC',PLTR:'Palantir'}
@@ -185,14 +185,17 @@ function summary(current,initial,t,kind,shortRange=false,end=current,zoomed=fals
   return `<div class="big" data-length="${text.length>15?'long':text.length>11?'medium':'short'}">${text}</div>
     <div class="gain">${!price&&concealed?'':diff}<span>${diff?label:t?dt(t):'尚無足夠歷史資料'}</span></div>`
 }
-const chartKey=()=>JSON.stringify([route().page,route().id,cur,span,state.stockView,state.equityLive])
+const chartKey=()=>JSON.stringify([route().page,route().id,cur,span,state.stockView,state.equityLive,
+  ['asset','equity'].includes(route().page)?metric:'value'])
+const requestedDays=()=>route().zoom?.key===chartKey()?route().zoom.days:span
 const stampFull=t=>new Date(t).toLocaleString('zh-TW',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false})
 function zoomPeriod(from,to){
   const a=new Date(from),b=new Date(to)
   const seconds=to-from<4*60_000
   const pad=n=>String(n).padStart(2,'0')
   function label(d,includeDate){
-    const date=(d.getMonth()+1)+'/'+d.getDate()
+    const year=a.getFullYear()!==b.getFullYear()?String(d.getFullYear()).slice(-2)+'/':''
+    const date=year+(d.getMonth()+1)+'/'+d.getDate()
     if(to-from>=2*day)return date
     return (includeDate?date+' ':'')+pad(d.getHours())+':'+pad(d.getMinutes())+(seconds?':'+pad(d.getSeconds()):'')
   }
@@ -204,11 +207,16 @@ function graph(item,kind='value',home=false){
   const now=Date.now()
   const {series,subset}=price?{series:item.series}:qty?{series:item.qtySeries}:
     chartHoldings(item,span===999?0:now-span*day,now)
-  const full=chartWindow(series,span,now)
-  const {points:data,partial}=full
-  const key=chartKey()+kind
+  const noBalance=home&&personal()&&!Object.keys(state.holdings).length
+  const noId=price&&!item.equity&&!canonicalId(item.coingecko)
+  const canLoad=!qty&&!noBalance&&!noId&&personal()
+  const online=canLoad&&state.online
+  const full=chartWindow(series,span,now,online?365:0)
+  const {points:data,partial,timeline}=full
+  const interactive=timeline.points.length>1
+  const key=chartKey()
   const saved=route().zoom
-  let range=saved?.key===key?zoomRange(full,saved.factor,saved.anchor):full
+  let range=saved?.key===key?restoreRange(full,saved.from,saved.to):full
   const switchable=home||route().page==='group'
   const chartTitle=home?'總資產':price?(item.equity?sourceLabel(item):'代幣價格'):qty?(item.equity?'等值股數':'持有數量'):'持倉市值'
   const prev=`<div class="label"><span id="chartTitle">${chartTitle}</span>
@@ -217,18 +225,14 @@ function graph(item,kind='value',home=false){
     ${switchable?viewSwitch(true):''}</div>${switchable&&state.stockView?priceSwitch():''}`
   const pending=historyState?.key===chartKey()&&historyState.loading&&!qty
   const unavailable=historyState?.key===chartKey()&&historyState.missing&&!qty
-  const noBalance=home&&personal()&&!Object.keys(state.holdings).length
-  const noId=price&&!item.equity&&!canonicalId(item.coingecko)
   const limited=state.online&&cache.geckoRetry>now&&!liveStocks()
-  const incomplete=partial||subset||data.length<2||unavailable
-  const canLoad=!qty&&!noBalance&&!noId&&personal()
   const help=noBalance?'同步地址或匯入本機餘額，就能查看持倉。':noId?'請在錢包設定這個代幣的 CoinGecko ID':
     qty?'沒有這段期間的持倉紀錄':pending?'正在取得歷史行情…':
     !state.online?'尚無此期間的歷史價格':limited?'行情服務暫時限制查詢':'此期間的歷史報價不足'
   const retry=canLoad&&!pending&&!limited?(state.online?btn('loadHistory','重新下載','','textbtn'):btn('prices','開啟公開行情','','textbtn')):''
   const setup=noBalance?(Object.keys(endpoints(cfg)).length?link('files','匯入本機資料'):link('wallet','設定地址或匯入資料')):noId?link('wallet','管理錢包'):retry
-  const chart=data.length>1?plot(range,qty):emptyView(icon('trend',26)+`<span>${help}</span>`,setup)
-  const daily=Object.keys(spans).map(n=>toggle('span',n,spans[n],span===+n)).join('')
+  const chart=interactive?plot(range,qty):emptyView(icon('trend',26)+`<span>${help}</span>`,setup)
+  const daily=Object.keys(spans).map(n=>toggle('span',n,spans[n],!range.base&&span===+n)).join('')
   const reading=(point=null)=>{
     const visible=range.points
     const initial=visible.length>1?visible[0][1]:null
@@ -245,31 +249,52 @@ function graph(item,kind='value',home=false){
   const title=price?'歷史價格':qty?'持倉紀錄':'歷史市值'
   const value=v=>price?money(v,true):privateText(qty?amount(v):money(v))
   chartDetail={data:range.points,subset,title,value:price?v=>prefix()+fmt(v,2,8):value,zoomed:!!range.base}
-  const stats=data.length?btn('showHistory',
+  const stats=interactive||data.length?btn('showHistory',
     `<span><small>區間最低</small><strong id="low">${value(range.low)}</strong></span><span><small>區間最高</small><strong id="high">${value(range.high)}</strong></span>`+
     `<span>${title}${icon('right',15)}</span>`,'','rangeSummary'):''
-  // Keep the gesture surface mounted when changing scale. Only the selected
-  // observations change, so no price or wallet request is needed here.
+  // Local observations redraw synchronously. Check for missing history only
+  // after the gesture finishes, never on individual touch moves.
   const zoomButton=(id,label,body)=>btn('chartZoom',body,id,'',label)
-  const tools=data.length>1?`<div class="zoomTools" role="group" aria-label="圖表縮放">
+  const tools=interactive?`<div class="zoomTools" role="group" aria-label="圖表縮放">
     ${zoomButton('out','縮小圖表',icon('minus',17))}${zoomButton('in','放大圖表',icon('plus',17))}</div>`:''
-  const controls=data.length>1?`<div class="zoomContext" hidden>
+  const controls=interactive?`<div class="zoomContext" hidden>
     <div>${zoomButton('left','查看較早時段',icon('back',17))}<span id="zoomPeriod"></span>
-    ${zoomButton('right','查看較晚時段',icon('arrowRight',17))}${zoomButton('reset','還原完整期間','還原')}</div>
+    ${zoomButton('right','查看較晚時段',icon('arrowRight',17))}${zoomButton('reset','還原至'+spans[span],'還原')}</div>
     <small>左右滑動平移，長按查價，連點兩下還原</small></div>`:''
+  function historyStatus(){
+    if(!canLoad)return ''
+    const incomplete=range.partial||subset||unavailable
+    const older=range.base&&range.from<full.from
+    const status=pending?(older?'正在載入較早的走勢…':'正在載入'+spans[span]+'走勢…'):
+      incomplete&&limited?'行情服務暫停查詢至 '+dt(cache.geckoRetry):
+      unavailable?'部分歷史報價未能取得，已保留快取':
+      range.partial&&interactive?(!range.points.length?'試著縮小圖表或移至其他日期':range.base?'所選區間僅有部分資料':'僅有 '+dt(data[0][0])+' 起的部分資料'):''
+    return status?`<div class="historyStatus" role="status">${status}${interactive?retry:''}</div>`:''
+  }
   if(tools)scrubbing=()=>{
+    let custom
     const updateTools=()=>{
       const zoomed=!!range.base
       const context=$('.zoomContext')
       context.hidden=!zoomed
-      $('[data-action="chartZoom"][data-id="out"]').disabled=!zoomed
-      const next=zoomRange(range,2)
-      $('[data-action="chartZoom"][data-id="in"]').disabled=next.to-next.from>=range.to-range.from
+      if(custom!==zoomed){
+        custom=zoomed
+        const preset=$('.periods [data-id="'+span+'"]')
+        if(preset){
+          preset.classList.toggle('on',!custom)
+          preset.setAttribute('aria-pressed',String(!custom))
+        }
+      }
+      const points=range.points
+      $('[data-action="chartZoom"][data-id="out"]').disabled=range.from<=timeline.from&&range.to>=timeline.to
+      $('[data-action="chartZoom"][data-id="in"]').disabled=points.length<2||
+        points.length===2&&points[1][0]-points[0][0]>=range.to-range.from
+      $('[data-action="showHistory"]').disabled=!points.length
       $('#chartTitle').textContent=zoomed?'區間末值':chartTitle
       if(zoomed){
         $('#zoomPeriod').textContent=zoomPeriod(range.from,range.to)
-        context.querySelector('[data-id="left"]').disabled=range.from<=full.from
-        context.querySelector('[data-id="right"]').disabled=range.to>=full.to
+        context.querySelector('[data-id="left"]').disabled=range.from<=timeline.earliest
+        context.querySelector('[data-id="right"]').disabled=range.to>=timeline.to
       }
     }
     updateTools()
@@ -278,10 +303,8 @@ function graph(item,kind='value',home=false){
       $('#reading').innerHTML=reading(p)
     },qty,next=>{
       range=next
-      if(next.base){
-        const duration=next.to-next.from
-        route().zoom={key,factor:(full.to-full.from)/duration,anchor:(next.from-full.from)/(full.to-full.from-duration)}
-      }else delete route().zoom
+      if(next.base)route().zoom={key,from:next.from,to:next.to,days:historyPeriod(next)}
+      else delete route().zoom
       repaintChart(next,qty)
       $('#reading').innerHTML=reading()
       $('#low').textContent=value(next.low)
@@ -289,25 +312,29 @@ function graph(item,kind='value',home=false){
       chartDetail.data=next.points
       chartDetail.zoomed=!!next.base
       updateTools()
+    },next=>{
+      $('#chartStatus').innerHTML=historyStatus()
+      if(!online||limited||next.from>=full.from)return
+      const slack=Math.min((next.to-next.from)*.03,day/2)
+      if(next.from<timeline.points[0][0]-slack||next.points.length<2)lazyHistory(true)
     })
+    chartDetail.defer=apply.defer
     chartDetail.adjust=id=>{
       if(id==='reset')apply(resetRange(range))
       else if(id==='in'||id==='out')apply(zoomRange(range,id==='in'?2:.5))
       else apply(panRange(range,id==='left'?-.5:.5))
     }
   }
-  const status=!canLoad?'':pending?'正在載入'+spans[span]+'走勢…':incomplete&&limited?'行情服務暫停查詢至 '+dt(cache.geckoRetry):
-    unavailable?'部分歷史報價未能取得，已保留快取':partial&&data.length>1?'僅有 '+dt(data[0][0])+' 起的部分資料':''
   return `<div class="hero">${prev}<div class="figure${tools?' hasTools':''}"><div id="reading">${reading()}</div>${tools}</div>${chart}${controls}
     ${noBalance?'':`<div class="periods" role="group" aria-label="圖表期間">${daily}</div>`}${stats}
     ${subset?`<p class="coverage">${subset}</p>`:''}
-    ${status?`<div class="historyStatus" role="status">${status}${data.length>1?retry:''}</div>`:''}
+    <div id="chartStatus">${historyStatus()}</div>
     ${personal()&&info.length?`<div class="asof">${info.join(' · ')}</div>`:''}</div>`
 }
 
 function historySheet(){
   const {data,subset,title,value}=chartDetail
-  const label=title+' · '+(chartDetail.zoomed?'放大區間':spans[span])
+  const label=title+' · '+(chartDetail.zoomed?'自訂區間':spans[span])
   sheet(label,note((subset?subset+'。':'')+'本機時間，最新在前。共 '+data.length+' 筆。')+
     '<div id="observations"></div><div id="moreObservations"></div>')
   let next=data.length
@@ -633,7 +660,7 @@ function wallet(){
     title('本機資料')+`<div class="fileActions">${files}</div>`+
     actionRow('files','folder','匯入本機資料','CLI 餘額、交易紀錄、歷史價格')+
     actionRow('raw','pen','編輯原始 YML','代幣、投資組合、成本與進階設定')+
-    btn('clear','清除本機資料','','remove')+note('Luma 1.4.1 · 本機加密儲存，僅提供唯讀查詢。')
+    btn('clear','清除本機資料','','remove')+note('Luma 1.4.2 · 本機加密儲存，僅提供唯讀查詢。')
 }
 function render(enter=false){
   const {page,id}=route()
@@ -643,6 +670,7 @@ function render(enter=false){
     return
   }
   scrubbing=null
+  chartDetail=null
   let html
   if(page==='asset'&&asset(id))html=detail(asset(id))
   else if(page==='equity'&&equity(id))html=equityDetail(equity(id))
@@ -1368,29 +1396,47 @@ pullToRefresh($('#main'),$('#pull'),
     return updateMarkets(true)
   })
 const stockScreen=()=>state?.stockView&&['home','holdings','pie','group','equity'].includes(route().page)
-function lazyHistory(){
+function lazyHistory(extend=false){
   clearTimeout(pendingPrice)
   const key=chartKey()
   const relevant=()=>key===chartKey()&&personal()&&state.online&&
     (stockScreen()||['home','asset','group'].includes(route().page))&&
     !(['asset','equity'].includes(route().page)&&metric==='qty')
   if(!relevant())return
-  pendingPrice=setTimeout(async()=>{
+  const load=async()=>{
     if(updating())await manual.task
-    if(relevant()&&!updating())loadPrices(false).catch(fail)
-  },200)
+    if(!relevant()||updating())return
+    if(extend){
+      const days=requestedDays()
+      if(days<=span)return
+      // Collapse a series of swipes or button taps into one request. An
+      // in-flight lookup for the same chart may already cover this period.
+      if(historyState?.key===key){
+        if(historyState.days===days&&(historyState.loading||Date.now()-historyState.at<60000))return
+        if(historyState.loading&&historyState.epoch===refreshEpoch){
+          pendingPrice=setTimeout(load,250)
+          return
+        }
+      }
+    }
+    loadPrices(false).catch(fail)
+  }
+  pendingPrice=setTimeout(load,extend?300:200)
+}
+function renderMarket(){
+  if(!chartDetail?.defer?.(render))render()
 }
 function refreshVisibleStocks(){
   if(document.hidden||!stockScreen()||!liveStocks()||busy||updating()||historyState?.loading||!$('#modal').hidden)return
   derive()
-  render()
+  renderMarket()
   loadPrices(false,false,true).catch(fail)
 }
 setInterval(refreshVisibleStocks,60000)
 document.addEventListener('visibilitychange',refreshVisibleStocks)
 async function loadPrices(explicit,force=false,spotOnly=false){
   const epoch=++refreshEpoch
-  const unit=cur,days=span,key=chartKey()
+  const unit=cur,days=requestedDays(),key=chartKey()
   const {page,id}=route()
   const local=cache
   const focus=page==='equity'?equity(id):null
@@ -1411,8 +1457,8 @@ async function loadPrices(explicit,force=false,spotOnly=false){
     if(!valid())throw Error('cancel')
     requests++
     if(history.length&&current()&&historyState?.epoch!==epoch){
-      historyState={key,loading:true,epoch}
-      if($('#reading'))render()
+      historyState={key,days,loading:true,epoch}
+      if($('#reading'))renderMarket()
     }
     return JSON.parse(await call('price',url))
   }
@@ -1434,7 +1480,7 @@ async function loadPrices(explicit,force=false,spotOnly=false){
       if(explicit&&unit!=='USD'&&valid())await refreshPrices(model.assets,'USD',local,get,true)
       if(valid()){
         if(requests)await call('prices',JSON.stringify(local))
-        if(valid()){derive();render()}
+        if(valid()){derive();renderMarket()}
       }
       if(stocks&&liveStocks()){
         // Stock bars already include history. Do not request N additional
@@ -1452,8 +1498,8 @@ async function loadPrices(explicit,force=false,spotOnly=false){
   }finally{
     if(valid()){
       const redraw=requests||historyState?.loading||historyState?.missing!==(ok<history.length)
-      historyState={key,missing:ok<history.length}
-      if(redraw){derive();render()}
+      historyState={key,days,at:Date.now(),missing:ok<history.length}
+      if(redraw){derive();renderMarket()}
     }
   }
 }

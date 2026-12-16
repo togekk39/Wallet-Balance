@@ -128,6 +128,23 @@ test('USD quotes use a single request per ticker with distinct chart ranges, no 
   assert.equal(stockQuote(cache,'NVDA','USD',now+6*60000),null)
   assert.equal(stockQuote(cache,'NVDA','TWD'),null)
 })
+test('stock and FX histories retain the intraday details and earlier bars after changing periods',async()=>{
+  const cache={}
+  const get=async url=>{
+    const symbol=new URL(url).pathname.split('/').at(-1)
+    const data=chart(symbol)
+    const row=data.chart.result[0]
+    if(url.includes('range=1y'))row.timestamp=[tick-864000,tick-777600,tick]
+    return data
+  }
+  for(const days of [1,365,1])await refreshStocks(['NVDA'],'TWD',cache,get,days)
+  const quote=stockQuote(cache,'NVDA','TWD')
+  assert.deepEqual(quote.series.map(p=>p[0]),[tick-777600,tick-3600,tick].map(t=>t*1000))
+  assert.equal(quote.series[0][1],96*30)
+  assert.equal(quote.series[1][1],96*30)
+  assert.equal(quote.price,101*32)
+})
+
 test('non-USD stocks use explicit, timely exchange rates and align historical observations without look-ahead',async()=>{
   const cache={}, calls=[]
   await refreshStocks(['NVDA'],'TWD',cache,async url=>{

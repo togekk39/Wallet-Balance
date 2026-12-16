@@ -17,30 +17,12 @@ function thin(points,limit) {
   result.push(points[points.length-1])
   return result
 }
-// Fixed periods are wall-clock windows, even when the only cached samples
-// cover the last hour. Only "all" fits the plot to the actual observations.
+// Presets set the initial viewport and the reset target. Keep a separate
+// timeline, so moving across a preset boundary never discards cached points.
 const day=86400000
-export function chartWindow(series,days,now=Date.now()){
-  const all=days===999
-  const to=all&&series.length?series[series.length-1][0]:now
-  const from=all?series[0]?.[0]??now:now-days*day
-  const points=series.filter(([t])=>t>=from&&t<=to)
-  let low=null,high=null
-  for(const [,v] of points){
-    if(low===null||v<low)low=v
-    if(high===null||v>high)high=v
-  }
-  return {points,from,to,days,low,high,
-    partial:!all&&(points.length<2||points[0][0]-from>days*day*.08||
-      to-points[points.length-1][0]>Math.min(days*day*.08,1.5*day))}
-}
+const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n))
 
-export function resetRange(range){
-  return range.base||range
-}
-
-// Half-open indices for observations in [from,to]. Keep original timestamps
-// and avoid copying the entire series for each movement in a long pinch.
+// Half-open indices for observations in [from,to].
 function bound(points,time,after=false){
   let l=0,h=points.length
   while(l<h){
@@ -50,52 +32,100 @@ function bound(points,time,after=false){
   }
   return l
 }
-const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n))
-function viewport(range,start,duration){
-  const base=resetRange(range)
-  const {days}=base
-  const length=range.to-range.from
-  // Magnification must not admit observations outside the current view.
-  const bounds=duration<length?range:base
-  const {points}=bounds
-  if(points.length<2||duration>=bounds.to-bounds.from)return bounds
-  let from=clamp(start,bounds.from,bounds.to-duration)
-  const i=bound(points,from)
-  if(i+1>=points.length||points[i+1][0]>from+duration){
-    // Snap a gap to a nearby pair of real observations. Preserve the scale
-    // when panning and never expand past the original wall-clock interval.
-    const center=from+duration/2
-    let index=-1,best=Infinity
-    for(let j=0;j+1<points.length;j++){
-      const a=points[j][0],b=points[j+1][0]
-      if(b-a>duration&&duration>=length)continue
-      const distance=Math.abs((a+b)/2-center)
-      if(distance<best){index=j;best=distance}
-    }
-    if(index<0)return range
-    const first=points[index][0],second=points[index+1][0]
-    duration=Math.max(duration,second-first)
-    if(duration>=bounds.to-bounds.from)return bounds
-    from=clamp(from,Math.max(bounds.from,second-duration),Math.min(first,bounds.to-duration))
+function windowData(timeline,from,to){
+  const series=timeline.points
+  const points=series.slice(bound(series,from),bound(series,to,true))
+  let low=null,high=null
+  for(const [,v] of points){
+    if(low===null||v<low)low=v
+    if(high===null||v>high)high=v
   }
-  const to=from+duration
-  if(from===range.from&&to===range.to)return range
-  const visible=points.slice(bound(points,from),bound(points,to,true))
-  let low=Infinity,high=-Infinity
-  for(const [,v] of visible){low=Math.min(low,v);high=Math.max(high,v)}
-  return {base,from,to,days,points:visible,low,high,
-    partial:visible[0][0]-from>duration*.08||to-visible[visible.length-1][0]>Math.min(duration*.08,1.5*day)}
+  const duration=to-from
+  return {timeline,points,from,to,low,high,
+    partial:points.length<2||points[0][0]-from>duration*.08||
+      to-points[points.length-1][0]>Math.min(duration*.08,1.5*day)}
 }
+
+// A fixed preset always uses wall-clock time. Online price charts can reach
+// the provider's history horizon while loading data. Offline charts, quantities
+// and "all" use only the local timeline. Never include future observations.
+export function chartWindow(series,days,now=Date.now(),historyDays=0){
+  const all=days===999
+  const end=bound(series,now,true)
+  const points=end===series.length?series:series.slice(0,end)
+  const first=points[0]?.[0]??now
+  const to=all&&end?points[end-1][0]:now
+  const from=all?first:now-days*day
+  const earliest=all?first:Math.min(first,now-historyDays*day)
+  const timeline={points,from:Math.min(earliest,from),earliest,to}
+  const preset=windowData(timeline,from,to)
+  preset.days=days
+  if(all)preset.partial=false
+  return preset
+}
+
+export function resetRange(range){
+  return range.base||range
+}
+
+// Public price services accept trailing periods, not arbitrary start dates.
+// A one-day window centred ten days ago therefore needs a month of history.
+export function historyPeriod(range){
+  const preset=resetRange(range)
+  if(range.from>=preset.from||preset.days===999)return preset.days
+  const age=(preset.to-range.from)/day
+  return [7,30,90,365].find(n=>n>=age)||365
+}
+
+// Save actual timestamps, not a zoom ratio. A translated viewport can have
+// exactly the preset's width or be wider. New quotes must not move it.
+export function restoreRange(range,start,end){
+  const base=resetRange(range)
+  const {timeline,days}=base
+  if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start)return range
+  const duration=Math.min(end-start,timeline.to-timeline.from)
+  const from=clamp(start,timeline.from,timeline.to-duration)
+  const to=from+duration
+  if(from===base.from&&to===base.to)return base
+  if(from===range.from&&to===range.to)return range
+  return {...windowData(timeline,from,to),days,base}
+}
+
 export function zoomRange(range,factor,anchor=.5){
   if(!Number.isFinite(factor)||factor<=0||factor===1||!Number.isFinite(anchor))return range
-  const length=range.to-range.from
-  const duration=Math.max(1,Math.round(length/factor))
-  return viewport(range,Math.round(range.from+(length-duration)*clamp(anchor,0,1)),duration)
+  const {from,to,points,timeline}=range
+  const length=to-from
+  if(!length||factor>1&&points.length<2)return range
+  let duration=clamp(Math.round(length/factor),1,timeline.to-timeline.from)
+  let start=Math.round(from+(length-duration)*clamp(anchor,0,1))
+  // When magnifying, keep at least two real observations around the anchor.
+  // Zooming out and panning always use the complete timeline instead.
+  if(duration<length){
+    const i=bound(points,start)
+    if(i+1>=points.length||points[i+1][0]>start+duration){
+      const center=start+duration/2
+      let index=0,best=Infinity
+      for(let j=0;j+1<points.length;j++){
+        const distance=Math.abs((points[j][0]+points[j+1][0])/2-center)
+        if(distance<best){index=j;best=distance}
+      }
+      const first=points[index][0],second=points[index+1][0]
+      duration=Math.max(duration,second-first)
+      if(duration>=length)return range
+      start=clamp(start,Math.max(from,second-duration),Math.min(first,to-duration))
+    }
+  }
+  return restoreRange(range,start,start+duration)
 }
+
 export function panRange(range,fraction){
-  if(!range.base||!Number.isFinite(fraction)||!fraction)return range
+  if(!Number.isFinite(fraction)||!fraction)return range
   const length=range.to-range.from
-  return viewport(range,Math.round(range.from+length*fraction),length)
+  // A partially cached annual preset may start before the earliest sample.
+  // Do not let the user pan further into that empty margin.
+  const floor=Math.min(range.from,range.timeline.earliest)
+  const start=clamp(Math.round(range.from+length*fraction),floor,range.timeline.to-length)
+  return restoreRange(range,start,start+length)
 }
 
 function coordinates(points,w,h,range){
@@ -128,8 +158,8 @@ function timestamp(time){
   return d.getFullYear()+'/'+date(d)+' '+clock(d)
 }
 export function plot(range,step){
-  const {points,days,from,to}=range
-  const {path,start,end,left,right}=geometry(points,width,height,step,range)
+  const {points,from,to}=range
+  const {path,start,end,left,right}=points.length?geometry(points,width,height,step,range):{}
   const labels=Array.from({length:5},(_,i)=>{
     const d=new Date(from+(to-from)*i/4)
     const label=to-from<4*60_000?clock(d)+':'+pad(d.getSeconds()):
@@ -137,20 +167,22 @@ export function plot(range,step){
       to-from>180*day?String(d.getFullYear()).slice(-2)+'/'+pad(d.getMonth()+1):date(d)
     return '<span>'+label+'</span>'
   })
-  const last=points.length-1
+  const last=Math.max(0,points.length-1)
+  const hint=range.base?'輕點兩下還原':'雙指或輕點兩下放大'
   return `<div id="chart" data-from="${from}" data-to="${to}" data-points="${points.length}" tabindex="0" role="slider"
-    aria-valuemin="0" aria-valuemax="${last}" aria-valuenow="${last}" aria-valuetext="${timestamp(points[last][0])}"
-    aria-label="${range.base?'趨勢圖，滑動平移、按住查價、輕點兩下還原':'趨勢圖，左右滑動查價、雙指或輕點兩下放大'}">
+    aria-valuemin="0" aria-valuemax="${last}" aria-valuenow="${last}" aria-valuetext="${points.length?timestamp(points[last][0]):'此區間無資料'}"
+    aria-label="趨勢圖，左右滑動平移、長按查價、${hint}">
   <svg class="curve" aria-hidden="true" pointer-events="none" viewBox="0 -14 ${viewWidth} 180" preserveAspectRatio="none">
     <defs><linearGradient id="fade" x1="0" y1="0" x2="0" y2="1">
       <stop stop-color="#1570ff" stop-opacity=".235"/><stop offset=".62" stop-color="#2685ff" stop-opacity=".07"/>
       <stop offset="1" stop-color="#4099ff" stop-opacity="0"/>
     </linearGradient></defs>
-    <path stroke="var(--muted)" opacity=".54" stroke-width="1" stroke-dasharray="2 4" d="M${left},${start}H${right}"/>
+    ${points.length?`<path stroke="var(--muted)" opacity=".54" stroke-width="1" stroke-dasharray="2 4" d="M${left},${start}H${right}"/>
     <path d="${path}V166H${left}Z" fill="url(#fade)"/>
     <path d="${path}" stroke="#1570ff" fill="none" stroke-width="2.25" vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"/>
     <circle cx="${right}" cy="${end}" r="9.5" fill="#1570ff" opacity=".16"/>
-    <circle cx="${right}" cy="${end}" r="4.7" stroke="var(--bg)" stroke-width="1.75" fill="#1570ff"/>
+    <circle cx="${right}" cy="${end}" r="4.7" stroke="var(--bg)" stroke-width="1.75" fill="#1570ff"/>`:
+      '<text x="187" y="76" fill="var(--secondary)" font-size="14" text-anchor="middle">此區間暫無資料</text>'}
     <g id="cursor" style="display:none"><path stroke="var(--blue)" opacity=".7" stroke-width="1.2" stroke-dasharray="3 3" d="M0,-14V166"/>
       <circle id="dot" cy="0" r="6" stroke="var(--bg)" stroke-width="2.5" fill="var(--blue)"/></g>
   </svg><div class="axis${to-from<4*day&&to-from>day?' detailed':''}" style="pointer-events:none">${labels.join('')}</div><span class="chartStamp" aria-hidden="true" hidden></span></div>`
@@ -159,7 +191,7 @@ export function plot(range,step){
 // Preserve capture while replacing the graphics under the fingers.
 export function repaintChart(range,step){
   const chart=document.getElementById('chart')
-  if(!chart||range.points.length<2)return
+  if(!chart)return
   const fragment=document.createElement('div')
   fragment.innerHTML=plot(range,step)
   const next=fragment.firstElementChild
@@ -171,6 +203,7 @@ export function repaintChart(range,step){
 // The SVG reserves space after its last point for the halo. Dragging into
 // that margin should reach the latest observation, not clear the selection.
 function nearest({points,from,to},fraction){
+  if(!points.length)return -1
   const t=from+(to-from)*Math.max(0,Math.min(1,fraction*viewWidth/width))
   const grace=(to-from)*.025
   if(t<points[0][0]-grace||t>points[points.length-1][0]+grace)return -1
@@ -183,12 +216,12 @@ function nearest({points,from,to},fraction){
   return l>0&&t-points[l-1][0]<points[l][0]-t?l-1:l
 }
 
-export function scrub(range,show,step,onZoom){
+export function scrub(range,show,step,onZoom,onSettled=()=>{}){
   let {points}=range
   const chart=document.getElementById('chart')
-  if(!chart||points.length<2)return
+  if(!chart)return
   let xy,cursor,dot,stamp,last
-  let gesture=null,pinch=null,tap=null,previous=-1
+  let gesture=null,pinch=null,tap=null,previous=-1,changed=false,deferred=null
   function bind(){
     points=range.points
     last=points.length-1
@@ -198,15 +231,27 @@ export function scrub(range,show,step,onZoom){
     stamp=chart.querySelector('.chartStamp')
   }
   bind()
+  function settle(){
+    if(gesture||pinch)return
+    if(changed){
+      changed=false
+      onSettled(range)
+    }
+    const redraw=deferred
+    deferred=null
+    redraw?.()
+  }
   function applyRange(next){
-    if(!onZoom||range===next||next.points.length<2)return
+    if(!onZoom||range===next||range.from===next.from&&range.to===next.to)return
     select(-1)
     range=next
     onZoom(next)
     bind()
+    changed=true
+    settle()
   }
   function select(idx){
-    if(previous===idx)return
+    if(previous===idx||!points.length)return
     previous=idx
     const active=idx>=0
     cursor.style.display=active?'':'none'
@@ -258,6 +303,7 @@ export function scrub(range,show,step,onZoom){
   }
   chart.ontouchend=chart.ontouchcancel=e=>{
     if(e.touches.length<2)pinch=null
+    settle()
   }
   chart.onpointerdown=e=>{
     if(gesture||pinch||e.isPrimary===false||e.button!==0)return
@@ -275,9 +321,11 @@ export function scrub(range,show,step,onZoom){
       if(e.pointerType==='touch'&&Math.abs(dy)>Math.abs(dx)){
         gesture=null
         select(-1)
+        settle()
         return
       }
-      gesture.mode=onZoom&&range.base&&e.timeStamp-gesture.start<260?'pan':'read'
+      const movable=range.from>range.timeline.earliest||range.to<range.timeline.to
+      gesture.mode=onZoom&&(movable||range.base)&&e.timeStamp-gesture.start<260?'pan':'read'
     }
     if(gesture.mode==='pan'){
       select(-1)
@@ -293,6 +341,7 @@ export function scrub(range,show,step,onZoom){
       tap=null
       applyRange(range.base?resetRange(range):zoomRange(range,2,anchor(e.clientX)))
     }else tap=short?{time:e.timeStamp,x:e.clientX,y:e.clientY}:null
+    settle()
   }
   chart.onkeydown=e=>{
     if(gesture||pinch||e.altKey||e.metaKey||e.ctrlKey)return
@@ -303,7 +352,7 @@ export function scrub(range,show,step,onZoom){
         applyRange(next?zoomRange(range,next):resetRange(range))
         return
       }
-      if(range.base&&e.shiftKey&&['ArrowLeft','ArrowRight'].includes(e.key)){
+      if(e.shiftKey&&['ArrowLeft','ArrowRight'].includes(e.key)){
         e.preventDefault()
         applyRange(panRange(range,e.key==='ArrowLeft'?-.5:.5))
         return
@@ -318,5 +367,12 @@ export function scrub(range,show,step,onZoom){
     select(Math.max(0,Math.min(last,index)))
   }
   chart.onblur=()=>{if(!gesture)select(-1)}
+  // Replacing the screen during an asynchronous price refresh would also
+  // discard pointer capture. Coalesce refreshes until the last finger lifts.
+  applyRange.defer=redraw=>{
+    if(!gesture&&!pinch)return false
+    deferred=redraw
+    return true
+  }
   return applyRange
 }

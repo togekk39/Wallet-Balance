@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {chartWindow, plot, scrub, zoomRange, resetRange, panRange} from '../app/src/main/assets/chart.js'
+import {chartWindow, plot, scrub, zoomRange, resetRange, panRange, restoreRange, historyPeriod} from '../app/src/main/assets/chart.js'
 import {chartHoldings, buildPortfolio} from '../app/src/main/assets/portfolio.js'
 
 const now=Date.UTC(2026,1,10,12), day=86400000
@@ -112,6 +112,95 @@ test('keyboard steps through exact observations, reading only the visible masked
 })
 
 const dense=chartWindow(Array.from({length:25},(_,i)=>[now-day+i*day/24,i]),1,now)
+const archive=Array.from({length:401},(_,i)=>[now-(400-i)*day,400-i])
+test('presets select the initial viewport without limiting panning or zoom-out',()=>{
+  for(const days of [1,7,30,90,365]){
+    const preset=chartWindow([...archive,[now+day,777]],days,now)
+    const earlier=panRange(preset,-1)
+    const oldest=Math.min(400,days*2)
+    assert.equal(earlier.from,now-oldest*day)
+    assert.equal(earlier.to-earlier.from,days*day)
+    assert.equal(earlier.low,oldest-days)
+    assert.equal(earlier.high,oldest)
+    assert.equal(panRange(earlier,10),preset)
+    assert.equal(resetRange(earlier),preset)
+    const wider=zoomRange(preset,.5)
+    assert.equal(wider.from,now-oldest*day)
+    assert.equal(wider.to,now)
+    assert.deepEqual(wider.points,archive.slice(-oldest-1))
+    const all=zoomRange(wider,.001)
+    assert.deepEqual(all.points,archive)
+    assert.equal(all.high,400)
+    assert.equal(zoomRange(all,.5),all)
+    assert.equal(resetRange(all),preset)
+  }
+})
+
+test('a magnified chart moves past the starting day, retaining absolute times across updates',()=>{
+  const hourly=Array.from({length:241},(_,i)=>[now-(240-i)*day/24,i])
+  const preset=chartWindow(hourly,1,now)
+  const shifted=panRange(zoomRange(preset,4),-8)
+  assert(shifted.to<preset.from)
+  assert.equal(shifted.to-shifted.from,day/4)
+  assert.equal(shifted.points.length,7)
+  assert.equal(shifted.points[0],hourly[177])
+  const expanded=zoomRange(shifted,.25)
+  assert.equal(expanded.to-expanded.from,day)
+  assert.equal(expanded.to,now-2*day)
+  const next=chartWindow([...hourly,[now+300000,999]],1,now+300000)
+  const restored=restoreRange(next,expanded.from,expanded.to)
+  assert.deepEqual(restored.points,expanded.points)
+  assert.equal(resetRange(restored),next)
+  assert.equal(panRange(restored,100),next)
+})
+
+test('a missing interval can be navigated before data arrives, without fabricated observations',()=>{
+  const preset=chartWindow(dense.points,1,now,365)
+  const prev=panRange(preset,-2)
+  assert.equal(historyPeriod(prev),7)
+  assert.deepEqual(prev.points,[])
+  assert.equal(prev.high,null)
+  assert.equal(prev.low,null)
+  assert.doesNotMatch(plot(prev,false),/NaN|undefined|Infinity/)
+  assert.equal(zoomRange(prev,2),prev)
+  const earlier=panRange(prev,-10)
+  assert.equal(historyPeriod(earlier),30)
+  assert.equal(historyPeriod(panRange(prev,-45)),90)
+  const first=panRange(prev,-1000)
+  assert.equal(first.from,now-365*day)
+  assert.equal(historyPeriod(first),365)
+  const filled=restoreRange(chartWindow(archive,1,now,365),prev.from,prev.to)
+  assert.deepEqual(filled.points,archive.slice(-4,-2))
+  assert.equal(zoomRange(preset,.001).from,now-365*day)
+  assert.equal(panRange(dense,-2),dense)
+  assert.equal(zoomRange(dense,.5),dense)
+})
+
+test('gestures start from a preset and only settle once, keyboard and reset share the same domain',t=>{
+  const {chart,pointer}=fixture(t)
+  const preset=chartWindow(archive,7,now)
+  let active=preset,ends=0
+  scrub(active,()=>{},false,next=>{active=next},()=>ends++)
+  const input=(event,x,timeStamp)=>chart['on'+event]({...pointer(x),timeStamp,type:event})
+  input('pointerdown',30,50)
+  input('pointermove',90,80)
+  input('pointermove',210,140)
+  assert.equal(active.from,preset.from-3.5*day)
+  assert.equal(ends,0)
+  input('pointerup',210,160)
+  assert.equal(ends,1)
+  const key=(key,shiftKey=false)=>chart.onkeydown({key,shiftKey,preventDefault(){}})
+  key('0')
+  assert.equal(active,preset)
+  key('ArrowLeft',true)
+  assert.equal(active.from,preset.from-3.5*day)
+  key('-')
+  assert.equal(active.from,preset.from-day*7)
+  assert.equal(active.to,now)
+  key('0')
+  assert.equal(active,preset)
+})
+
 test('zoom keeps its anchor, recomputes extremes, and resets to the original observations',()=>{
   const zoom=zoomRange(dense,2,.25)
   assert.equal(zoom.from,dense.from+day/8)
