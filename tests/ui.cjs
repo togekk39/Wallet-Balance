@@ -1467,6 +1467,38 @@ solana:
  assert.match(await stats(),/未實現損益\s*NT\$1,920.00/)
  console.log('PASS: live cost from completed Solana batch before last pending transaction')
  console.log('PASS: SPCXx TWD partial coverage, missing payment review, local cost edit, reload, USD, masking')
+
+ // A SOL balance edit must not discard the raw snapshot for a different mint.
+ const rawBalances={[mint]:2}
+ store.profile=JSON.stringify({...profile,holdings:{solana:{[mint]:2.1,'@native':1}},
+   nativeDetails:{solana:{liquid:1,rawBalances}},
+   rows:[{...rows[0],deltas:{[mint]:2,[usdc]:-240}}]})
+ await load()
+ await click('market')
+ await click('asset','solana:@native')
+ await click('quantity');await p.fill('#quantity','3');await click('ok')
+ assert.deepEqual(JSON.parse(store.profile).nativeDetails.solana,{rawBalances})
+ await load()
+ const checkScaledHistory=async()=>{
+   await click('span','7')
+   await click('metric','qty')
+   await click('showHistory')
+   const values=await p.locator('#observations b').allTextContents()
+   assert.equal(values.at(-1),'0')
+   assert.equal(values[0],'2.1')
+   await click('close')
+   await click('metric','value')
+   await click('showHistory')
+   assert.equal(await p.locator('#observations b').last().innerText(),'NT$0.00')
+   assert.equal(await p.locator('#observations b').first().innerText(),'NT$10,080.00')
+   await click('close')
+ }
+ await click('asset','solana:'+mint)
+ await checkScaledHistory()
+ await click('home');await click('viewMode','stock')
+ await click('equity','equity:SPCX')
+ await checkScaledHistory()
+ console.log('PASS: token and stock history in display units after editing SOL and reopening the app')
  }
 
  // Stock valuation flow with asymmetric quantities, two issuers and one ticker.

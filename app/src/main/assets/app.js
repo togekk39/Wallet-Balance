@@ -1276,7 +1276,7 @@ function wallet(){
     title(uiText('本機資料'))+`<div class="fileActions">${files}</div>`+
     actionRow('files','folder',uiText('匯入本機資料'),uiText('CLI 餘額、交易紀錄、歷史價格'))+
     actionRow('raw','pen',uiText('編輯原始 YML'),uiText('代幣、投資組合、成本與進階設定'))+
-    btn('clear',uiText('清除本機資料'),'','remove')+note(uiText('Luma 1.6.5 · 本機加密儲存，僅提供唯讀查詢。'))
+    btn('clear',uiText('清除本機資料'),'','remove')+note(uiText('Luma 1.6.6 · 本機加密儲存，僅提供唯讀查詢。'))
 }
 function render(enter=false){
   const {page,id}=route()
@@ -1410,8 +1410,12 @@ function editQty(a){
       const costs={...state.costs}
       if(a.chain==='solana')delete costs[a.symbol]
       const nativeDetails={...state.nativeDetails}
-      if(a.mint==='@native')delete nativeDetails[a.chain]
-      else if(a.chain==='solana'&&nativeDetails.solana?.rawBalances){
+      if(a.mint==='@native'){
+        // Editing SOL invalidates the native breakdown, not the SPL snapshots.
+        const rawBalances=nativeDetails[a.chain]?.rawBalances
+        if(rawBalances)nativeDetails[a.chain]={rawBalances}
+        else delete nativeDetails[a.chain]
+      }else if(a.chain==='solana'&&+raw!==a.qty&&nativeDetails.solana?.rawBalances){
         const rawBalances={...nativeDetails.solana.rawBalances}
         delete rawBalances[a.mint]
         nativeDetails.solana={...nativeDetails.solana,rawBalances}

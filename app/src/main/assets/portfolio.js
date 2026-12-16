@@ -198,27 +198,34 @@ function market(asset, quote, currency, now) {
   return {...asset, price, change, dayPnl, time, series, value}
 }
 
+// Journal deltas are in unscaled units. Only the current Token-2022 display
+// factor is known, so express the entire chart in today's units. Leave the
+// original movements untouched for payment and cost reconciliation.
+function displayMovements(changes, raw, qty) {
+  if (!positive(raw) || !positive(qty) || raw === qty) return changes
+  const factor = qty / raw
+  return changes.map(({time, delta}) => ({time, delta: delta * factor}))
+}
+
 // Walk backwards from the actual balance to reconstruct historical quantities.
-function history(asset, changes, now) {
+function history(asset, changes, now, {scaled = false, since = 0} = {}) {
   const {qty, series} = asset
   const qtySeries = [], valueSeries = []
-  let historyPartial = false
   if (qty === null) return {qtySeries, valueSeries, historyMode: 'none', historyPartial: true}
   let initial = qty
   let start = 0
   for (let i = changes.length - 1; i >= 0; --i) {
     const before = cleanSum(initial, -changes[i].delta)
-    if (before < 0) { // Missing transactions or stale snapshot. Only show the reconcilable interval.
+    if (changes[i].time <= since || !known(before) || before < 0) {
       start = i + 1
-      historyPartial = true
+      since = Math.max(since, changes[i].time)
       break
     }
     initial = before
   }
-  const firstTime = start ? changes[start - 1].time : 0
   let amount = initial
   let i = start, j = 0, priceTime, lastPrice
-  while (j < series.length && series[j][0] < firstTime) j++
+  while (j < series.length && series[j][0] < since) j++
   while (i < changes.length || j < series.length) {
     const t = Math.min(changes[i]?.time ?? Infinity, series[j]?.[0] ?? Infinity)
     while (i < changes.length && changes[i].time === t) {
@@ -230,8 +237,8 @@ function history(asset, changes, now) {
     else if (amount === 0 && valueSeries.length) valueSeries.push([t, 0])
   }
   if (qtySeries[qtySeries.length - 1]?.[0] !== now) qtySeries.push([now, qty])
-  const historyMode = start < changes.length ? 'trades' : 'current'
-  return {qtySeries, valueSeries, historyMode, historyPartial}
+  const historyMode = start === changes.length ? 'current' : scaled ? 'mixed' : 'trades'
+  return {qtySeries, valueSeries, historyMode, historyPartial: since > 0, historyFrom: since}
 }
 
 function converter(assets, quote, currency) {
@@ -407,7 +414,7 @@ function equityCoverage(held, price) {
 // Rebuild amounts and history from the group's own members. Reference prices
 // use the same issuer universe across groups. An excluded position can never
 // leak into the total just because another issuer tracks the same stock.
-function stockView(total, portfolios, costs, tx, prices, now) {
+function stockView(total, portfolios, costs, displayTx, prices, now) {
   const byTicker = new Map()
   for (const a of total.assets) {
     if (!a.instrument) continue
@@ -437,8 +444,11 @@ function stockView(total, portfolios, costs, tx, prices, now) {
       const targets = new Set(members.map(a=>a.target_pct).filter(known))
       if (targets.size>1 && !members[0].excluded) conflict=true
       const changes = members.filter(a=>a.chain==='solana').flatMap(a=>
-        (tx.get(a.mint)||[]).map(r=>({...r,delta:r.delta*a.instrument.ratio}))).sort((a,b)=>a.time-b.time)
-      const series = history({qty,series:ref.series},changes,now)
+        (displayTx.get(a.mint)||[]).map(r=>({time:r.time,delta:r.delta*a.instrument.ratio}))).sort((a,b)=>a.time-b.time)
+      // Another issuer's balance cannot fill a gap in this mint's journal.
+      const since = members.reduce((t,a)=>Math.max(t,a.historyFrom || 0),0)
+      const scaled = members.some(a=>a.historyMode === 'mixed')
+      const series = history({qty,series:ref.series},changes,now,{since,scaled})
       const held = members.filter(a=>a.qty!==0)
       const counted = held.filter(a=>a.costQty!==0)
       const costShares = a => a.costQty*a.instrument.ratio
@@ -474,6 +484,7 @@ function stockView(total, portfolios, costs, tx, prices, now) {
 export function buildPortfolio(config, holdings, rows, quote, currency, now = Date.now(), cachedCosts = {}, prices = null, rawBalances = {}, exclusions = new Map()) {
   const unit = currency.toUpperCase()
   const tx = movements(rows, now)
+  const displayTx = new Map()
   const marketRows = descriptors(config, holdings).map(a => market(a, quote, unit, now))
   const convert = converter(marketRows, quote, unit)
   const costs = new Map()
@@ -487,9 +498,11 @@ export function buildPortfolio(config, holdings, rows, quote, currency, now = Da
   }
   const assets = marketRows.map(a => {
     const changes = a.chain === 'solana' ? tx.get(a.mint) || [] : []
-    const series = history(a, changes, now)
     // getTransaction records base units. Token-2022 display units may differ.
     const raw = a.chain === 'solana' ? rawBalances[a.mint] : null
+    const displayed = displayMovements(changes, raw, a.qty)
+    if (changes.length) displayTx.set(a.mint, displayed)
+    const series = history(a, displayed, now, {scaled: displayed !== changes})
     const balance = positive(raw) ? raw : a.qty
     const info = positive(balance) && !a.manual && a.chain === 'solana' &&
       a.mint !== '@native' && !CASH.has(a.mint) ? remainingCost(balance, changes, exclusions.get(a.mint)) : null
@@ -541,7 +554,7 @@ export function buildPortfolio(config, holdings, rows, quote, currency, now = Da
   })
   const total = group('total', uiText('全部資產'), assets, costs)
   const result = {assets: total.assets, portfolios, total}
-  if (prices) result.stockView = stockView(total, portfolios, costs, tx, prices, now)
+  if (prices) result.stockView = stockView(total, portfolios, costs, displayTx, prices, now)
   return result
 }
 

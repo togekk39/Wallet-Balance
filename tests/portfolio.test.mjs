@@ -242,3 +242,52 @@ test('dense, offset observations retain real timestamps and the latest combined 
   const stamps = new Set([...series.map(x=>x[0]),...series.map(x=>x[0]-1234)])
   assert.ok(total.valueSeries.every(([t])=>stamps.has(t)))
 })
+
+test('Token-2022 display units reconcile before the first fill, including reverse scaling and partial sales', () => {
+  const rows = [tx(-3,{A:4,[usdc]:-120}), tx(-1,{A:-2,[usdc]:90})]
+  const before = structuredClone(rows)
+  const market = quotes({[a.coingecko]:usd({series:[[t(-4),10],[t(-2),20],[NOW,50]]})})
+  for (const display of [2.1,1,2]) {
+    const book = buildPortfolio(basket({A:a}),{solana:{A:display}},rows,market,'USD',NOW,{}, {},
+      display === 2 ? {} : {A:2})
+    const token = asset(book.total,'A')
+    assert.deepEqual(token.qtySeries.map(p=>p[1]),[0,display*2,display*2,display,display])
+    assert.equal(token.historyPartial,false)
+    assert.equal(token.cost,60)
+    assert.equal(token.pnl,display*50-60)
+    for (const group of [book.total,book.portfolios[0],book.stockView.total,book.stockView.portfolios[0]]) {
+      assert.deepEqual(group.valueSeries.map(p=>p[1]),[0,display*20,display*40,display*20,display*50])
+      assert.equal(group.valueSeries.at(-1)[1],group.value)
+    }
+  }
+  assert.deepEqual(rows,before)
+})
+
+test('stock charts apply each mint’s display conversion before its share ratio, even in a subset', () => {
+  const X={...a,shares_per_token:2}
+  const O={symbol:'NVDAon',coingecko:'nvidia-ondo-tokenized-stock',shares_per_token:.5}
+  const cfg=basket({X,O})
+  cfg.solana.portfolios.push({name:'Ondo',tokens:{O}})
+  const rows=[tx(-2,{X:2,[usdc]:-180}),tx(-1,{O:4,[usdc]:-65})]
+  const live={requested:true,get:()=>({price:100,time:NOW,series:[[t(-3),100],[NOW,100]]})}
+  const book=buildPortfolio(cfg,{solana:{X:2.1,O:2}},rows,()=>({}),'USD',NOW,{},live,{X:2,O:4})
+  for(const group of [book.stockView.total,book.stockView.portfolios[0]]){
+    const stock=group.assets.find(a=>a.symbol==='NVDA')
+    assert.deepEqual(stock.qtySeries.map(p=>p[1]),[0,4.2,5.2,5.2])
+    assert.deepEqual(group.valueSeries.map(p=>p[1]),[0,420,520,520])
+    assert.equal(stock.cost,245)
+  }
+  assert.deepEqual(book.stockView.portfolios[1].valueSeries.map(p=>p[1]),[0,100,100])
+})
+
+test('another issuer cannot cover an inconsistent scaled mint before its first reliable snapshot', () => {
+  const O={symbol:'NVDAon',coingecko:'nvidia-ondo-tokenized-stock'}
+  const market=quotes({[a.coingecko]:usd({series:[[t(-3),50],[t(-1),40],[NOW,60]]})})
+  const book=buildPortfolio(basket({X:a,O}),{solana:{X:2.1,O:10}},[tx(-2,{X:3})],
+    market,'USD',NOW,{}, {},{X:2})
+  for(const entry of [asset(book.total,'X'),book.stockView.assets.find(a=>a.equity)]){
+    assert.equal(entry.historyPartial,true)
+    assert.deepEqual(entry.valueSeries.map(p=>p[0]),[t(-1),NOW])
+    assert.deepEqual(entry.qtySeries.map(p=>p[0]),[t(-1),NOW])
+  }
+})
