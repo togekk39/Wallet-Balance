@@ -239,3 +239,10 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 .directoryStatus{display:block;margin-top:4px;color:var(--secondary)}
 .backupReview li{margin:4px 0;padding-left:3px}
 .switchCount{display:inline-block;color:var(--blue);font-variant-numeric:tabular-nums}
+
+.syncEvents{margin-top:7px;padding:7px 10px;border-radius:11px;background:var(--panel);font-size:13px;color:var(--secondary)}
+.syncEvents summary{color:var(--blue);font-weight:600;cursor:pointer;line-height:1.7}
+.syncEvents ol{list-style:none;padding:0;margin:3px 0 6px}
+.syncEvents li{border-bottom:1px solid var(--line);padding:6px 0;overflow-wrap:anywhere}
+.syncLine .syncEvents small{color:var(--muted);font-size:12px}
+#recovery{background:var(--wash);padding:10px 14px;border-radius:12px}

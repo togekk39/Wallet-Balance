@@ -6,7 +6,6 @@ import {getQuote, refreshPrices, refreshHistory, mergePriceFile, canonicalId} fr
 import {cliBalances, cliCosts, mergeTransactions} from './chain.js'
 import {endpoints, solanaBackups} from './rpc.js'
 import {owners, permissionScope, validApprovals, syncPlan} from './sync.js'
-import {maxRetries} from './retry.js'
 import {automaticSolana,withNodes,refreshDirectory} from './solana-directory.js'
 import {demo} from './demo.js'
 import {esc, icon, mark, brand, ring, colors} from './icons.js'
@@ -74,6 +73,7 @@ async function save(patch,repaint=true){
     const next={...state,...patch}
     await call('profile',JSON.stringify(next))
     state=next
+    if('raw' in patch)await call('syncForget')
     if(!displayOnly)clearDock()
   }
   if(repaint){derive();render()}
@@ -311,13 +311,14 @@ function wallet(){
       return actionRow('edit','wallet',name+' · '+list.length+' 個地址',list.length?
         short(list[0])+(eps[key]?'':' · 請檢查地址或節點'):'新增地址或設定節點',key)
     }).join('')+title('資料管理')+
+    actionRow('report','history','最近同步紀錄','各鏈進度、節點切換與錯誤原因')+
     actionRow('refresh','shield','更新設定',state.rows.length+' 筆本機交易紀錄 · 管理同步提示')+
     actionRow('prices','market','公開行情',state.online?'已開啟 · 可查詢歷史走勢':'已關閉 · 僅使用本機價格')+
     actionRow('files','folder','匯入本機資料','CLI 餘額、交易紀錄、歷史價格')+
     title('YML 設定')+
     actionRow('raw','pen','編輯原始 YML','代幣、投資組合、成本與進階設定')+
     actionRow('import','import','匯入新的 YML')+actionRow('export','export','匯出 YML')+
-    btn('clear','清除本機資料','','remove')+note('Luma 1.3.4 · 唯讀資產追蹤工具，無交易或簽章功能。')
+    btn('clear','清除本機資料','','remove')+note('Luma 1.3.5 · 唯讀資產追蹤工具，無交易或簽章功能。')
 }
 function render(enter=false){
   const {page,id}=route()
@@ -379,7 +380,7 @@ function editor(key){
   const backups=key==='solana'?toggle('solanaAuto','同步前自動更新公共備援')+
     note('從 GitHub 下載 Solana 主網節點清單，不附帶錢包資料。新節點會先請你確認。')+
     `<label>手動備援（選填）<textarea id="backups" rows="2" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="每行一個 HTTPS RPC 網址">${esc((state.solanaNodes||[]).join('\n'))}</textarea></label>`+
-    note('遇到 429 或無法取得交易清單時，依序切到手動備援、公共備援，再輪回主節點。備援清單只存本機。'):''
+    note('遇到限流、連線失敗或缺少交易資料時，依序切到手動備援、公共備援，再輪回主節點。備援清單只存本機。'):''
   sheet(names[key],`<label>公開地址，每行一個<textarea id="addresses" rows="4" spellcheck="false" placeholder="貼上公開地址">${esc(list.join('\n'))}</textarea></label>
     <label>${key==='solana'?'主節點（HTTPS）':'HTTPS 節點'}<input id="endpoint" type="url" value="${esc(item.endpoint)}" placeholder="${['ethereum','arbitrum'].includes(key)?'查詢前請指定 RPC':'留空使用預設節點'}"></label>
     ${backups}
@@ -528,6 +529,7 @@ const sourceName={live:'已更新公共清單',cache:'下載失敗，沿用上�
 // Fetch before every Solana run, including remembered approvals and retries.
 // Closing the sheet while the GET is pending must not start a wallet query.
 async function approve(only,retry){
+  if(activeSync)return activeSync.open()
   if(!personal())return start()
   const all=!only
   const primary=(all||only==='solana')&&endpoints(cfg).solana
@@ -573,7 +575,7 @@ async function approve(only,retry){
   const fallback=backups.length?`<section class="backupReview"><strong>Solana 備援順序 · ${backups.length} 個</strong>
     ${source?`<small class="directoryStatus">${sourceName[source]}</small>`:''}
     <ol>${backups.map(url=>`<li>${esc(new URL(url).host)}</li>`).join('')}</ol>
-    ${note('遇到限流或交易清單查詢失敗會切換節點，接續同一筆查詢。核准的備援可能收到公開地址及交易簽章。')}</section>`:''
+    ${note('遇到限流、連線錯誤、交易清單查詢失敗或缺少明細時會切換節點。核准的備援可能收到公開地址及交易簽章。')}</section>`:''
   const startLabel=all?'同步 '+jobs.length+' 條鏈':'同步 '+names[only]
   sheet(all?'同步全部鏈':'單鏈同步 · '+names[only],
     note('各節點會收到你的 IP、該鏈的公開地址及查詢所需的代幣合約、帳戶或交易簽章。請確認你信任這些節點。')+
@@ -581,7 +583,7 @@ async function approve(only,retry){
     (sol?`<label class="check"><input id="tx" type="checkbox" ${sol.tx?'checked':''}>同步 Solana SPL 交易紀錄</label>`+
       note('自動分批讀取，個別失敗的明細會稍後補查。'):'')+
     `<label class="check"><input id="remember" type="checkbox">下次同步${all?'這些鏈':'此鏈'}時不再提示</label>`+
-    note('只記住本次的節點、地址和查詢範圍。可在「更新資料」恢復提示。'),startLabel,async()=>{
+    note('暫時性錯誤會自動續查，可隨時暫停。若 Android 重新交付本次工作，會依原授權接續。可在「更新資料」恢復提示。'),startLabel,async()=>{
       if(sol)sol.tx=$('#tx').checked
       if($('#remember').checked){
         const approvals={...state.approvals}
@@ -600,6 +602,88 @@ function skippedNote(skipped){
   return skipped.length?note('略過 '+skipped.map(k=>names[k]).join('、')+'。請在「錢包」確認地址及 HTTPS 節點。'):''
 }
 
+const syncReasons={
+  startup:'Android 無法啟動背景服務。請回到 App 再試。',
+  timeout:'已達 Android 背景同步時限。請回到 App 重新開始。',
+  service:'Android 已關閉同步服務，未提供進一步原因。',
+  memory:'Android 因記憶體不足回收了 App。',
+  unresponsive:'Android 回報 App 沒有回應。',
+  crash:'Android 回報 App 發生當機。',
+  stopped:'Android 回報 App 已被使用者關閉。',
+  terminated:'Android 回報 App 程序已被終止。',
+  resources:'Android 因資源用量過高關閉了 App。',
+  interrupted:'上次同步沒有收到結束訊號。程序可能已被關閉，無法確認原因。',
+  plan:'無法讀取本次同步設定。請重新選擇要查詢的鏈。',
+  read:'無法讀取加密資料。請確認裝置可用空間和金鑰狀態。',
+  config:'無法載入錢包設定。請檢查 YML 格式。',
+  scope:'目前錢包設定與授權範圍不同。請重新確認節點及地址。',
+  runtime:'無法載入 Android WebView，請檢查系統 WebView 版本。',
+  worker:'同步程式執行時發生錯誤。請從上次儲存的位置再試。',
+  renderer:'WebView 執行元件已停止',stalled:'同步程式超過兩分鐘沒有回應',
+  process:'Android 已重新交付背景工作'
+}
+function recoveryText(snapshot){
+  const reason=syncReasons[snapshot.recovery]
+  if(!reason)return ''
+  if(snapshot.resumeAt){
+    const seconds=Math.max(0,Math.ceil((snapshot.resumeAt-Date.now())/1000))
+    return reason+' · '+seconds+' 秒後自動恢復'
+  }
+  return reason+' · 已恢復 '+snapshot.recoveries+' 次'
+}
+function syncEvents(job){
+  if(!job.events?.length)return ''
+  function line(e){
+    const cause=({quota:'限流 429',missing:'節點沒有這筆明細',verification:'主網驗證失敗',
+      offline:'網路中斷或逾時',connection:'連線或驗證失敗',format:'回應格式錯誤',
+      rpc:'RPC 錯誤'+(e.code!=null?' '+e.code:''),http:'HTTP '+e.code})[e.kind]||'節點暫時無法使用'
+    const when=new Date(e.at).toLocaleTimeString('zh-TW',{hour12:false})
+    return `<li><b>${esc(cause)}${e.count>1?' × '+e.count:''}</b> · ${esc(when)}
+      <small>${e.node?'備援 '+e.node:'主節點'} · ${esc(e.method)}</small></li>`
+  }
+  const events=[...job.events].reverse()
+  return `<details class="syncEvents"><summary>節點事件 ${job.issueCount} 次 · 查看原因</summary>
+    <ol>${events.map(line).join('')}</ol><small>保留最近 6 組事件，僅存於本機</small></details>`
+}
+function reportBody(snapshot,jobs){
+  const reason=syncReasons[snapshot.reason]||syncReasons.interrupted
+  const recovery=recoveryText(snapshot)
+  const head=(snapshot.failed?note(reason+' 已寫入的進度會保留。'):'')+
+    (recovery?note(recovery):'')+(snapshot.reportFailed?note('無法儲存同步紀錄，請檢查裝置可用空間。'):'')
+  return head+jobs.map(job=>{
+    if(job.phase==='done'||job.phase==='failed'||job.phase==='partial')return syncLine(job)
+    return syncLine({...job,phase:snapshot.paused?'paused':'failed',wait:null,
+      error:{message:'上次查詢未完成，請查看中斷原因。'}})
+  }).join('')
+}
+async function recentReport(restore=false){
+  if(activeSync)return restore?undefined:activeSync.open()
+  const data=await call('syncLast')
+  if(activeSync||!data)return restore?undefined:notify('尚無同步紀錄')
+  const snapshot=JSON.parse(data)
+  const {jobs,skipped=[]}=JSON.parse(snapshot.plan)
+  if(!snapshot.finished&&!snapshot.paused){
+    snapshot.failed=true
+    snapshot.reason=snapshot.reason||'interrupted'
+    if(restore)call('syncWatch','restore:'+snapshot.id).then(data=>{
+      if(!data||activeSync)return
+      const current=JSON.parse(data)
+      if(current.id===snapshot.id)return followSync(current,!!$('#modal [aria-label="最近同步紀錄"]'))
+    }).catch(fail)
+  }
+  const left=jobs.filter(j=>j.phase!=='done')
+  const incomplete=snapshot.failed||left.length>0
+  const show=()=>sheet('最近同步紀錄',note('最後更新 '+dt(snapshot.updated))+
+    reportBody(snapshot,jobs)+skippedNote(skipped),incomplete?'重新確認並接續':'',
+    ()=>approve(left.length===1?left[0].chain:undefined))
+  if(!restore)return show()
+  if(incomplete&&!snapshot.paused){
+    syncResult=show
+    showDock(true)
+    $('#dockLabel').textContent='上次同步未完成 · 查看原因'
+  }
+}
+
 function jobDetail(job){
   const {wait,phase,error,tx,added,pending,balancesSaved}=job
   if(wait){
@@ -608,16 +692,15 @@ function jobDetail(job){
       const next=job.nodeIndex?'備援 '+job.nodeIndex:'主節點'
       return `交易清單暫時無法取得 · ${seconds} 秒後從${next}接續同一頁`
     }
-    const reason=wait.status===429?'節點限流（429）':'暫時無法連線'
+    if(wait.status==='details')return `尚缺 ${wait.pending} 筆交易明細 · ${seconds} 秒後自動補查`
+    const reason=wait.status===429?'節點限流（429）':wait.status==='rpc'?'節點回應異常':
+      wait.status>0?'HTTP '+wait.status:'暫時無法連線'
     if(wait.status===429&&job.backups?.length){
       const next=job.nodeIndex?'備援 '+job.nodeIndex:'主節點'
       return `429 限流 · 可用節點均在冷卻，${seconds} 秒後從${next}繼續`
     }
-    if(wait.continuous){
-      const progress=phase==='transactions'&&pending!=null?'新增 '+added+' 筆 · ':''
-      return progress+reason+' · '+seconds+' 秒後自動重試'+(wait.retry?'（第 '+wait.retry+' 次）':'')
-    }
-    return reason+' · '+seconds+' 秒後'+(wait.retry?'重試 '+wait.retry+'/'+maxRetries:'繼續')
+    const progress=phase==='transactions'&&pending!=null?'新增 '+added+' 筆 · ':''
+    return progress+reason+' · '+seconds+' 秒後自動重試'+(wait.retry?'（第 '+wait.retry+' 次）':'')
   }
   const saved=balancesSaved?'餘額已更新，交易待續。':''
   switch(phase){
@@ -651,7 +734,7 @@ function chainProgress(job){
   return {label,max:total||1,value:unknown&&running?null:unknown?0:current}
 }
 function syncLine(job){
-  const {phase,warnings,wait,chain}=job
+  const {phase,warnings=[],wait,chain}=job
   const state=wait?'waiting':phase
   const glyph=({done:'check',failed:'info',partial:'history',paused:'history',waiting:'history',queued:'more'})[state]||'refresh'
   const {label,max,value}=chainProgress(job)
@@ -664,7 +747,7 @@ function syncLine(job){
   return `<div class="syncLine ${state}" data-chain="${chain}"><span class="tile">${icon(glyph,19)}</span>
     <div class="stretch"><div class="chainHeading"><strong>${names[chain]}</strong><span>${label}</span></div>
     <progress class="chainMeter" aria-label="${names[chain]} 同步進度" max="${max}" ${value==null?'':'value="'+value+'"'}></progress>
-    <small class="jobDetail">${esc(jobDetail(job))}</small>${node}${pages}${source}${unavailable}
+    <small class="jobDetail">${esc(jobDetail(job))}</small>${node||changed}${pages}${source}${unavailable}${syncEvents(job)}
     ${warnings.map(w=>`<small>${esc(w)}</small>`).join('')}</div></div>`
 }
 
@@ -700,7 +783,7 @@ function paintDock(jobs,all,count,paused){
     jobs.find(j=>j.wait)||jobs.find(j=>j.phase==='queued')||jobs[jobs.length-1]
   const {label,max,value}=chainProgress(job)
   const total=all?` · ${count}/${jobs.length} 鏈`:''
-  const stage=job.wait?.status==='history'?'等待續查交易清單':job.wait?'等待重試':job.repairing?'補查中':label||'同步中'
+  const stage=job.wait?.status==='details'?'等待補查明細':job.wait?.status==='history'?'等待續查交易清單':job.wait?'等待重試':job.repairing?'補查中':label||'同步中'
   const text=paused?'正在暫停…':`${names[job.chain]} · ${stage}${total}`
   if($('#dockLabel').textContent!==text)$('#dockLabel').textContent=text
   const meter=$('#syncDock progress')
@@ -721,8 +804,17 @@ async function sync(jobs,skipped,all){
 
 // The service owns wallet data. Minimize/reopen only changes the view, never
 // starts another watcher or interrupts the service's cursor and retry loop.
-window.showWalletSync=()=>activeSync?.open()
-async function followSync(snapshot){
+window.showWalletSync=()=>{
+  if(activeSync)return activeSync.open()
+  if(syncResult)return showSavedResult()
+  recentReport().catch(fail)
+}
+function showSavedResult(){
+  const show=syncResult
+  clearDock()
+  show()
+}
+async function followSync(snapshot,expand=true){
   let {jobs,all,skipped}=JSON.parse(snapshot.plan)
   const name=names[jobs[0].chain]
   const meter=all?`<div id="progress"><progress id="syncMeter" max="${jobs.length}" value="0" aria-label="已完成的鏈"></progress><b id="syncCount"></b></div>`:''
@@ -730,7 +822,7 @@ async function followSync(snapshot){
   function open(){
     if($('#syncLines'))return
     sheet(all?'正在同步全部鏈':'正在同步 '+name,meter+
-      '<div id="syncLines" aria-live="polite"></div><p id="syncHint" class="note"></p>')
+      '<p id="recovery" class="note" hidden></p><div id="syncLines" aria-live="polite"></div><p id="syncHint" class="note"></p>')
     $('#modal .sheettitle button').outerHTML=ib('close','down','縮小同步進度')
     $('#modal .sheet').insertAdjacentHTML('beforeend','<div class="syncControls">'+
       btn('cancel','暫停同步','','soft')+btn('syncMin','縮小，繼續使用','','primary')+'</div>'+
@@ -738,9 +830,18 @@ async function followSync(snapshot){
     drawn.clear()
     paint()
   }
+  function showRecovery(){
+    const status=$('#recovery')
+    if(!status)return
+    const message=[recoveryText(snapshot),snapshot.reportFailed?'本次紀錄無法儲存，請檢查可用空間。':''].filter(Boolean).join('。')
+    status.hidden=!message
+    status.textContent=message
+  }
   function paint(){
     const count=jobs.filter(j=>j.phase==='done').length
     paintDock(jobs,all,count,snapshot.paused)
+    if(snapshot.resumeAt)$('#dockLabel').textContent='正在恢復背景同步'
+    showRecovery()
     const lines=$('#syncLines')
     if(!lines)return
     if(all){
@@ -748,7 +849,7 @@ async function followSync(snapshot){
       $('#syncMeter').value=count
     }
     for(const job of jobs){
-      const key=JSON.stringify([job.phase,job.wait,job.warnings,job.error,job.activeHost,job.switches,job.unavailable,job.pageRetries,job.source])
+      const key=JSON.stringify([job.phase,job.wait,job.warnings,job.error,job.activeHost,job.switches,job.unavailable,job.pageRetries,job.source,job.issueCount])
       const meter=JSON.stringify([job.progress,job.pending,job.added,job.deferred,job.repairing])
       const last=drawn.get(job.chain)
       if(last?.key===key&&last.meter===meter)continue
@@ -756,7 +857,12 @@ async function followSync(snapshot){
       const row=lines.querySelector('[data-chain="'+job.chain+'"]')
       if(!row)lines.insertAdjacentHTML('beforeend',syncLine(job))
       else if(last?.key===key)updateMeter(row,job)
-      else row.outerHTML=syncLine(job)
+      else{
+        const expanded=row.querySelector('.syncEvents')?.open
+        row.outerHTML=syncLine(job)
+        const events=expanded&&lines.querySelector('[data-chain="'+job.chain+'"] .syncEvents')
+        if(events)events.open=true
+      }
     }
     $('#syncHint').textContent=snapshot.paused?'正在暫停，等待目前的查詢結束…':
       snapshot.visible?'縮小後可繼續使用 App。點底部進度列或通知即可展開。':
@@ -769,19 +875,28 @@ async function followSync(snapshot){
   let expanded
   const tick=setInterval(()=>{
     if(!$('#syncLines'))return
+    if(snapshot.resumeAt)showRecovery()
     for(const job of jobs){
       if(job.wait)$('#syncLines [data-chain="'+job.chain+'"] .jobDetail').textContent=jobDetail(job)
     }
   },1000)
   try{
-    open()
+    if(expand)open()
+    else paint()
     while(!snapshot.finished){
-      snapshot=JSON.parse(await call('syncWatch',snapshot.token))
+      const data=await call('syncWatch',snapshot.token)
+      if(!data){snapshot={...snapshot,finished:true,failed:true,reason:'interrupted'};break}
+      snapshot=JSON.parse(data)
       jobs=JSON.parse(snapshot.plan).jobs
       if(!snapshot.finished)paint()
     }
-    state=JSON.parse(await call('read','profile'))
-    derive()
+    try{
+      state=JSON.parse(await call('read','profile'))
+      derive()
+    }catch{
+      snapshot.failed=true
+      snapshot.reason='read'
+    }
     await call('syncAck',snapshot.id)
   }finally{
     clearInterval(tick)
@@ -792,28 +907,28 @@ async function followSync(snapshot){
     render()
   }
   lazyHistory()
-  if(snapshot.failed)return notify('同步中斷，已儲存的進度會保留。請重新開始同步。',5500)
   const left=jobs.filter(j=>j.phase!=='done')
-  if(!left.length&&!skipped.length&&jobs.every(j=>j.remembered&&!j.warnings.length)){
+  if(!snapshot.failed&&!snapshot.reportFailed&&!left.length&&!skipped.length&&jobs.every(j=>j.remembered&&!j.warnings.length)){
     const sol=jobs.find(j=>j.chain==='solana')
     const switched=sol?.switches?' · 已切換 '+sol.switches+' 次':''
     const source=sol?.source&&sol.source!=='live'?' · '+sourceName[sol.source]:''
+    const events=jobs.reduce((n,j)=>n+(j.issueCount||0),0)
     return notify((all?'已同步 '+jobs.length+' 條鏈':'已更新 '+name+' 餘額')+
-      (sol?.tx?'，新增 '+sol.added+' 筆交易':'')+switched+source)
+      (sol?.tx?'，新增 '+sol.added+' 筆交易':'')+switched+source+(events?' · '+events+' 次節點事件，詳見錢包':''))
   }
-  const button=!left.length?'':left.every(j=>j.phase==='partial')?'繼續同步交易':
+  const button=snapshot.failed?'重新確認並接續':!left.length?'':left.every(j=>j.phase==='partial')?'繼續同步交易':
     left.length===1?'重試 '+names[left[0].chain]:'重試未完成的 '+left.length+' 條鏈'
-  const result=all?'全部鏈同步結果':name+' 同步結果'
-  const showResult=()=>sheet(snapshot.paused?'同步已暫停':result,jobs.map(syncLine).join('')+skippedNote(skipped)+
+  const result=snapshot.failed?'同步中斷':all?'全部鏈同步結果':name+' 同步結果'
+  const showResult=()=>sheet(snapshot.paused?'同步已暫停':result,reportBody(snapshot,jobs)+skippedNote(skipped)+
     (left.some(j=>j.error?.status===429)?note('節點暫時限制查詢頻率。已保留先前的資料和同步進度，請稍後重試。'):'')+
     (skipped.length?actionRow('wallet','pen','檢查錢包設定'):'')+
     actionRow('prices','market',state.online?'更新價格與圖表':'開啟公開行情')+actionRow('home','home','查看總覽'),
-    button,()=>approve(all?undefined:jobs[0].chain,{jobs,skipped}))
+    button,()=>approve(all?undefined:jobs[0].chain,snapshot.failed?undefined:{jobs,skipped}))
   if(expanded)return showResult()
   syncResult=showResult
   showDock(true)
-  const status=snapshot.paused?'同步已暫停':left.length?'部分同步未完成':'同步完成'
-  $('#dockLabel').textContent=status+' · 查看結果'
+  const status=snapshot.paused?'同步已暫停':snapshot.failed?'同步中斷':left.length?'部分同步未完成':'同步完成'
+  $('#dockLabel').textContent=status+(snapshot.failed||left.length&&!snapshot.paused?' · 查看原因':' · 查看結果')
 }
 function prices(){
   if(!state.online)return confirmBox('開啟公開行情？','將透過 HTTPS 向 CoinGecko 查詢代幣識別碼和法幣，必要時以 CryptoCompare 補充幣價。服務會看到 IP 和查詢的幣種，無法取得你的地址、交易檔或數量。開啟後，檢視圖表時也會更新行情。','開啟並更新',async()=>{
@@ -960,6 +1075,7 @@ async function action(key,id){
       (cfg.solana.portfolios.length>1?'<label class="check"><input type="checkbox" id="portable">將重複的 portfolio 合併為清單</label>'+note('預設保留原格式。若其他 YAML 工具不接受重複欄位，可勾選此項。'):''),
       '選擇儲存位置',async()=>{await call('export',$('#portable')?.checked?portableConfig(state.raw):state.raw);close();notify('已匯出 YML')})
     case 'files':return localFiles()
+    case 'report':return recentReport()
     case 'refresh':return refreshSheet()
     case 'approve':return approve(id)
     case 'syncAll':return approve()
@@ -968,7 +1084,7 @@ async function action(key,id){
     case 'fetch':close();updateMarkets();break
     case 'disable':++refreshEpoch;await call('allow','no');await save({online:false});close();notify('公開行情已關閉');break
     case 'clear':return confirmBox('清除本機資料？','將永久刪除設定、持倉、交易紀錄和價格快取。已匯出的檔案不受影響。','永久清除',async()=>{
-      ++refreshEpoch;await call('clear');clearDock();state=empty('');cache={};derive();navigate('home','',true)
+      ++refreshEpoch;await call('syncForget');await call('clear');clearDock();state=empty('');cache={};derive();navigate('home','',true)
     },'danger')
   }
 }
@@ -987,11 +1103,7 @@ document.addEventListener('click',async e=>{
       return notify('正在同步，請先暫停再修改錢包資料')
   }
   if(key==='dismissResult')return clearDock()
-  if(key==='syncShow'&&syncResult){
-    const show=syncResult
-    clearDock()
-    return show()
-  }
+  if(key==='syncShow'&&syncResult)return showSavedResult()
   if(busy&&!['back','home','pie','wallet','market','asset','group','filter','eye','span','metric','more','close'].includes(key)){
     notify('正在處理，請稍候');return
   }
@@ -1010,7 +1122,7 @@ async function init(){
     derive()
     render()
     if(session)await followSync(JSON.parse(session))
-    else lazyHistory()
+    else{lazyHistory();if(personal())recentReport(true).catch(fail)}
   }catch(e){
     $('#main').innerHTML=emptyView('暫時無法開啟本機資料，請重新啟動 App。'+esc(e.message))
   }

@@ -1,5 +1,5 @@
 import {endpoints, readBalances, syncTransactions, watchedMints, solanaBackups} from './rpc.js'
-import {checkRunning, nodeRequests} from './retry.js'
+import {checkRunning, nodeRequests, sleep} from './retry.js'
 
 export const owners=(c,k)=>[...new Set((c[k]?.addresses||[]).map(x=>x.trim()))].sort()
 
@@ -12,9 +12,9 @@ export function permissionScope(config,chain,url,tx){
   const scope=[chain,url,owners(config,chain),contracts,sol&&!!config.include_spl,sol&&!!config.include_sol_stake]
   if(sol&&config.solanaNodes?.length)scope.push(config.solanaNodes)
   if(sol&&config.discovered?.length)scope.push(config.discovered)
-  // Previously backup consent covered throttling only. Review once before
-  // allowing a history provider failure to send a page to the next host.
-  if(sol&&tx&&config.solanaNodes?.length)scope.push('history-page-failover')
+  // Reconfirm old grants before using backups for transport failures or
+  // missing details, even if the list of origins has not changed.
+  if(sol&&config.solanaNodes?.length)scope.push('provider-failover-v2')
   return JSON.stringify(scope)
 }
 export function validApprovals(config,approvals){
@@ -49,7 +49,16 @@ function serialized(){
   }
 }
 
-async function updateChain(config,job,request,current,commit,signal,report){
+async function updateChain(config,job,request,current,commit,signal,report,{now=Date.now,pause=sleep}){
+  const wait=async (ms,pending)=>{
+    const until=now()+ms
+    job.wait={status:'details',until,pending,continuous:true}
+    report(job)
+    checkRunning(signal)
+    await pause(ms,signal)
+    checkRunning(signal)
+    job.wait=null
+  }
   const {chain,endpoint,accounts}=job
   const meter=progress=>{
     job.progress=progress
@@ -73,10 +82,11 @@ async function updateChain(config,job,request,current,commit,signal,report){
   }
   if(!job.tx)return true
   job.phase='transactions'
-  let done=true,processed=0,known=0
+  let processed=0,known=0
   const memo=new Map()
   const list=owners(config,'solana')
-  for(const [i,owner] of list.entries()){
+  const unresolved=new Set()
+  async function scan(owner,i,repairOnly){
     checkRunning(signal)
     const state=current()
     const other=state.rows.filter(r=>r.owner!==owner)
@@ -90,21 +100,33 @@ async function updateChain(config,job,request,current,commit,signal,report){
     }
     const onMeter=({current,total,more,deferred,repairing})=>{
       job.deferred=deferred
-      job.repairing=repairing
-      const progress={stage:'transactions',current:processed+current,total:known+total,more:more||i+1<list.length}
+      job.repairing=repairOnly||repairing
+      const progress={stage:'transactions',current:processed+current,total:repairOnly?known:known+total,
+        more:!repairOnly&&(more||i+1<list.length)}
       job.pending=progress.total-progress.current
       meter(progress)
     }
     const result=await syncTransactions(owner,endpoint,data,request,update,{
-      accounts:accounts[owner]||[],limit:40,memo,drain:true,onMeter
+      accounts:accounts[owner]||[],limit:40,memo,drain:true,onMeter,repairOnly
     })
     // Count checked details, including those with no SPL delta. Keep missing
     // archive entries in the denominator while moving to subsequent owners.
     processed=job.progress.current
     known=job.progress.total
-    done=done&&result.complete
+    if(result.complete)unresolved.delete(owner)
+    else unresolved.add(owner)
   }
-  return done
+  for(const [i,owner] of list.entries())await scan(owner,i,false)
+  // Let every owner finish their pages before another pass over only missing
+  // signatures. Never refetch the head, balances or already checked details.
+  let delay=2000
+  while(unresolved.size){
+    await wait(delay,known-processed)
+    const before=processed
+    for(const owner of unresolved)await scan(owner,0,true)
+    delay=processed>before?2000:Math.min(60000,delay*2)
+  }
+  return true
 }
 
 // Jobs retain already-saved balances and token accounts for "retry unfinished"
@@ -156,14 +178,25 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
         })
         const request=nodeRequests({
           endpoint,signal,send,pace:paceFor(origin),backups,paceFor,cooldown,remember,...timing,
-          continuous429:chain==='solana'&&job.tx,
           discovered:chain==='solana'?config.discovered:[],
+          onIssue:event=>{
+            const list=job.events??=[]
+            job.issueCount=(job.issueCount||0)+1
+            const last=list[list.length-1]
+            if(last&&['method','node','kind','code'].every(k=>last[k]===event[k])){
+              last.count++
+              last.at=event.at
+            }else{
+              list.push({...event,count:1})
+              if(list.length>6)list.shift()
+            }
+          },
           onUnavailable:()=>{job.unavailable++},
           onPageRetry:()=>{job.pageRetries++},
           onSwitch:(host,index)=>{job.activeHost=host;job.nodeIndex=index;job.switches++;report(job)},
           onWait:wait=>{job.wait=wait;report(job)}
         })
-        const complete=await updateChain(config,job,request,current,commit,signal,report)
+        const complete=await updateChain(config,job,request,current,commit,signal,report,timing)
         job.phase=complete?'done':'partial'
       }catch(error){
         job.phase=signal.aborted?'paused':'failed'

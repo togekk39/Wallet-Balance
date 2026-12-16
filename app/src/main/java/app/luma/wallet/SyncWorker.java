@@ -16,7 +16,7 @@ final class SyncWorker {
     private final Vault vault;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final Runnable timeout = () -> fail();
+    private final Runnable timeout = () -> restart("stalled");
     private WebView runtime;
     private volatile boolean closed, paused;
     private String node = "";
@@ -31,7 +31,7 @@ final class SyncWorker {
     void start(boolean paused) {
         this.paused = paused;
         watchdog();
-        runtime = LocalWeb.create(service.getApplicationContext(),new Bridge(),this::fail);
+        runtime = LocalWeb.create(service.getApplicationContext(),new Bridge(),() -> restart("renderer"));
         runtime.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT,false);
         runtime.loadUrl(LocalWeb.ORIGIN + "sync-worker.html");
     }
@@ -49,8 +49,8 @@ final class SyncWorker {
             runtime = null;
         }
     }
-    private void fail() {
-        if (!closed) service.finishRun(true);
+    private void restart(String cause) {
+        if (!closed) service.restartWorker(cause);
     }
     private void watchdog() {
         // Covers a failed module load, stalled renderer or hung transport.
@@ -67,7 +67,17 @@ final class SyncWorker {
 
     private final class Bridge implements LocalWeb.Bridge {
         @JavascriptInterface public boolean paused() { return paused; }
-        @JavascriptInterface public void failed() { main.post(SyncWorker.this::fail); }
+        @JavascriptInterface public void failed(String stage) {
+            main.post(() -> {
+                if (closed) return;
+                switch (stage) {
+                    case "read": case "scope": case "config": case "plan":
+                        service.finishRun(stage);
+                        break;
+                    default: service.finishRun("worker");
+                }
+            });
+        }
         @JavascriptInterface public void progress(String snapshot, int done, boolean waiting, boolean finished) {
             main.post(() -> {
                 if (!closed) {
@@ -115,7 +125,8 @@ final class SyncWorker {
             reply(id,true,result,0,0);
         } catch (Markets.HttpError e) {
             reply(id,false,"節點回應 " + e.getMessage(),e.status,e.retryAfterMs);
-        } catch (java.net.SocketTimeoutException | java.net.SocketException | java.net.UnknownHostException e) {
+        } catch (java.io.InterruptedIOException | java.io.EOFException | java.net.ProtocolException |
+                 java.net.SocketException | java.net.UnknownHostException e) {
             reply(id,false,"節點連線中斷或逾時",-1,0);
         } catch (Exception e) {
             reply(id,false,"query".equals(op) ? "節點無法連線或拒絕此查詢，請檢查 HTTPS 網址" :

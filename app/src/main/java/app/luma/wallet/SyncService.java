@@ -9,20 +9,30 @@ import android.os.*;
 import android.widget.RemoteViews;
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.concurrent.*;
 import org.json.*;
 
-/** Owns exactly one explicitly approved run. No persisted commands or automatic restarts. */
+/** One approved run. Only system redelivery of its opaque ID may restore it. */
 public final class SyncService extends Service {
     private static final String CHANNEL = "wallet-sync";
-    private static final int NOTIFICATION = 101;
+    private static final int NOTIFICATION = 101, ERROR_NOTICE = 102;
+    private static final ExecutorService records = Executors.newSingleThreadExecutor();
+    private static final Handler main = new Handler(Looper.getMainLooper());
+    private static volatile boolean restoring;
+    private static Consumer<String> pendingWatch;
     static final String SHOW_SYNC = "app.luma.wallet.SHOW_SYNC";
+    private static final String START = "app.luma.wallet.START_SYNC";
     private static final String PAUSE = "app.luma.wallet.PAUSE";
 
     // The activity and service share a process. Only the main looper modifies the
     // session. The disk executor also checks its presence before editing the vault.
     private static volatile Session session;
     private static final class Session {
-        final String id = UUID.randomUUID().toString();
+        final String id, request;
+        long updated, resumeAt;
+        int recoveries;
+        String reason="", recovery="";
+        boolean reportFailed;
         final Set<String> endpoints = new HashSet<>();
         final boolean all;
         final int total;
@@ -32,8 +42,11 @@ public final class SyncService extends Service {
         SyncService owner;
         Consumer<String> listener;
 
-        Session(String plan) throws JSONException {
+        Session(String id, String plan) throws JSONException {
+            this.id = id;
+            this.request = plan;
             this.plan = plan;
+            updated = System.currentTimeMillis();
             JSONObject request = new JSONObject(plan);
             all = request.getBoolean("all");
             JSONArray jobs = request.getJSONArray("jobs");
@@ -55,10 +68,14 @@ public final class SyncService extends Service {
             try {
                 return new JSONObject().put("id",id).put("token",token()).put("plan",plan)
                     .put("paused",paused).put("finished",finished).put("failed",failed)
-                    .put("visible",visible).toString();
+                    .put("visible",visible).put("reason",reason).put("updated",updated)
+                    .put("pid",android.os.Process.myPid())
+                    .put("recovery",recovery).put("recoveries",recoveries).put("resumeAt",resumeAt)
+                    .put("reportFailed",reportFailed).toString();
             } catch (JSONException impossible) { throw new AssertionError(impossible); }
         }
         void publish() {
+            updated = System.currentTimeMillis();
             revision++;
             Consumer<String> current = listener;
             listener = null;
@@ -66,30 +83,105 @@ public final class SyncService extends Service {
         }
     }
 
-    static boolean hasSession() { return session != null; }
+    static boolean hasSession() { return session != null || restoring; }
+
+    // Keep journal writes ordered with completion, deletion and reads. Only
+    // the encrypted vault sees the request, never an intent or notification.
+    private static void save(Context context, Session current) {
+        Vault vault=Vault.shared(context);
+        String snapshot=current.snapshot();
+        records.execute(() -> {
+            try { vault.write("sync",SyncRecord.encode(snapshot,current.request)); }
+            catch (Exception e) {
+                main.post(() -> {
+                    if (session==current && !current.reportFailed) {
+                        current.reportFailed=true;
+                        current.publish();
+                    }
+                });
+            }
+        });
+    }
+    // Only use Android's numeric exit reason for our exact process and time
+    // interval. Do not read diagnostic traces, arbitrary messages or other apps.
+    private static String exitReason(Context context, JSONObject previous) {
+        int pid=previous.optInt("pid");
+        if (Build.VERSION.SDK_INT>=30 && pid>0 && pid!=android.os.Process.myPid()) {
+            try {
+                ActivityManager manager=context.getSystemService(ActivityManager.class);
+                for (ApplicationExitInfo info:manager.getHistoricalProcessExitReasons(null,pid,1)) {
+                    if (!context.getPackageName().equals(info.getProcessName()) ||
+                            info.getTimestamp()<previous.optLong("updated")) continue;
+                    switch (info.getReason()) {
+                        case ApplicationExitInfo.REASON_LOW_MEMORY: return "memory";
+                        case ApplicationExitInfo.REASON_ANR: return "unresponsive";
+                        case ApplicationExitInfo.REASON_CRASH:
+                        case ApplicationExitInfo.REASON_CRASH_NATIVE: return "crash";
+                        case ApplicationExitInfo.REASON_USER_REQUESTED:
+                        case ApplicationExitInfo.REASON_USER_STOPPED: return "stopped";
+                        case ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE: return "resources";
+                        case ApplicationExitInfo.REASON_SIGNALED: return "terminated";
+                        default: break;
+                    }
+                }
+            } catch (RuntimeException unavailable) { /* report only what we know */ }
+        }
+        return "interrupted";
+    }
+
+    static void last(Context context, Consumer<String> reply) {
+        Vault vault=Vault.shared(context);
+        records.execute(() -> {
+            try {
+                String data=vault.read("sync");
+                if (data.isEmpty()) { reply.accept(""); return; }
+                JSONObject summary=new JSONObject(data).getJSONObject("summary");
+                if (!summary.optBoolean("finished") && !summary.optBoolean("paused") && !hasSession())
+                    summary.put("reason",exitReason(context,summary));
+                summary.remove("pid");
+                reply.accept(summary.toString());
+            } catch (Exception e) { reply.accept(null); }
+        });
+    }
+    static void forget(Context context, Consumer<Boolean> reply) {
+        Vault vault=Vault.shared(context);
+        context.getSystemService(NotificationManager.class).cancel(ERROR_NOTICE);
+        records.execute(() -> {
+            try { vault.forgetSync(); reply.accept(true); }
+            catch (Exception e) { reply.accept(false); }
+        });
+    }
     static String start(Context context, String plan) throws JSONException {
         if (session != null) return session.snapshot();
-        Session next = new Session(plan);
+        if (restoring) throw new IllegalStateException();
+        if (pendingWatch!=null) { pendingWatch.accept(""); pendingWatch=null; }
+        Session next = new Session(UUID.randomUUID().toString(),plan);
         session = next;
         try {
             // Only a random session ID goes through Android IPC, never an address, key or YML.
-            context.startForegroundService(new Intent(context,SyncService.class).putExtra("id",next.id));
+            context.startForegroundService(new Intent(context,SyncService.class).setAction(START).putExtra("id",next.id));
             return next.snapshot();
         } catch (RuntimeException e) {
-            session = null;
-            throw e;
+            next.failed = next.finished = true;
+            next.reason = "startup";
+            save(context,next);
         }
+        return next.snapshot();
     }
 
     // A single outstanding watch avoids polling. A returning screen supplies
     // an empty token to read the latest progress or the unacknowledged result.
     static void watch(String token, Consumer<String> listener) {
         Session run = session;
-        if (run == null) listener.accept("");
+        // A screen may open during the delay before Android recreates a
+        // killed service. Reconnect that screen once, without starting a job.
+        if (restoring || (run==null && token.startsWith("restore:"))) pendingWatch=listener;
+        else if (run == null) listener.accept("");
         else if (run.finished || !run.token().equals(token)) listener.accept(run.snapshot());
         else run.listener = listener;
     }
     static void detach(Consumer<String> listener) {
+        if (pendingWatch==listener) pendingWatch=null;
         if (session != null && session.listener == listener) session.listener = null;
     }
     static void acknowledge(String id) {
@@ -101,8 +193,10 @@ public final class SyncService extends Service {
         run.paused = true;
         run.publish();
         if (run.owner != null) {
+            save(run.owner,run);
             run.owner.updateNotice();
-            run.owner.worker.pause();
+            if (run.owner.worker!=null) run.owner.worker.pause();
+            else run.owner.finishRun("");
         }
     }
     static void refreshNotification() {
@@ -117,50 +211,148 @@ public final class SyncService extends Service {
     private NotificationManager manager;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable update = this::updateNotice;
-    private long nextNotice;
+    private long nextNotice, nextSave;
+    private boolean cancelledRestore;
+    private final Runnable recover=() -> startWorker(true);
 
     @Override public IBinder onBind(Intent intent) { return null; }
 
+    private void foreground(Notification notice) {
+        if (Build.VERSION.SDK_INT >= 29)
+            startForeground(NOTIFICATION,notice,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        else startForeground(NOTIFICATION,notice);
+    }
+    private void channel() {
+        manager = getSystemService(NotificationManager.class);
+        NotificationChannel channel = new NotificationChannel(CHANNEL,"錢包同步",NotificationManager.IMPORTANCE_LOW);
+        channel.setShowBadge(false);
+        manager.createNotificationChannel(channel);
+    }
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         String id = intent == null ? null : intent.getStringExtra("id");
+        if (intent!=null && PAUSE.equals(intent.getAction())) {
+            if (restoring) cancelledRestore=true;
+            else pause(id);
+            if (run==null && !restoring) stopSelf(startId);
+            return START_NOT_STICKY;
+        }
+        // Android may redeliver the original foreground start with flags=0.
+        // The non-exported service accepts only the original action AND the
+        // opaque ID matched against the encrypted, still-active request.
+        if (session==null && id!=null && START.equals(intent.getAction()) && !restoring) {
+            restoring=true;
+            try {
+                channel();
+                foreground(new Notification.Builder(this,CHANNEL).setSmallIcon(R.drawable.ic_sync)
+                    .setContentTitle("正在恢復同步").setVisibility(Notification.VISIBILITY_SECRET)
+                    .setOngoing(true).build());
+                restore(id);
+                return START_REDELIVER_INTENT;
+            } catch (RuntimeException e) {
+                restored();
+                stopSelf(startId);
+                return START_NOT_STICKY;
+            }
+        }
         if (session == null || session.finished || !session.id.equals(id)) {
-            if (run == null) stopSelf(startId);
+            if (run == null && !restoring) stopSelf(startId);
             return START_NOT_STICKY;
         }
-        if (PAUSE.equals(intent.getAction())) {
-            pause(id);
-            return START_NOT_STICKY;
-        }
-        if (run != null) return START_NOT_STICKY;
-        run = session;
-        run.owner = this;
+        if (run == null) begin(session);
+        return START_REDELIVER_INTENT;
+    }
+
+    private void restore(String id) {
+        Vault vault=Vault.shared(this);
+        records.execute(() -> {
+            Session saved=null;
+            try {
+                JSONObject record=new JSONObject(vault.read("sync"));
+                JSONObject view=record.getJSONObject("summary");
+                String request=SyncRecord.authorizedRequest(record,id);
+                Session candidate=new Session(id,SyncRecord.resume(request,view.getString("plan")));
+                candidate.recoveries=view.optInt("recoveries")+1;
+                candidate.recovery="process";
+                saved=candidate;
+            } catch (Exception ignored) { /* never run an unreadable or revoked request */ }
+            Session resume=saved;
+            main.post(() -> {
+                if (!restoring || cancelledRestore || resume==null || session!=null) {
+                    if (cancelledRestore && resume!=null) {
+                        resume.paused=resume.finished=true;
+                        save(this,resume);
+                    }
+                    restored();
+                    stopForeground(STOP_FOREGROUND_REMOVE);
+                    stopSelf();
+                    return;
+                }
+                session=resume;
+                begin(resume);
+                restored();
+            });
+        });
+    }
+    private static void restored() {
+        restoring=false;
+        Consumer<String> listener=pendingWatch;
+        pendingWatch=null;
+        if (listener!=null) watch("",listener);
+    }
+    private void begin(Session current) {
+        run=current;
+        run.owner=this;
         try {
-            manager = getSystemService(NotificationManager.class);
-            NotificationChannel channel = new NotificationChannel(CHANNEL,"錢包同步",NotificationManager.IMPORTANCE_LOW);
-            channel.setShowBadge(false);
-            manager.createNotificationChannel(channel);
-            run.visible = notificationsEnabled();
-            Notification notice = notification();
-            if (Build.VERSION.SDK_INT >= 29)
-                startForeground(NOTIFICATION,notice,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-            else startForeground(NOTIFICATION,notice);
+            channel();
+            manager.cancel(ERROR_NOTICE);
+            run.visible=notificationsEnabled();
+            foreground(notification());
             run.publish();
-            worker = new SyncWorker(this,run.plan,run.endpoints);
-            worker.start(run.paused);
-        } catch (RuntimeException e) { finishRun(true); }
-        return START_NOT_STICKY;
+            save(this,run);
+            startWorker(false);
+        } catch (RuntimeException e) { finishRun("startup"); }
+    }
+    private void startWorker(boolean resumed) {
+        if (run==null) return;
+        if (run.paused) { finishRun(""); return; }
+        try {
+            String request=resumed ? SyncRecord.resume(run.request,run.plan) : run.request;
+            run.resumeAt=0;
+            worker=new SyncWorker(this,request,run.endpoints);
+            worker.start(false);
+        } catch (JSONException e) { finishRun("plan"); }
+          catch (RuntimeException e) { finishRun("runtime"); }
+    }
+    void restartWorker(String cause) {
+        if (run==null) return;
+        if (run.paused) { finishRun(""); return; }
+        if (worker!=null) worker.close();
+        worker=null;
+        run.recovery=cause;
+        long delay=Math.min(60_000L,2000L << Math.min(run.recoveries,5));
+        run.recoveries++;
+        run.resumeAt=System.currentTimeMillis()+delay;
+        run.waiting=true;
+        run.publish();
+        save(this,run);
+        updateNotice();
+        handler.postDelayed(recover,delay);
     }
 
     private boolean notificationsEnabled() {
-        return manager.areNotificationsEnabled() &&
-            manager.getNotificationChannel(CHANNEL).getImportance() != NotificationManager.IMPORTANCE_NONE &&
+        NotificationChannel channel=manager.getNotificationChannel(CHANNEL);
+        return channel!=null && manager.areNotificationsEnabled() &&
+            channel.getImportance() != NotificationManager.IMPORTANCE_NONE &&
             (Build.VERSION.SDK_INT < 33 ||
              checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED);
     }
-    private Notification notification() {
+    private PendingIntent openSync() {
         Intent open = new Intent(this,MainActivity.class).setAction(SHOW_SYNC)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        PendingIntent content = PendingIntent.getActivity(this,0,open,PendingIntent.FLAG_IMMUTABLE);
+        return PendingIntent.getActivity(this,0,open,PendingIntent.FLAG_IMMUTABLE);
+    }
+    private Notification notification() {
+        PendingIntent content=openSync();
         SyncProgress progress = new SyncProgress(run.plan,run.paused,System.currentTimeMillis());
         SyncProgress.Row active = progress.active;
         Notification.Builder b = new Notification.Builder(this,CHANNEL)
@@ -189,6 +381,11 @@ public final class SyncService extends Service {
         }
         if (Build.VERSION.SDK_INT >= 31)
             b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        if (run.resumeAt>0) {
+            long seconds=(Math.max(0,run.resumeAt-System.currentTimeMillis())+999)/1000;
+            b.setStyle(null).setCustomBigContentView(null).setContentTitle("背景同步正在恢復")
+                .setContentText(("renderer".equals(run.recovery)?"執行元件已關閉":"執行元件逾時")+" · "+seconds+" 秒後接續");
+        }
         if (!run.paused) {
             Intent pause = new Intent(this,SyncService.class).setAction(PAUSE)
                 .putExtra("id",run.id);
@@ -205,7 +402,7 @@ public final class SyncService extends Service {
         nextNotice = SystemClock.uptimeMillis()+1000;
         if (run.visible) {
             try { manager.notify(NOTIFICATION,notification()); }
-            catch (SecurityException revoked) { run.visible = false; }
+            catch (RuntimeException revoked) { run.visible = false; }
             // No new worker events arrive during a long Retry-After.
             if (run.visible && run.waiting && !run.paused) handler.postAtTime(update,nextNotice);
         }
@@ -215,27 +412,47 @@ public final class SyncService extends Service {
         run.plan = plan;
         run.done = done;
         run.waiting = waiting;
-        if (finished) { finishRun(false); return; }
+        if (finished) { finishRun(""); return; }
         run.publish();
+        if (SystemClock.uptimeMillis()>=nextSave) {
+            nextSave=SystemClock.uptimeMillis()+5000;
+            save(this,run);
+        }
         handler.removeCallbacks(update);
         handler.postAtTime(update,nextNotice);
     }
-    void finishRun(boolean failed) {
+    void finishRun(String reason) {
         if (run == null) return;
         handler.removeCallbacks(update);
+        handler.removeCallbacks(recover);
         if (worker != null) worker.close();
         worker = null;
         run.owner = null;
-        run.failed = failed;
+        run.reason = reason;
+        run.failed = !reason.isEmpty();
         run.finished = true;
+        run.resumeAt=0;
         run.publish();
+        save(this,run);
+        boolean alert=!run.paused&&(run.failed||SyncRecord.incomplete(run.plan));
+        String alertText=alert?SyncProgress.failure(reason,run.plan):"";
         run = null;
         stopForeground(STOP_FOREGROUND_REMOVE);
+        if (alert && manager!=null) {
+            try {
+                if (notificationsEnabled()) manager.notify(ERROR_NOTICE,new Notification.Builder(this,CHANNEL)
+                    .setSmallIcon(R.drawable.ic_sync).setContentTitle("同步未完成")
+                    .setContentText(alertText)
+                    .setVisibility(Notification.VISIBILITY_SECRET).setAutoCancel(true)
+                    .setContentIntent(openSync()).build());
+            } catch (RuntimeException ignored) { /* also retained in the wallet */ }
+        }
         stopSelf();
     }
-    @Override public void onTimeout(int startId, int type) { finishRun(true); }
+    @Override public void onTimeout(int startId, int type) { finishRun("timeout"); }
     @Override public void onDestroy() {
-        finishRun(true);
+        if (restoring) { cancelledRestore=true; restored(); }
+        finishRun("service");
         super.onDestroy();
     }
 }

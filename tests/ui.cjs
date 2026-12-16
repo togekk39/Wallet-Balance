@@ -59,22 +59,25 @@ async function run(){
  const worker=await browser.newPage()
  worker.on('pageerror',e=>errors.push(e.message))
  await worker.route('**/*',assets)
- let session,watcher,display,serial=0,visible=true
+ let session,watcher,restoreListener,display,last,failWorker=false,serial=0,visible=true
  const publish=changes=>{
-   Object.assign(session,changes,{token:String(++serial)})
+   Object.assign(session,changes,{token:String(++serial),updated:Date.now()})
+   const report=JSON.parse(session.plan)
+   for(const job of report.jobs)for(const key of ['scope','accounts','activeHost','endpoint','backups'])delete job[key]
+   last={...session,plan:JSON.stringify(report)}
    if(watcher){watcher(JSON.stringify(session));watcher=null}
  }
  const pause=async()=>{
    publish({paused:true})
    await worker.evaluate(()=>window.pauseSync())
  }
- await worker.exposeFunction('workerEvent',(plan,done,waiting,finished)=>{
-   if(!plan)return publish({failed:true,finished:true})
+ await worker.exposeFunction('workerEvent',(plan,done,waiting,finished,reason)=>{
+   if(!plan)return publish({failed:true,finished:true,reason})
    publish({plan,done,waiting,finished})
  })
  await worker.exposeFunction('workerCall',async(op,value)=>{
    if(op==='plan')return session.plan
-   if(op==='read')return store.profile
+   if(op==='read')return failWorker?'{':store.profile
    if(op==='delay'){
      await new Promise(resolve=>setTimeout(resolve,Number(value)))
      return ''
@@ -96,7 +99,7 @@ async function run(){
        else window.receive(id,true,btoa(unescape(encodeURIComponent(data))))
      },
      paused:()=>false,
-     failed:()=>window.workerEvent(null),
+     failed:reason=>window.workerEvent(null,0,false,true,reason),
      progress:(...args)=>window.workerEvent(...args)
    }
  })
@@ -111,12 +114,15 @@ async function run(){
      return snapshot
    }
    if(op==='syncWatch'){
+     if(!session&&value.startsWith('restore:'))return new Promise(resolve=>{restoreListener=resolve})
      if(!session)return ''
      if(session.finished||value!==session.token)return JSON.stringify(session)
      return new Promise(resolve=>watcher=resolve)
    }
    if(op==='syncPause'){assert.equal(session.id,value);await pause();return ''}
    if(op==='syncAck'){assert.equal(session.id,value);assert(session.finished);session=null;return ''}
+   if(op==='syncLast')return last?JSON.stringify(last):''
+   if(op==='syncForget'){last=null;return ''}
    if(op==='syncHide')return ''
    if(op==='display'){
      assert(session)
@@ -433,6 +439,10 @@ arbitrum:
  assert.deepEqual(hits,{sol:2,eth:1,arb:1})
  assert.equal(await p.locator('#modal .primary').textContent(),'重試 Arbitrum')
  await screen('bulk-result')
+ assert((await p.innerText('#modal')).includes('403'))
+ await p.locator('#modal .failed .syncEvents summary').click()
+ assert((await p.innerText('#modal .failed')).includes('eth_getBalance'))
+ assert(!(await p.innerText('#modal')).includes('secret-path'))
  deny=false
  await click('ok')
  await p.waitForSelector('#modal',{state:'hidden'})
@@ -634,6 +644,11 @@ arbitrum:
  assert(!(await p.innerText('#syncLines')).includes('do not expose'))
  assert(switched>=primaryLimit&&switched-primaryLimit<3000)
  await screen('auto-switch')
+ await p.locator('#syncLines .syncEvents summary').click()
+ assert((await p.innerText('#syncLines .syncEvents')).includes('RPC 錯誤 -32015'))
+ assert((await p.innerText('#syncLines .syncEvents')).includes('限流 429'))
+ assert(!(await p.innerText('#syncLines')).includes('do not expose'))
+ await screen('sync-events')
  assert.equal(typeof releaseTx,'function')
  const runId=session.id
  await click('syncMin')
@@ -730,6 +745,72 @@ arbitrum:
  assert.equal(await p.locator('.backupReview').count(),0)
  await click('close')
  assert(records.filter(([op])=>op==='solanaDirectory').every(([,value])=>value===''))
+ // A worker startup failure must survive closing the sheet and a cold launch.
+ failWorker=true
+ const beforeFailure=rpcEvents.length
+ await click('syncAll');await click('ok')
+ await p.getByText('同步中斷',{exact:true}).waitFor()
+ assert((await p.innerText('#modal')).includes('無法讀取加密資料'))
+ await click('close')
+ failWorker=false
+ await load()
+ assert((await p.innerText('#syncDock')).includes('查看原因'))
+ await click('syncShow')
+ assert((await p.innerText('#modal')).includes('最近同步紀錄'))
+ assert((await p.innerText('#modal')).includes('無法讀取加密資料'))
+ assert(!JSON.stringify(last).includes(owner))
+ await screen('saved-failure')
+ await click('close')
+ last.finished=false
+ last.failed=false
+ last.reason=''
+ await load()
+ await click('wallet');await click('report')
+ assert((await p.innerText('#modal')).includes('沒有收到結束訊號'))
+ assert.equal(rpcEvents.length,beforeFailure)
+ await click('close')
+ // The user can reopen the app before Android redelivers the original request.
+ assert.equal(typeof restoreListener,'function')
+ session={...last,failed:false,reason:'',recovery:'process',recoveries:1,token:String(++serial)}
+ restoreListener(JSON.stringify(session))
+ await p.locator('#syncDock progress').waitFor()
+ await click('syncShow')
+ assert(await p.isVisible('#syncLines'))
+ assert((await p.innerText('#recovery')).includes('已恢復 1 次'))
+ publish({finished:true,failed:true,reason:'timeout'})
+ await p.getByText('同步中斷',{exact:true}).waitFor()
+ assert((await p.innerText('#modal')).includes('已達 Android 背景同步時限'))
+ await click('close')
+ assert.equal(rpcEvents.length,beforeFailure)
+ // Use a fresh synthetic run without the earlier provider's 60 second
+ // Retry-After. Actual retries must not bypass a saved cooldown.
+ store.profile=JSON.stringify({...JSON.parse(store.profile),cooldowns:{}})
+ await load()
+ // Missing details must remain visible, recover automatically and preserve the cursor.
+ let attempts=0
+ const missing=signatures[3]
+ batch=async(url,body)=>{
+   const {id,method}=JSON.parse(body)
+   if(method==='getBalance')return JSON.stringify({result:{value:1e9}})
+   if(method==='getTokenAccountsByOwner')return JSON.stringify({result:{value:[]}})
+   if(method==='getSignaturesForAddress')return JSON.stringify({result:[{signature:missing}]})
+   assert.equal(method,'getTransaction')
+   if(++attempts===1)return JSON.stringify({id,result:null})
+   return JSON.stringify({id,result:{transaction:{signatures:[missing]},blockTime:1700000000,
+       meta:{err:null,preTokenBalances:[],postTokenBalances:[]}}})
+ }
+ await click('syncAll');await click('ok')
+ await p.getByText(/尚缺 1 筆交易明細/).waitFor()
+ assert(await p.isVisible('#syncLines .waiting'))
+ await p.getByText('全部鏈同步結果').waitFor({timeout:6000})
+ assert.equal(attempts,2)
+ await click('close');await load()
+ await click('wallet');await click('report')
+ await p.locator('#modal .syncEvents summary').click()
+ assert((await p.innerText('#modal')).includes('節點沒有這筆明細'))
+ assert((await p.innerText('#modal')).includes('已更新餘額'))
+ assert(!JSON.stringify(last).includes(missing))
+ await screen('saved-recovery')
  assert.deepEqual(errors,[])
  console.log('PASS: demo, charts, search, wallet CRUD, file import, YAML roundtrip, cache persistence, themes, touch refresh, scoped consent, separate single and batch sync, worker continuity after screen destruction, 429 cycle, per-chain progress, pause and targeted retries, privacy, narrow viewport, automatic directory refresh, consent on changes, instant 429 switch, deferred detail repair, in-app multitasking during sync, concurrent display preferences, signature page failover and pause/resume')
  } catch(e){

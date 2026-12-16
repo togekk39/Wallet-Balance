@@ -23,15 +23,23 @@ function pause(ms){
 function publicJob({scope,accounts,error,...job},finished){
   // Token accounts are only needed by the targeted retry button on the result screen.
   if(finished)job.accounts=accounts
-  if(error)job.error={...error,message:error instanceof SyntaxError||error instanceof TypeError?
-    '節點回傳資料格式有誤':error.message}
+  if(error){
+    // Never serialize provider response bodies, JS traces, URLs or credentials.
+    const safe=error instanceof Error&&error.constructor===Error&&typeof error.message==='string'&&
+      !/https?:|[a-z0-9]{32,}/i.test(error.message)
+    job.error={status:error.status,message:safe?error.message:'節點資料格式或同步狀態異常，請查看最近事件'}
+  }
   return job
 }
 
+let stage='plan'
 async function start(){
   const {jobs,all,skipped}=JSON.parse(await call('plan'))
+  stage='read'
   let state=JSON.parse(await call('read'))
+  stage='config'
   const config=withNodes(parseConfig(state.raw),state)
+  stage='scope'
   for(const job of jobs){
     if(job.scope!==permissionScope(config,job.chain,job.endpoint,job.tx))throw Error('同步範圍已變更')
   }
@@ -47,7 +55,8 @@ async function start(){
     window.Luma.progress(JSON.stringify(snapshot),jobs.filter(j=>j.phase==='done').length,
       jobs.some(j=>j.wait),finished)
   }
+  stage='worker'
   await runSync({config,jobs,call,current:()=>state,save,signal,report:()=>publish(false),timing:{pause}})
   publish(true)
 }
-start().catch(()=>window.Luma.failed())
+start().catch(()=>window.Luma.failed(stage))

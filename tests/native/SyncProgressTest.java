@@ -44,7 +44,12 @@ final class SyncProgressTest {
         row = read(single,false,11000).active;
         assert row.detail.contains("交易清單") && row.detail.contains("3 秒後接續同一頁");
         assert row.label.equals("續查 3秒") && row.value == 13 && row.max == 42;
+        sol.getJSONObject("wait").put("status","details").put("pending",29);
+        row = read(single,false,11000).active;
+        assert row.detail.contains("待補 29 筆明細") && row.detail.contains("3 秒後自動補查");
         sol.remove("wait");
+        sol.put("switches",5).put("events",new JSONArray().put(new JSONObject().put("kind","quota")));
+        assert read(single,false,0).active.detail.contains("429 限流 · 已切換 5 次");
         sol.put("deferred",2);
         assert read(single,false,0).active.detail.contains("稍後補查 2 筆");
         sol.put("repairing",true);
@@ -56,6 +61,11 @@ final class SyncProgressTest {
             assert !(line.name + line.title + line.compact + line.detail + line.label).contains("PRIVATE");
         }
         assert new SyncProgress("{",false,0).active != null;
+        JSONObject denied=job("solana","failed").put("error",new JSONObject().put("status",403).put("message","PRIVATE"));
+        String failed=new JSONObject().put("jobs",new JSONArray().put(denied)).toString();
+        assert SyncProgress.failure("",failed).contains("HTTP 403");
+        assert !SyncProgress.failure("",failed).contains("PRIVATE");
+        assert SyncProgress.failure("timeout",failed).contains("時限");
         System.out.println("SyncProgress passed");
     }
 }

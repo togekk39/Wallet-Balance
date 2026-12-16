@@ -53,6 +53,7 @@ function harness(cfg,respond,initial={}){
       const {url,body}=JSON.parse(value)
       const rpc=body?JSON.parse(body):{}
       const event={url,body,...rpc,at:clock}
+      if(events.length>1200)throw Error('unexpected request loop')
       events.push(event)
       await tick()
       if(!gate||!url.startsWith(gate))violations.push('wrong endpoint')
@@ -131,48 +132,57 @@ test('one throttled origin yields to another and obeys Retry-After before retryi
   assert.equal(state.holdings.solana['@native'],1)
 })
 
-test('429 is bounded, preserves the previous balance and date, and manual retry skips successes',async()=>{
+test('single-node 429 keeps the previous balance, retries without a ceiling and can be paused',async()=>{
   let limited=true
   const h=harness({solana,ethereum},event=>{
     if(limited&&event.method==='getBalance')return {error:{code:429,message:'do not expose secret'}}
     return success(event)
   },{holdings:{solana:{'@native':17}},dates:{solana:8}})
+  const report=h.options.report
+  h.options.report=job=>{
+    report(job)
+    if(h.waits.length===8)h.controller.abort()
+  }
   const first=await h.run()
-  assert.equal(h.jobs[0].phase,'failed')
-  assert.equal(h.jobs[0].error.status,429)
-  assert.equal(h.jobs[0].error.retries,3)
-  assert(!h.jobs[0].error.message.includes('secret'))
-  assert.equal(h.events.filter(e=>e.method==='getBalance').length,4)
-  assert.deepEqual(h.waits.map(w=>w.until-w.at),[2000,4000,8000])
+  assert.equal(h.jobs[0].phase,'paused')
+  assert.equal(h.jobs[0].issueCount,8)
+  assert.equal(h.jobs[0].events[0].count,8)
+  assert(!JSON.stringify(h.jobs[0].events).includes('secret'))
+  assert.deepEqual(h.waits.map(w=>w.until-w.at),[2000,4000,8000,16000,32000,60000,60000,60000])
   assert.deepEqual(first.holdings.solana,{'@native':17})
   assert.equal(first.dates.solana,8)
   assert.equal(first.holdings.ethereum['@native'],1)
   limited=false
+  h.options.signal=new AbortController().signal
+  h.options.report=report
   const next=await h.run()
   assert.equal(next.holdings.solana['@native'],1)
   assert.equal(h.events.filter(e=>e.method==='eth_getBalance').length,1)
   assert.equal(h.events.at(-1).at,first.cooldowns['https://sol.test'].until)
 })
 
-test('long server cooldown is retained across restarts and shared by paths on the same host',async()=>{
+test('a single host retains long Retry-After across restarts and paths, then wakes automatically',async()=>{
   const cfg={ethereum,arbitrum:{...ethereum,endpoint:'https://eth.test/different'}}
   const h=harness(cfg,()=>{throw failure(429,90000)})
+  h.options.timing.pause=async()=>h.controller.abort()
   const snapshot=await h.run()
   assert.equal(h.events.length,1)
-  assert(h.jobs.every(j=>j.error.retryAt===190000))
+  assert.equal(snapshot.cooldowns['https://eth.test'].until,190000)
   const again=harness(cfg,success,snapshot)
   await again.run()
-  assert.equal(again.events.length,0)
-  assert.equal(again.jobs[0].error.status,429)
+  assert.equal(again.events.length,2)
+  assert.equal(again.events[0].at,190000)
+  assert(again.jobs.every(job=>job.phase==='done'))
 })
 
-test('a chain stops before exceeding its cumulative wait budget or sending early',async()=>{
-  const h=harness({solana},()=>{throw failure(429,40000)})
+test('nested quota codes trigger rotation without leaking error messages',async()=>{
+  const errors=[{error:{data:{statusCode:429}}},{error:{code:-32429}},{status:429},
+    {error:{data:{message:'rate_limited PRIVATE'}}},{error:{message:'quota exceeded'}}]
+  const h=harness({solana,solanaNodes:backups},(e,i)=>errors[i-1]||success(e))
   await h.run()
-  assert.equal(h.events.length,2)
-  assert.equal(h.events[1].at-h.events[0].at,40000)
-  assert.equal(h.jobs[0].error.retries,1)
-  assert.equal(h.jobs[0].error.retryAt-h.events[1].at,40000)
+  assert.deepEqual(h.events.map(e=>e.url),[solana.endpoint,...backups,solana.endpoint,...backups])
+  assert(h.jobs[0].events.every(e=>e.code===429&&e.kind==='quota'))
+  assert(!JSON.stringify(h.jobs[0]).includes('PRIVATE'))
 })
 
 test('transient HTTP and socket errors retry; permission errors and malformed payloads do not',async()=>{
@@ -188,7 +198,7 @@ test('transient HTTP and socket errors retry; permission errors and malformed pa
   for(const status of [400,401,403,404,0]){
     const h=harness({solana},()=>{
       if(status)throw failure(status)
-      return {error:{code:-32005,message:'node is behind'}}
+      return {error:{code:-32602,message:'invalid parameters'}}
     })
     await h.run()
     assert.equal(h.events.length,1)
@@ -202,9 +212,10 @@ test('Solana pacing covers all owners and stake errors cannot wipe the prior who
     if(event.method==='getProgramAccounts')throw failure(429)
     return success(event)
   },{holdings:{solana:{'@native':200}}})
-  h.jobs[0].tx=false // balance-only sync still has a finite retry budget
+  h.jobs[0].tx=false
+  h.options.report=job=>{if(job.wait?.retry===5)h.controller.abort()}
   const state=await h.run()
-  assert.equal(h.jobs[0].phase,'failed')
+  assert.equal(h.jobs[0].phase,'paused')
   assert.equal(state.holdings.solana['@native'],200)
   assert.equal(h.events[6].method,'getProgramAccounts')
   for(let i=1;i<h.events.length;i++)assert(h.events[i].at-h.events[i-1].at>=350)
@@ -298,17 +309,17 @@ test('manual pause interrupts unlimited 429, even with a long cooldown saved in 
   assert.equal(h.events.length,0)
 })
 
-test('non-429 errors retain their own finite budget during SPL sync',async()=>{
-  let calls=0
-  const h=harness({solana,include_spl:true},()=>{
-    if(++calls<=6)throw failure(429)
-    throw failure(503)
+test('a temporary network outage after quota failover never spends a finite retry budget',async()=>{
+  const h=harness({solana,include_spl:true},(e,i)=>{
+    if(i<=6)throw failure(429)
+    if(i<=13)throw failure(503)
+    if(e.method==='getSignaturesForAddress')return {result:[]}
+    return success(e)
   })
   await h.run()
-  assert.equal(calls,10)
-  assert.equal(h.jobs[0].phase,'failed')
-  assert.equal(h.jobs[0].error.status,503)
-  assert.equal(h.jobs[0].error.retries,3)
+  assert.equal(h.jobs[0].phase,'done')
+  assert.equal(h.jobs[0].issueCount,13)
+  assert.deepEqual(h.jobs[0].events.map(e=>e.code),[429,503])
 })
 
 test('pause interrupts a live retry timer and leaves no further request scheduled',async()=>{
@@ -358,7 +369,7 @@ test('429 switches in order, retries exactly the failed request and sticks to th
   assert(!h.jobs[0].activeHost.includes('key='))
 })
 
-test('after the last 429 wrap to primary, respect its Retry-After, then stay there on success',async()=>{
+test('all throttled nodes wait only until the first eligible provider becomes available',async()=>{
   const h=harness({solana,include_spl:true,solanaNodes:backups},(event,i)=>{
     if(i<=3)throw failure(429,[180000,75000,95000][i-1])
     if(event.method==='getSignaturesForAddress')return {result:[]}
@@ -367,13 +378,13 @@ test('after the last 429 wrap to primary, respect its Retry-After, then stay the
   await h.run()
   assert.equal(h.jobs[0].phase,'done')
   assert.equal(h.waits.length,1)
-  assert.deepEqual(h.events.slice(0,4).map(e=>e.url),[solana.endpoint,...backups,solana.endpoint])
-  assert.equal(h.events[3].at,280000)
-  assert(h.events.slice(3).every(e=>e.url===solana.endpoint))
+  assert.deepEqual(h.events.slice(0,4).map(e=>e.url),[solana.endpoint,...backups,backups[0]])
+  assert.equal(h.events[3].at,175000)
+  assert(h.events.slice(3).every(e=>e.url===backups[0]))
   assert.equal(new Set(h.events.slice(0,4).map(e=>e.body)).size,1)
 })
 
-test('non-quota balance errors and other chains do not fail over, and edited URLs invalidate consent',async()=>{
+test('only approved Solana backup hosts receive failed balance queries and URL changes revoke consent',async()=>{
   const cfg={solana,ethereum,include_spl:true,solanaNodes:backups}
   const saved={solana:{scope:permissionScope(cfg,'solana',solana.endpoint,true),tx:true}}
   assert(syncPlan(cfg,saved)[0].remembered)
@@ -383,10 +394,16 @@ test('non-quota balance errors and other chains do not fail over, and edited URL
   for(const bad of ['http://other.test','https://sol.test/different','https://user:key@other.test/','https://a.test/#key']){
     assert.throws(()=>syncPlan({...cfg,solanaNodes:[bad]}))
   }
-  const h=harness(cfg,e=>{throw failure(e.method==='eth_getBalance'?429:503)})
+  const h=harness(cfg,e=>{
+    if(e.url===solana.endpoint)throw failure(503)
+    if(e.method==='getSignaturesForAddress')return {result:[]}
+    return success(e)
+  })
   await h.run()
-  assert(h.events.every(e=>e.url===solana.endpoint||e.url===ethereum.endpoint))
-  assert(h.jobs.every(j=>j.phase==='failed'))
+  assert.equal(h.events.filter(e=>e.method==='eth_getBalance').length,1)
+  assert(h.events.every(e=>e.method==='eth_getBalance'?e.url===ethereum.endpoint:e.url!==ethereum.endpoint))
+  assert(h.events.some(e=>e.url===backups[0]))
+  assert(h.jobs.every(j=>j.phase==='done'))
   const mismatch=harness({solana,include_spl:true,solanaNodes:backups},success)
   mismatch.jobs[0].backups=['https://new.test/']
   await mismatch.run()
@@ -484,13 +501,16 @@ test('multiple owners retain missing details in the meter and do not count cache
     return success(event)
   },{sync:{[owner]:{checked:[c]}}})
   const meters=[]
-  h.options.report=job=>{if(job.progress?.stage==='transactions')meters.push({...job.progress})}
+  h.options.report=job=>{
+    if(job.progress?.stage==='transactions')meters.push({...job.progress})
+    if(job.wait?.status==='details')h.controller.abort()
+  }
   const state=await h.run()
   assert(meters.some(p=>p.current===1&&p.total===2&&p.more))
   assert.deepEqual(meters.at(-1),{stage:'transactions',current:2,total:3,more:false})
   assert.equal(state.sync[owner].pending[0].signature,b)
   assert.equal(h.jobs[0].pending,1)
-  assert.equal(h.jobs[0].phase,'partial')
+  assert.equal(h.jobs[0].phase,'paused')
   assert.equal(h.events.filter(e=>e.method==='getTransaction').length,3)
 })
 
@@ -540,7 +560,7 @@ test('wrong network, unreachable, blocked, or rate-limited backups never receive
   })
   await h.run()
   assert.equal(h.jobs[0].phase,'done')
-  assert.equal(h.jobs[0].unavailable,3)
+  assert.equal(h.jobs[0].unavailable,2)
   assert.deepEqual(h.events.filter(e=>e.method==='getGenesisHash').map(e=>e.url),list)
   assert.deepEqual(h.events.filter(e=>e.method==='getBalance').map(e=>e.url),[mainnet,list[4],list[4]])
   assert(h.events.filter(e=>e.method==='getGenesisHash').every(e=>e.params.length===0))
@@ -706,8 +726,73 @@ test('backup consent from a quota-only version cannot silently authorize history
   const prev=JSON.stringify(['solana',solana.endpoint,[owner],[],true,false,backups])
   for(const tx of [true,false]){
     const saved={solana:{scope:prev,tx}}
-    assert.equal(syncPlan(cfg,saved)[0].remembered,!tx)
+    assert.equal(syncPlan(cfg,saved)[0].remembered,false)
     saved.solana.scope=permissionScope(cfg,'solana',solana.endpoint,tx)
     assert.equal(syncPlan(cfg,saved)[0].remembered,true)
   }
+})
+
+test('persistent nulls and RPC detail failures rotate until resolved without starving the next owner',async()=>{
+  const signatures=['G','H','J'].map(c=>c.repeat(88))
+  const seen=[]
+  let misses=0
+  const h=harness({solana:{...solana,addresses:[owner,bob]},include_spl:true,solanaNodes:backups},e=>{
+    if(e.method==='getSignaturesForAddress')return {result:(e.params[0]===owner?signatures.slice(0,2):signatures.slice(2)).map(signature=>({signature}))}
+    if(e.method==='getTransaction'){
+      const signature=e.params[0]
+      seen.push(signature)
+      if(signature===signatures[0]&&++misses<=8){
+        if(misses===1)return {error:{code:-32011,message:'secret'}}
+        return {result:null}
+      }
+      return {result:{transaction:{signatures:[signature]},meta:{err:null,preTokenBalances:[],postTokenBalances:[]}}}
+    }
+    return success(e)
+  })
+  const final=await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.equal(h.events.filter(e=>e.method==='getBalance').length,2)
+  assert.equal(h.events.filter(e=>e.method==='getSignaturesForAddress').length,2)
+  assert.deepEqual(seen.slice(0,4),[signatures[0],signatures[1],signatures[0],signatures[2]])
+  assert.equal(seen.length,11)
+  assert(h.waits.every(w=>w.status==='details'&&w.continuous&&w.pending===1))
+  assert.deepEqual(h.waits.map(w=>w.until-w.at),[2000,4000,8000,16000,32000,60000,60000])
+  assert.equal(h.jobs[0].pending,0)
+  assert.equal(h.jobs[0].issueCount,8)
+  assert.equal(h.jobs[0].events.length,6)
+  assert.equal(h.jobs[0].progress.current,3)
+  assert.equal(h.jobs[0].progress.total,3)
+  assert(final.sync[owner].complete&&final.sync[bob].complete)
+  assert.deepEqual(h.events.filter(e=>e.params[0]===signatures[0]).map(e=>e.url),Array(3).fill([solana.endpoint,...backups]).flat())
+})
+
+test('transient backup verification outage is retried without disclosing wallet data first',async()=>{
+  const {mainnetGenesis}=await import('../app/src/main/assets/solana-directory.js')
+  const h=harness({solana,solanaNodes:[backups[0]],discovered:[backups[0]]},(e,i)=>{
+    if(i===1)throw failure(429,30000)
+    if(i===2)throw failure(-1)
+    if(e.method==='getGenesisHash')return {id:0,result:mainnetGenesis}
+    return success(e)
+  })
+  await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.deepEqual(h.events.map(e=>e.method),['getBalance','getGenesisHash','getGenesisHash','getBalance'])
+  assert.equal(h.events.at(-1).url,backups[0])
+  assert(h.events.at(-1).at<130000)
+})
+
+test('backup remains untrusted while its RPC is unhealthy and rotates on malformed balance replies',async()=>{
+  const {mainnetGenesis}=await import('../app/src/main/assets/solana-directory.js')
+  const h=harness({solana,solanaNodes:backups,discovered:backups},(e,i)=>{
+    if(i===1)return {result:null,status:429}
+    if(i===2)return {id:0,error:{code:-32005}}
+    if(e.method==='getGenesisHash')return {id:0,result:mainnetGenesis}
+    if(i===4)return {id:-999,result:{value:999}}
+    return success(e)
+  })
+  await h.run()
+  assert.deepEqual(h.events.map(e=>e.method),['getBalance','getGenesisHash','getGenesisHash','getBalance','getGenesisHash','getBalance'])
+  assert.deepEqual(h.events.map(e=>e.url),[solana.endpoint,...backups,backups[1],backups[0],backups[0]])
+  assert.deepEqual(h.jobs[0].events.map(e=>e.kind),['quota','rpc','rpc'])
+  assert.equal(h.jobs[0].phase,'done')
 })

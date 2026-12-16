@@ -154,6 +154,13 @@ public final class MainActivity extends Activity {
                     reply(id,true,snapshot);
                     askForNotifications();
                     break;
+                case "syncLast":
+                    SyncService.last(this,data -> reply(id,data!=null,data==null?"無法讀取本機同步紀錄":data));
+                    break;
+                case "syncForget":
+                    if (SyncService.hasSession()) throw new IOException();
+                    SyncService.forget(this,ok -> reply(id,ok,ok?"":"無法清除同步紀錄"));
+                    break;
                 case "syncWatch":
                     watch=result -> reply(id,true,result);
                     SyncService.watch(value,watch);
@@ -301,7 +308,10 @@ public final class MainActivity extends Activity {
                             runOnUiThread(MainActivity.this::applyAppearance);
                             break;
                         case "allow": pricesAllowed="yes".equals(value); break;
-                        case "read": out=vault.read(value); break;
+                        case "read":
+                            if ("sync".equals(value)) throw new IOException();
+                            out=vault.read(value);
+                            break;
                         case "display": vault.updateDisplay(value); break;
                         case "profile": case "prices": vault.write(op,value); break;
                         case "list": out=listFolder(value); break;

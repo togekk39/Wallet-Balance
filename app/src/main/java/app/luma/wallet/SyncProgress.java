@@ -24,6 +24,29 @@ final class SyncProgress {
         if (active == null) active = new Row(new JSONObject(), paused, now);
     }
 
+    static String failure(String reason, String plan) {
+        switch (reason) {
+            case "timeout": return "已達 Android 背景同步時限，點按查看進度";
+            case "service": return "Android 已關閉背景服務，點按查看進度";
+            case "read": return "無法讀取裝置上的加密資料";
+            case "scope": case "config": case "plan": return "請重新確認錢包設定與查詢授權";
+            case "startup": case "runtime": case "worker": return "同步程式無法執行，點按查看原因";
+            default: break;
+        }
+        try {
+            JSONArray jobs=new JSONObject(plan).getJSONArray("jobs");
+            for (int i=0; i<jobs.length(); i++) {
+                JSONObject job=jobs.getJSONObject(i);
+                if (!"failed".equals(job.optString("phase"))) continue;
+                JSONObject error=job.optJSONObject("error");
+                int status=error==null?0:error.optInt("status");
+                String code=status>=400 && status<=599 ? " · HTTP "+status : "";
+                return chainName(job.optString("chain"))+code+" · 查詢未完成，點按查看原因";
+            }
+        } catch (JSONException ignored) { }
+        return "點按查看最後進度與重試選項";
+    }
+
     private static String chainName(String key) {
         switch (key) {
             case "solana": return "Solana";
@@ -94,10 +117,17 @@ final class SyncProgress {
                     long seconds = (Math.max(0,wait.optLong("until")-now)+999)/1000;
                     boolean quota = wait.optInt("status") == 429;
                     boolean history = "history".equals(wait.optString("status"));
-                    String reason = quota ? "429 限流" : history ? "交易清單暫時無法取得" : "連線中斷";
-                    String action = history ? "接續同一頁" : quota && ring ? "切至" + node : "自動重試";
+                    boolean missing = "details".equals(wait.optString("status"));
+                    String reason = quota ? "429 限流" : history ? "交易清單暫時無法取得" :
+                        missing ? "待補 " + Math.max(0,wait.optInt("pending")) + " 筆明細" : "節點暫時無法回應";
+                    String action = history ? "接續同一頁" : missing ? "自動補查" : ring ? "切至" + node : "自動重試";
                     info = reason + " · " + seconds + " 秒後" + action;
-                    shortLabel = (quota ? "429 · " : history ? "續查 " : "重試 ") + seconds + "秒";
+                    shortLabel = (quota ? "429 · " : history ? "續查 " : missing ? "補查 " : "重試 ") + seconds + "秒";
+                } else if (job.optInt("switches")>0) {
+                    JSONArray events=job.optJSONArray("events");
+                    JSONObject last=events==null?null:events.optJSONObject(events.length()-1);
+                    info=(last!=null && "quota".equals(last.optString("kind")) ? "429 限流 · " : "") +
+                        "已切換 " + job.optInt("switches") + " 次 · " + info;
                 }
             } else {
                 switch (phase) {

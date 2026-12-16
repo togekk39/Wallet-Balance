@@ -243,7 +243,7 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
       pending: state.pending.slice()});
   }
 
-  let processed = 0, scanned = 0, more = true, repairing = false;
+  let processed = 0, scanned = 0, more = !options.repairOnly, repairing = !!options.repairOnly;
   const deferred = new Set();
   function meter() {
     options.onMeter?.({current:processed, total:processed + state.pending.length, more,
@@ -288,7 +288,7 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
     if (page.length || older) await checkpoint();
   }
   // Fetch new signatures first, even when an older backfill is unfinished.
-  for (const source of sources) await scan(source, false);
+  if (!options.repairOnly) for (const source of sources) await scan(source, false);
   const watched = new Set([owner]);
   async function detail(item) {
     let tx = memo?.get(item.signature);
@@ -366,8 +366,8 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
     if (!drain) break;
     if (!hasOlder && state.pending.length === unavailable.size) {
       if (!deferred.size) break;
-      // One automatic repair pass per owner. Persistent RPC errors and null
-      // archive replies remain in the encrypted queue for the next run.
+      // One quick repair pass before advancing to the next owner. Further
+      // retries are scheduled across owners with backoff by the coordinator.
       for (const signature of deferred) unavailable.delete(signature);
       deferred.clear();
       repairing = true;

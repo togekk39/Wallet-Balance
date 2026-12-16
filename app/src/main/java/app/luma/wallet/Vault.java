@@ -40,7 +40,7 @@ final class Vault {
         return gen.generateKey();
     }
     private AtomicFile slot(String name) throws IOException {
-        if (!name.equals("profile") && !name.equals("prices")) throw new IOException();
+        if (!name.equals("profile") && !name.equals("prices") && !name.equals("sync")) throw new IOException();
         return new AtomicFile(new File(directory, name + ".bin"));
     }
     synchronized String read(String name) throws Exception {
@@ -98,6 +98,9 @@ final class Vault {
         write("profile", value);
         return display == null ? "" : display.toString();
     }
+    synchronized void forgetSync() throws IOException {
+        slot("sync").delete();
+    }
     synchronized void clear() throws Exception {
         pendingDisplay = null;
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
@@ -105,5 +108,6 @@ final class Vault {
         ks.deleteEntry(ALIAS);
         slot("profile").delete();
         slot("prices").delete();
+        forgetSync();
     }
 }
