@@ -1,0 +1,24 @@
+# Gradle and Android Studio state
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Keep signing keys, local wallet files, and generated outputs private.
+*.apk
+*.aab
+*.jks
+*.keystore
+*.p12
+*.pfx
+/config.yaml
+/config.yml
+/wallet_cache.json
+/permit.json
+node_modules/
+
+/output/

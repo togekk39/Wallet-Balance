@@ -1,0 +1,158 @@
+name: Android Preview
+
+on:
+  push:
+    branches: [main, codex/luma-android]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-preview-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # The in-repository Android PR already builds on push.
+    if: github.event_name != 'pull_request' || github.head_ref != 'codex/luma-android' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            build.gradle
+            settings.gradle
+            gradle/wrapper/gradle-wrapper.properties
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Test wallet logic
+        run: node --test tests/*.test.mjs
+      - name: Ensure Android SDK 35
+        run: |
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          fi
+      - name: Build and lint unsigned beta
+        shell: bash
+        run: |
+          # Shared runners sometimes receive HTTP 429 from Maven Central.
+          # Use the Google-hosted Central mirror only if it is reachable.
+          if curl -fsS --max-time 12 "https://maven-central.storage-download.googleapis.com/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk8/2.1.0/kotlin-stdlib-jdk8-2.1.0.pom" -o /dev/null; then
+            export LUMA_CENTRAL_MIRROR=google
+          fi
+          build_apk() {
+            ./gradlew assembleRelease lintRelease -PlumaBetaCode="$((1000 + GITHUB_RUN_NUMBER))" --no-daemon
+          }
+          set -o pipefail
+          if ! build_apk 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then
+            grep -Eqi 'status code (429|50[0234])|Read timed out|Connection reset' "$RUNNER_TEMP/gradle.log" || exit 1
+            sleep 30
+            unset LUMA_CENTRAL_MIRROR
+            build_apk
+          fi
+      - uses: actions/upload-artifact@v6
+        with:
+          name: unsigned-beta
+          path: build/outputs/apk/release/Luma-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: build
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/luma-android')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: unsigned-beta
+          path: build/outputs/apk/release
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install pinned signing dependencies
+        run: |
+          python3 -m pip install --only-binary=:all: --require-hashes -r .github/signing-requirements.txt
+          python3 tests/signing.py
+      - name: Sign only with the persistent beta identity
+        id: sign
+        env:
+          LUMA_BETA_SIGNING_SEED: ${{ secrets.LUMA_BETA_SIGNING_SEED }}
+        run: |
+          if [[ -z "$LUMA_BETA_SIGNING_SEED" ]]; then
+            echo "::warning::LUMA_BETA_SIGNING_SEED missing. Publication disabled. See BUILD.md."
+            echo "尚未設定固定簽章，已停止發布。請依 BUILD.md 操作後重新執行所有工作。" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          .github/sign-beta.sh
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v6
+        if: steps.sign.outputs.signed == 'true'
+        with:
+          name: signed-beta
+          path: build/beta/Luma-beta.apk*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: sign
+    if: needs.sign.outputs.signed == 'true'
+    concurrency: luma-beta-publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: signed-beta
+          path: apk
+      - name: Verify update compatibility and publish phone download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd apk
+          sha256sum -c Luma-beta.apk.sha256
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and (.tag_name | startswith("android-beta-"))) | .tag_name')
+          previous=$(sed -n '1p' <<< "$tags")
+          args=()
+          if [[ -n "$previous" ]]; then
+            gh release download "$previous" --repo "$GITHUB_REPOSITORY" --pattern Luma-beta.apk --dir previous
+            args+=(previous/Luma-beta.apk)
+          fi
+          identity=$(../.github/check-update.sh Luma-beta.apk "${args[@]}")
+          tag="android-beta-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag/Luma-beta.apk"
+          cat > "$RUNNER_TEMP/notes.md" <<NOTES
+          [下載 Luma Beta APK]($url)
+
+          Android 8.0 以上。已有 Luma Beta 請直接更新，保留本機資料。
+          初次從 Luma Preview 轉移可保留兩個 App。請先從舊版匯出 YML，再到 Beta 匯入。交易與行情快取不會自動轉移。
+
+          版本代碼 ${identity##* } · 簽署憑證 SHA-256 ${identity% *}
+          來源分支 $GITHUB_REF_NAME · 提交 $GITHUB_SHA
+          NOTES
+          gh release create "$tag" Luma-beta.apk Luma-beta.apk.sha256 \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Luma Beta · ${identity##* }" --notes-file "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md" >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,66 @@
+# Android 建置與簽署
+
+用 Android Studio 開啟含 `settings.gradle` 的根目錄，或從該處執行下列指令。這是單一 Android 模組，Java、畫面和資源放在 `app/src/main`。
+
+## 開發版
+
+使用 JDK 17 或 21、Android SDK Platform 35、Build Tools 35.0.0 及 Platform Tools。將 `ANDROID_HOME` 指向 Android SDK。Gradle Wrapper 會在首次建置時下載 Gradle 8.11.1 及 Android Gradle Plugin 8.9.3 相關套件。已隨附 App 使用的網頁資源。
+
+```sh
+./gradlew assembleDebug
+```
+
+Windows 使用 `gradlew.bat assembleDebug`。APK 位於 `build/outputs/apk/debug/Luma-debug.apk`。開發版允許除錯，請用測試資料。最低版本為 Android 8.0（API 26），目標版本為 Android 15（API 35）。
+
+## 自行簽署發行版
+
+在 Android Studio 選擇 **Build → Generate Signed Bundle / APK → APK**，或在 macOS、Linux 的 Bash 執行下列步驟。請把簽署金鑰及密碼留在專案外，另行安全備份。範例會在目前專案的上層目錄建立私有資料夾，第一次產生金鑰後請勿重新建立。
+
+```bash
+umask 077
+mkdir ../luma-signing &&
+openssl rand -hex 32 > ../luma-signing/password
+keytool -genkeypair -storetype PKCS12 -alias luma -keyalg RSA -keysize 3072 \
+  -validity 10000 -keystore ../luma-signing/luma.p12 \
+  -storepass:file ../luma-signing/password
+```
+
+每次簽署時使用相同的金鑰。腳本會執行 `assembleRelease`、`apksigner sign`、`zipalign -c` 和 `apksigner verify`。輸出為 `build/outputs/apk/release/Luma.apk`。
+
+```bash
+export LUMA_KEYSTORE="$PWD/../luma-signing/luma.p12"
+export LUMA_PASSWORD_FILE="$PWD/../luma-signing/password"
+./sign-release.sh
+```
+
+Android 會拒絕使用不同簽章的同名 App 覆蓋安裝。原始碼不包含任何簽署金鑰。如果打算長期自行更新，請從第一次安裝起使用自己的金鑰。切換簽章需先匯出設定，再解除安裝。解除安裝會刪除 App 私有資料和快取。
+
+## GitHub Actions
+
+### 手機首次設定
+
+僅限儲存庫管理者。先在 Termux 執行 `pkg install -y curl`，再執行以下指令。可先查看 [設定腳本](scripts/setup-beta.sh) 的內容。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/togekk39/Wallet-Balance/codex/luma-android/scripts/setup-beta.sh -o "$HOME/setup-beta.sh" && bash "$HOME/setup-beta.sh"
+```
+
+依提示用手機瀏覽器登入 GitHub。腳本透過 GitHub CLI 設定這個儲存庫的 `LUMA_BETA_SIGNING_SEED`，並重新執行該分支最近一次推送的 Android Preview 工作流程。已有同名 Secret 時不會取代它。
+
+首次產生的 256 位元隨機值存於 Termux 私有目錄 `~/.luma-beta/signing-seed`，只有本機使用者可讀寫。請另行備份到密碼管理器。解除安裝 Termux 會移除本機副本，GitHub 也無法讀回已存的 Secret。這個值可用來簽署更新，請像保護私鑰一樣保護它。請勿使用錢包私鑰、助記詞或帳號密碼。
+
+也可以在 GitHub 的 Actions repository secrets 手動新增同名 Secret，使用密碼管理器產生並安全保存至少 32 個隨機英數字元，再重新執行所有工作。兩種設定方式擇一即可。
+
+### 建置與覆蓋更新
+
+[Android Preview](.github/workflows/android-preview.yml) 會在推送至 `main` 或 `codex/luma-android` 時自動測試、建置及簽署，通過更新檢查後發布到 [Releases](https://github.com/togekk39/Wallet-Balance/releases)。只有這兩個分支的推送及手動執行可以使用簽署步驟。請限制寫入權限。PR 檢查只建置未簽章 APK。若未設定 Secret，工作流程會顯示警告並略過發布，請勿安裝未簽章的檔案。
+
+Luma Beta 的套件名稱固定為 `app.luma.wallet.beta`，版本代碼取工作流程序號加 1000。請保留工作流程的序號延續性。簽署工作與 Gradle 建置分開執行。`.github/beta-key.py` 用固定的 scrypt 參數及 P-256 金鑰產生相同的自簽憑證，使用 RFC 6979 確保憑證位元組一致。暫存私鑰會在簽署後清除。`tests/signing.py` 驗證公開測試向量。發布前會核對新舊 APK 的套件名稱、簽署憑證及版本代碼。若憑證改變，請恢復原始 Secret。
+
+舊的 `app.luma.wallet.preview` 採用已銷毀的單次簽署金鑰。Beta 可與 Preview 並存。第一次轉移請先匯出 YML，再於 Beta 匯入並重新同步。交易、價格快取、本機手動餘額與偏好不在 YML 內，請保留舊版直到確認資料完整。
+
+## 語言與圖示包
+
+`packs/` 存放分開下載的資料，目錄位於 APK 資源樹外。更新資料包時先提交資料，再執行 `python3 scripts/index-packs.py` 將該提交與每個檔案的 SHA-256 寫入 `app/src/main/assets/packs.json`，並提交索引。發布後需保留該提交的公開讀取權限。變更英文詞條時，同步更新所有語言包的鍵。圖示索引與內建圖示位於 `vendor/marks.js`。
+
+`node --test tests/*.test.mjs` 檢查各語言詞條、檔案大小、雜湊、命名與圖檔格式。另可使用與 UI 測試相同的 Playwright 環境執行 `node tests/languages.cjs`，驗證四個分頁、語言下載確認及圖示延遲載入。

@@ -1,0 +1,236 @@
+package app.luma.wallet;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.CookieHandler;
+import java.net.InetAddress;
+import java.net.URI;
+import java.net.URL;
+import java.net.URLDecoder;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.util.HashMap;
+import java.util.Map;
+import javax.net.ssl.HttpsURLConnection;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+/** Reads only from the node selected for this sync. Never log endpoints or requests. */
+final class NodeReader {
+    private static final String OWNER = "(?:celestia|sei|osmo|umee|ux)1[a-z0-9]{1,93}";
+    private static final int MAX_RESPONSE = 8 * 1024 * 1024;
+
+    // Public endpoint metadata only. The URL is fixed and the GET has no
+    // parameters, credentials, wallet data or user-supplied headers.
+    static String solanaDirectory() throws Exception {
+        check(CookieHandler.getDefault() == null);
+        URL url = new URL("https://raw.githubusercontent.com/no-limit-nodes/solana-rpc-endpoints/main/endpoints.json");
+        HttpsURLConnection connection = (HttpsURLConnection) url.openConnection();
+        try {
+            connection.setConnectTimeout(3500);
+            connection.setReadTimeout(4500);
+            connection.setUseCaches(false);
+            connection.setInstanceFollowRedirects(false);
+            connection.setRequestProperty("Cache-Control", "no-cache");
+            connection.setRequestProperty("Accept", "application/json");
+            check(connection.getResponseCode() == 200);
+            return MainActivity.text(connection.getInputStream(), 128 * 1024);
+        } finally { connection.disconnect(); }
+    }
+
+    // Only a bounded duration crosses the bridge. Never relay arbitrary headers
+    // or a provider's error body, which can include query credentials.
+    static long retryAfterMs(String header, long now) {
+        if (header == null || header.length() > 64) return 0;
+        String value = header.trim();
+        long max = 86_400_000L;
+        if (value.matches("[0-9]+")) {
+            try { return Math.min(86_400L, Long.parseLong(value)) * 1000L; }
+            catch (NumberFormatException tooLarge) { return max; }
+        }
+        try {
+            long at = ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME)
+                    .toInstant().toEpochMilli();
+            return Math.min(max, Math.max(0, at - now));
+        } catch (DateTimeParseException | ArithmeticException invalid) {
+            return 0;
+        }
+    }
+
+    private static void check(boolean condition) throws IOException {
+        if (!condition) throw new IOException();
+    }
+
+    private static URI parse(String value) throws Exception {
+        check(value != null && value.length() <= 8192);
+        URI uri = new URI(value);
+        check("https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null &&
+              uri.getRawUserInfo() == null && uri.getRawFragment() == null &&
+              uri.getPort() != 0 && uri.getPort() <= 65535 &&
+              uri.getRawAuthority().matches("[A-Za-z0-9.:\\[\\]-]+"));
+        // Forbid traversal, including percent-encoded slashes and double encoding.
+        String path = uri.getRawPath();
+        check(path.matches("[A-Za-z0-9._~/-]*") && !path.contains("//"));
+        for (String part : path.split("/")) check(!part.equals(".") && !part.equals(".."));
+        return uri;
+    }
+
+    private static String path(URI uri) {
+        String path = uri.getRawPath();
+        return path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
+    }
+
+    private static Map<String,String> query(URI uri) throws IOException {
+        Map<String,String> values = new HashMap<>();
+        String raw = uri.getRawQuery();
+        if (raw == null || raw.isEmpty()) return values;
+        check(!raw.contains(";"));
+        for (String arg : raw.split("&", -1)) {
+            String[] pair = arg.split("=", 2);
+            String key = URLDecoder.decode(pair[0], "UTF-8");
+            String value = pair.length == 2 ? URLDecoder.decode(pair[1], "UTF-8") : "";
+            check(!key.isEmpty() && values.put(key, value) == null);
+        }
+        return values;
+    }
+
+    private static void checkGet(String route, Map<String,String> args) throws IOException {
+        if (route.matches("/cosmos/(bank/v1beta1/balances/" + OWNER +
+                "|staking/v1beta1/(delegations/" + OWNER + "|delegators/" + OWNER +
+                "/unbonding_delegations)|distribution/v1beta1/delegators/" + OWNER + "/rewards)")) {
+            String limit = args.remove("pagination.limit");
+            String key = args.remove("pagination.key");
+            check(limit == null || "500".equals(limit));
+            check(key == null || key.matches("[a-zA-Z0-9+/=_-]{1,2048}"));
+        } else if (route.equals("/umee/leverage/v1/account_balances")) {
+            String address = args.remove("address");
+            check(address != null && address.matches(OWNER));
+        } else {
+            check(route.equals("/umee/leverage/v1/registered_tokens"));
+        }
+        check(args.isEmpty());
+    }
+
+    private static byte[] rpc(JSONObject message) throws Exception {
+        check(message.length() == 4 && "2.0".equals(message.get("jsonrpc")) &&
+              message.get("id") instanceof Number);
+        JSONArray params = message.getJSONArray("params");
+        switch (message.getString("method")) {
+            case "getGenesisHash":
+                check(params.length()==0);
+                break;
+            case "getInflationReward":
+                JSONArray ids=params.getJSONArray(0);
+                check(params.length()==2 && ids.length()>0 && ids.length()<=100);
+                for (int n=0;n<ids.length();n++)
+                    check(ids.getString(n).matches("[1-9A-HJ-NP-Za-km-z]{32,44}"));
+                JSONObject reward=params.getJSONObject(1);
+                check(reward.length()==1 && "finalized".equals(reward.getString("commitment")));
+                break;
+            case "getTokenAccountBalance":
+                check(params.length()==2 && params.getString(0).matches("[1-9A-HJ-NP-Za-km-z]{32,44}"));
+                JSONObject options = params.getJSONObject(1);
+                check(options.length()==1 && "finalized".equals(options.getString("commitment")));
+                break;
+            case "getBalance":
+            case "getTokenAccountsByOwner":
+            case "getProgramAccounts":
+            case "getSignaturesForAddress":
+                check(params.getString(0).matches("[1-9A-HJ-NP-Za-km-z]{32,44}"));
+                break;
+            case "getTransaction":
+                check(params.getString(0).matches("[1-9A-HJ-NP-Za-km-z]{64,88}"));
+                break;
+            case "eth_getBalance":
+                check(params.getString(0).matches("0x[a-fA-F0-9]{40}"));
+                break;
+            case "eth_call":
+                JSONObject call = params.getJSONObject(0);
+                check(call.getString("to").matches("0x[a-fA-F0-9]{40}") &&
+                      call.getString("data").matches("0x70a082310{24}[a-fA-F0-9]{40}"));
+                break;
+            default: throw new IOException();
+        }
+        // Serialize what was checked. Never forward ambiguous keys or a trailing batch.
+        return message.toString().getBytes(UTF_8);
+    }
+
+    // The public directory cannot nominate LAN services as new providers.
+    // Manual, explicitly entered RPCs may be self-hosted.
+    private static void checkPublicHost(URI target) throws IOException {
+        for (InetAddress ip : InetAddress.getAllByName(target.getHost())) {
+            check(!ip.isAnyLocalAddress() && !ip.isLinkLocalAddress() && !ip.isLoopbackAddress()
+                && !ip.isMulticastAddress() && !ip.isSiteLocalAddress());
+            byte[] raw = ip.getAddress();
+            if (raw.length == 16) check((raw[0] & 0xfe) != 0xfc);
+            else check(raw[0] != 0 && !(raw[0] == 100 && (raw[1] & 0xc0) == 64));
+        }
+    }
+
+    static String request(String approvedEndpoint, String url, String body) throws Exception {
+        URI approved = parse(approvedEndpoint), target = parse(url);
+        check(approved.getRawAuthority().equalsIgnoreCase(target.getRawAuthority()));
+        String base = path(approved), full = path(target);
+        Map<String,String> args = query(target);
+        for (Map.Entry<String,String> e : query(approved).entrySet()) {
+            check(e.getValue().equals(args.remove(e.getKey())));
+        }
+        byte[] post = null;
+        boolean verify = false;
+        if (body == null || body.isEmpty()) {
+            check(full.startsWith(base + "/"));
+            checkGet(full.substring(base.length()), args);
+        } else {
+            check(full.equals(base) && args.isEmpty());
+            check(body.length() <= 4096);
+            JSONObject message = new JSONObject(body);
+            post = rpc(message);
+            verify = "getGenesisHash".equals(message.getString("method"));
+            if (verify) checkPublicHost(target);
+        }
+        return download(target,post,verify);
+    }
+
+    // Exact read-only endpoints only. No arbitrary smart queries, credentials,
+    // alternate hosts or addresses outside the approved Osmosis scope.
+    static String orders(String url, java.util.Set<String> owners) throws Exception {
+        String sqs="https://sqs.osmosis.zone/passthrough/active-orders?userOsmoAddress=";
+        String lcd="https://osmosis-rest.publicnode.com/cosmwasm/wasm/v1/contract/";
+        check(!owners.isEmpty() && url.length()<256);
+        if (url.startsWith(sqs)) {
+            String owner=url.substring(sqs.length());
+            check(owners.contains(owner) && owner.matches("osmo1[02-9ac-hj-np-z]{38}([02-9ac-hj-np-z]{20})?"));
+        } else {
+            check(url.startsWith(lcd) && url.substring(lcd.length()).matches(
+                "osmo1[02-9ac-hj-np-z]{58}/smart/eyJnZXRfbWFrZXJfZmVlIjp7fX0="));
+        }
+        return download(new URI(url),null,false);
+    }
+
+    private static String download(URI target, byte[] post, boolean verify) throws Exception {
+        check(CookieHandler.getDefault() == null);
+        HttpsURLConnection connection = (HttpsURLConnection) target.toURL().openConnection();
+        try {
+            connection.setConnectTimeout(verify ? 3000 : 10000);
+            connection.setReadTimeout(verify ? 3500 : 20000);
+            connection.setUseCaches(false);
+            connection.setInstanceFollowRedirects(false);
+            connection.setRequestProperty("Accept", "application/json");
+            if (post != null) {
+                connection.setRequestMethod("POST");
+                connection.setDoOutput(true);
+                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                connection.setFixedLengthStreamingMode(post.length);
+                try (OutputStream out = connection.getOutputStream()) { out.write(post); }
+            }
+            int status = connection.getResponseCode();
+            if (status != 200) throw new Markets.HttpError(status,
+                retryAfterMs(connection.getHeaderField("Retry-After"), System.currentTimeMillis()));
+            return MainActivity.text(connection.getInputStream(), verify ? 4096 : MAX_RESPONSE);
+        } finally {
+            connection.disconnect();
+        }
+    }
+}

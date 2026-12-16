@@ -1,0 +1,10 @@
+# 所有地址、交易簽章及數量均為虛構，僅供在本機試用。
+fiat: [USD, TWD]
+include_spl: true
+include_sol_stake: false
+solana:
+  addresses: [SAMPLE_OWNER]
+  portfolio:
+    name: 美股範例
+    tokens:
+      MINT_ADDR_NVDAx: { symbol: NVDAx, coingecko: nvidia-xstock, target_pct: 100 }

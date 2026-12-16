@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'">
+  <title>Luma</title>
+  <script src="support.js"></script>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main id="main"><div class="boot">Luma<br><small>正在開啟本機資料…</small></div></main>
+  <div id="syncDock" hidden></div>
+  <nav aria-label="主要導覽"></nav>
+  <div id="modal" hidden></div>
+  <div id="status" role="status" aria-live="polite" hidden></div>
+  <div id="pull" hidden aria-live="polite"></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

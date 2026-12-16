@@ -1,0 +1,1033 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {runSync, syncPlan, permissionScope} from '../app/src/main/assets/sync.js'
+import {nodeRequests} from '../app/src/main/assets/retry.js'
+import {buildPortfolio} from '../app/src/main/assets/portfolio.js'
+import {stable} from '../app/src/main/assets/chain.js'
+
+// Synthetic data only. The harness deliberately yields on every bridge call
+// to exercise the single-endpoint gate and concurrent profile commits.
+const owner='A'.repeat(44)
+const bob='B'.repeat(44)
+const eth='0x'+'a'.repeat(40)
+const solana={addresses:[owner],endpoint:'https://sol.test/node?key=example'}
+const ethereum={addresses:[eth],endpoint:'https://eth.test/'}
+const cosmos=prefix=>({addresses:[prefix+'1'+'x'.repeat(38)],endpoint:'https://'+prefix+'.test/'})
+const config={solana,ethereum,arbitrum:{...ethereum,endpoint:'https://arb.test/'},
+  tia:cosmos('celestia'),sei:cosmos('sei'),osmosis:cosmos('osmo'),ux:cosmos('umee')}
+const tick=()=>new Promise(resolve=>setImmediate(resolve))
+const failure=(status,retryAfterMs=0)=>Object.assign(Error('HTTP '+status),{status,retryAfterMs})
+function success({url,method}){
+  if(url.startsWith('https://sqs.osmosis.zone/'))return {orders:[],is_best_effort:false}
+  if(method==='getBalance')return {result:{value:1e9}}
+  if(method==='getTokenAccountsByOwner'||method==='getProgramAccounts')return {result:{value:[]}}
+  if(method==='eth_getBalance')return {result:'0xde0b6b3a7640000'}
+  if(url.includes('/cosmos/bank/'))return {balances:[]}
+  if(url.includes('/unbonding_delegations'))return {unbonding_responses:[]}
+  if(url.includes('/delegations/'))return {delegation_responses:[]}
+  if(url.includes('/rewards'))return {total:[]}
+  if(url.includes('/registered_tokens'))return {registry:[]}
+  if(url.includes('/account_balances'))return {collateral:[],borrowed:[]}
+  throw Error('Unexpected request')
+}
+
+function harness(cfg,respond,initial={}){
+  let profile={dates:{},holdings:{},costs:{},sync:{},rows:[],...initial}
+  let gate='',writing=false,clock=100000
+  const events=[],waits=[],violations=[]
+  const controller=new AbortController()
+  const jobs=syncPlan(cfg)
+  const options={
+    config:cfg,jobs,signal:controller.signal,current:()=>profile,
+    async save(patch){
+      if(writing)violations.push('concurrent profile write')
+      writing=true
+      await tick()
+      profile={...profile,...structuredClone(patch)}
+      writing=false
+    },
+    async call(op,value){
+      if(op==='node'){
+        if(value&&gate)violations.push('node changed without close')
+        gate=value
+        return
+      }
+      if(op==='orders'){
+        if(gate)violations.push('order request used the wallet node')
+        const event={url:value,method:'orders',at:clock}
+        events.push(event)
+        await tick()
+        return JSON.stringify(await respond(event,events.length))
+      }
+      if(op!=='query')throw Error('Invalid bridge operation')
+      const {url,body}=JSON.parse(value)
+      const rpc=body?JSON.parse(body):{}
+      const event={url,body,...rpc,at:clock}
+      if(events.length>1200)throw Error('unexpected request loop')
+      events.push(event)
+      await tick()
+      if(!gate||!url.startsWith(gate))violations.push('wrong endpoint')
+      return JSON.stringify(await respond(event,events.length))
+    },
+    report(job){
+      if(job.wait)waits.push({...job.wait,chain:job.chain,at:clock})
+    },
+    timing:{now:()=>clock,random:()=>0,pause:async ms=>{clock+=ms}}
+  }
+  async function run(){
+    await runSync(options)
+    assert.equal(gate,'')
+    assert.deepEqual(violations,[])
+    return profile
+  }
+  return {jobs,events,run,waits,controller,options}
+}
+
+test('bulk consent honours each saved scope, ignores invalid and disabled chains',()=>{
+  const cfg={solana,ethereum,include_spl:true,arbitrum:{addresses:[eth]},
+    sei:{addresses:['invalid']},namada:{addresses:['x']},secret:{addresses:['x']}}
+  const approvals={solana:{tx:false,scope:permissionScope(cfg,'solana',solana.endpoint,false)}}
+  const list=syncPlan(cfg,approvals)
+  assert.deepEqual(list.map(({chain,tx,remembered})=>[chain,tx,remembered]),
+    [['solana',false,true],['ethereum',false,false]])
+  assert.deepEqual(syncPlan(cfg,approvals,'arbitrum'),[])
+  for(const changed of [{addresses:[bob]},{endpoint:solana.endpoint+'2'}]){
+    const [next]=syncPlan({...cfg,solana:{...solana,...changed}},approvals,'solana')
+    assert.equal(next.remembered,false)
+    assert.equal(next.tx,true)
+  }
+})
+
+test('seven chains share the native gate without losing writes and retry both GET and POST',async()=>{
+  const seen=new Set()
+  const h=harness(config,event=>{
+    const host=new URL(event.url).hostname
+    if(!seen.has(host)){
+      seen.add(host)
+      if(host==='sol.test')throw failure(429)
+      if(host==='osmo.test')return {code:429}
+      if(host==='eth.test')return {error:{code:-32005,message:'rate limit exceeded'}}
+    }
+    return success(event)
+  })
+  const state=await h.run()
+  assert.deepEqual(Object.keys(state.holdings).sort(),Object.keys(config).sort())
+  assert.deepEqual(Object.keys(state.dates).sort(),Object.keys(config).sort())
+  assert(h.jobs.every(j=>j.phase==='done'))
+  assert.deepEqual(h.waits.map(w=>w.chain).sort(),['ethereum','osmosis','solana'])
+  for(const host of ['sol.test','osmo.test','eth.test']){
+    const [first,second]=h.events.filter(e=>new URL(e.url).hostname===host)
+    assert.equal(first.url,second.url)
+    assert.equal(first.body,second.body)
+  }
+})
+
+test('one throttled origin yields to another and obeys Retry-After before retrying the exact request',async()=>{
+  let release
+  const h=harness({solana,ethereum},(event,index)=>{
+    if(index===1)throw failure(429,10000)
+    return success(event)
+  })
+  const pause=h.options.timing.pause
+  h.options.timing.pause=ms=>new Promise(resolve=>{release=()=>resolve(pause(ms))})
+  const finished=h.run()
+  for(let i=0;i<20&&h.jobs[1].phase!=='done';i++)await tick()
+  assert.equal(h.jobs[1].phase,'done')
+  assert.equal(h.events.length,2)
+  assert.equal(h.jobs[0].wait.status,429)
+  release()
+  const state=await finished
+  assert.equal(h.events[2].at-h.events[0].at,10000)
+  assert.equal(h.events[2].body,h.events[0].body)
+  assert.equal(state.holdings.solana['@native'],1)
+})
+
+test('single-node 429 keeps the previous balance, retries without a ceiling and can be paused',async()=>{
+  let limited=true
+  const h=harness({solana,ethereum},event=>{
+    if(limited&&event.method==='getBalance')return {error:{code:429,message:'do not expose secret'}}
+    return success(event)
+  },{holdings:{solana:{'@native':17}},dates:{solana:8}})
+  const report=h.options.report
+  h.options.report=job=>{
+    report(job)
+    if(h.waits.length===8)h.controller.abort()
+  }
+  const first=await h.run()
+  assert.equal(h.jobs[0].phase,'paused')
+  assert.equal(h.jobs[0].issueCount,8)
+  assert.equal(h.jobs[0].events[0].count,8)
+  assert(!JSON.stringify(h.jobs[0].events).includes('secret'))
+  assert.deepEqual(h.waits.map(w=>w.until-w.at),[2000,4000,8000,16000,32000,60000,60000,60000])
+  assert.deepEqual(first.holdings.solana,{'@native':17})
+  assert.equal(first.dates.solana,8)
+  assert.equal(first.holdings.ethereum['@native'],1)
+  limited=false
+  h.options.signal=new AbortController().signal
+  h.options.report=report
+  const next=await h.run()
+  assert.equal(next.holdings.solana['@native'],1)
+  assert.equal(h.events.filter(e=>e.method==='eth_getBalance').length,1)
+  assert.equal(h.events.at(-1).at,first.cooldowns['https://sol.test'].until)
+})
+
+test('a single host retains long Retry-After across restarts and paths, then wakes automatically',async()=>{
+  const cfg={ethereum,arbitrum:{...ethereum,endpoint:'https://eth.test/different'}}
+  const h=harness(cfg,()=>{throw failure(429,90000)})
+  h.options.timing.pause=async()=>h.controller.abort()
+  const snapshot=await h.run()
+  assert.equal(h.events.length,1)
+  assert.equal(snapshot.cooldowns['https://eth.test'].until,190000)
+  const again=harness(cfg,success,snapshot)
+  await again.run()
+  assert.equal(again.events.length,2)
+  assert.equal(again.events[0].at,190000)
+  assert(again.jobs.every(job=>job.phase==='done'))
+})
+
+test('nested quota codes trigger rotation without leaking error messages',async()=>{
+  const errors=[{error:{data:{statusCode:429}}},{error:{code:-32429}},{status:429},
+    {error:{data:{message:'rate_limited PRIVATE'}}},{error:{message:'quota exceeded'}}]
+  const h=harness({solana,solanaNodes:backups},(e,i)=>errors[i-1]||success(e))
+  await h.run()
+  assert.deepEqual(h.events.map(e=>e.url),[solana.endpoint,...backups,solana.endpoint,...backups])
+  assert(h.jobs[0].events.every(e=>e.code===429&&e.kind==='quota'))
+  assert(!JSON.stringify(h.jobs[0]).includes('PRIVATE'))
+})
+
+test('transient HTTP and socket errors retry; permission errors and malformed payloads do not',async()=>{
+  for(const status of [-1,408,500,502,503,504]){
+    const h=harness({solana},(event,count)=>{
+      if(count===1)throw failure(status)
+      return success(event)
+    })
+    await h.run()
+    assert.equal(h.events.length,2)
+    assert.equal(h.jobs[0].phase,'done')
+  }
+  for(const status of [400,401,403,404,0]){
+    const h=harness({solana},()=>{
+      if(status)throw failure(status)
+      return {error:{code:-32602,message:'invalid parameters'}}
+    })
+    await h.run()
+    assert.equal(h.events.length,1)
+    assert.equal(h.jobs[0].phase,'failed')
+  }
+})
+
+test('Solana pacing covers all owners and stake errors cannot wipe the prior whole balance',async()=>{
+  const cfg={solana:{addresses:[owner,bob]},include_spl:true,include_sol_stake:true}
+  const h=harness(cfg,event=>{
+    if(event.method==='getProgramAccounts')throw failure(429)
+    return success(event)
+  },{holdings:{solana:{'@native':200}}})
+  h.jobs[0].tx=false
+  h.options.report=job=>{if(job.wait?.retry===5)h.controller.abort()}
+  const state=await h.run()
+  assert.equal(h.jobs[0].phase,'paused')
+  assert.equal(state.holdings.solana['@native'],200)
+  assert.equal(h.events[6].method,'getProgramAccounts')
+  for(let i=1;i<h.events.length;i++)assert(h.events[i].at-h.events[i-1].at>=350)
+})
+
+test('a Solana detail survives repeated 429s without restarting successful work',async()=>{
+  const first='C'.repeat(88),last='D'.repeat(88),mint='E'.repeat(44)
+  let attempts=0
+  const h=harness({solana,include_spl:true},event=>{
+    if(event.method==='getSignaturesForAddress'){
+      return {result:event.params[1].until?[]:[{signature:first,slot:2},{signature:last,slot:1}]}
+    }
+    if(event.method!=='getTransaction')return success(event)
+    const signature=event.params[0]
+    if(signature===last&&++attempts<=9){
+      if(attempts===1)throw failure(429,155000)
+      if(attempts%2===0)return {error:{code:-32005,message:'rate limit exceeded'}}
+      throw failure(429)
+    }
+    return {result:{transaction:{signatures:[signature]},blockTime:1700000000,
+      meta:{err:null,preTokenBalances:[],postTokenBalances:[{owner,mint,accountIndex:1,uiTokenAmount:{amount:'1',decimals:0}}]}}}
+  })
+  const wait=h.options.timing.pause,delays=[]
+  h.options.timing.pause=async ms=>{
+    if(h.jobs[0].wait){
+      delays.push(ms)
+      const checkpoint=h.options.current()
+      assert.deepEqual(checkpoint.rows.map(r=>r.signature),[first])
+      assert.equal(checkpoint.sync[owner].pending[0].signature,last)
+    }
+    await wait(ms)
+  }
+  const final=await h.run()
+  assert.equal(attempts,10)
+  assert.deepEqual(delays,[60000,60000,35000,4000,8000,16000,32000,60000,60000,60000,60000])
+  assert(h.waits.every(w=>w.continuous))
+  assert.equal(h.jobs[0].phase,'done')
+  assert(final.sync[owner].complete)
+  assert.equal(final.rows.length,2)
+  assert.equal(h.events.filter(e=>e.method==='getBalance').length,1)
+  assert.equal(h.events.filter(e=>e.method==='getSignaturesForAddress').length,1)
+  assert.equal(h.events.filter(e=>e.method==='getTransaction'&&e.params[0]===first).length,1)
+  assert.equal(new Set(h.events.filter(e=>e.params[0]===last).map(e=>e.body)).size,1)
+})
+
+test('SPL sync drains more than 40 details and multiple pages without rescanning the head',async()=>{
+  const list=Array.from({length:213},(_,i)=>({signature:'A'.repeat(84)+String(i+1000).replaceAll('0','B'),slot:1000-i}))
+  const details=new Set()
+  let limited=0,heads=0,prereqs=0
+  const h=harness({solana,ethereum,include_spl:true},event=>{
+    if(event.method==='getBalance'&&++prereqs<=4)throw failure(429)
+    if(event.method==='getSignaturesForAddress'){
+      const {before,limit}=event.params[1]
+      if(!before)heads++
+      if(before===list[99].signature&&++limited<=6)throw failure(429)
+      const pos=before?list.findIndex(x=>x.signature===before)+1:0
+      return {result:list.slice(pos,pos+limit)}
+    }
+    if(event.method!=='getTransaction')return success(event)
+    const sig=event.params[0]
+    assert(!details.has(sig))
+    details.add(sig)
+    return {result:{transaction:{signatures:[sig]},blockTime:1700000000,
+      meta:{err:null,preTokenBalances:[],postTokenBalances:[]}}}
+  })
+  const meters=[]
+  h.options.report=j=>{if(j.progress?.stage==='transactions')meters.push({...j.progress})}
+  const final=await h.run()
+  assert(meters.some(m=>m.current===40&&m.total===100&&m.more))
+  assert(meters.some(m=>m.current>100&&m.total===200&&m.more))
+  assert.deepEqual(meters.at(-1),{stage:'transactions',current:213,total:213,more:false})
+  assert(meters.every((m,i)=>m.current<=m.total&&(!i||m.current>=meters[i-1].current)))
+  assert.equal(h.jobs[0].added,0)
+  assert.equal(heads,1)
+  assert.equal(limited,7)
+  assert.equal(prereqs,5)
+  assert.equal(details.size,213)
+  assert.equal(final.sync[owner].checked.length,213)
+  assert.equal(final.sync[owner].complete,true)
+  assert.equal(final.sync[owner].pending.length,0)
+  assert(h.jobs.every(j=>j.phase==='done'))
+  assert.equal(h.events.filter(e=>e.method==='eth_getBalance').length,1)
+})
+
+test('manual pause interrupts unlimited 429, even with a long cooldown saved in the vault',async()=>{
+  const h=harness({solana,include_spl:true},success,{cooldowns:{'https://sol.test':{status:429,until:Date.now()+850000}}})
+  h.options.timing={}
+  h.options.report=job=>{if(job.wait?.continuous)setTimeout(()=>h.controller.abort(),5)}
+  await h.run()
+  assert.equal(h.jobs[0].phase,'paused')
+  assert.equal(h.events.length,0)
+})
+
+test('a temporary network outage after quota failover never spends a finite retry budget',async()=>{
+  const h=harness({solana,include_spl:true},(e,i)=>{
+    if(i<=6)throw failure(429)
+    if(i<=13)throw failure(503)
+    if(e.method==='getSignaturesForAddress')return {result:[]}
+    return success(e)
+  })
+  await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.equal(h.jobs[0].issueCount,13)
+  assert.deepEqual(h.jobs[0].events.map(e=>e.code),[429,503])
+})
+
+test('pause interrupts a live retry timer and leaves no further request scheduled',async()=>{
+  const h=harness({solana},()=>{throw failure(429,30000)})
+  h.options.timing={}
+  h.options.report=job=>{if(job.wait)setTimeout(()=>h.controller.abort(),5)}
+  await h.run()
+  assert.equal(h.jobs[0].phase,'paused')
+  assert.equal(h.events.length,1)
+})
+
+test('rate policy cannot send to a different origin',async()=>{
+  let sent=false
+  const request=nodeRequests({endpoint:ethereum.endpoint,send:()=>{sent=true}})
+  await assert.rejects(request('https://other.test/'),/授權/)
+  assert.equal(sent,false)
+})
+
+const backups=['https://second.test/rpc?key=second','https://third.test/api?key=third']
+test('all healthy Solana reads stay on the primary, including transaction details',async()=>{
+  const cfg={solana,include_spl:true,solanaNodes:backups}
+  const h=harness(cfg,event=>{
+    if(event.method==='getSignaturesForAddress')return {result:[{signature:'Z'.repeat(88)}]}
+    if(event.method==='getTransaction')return {result:{transaction:{signatures:event.params.slice(0,1)},meta:{err:null,preTokenBalances:[],postTokenBalances:[]}}}
+    return success(event)
+  })
+  await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.equal(h.events.length,5)
+  assert(h.events.every(e=>e.url===solana.endpoint))
+})
+
+test('429 switches in order, retries exactly the failed request and sticks to the healthy node',async()=>{
+  const h=harness({solana,include_spl:true,solanaNodes:backups},(event,i)=>{
+    if(i===2)return {error:{code:429}}
+    if(i===4)throw failure(429,90000)
+    if(event.method==='getSignaturesForAddress')return {result:[]}
+    return success(event)
+  })
+  const final=await h.run()
+  assert(final.sync[owner].complete)
+  assert.deepEqual(h.events.map(e=>e.url),[solana.endpoint,solana.endpoint,backups[0],backups[0],backups[1],backups[1]])
+  assert.equal(h.events[1].body,h.events[2].body)
+  assert.equal(h.events[3].body,h.events[4].body)
+  assert.equal(h.waits.length,0)
+  assert.equal(h.jobs[0].activeHost,'third.test')
+  assert(!h.jobs[0].activeHost.includes('key='))
+})
+
+test('all throttled nodes wait only until the first eligible provider becomes available',async()=>{
+  const h=harness({solana,include_spl:true,solanaNodes:backups},(event,i)=>{
+    if(i<=3)throw failure(429,[180000,75000,95000][i-1])
+    if(event.method==='getSignaturesForAddress')return {result:[]}
+    return success(event)
+  })
+  await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.equal(h.waits.length,1)
+  assert.deepEqual(h.events.slice(0,4).map(e=>e.url),[solana.endpoint,...backups,backups[0]])
+  assert.equal(h.events[3].at,175000)
+  assert(h.events.slice(3).every(e=>e.url===backups[0]))
+  assert.equal(new Set(h.events.slice(0,4).map(e=>e.body)).size,1)
+})
+
+test('only approved Solana backup hosts receive failed balance queries and URL changes revoke consent',async()=>{
+  const cfg={solana,ethereum,include_spl:true,solanaNodes:backups}
+  const saved={solana:{scope:permissionScope(cfg,'solana',solana.endpoint,true),tx:true}}
+  assert(syncPlan(cfg,saved)[0].remembered)
+  for(const solanaNodes of [[...backups].reverse(),[backups[0]+'2'],[]]){
+    assert.equal(syncPlan({...cfg,solanaNodes},saved)[0].remembered,false)
+  }
+  for(const bad of ['http://other.test','https://sol.test/different','https://user:key@other.test/','https://a.test/#key']){
+    assert.throws(()=>syncPlan({...cfg,solanaNodes:[bad]}))
+  }
+  const h=harness(cfg,e=>{
+    if(e.url===solana.endpoint)throw failure(503)
+    if(e.method==='getSignaturesForAddress')return {result:[]}
+    return success(e)
+  })
+  await h.run()
+  assert.equal(h.events.filter(e=>e.method==='eth_getBalance').length,1)
+  assert(h.events.every(e=>e.method==='eth_getBalance'?e.url===ethereum.endpoint:e.url!==ethereum.endpoint))
+  assert(h.events.some(e=>e.url===backups[0]))
+  assert(h.jobs.every(j=>j.phase==='done'))
+  const mismatch=harness({solana,include_spl:true,solanaNodes:backups},success)
+  mismatch.jobs[0].backups=['https://new.test/']
+  await mismatch.run()
+  assert.equal(mismatch.events.length,0)
+  assert.equal(mismatch.jobs[0].phase,'failed')
+})
+
+test('many HTTP and JSON 429s keep rotating the very same detail, including full wraps',async()=>{
+  const sig='C'.repeat(88)
+  let n=0
+  const h=harness({solana,include_spl:true,solanaNodes:backups},event=>{
+    if(event.method==='getSignaturesForAddress')return {result:[{signature:sig}]}
+    if(event.method!=='getTransaction')return success(event)
+    if(++n<=15){
+      if(n%2)return {error:{code:-32005,message:'Too many requests'}}
+      throw failure(429)
+    }
+    return {result:{transaction:{signatures:[sig]},meta:{err:null,preTokenBalances:[],postTokenBalances:[]}}}
+  })
+  const snapshots=[]
+  h.options.report=job=>{if(job.wait)snapshots.push([job.nodeIndex,job.progress.current,job.progress.total])}
+  const state=await h.run()
+  const reads=h.events.filter(e=>e.method==='getTransaction')
+  assert.equal(reads.length,16)
+  assert.equal(new Set(reads.map(e=>e.body)).size,1)
+  assert.deepEqual(reads.map(e=>e.url),Array(5).fill([solana.endpoint,...backups]).flat().concat(solana.endpoint))
+  assert.deepEqual(reads.slice(0,4).map(e=>e.at-reads[0].at),[0,0,0,2000])
+  assert.deepEqual(snapshots,Array(5).fill([0,0,1]))
+  assert.deepEqual(state.sync[owner].checked,[sig])
+  assert.equal(h.jobs[0].phase,'done')
+  assert.equal(h.jobs[0].progress.current,1)
+  assert.equal(h.jobs[0].added,0)
+})
+
+test('balance-only approved ring keeps going beyond the old retry and wait limits',async()=>{
+  const h=harness({solana,solanaNodes:backups},(event,i)=>{
+    if(i<8)throw failure(429,75000)
+    return success(event)
+  })
+  await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.deepEqual(h.events.map(e=>e.url),[solana.endpoint,...backups,solana.endpoint,...backups,solana.endpoint,backups[0]])
+  assert.equal(h.events.at(-1).at,250000)
+  assert(h.waits.every(w=>w.continuous))
+})
+
+test('cached throttles are skipped, and pausing during a wrapped cooldown cancels the ring',async()=>{
+  const cfg={solana,solanaNodes:backups}
+  const h=harness(cfg,()=>{throw failure(429,25000)},
+    {cooldowns:{'https://sol.test':{status:429,until:125000}}})
+  h.options.timing.pause=async()=>h.controller.abort()
+  await h.run()
+  assert.deepEqual(h.events.map(e=>e.url),backups)
+  assert.equal(h.jobs[0].phase,'paused')
+  assert.equal(h.jobs[0].nodeIndex,0)
+})
+
+test('per-chain meters count validated balance operations, not pages or retries',async()=>{
+  const cfg={...config,ethereum:{...ethereum,addresses:[eth,eth.toUpperCase().replace('0X','0x')],tokens:{[eth]:{decimals:18}}},
+    include_spl:true,include_sol_stake:true}
+  let bank=0
+  const h=harness(cfg,event=>{
+    if(event.url.includes('osmo.test/cosmos/bank/')){
+      if(++bank===1)throw failure(503)
+      if(bank===2)return {balances:[],pagination:{next_key:'AAAA'}}
+    }
+    if(event.method==='getProgramAccounts')return {result:[]}
+    if(event.method==='eth_call')return {result:'0x1'}
+    return success(event)
+  })
+  h.jobs[0].tx=false
+  const values={}
+  h.options.report=job=>{
+    const {current,total}=job.progress
+    const seen=values[job.chain]??=new Set()
+    seen.add(current+'/'+total)
+  }
+  await h.run()
+  assert.equal(bank,3)
+  assert(h.jobs.every(j=>j.phase==='done'))
+  for(const [key,total] of Object.entries({solana:5,ethereum:2,arbitrum:1,tia:4,sei:4,osmosis:5,ux:6})){
+    assert.deepEqual([...values[key]],Array.from({length:total+1},(_,i)=>i+'/'+total))
+  }
+})
+
+test('multiple owners retain missing details in the meter and do not count cached or duplicate reads',async()=>{
+  const a='A'.repeat(88),b='B'.repeat(88),c='C'.repeat(88),d='D'.repeat(88)
+  const h=harness({solana:{...solana,addresses:[owner,bob]},include_spl:true},event=>{
+    if(event.method==='getSignaturesForAddress')return {result:(event.params[0]===owner?[a,a,b,c]:[d]).map(signature=>({signature}))}
+    if(event.method==='getTransaction'){
+      const sig=event.params[0]
+      if(sig===b)return {result:null}
+      return {result:{transaction:{signatures:[sig]},meta:{err:null,preTokenBalances:[],postTokenBalances:[]}}}
+    }
+    return success(event)
+  },{sync:{[owner]:{checked:[c]}}})
+  const meters=[]
+  h.options.report=job=>{
+    if(job.progress?.stage==='transactions')meters.push({...job.progress})
+    if(job.wait?.status==='details')h.controller.abort()
+  }
+  const state=await h.run()
+  assert(meters.some(p=>p.current===1&&p.total===2&&p.more))
+  assert.deepEqual(meters.at(-1),{stage:'transactions',current:2,total:3,more:false})
+  assert.equal(state.sync[owner].pending[0].signature,b)
+  assert.equal(h.jobs[0].pending,1)
+  assert.equal(h.jobs[0].phase,'paused')
+  assert.equal(h.events.filter(e=>e.method==='getTransaction').length,3)
+})
+
+test('10 second Retry-After on default primary switches immediately and verifies backup without any address',async()=>{
+  const {withNodes,mainnet,mainnetGenesis}=await import('../app/src/main/assets/solana-directory.js')
+  const backup='https://backup.provider.org/'
+  const cfg=withNodes({solana:{addresses:[owner]},include_spl:true},{solanaDirectory:[mainnet,backup]})
+  const sig='H'.repeat(88)
+  const h=harness(cfg,event=>{
+    if(event.method==='getSignaturesForAddress')return {result:[{signature:sig}]}
+    if(event.method==='getGenesisHash')return {id:0,result:mainnetGenesis}
+    if(event.method==='getTransaction'){
+      if(event.url===mainnet)throw failure(429,10000)
+      return {result:{transaction:{signatures:[sig]},meta:{err:null,preTokenBalances:[],postTokenBalances:[]}}}
+    }
+    return success(event)
+  })
+  const final=await h.run()
+  const [first,proof,last]=h.events.slice(-3)
+  assert.equal(first.url,mainnet)
+  assert.equal(proof.url,backup)
+  assert.equal(proof.at,first.at)
+  assert.deepEqual(proof.params,[])
+  assert.equal(proof.method,'getGenesisHash')
+  assert.equal(last.url,backup)
+  assert(last.at-first.at<1000)
+  assert.equal(last.body,first.body)
+  assert.equal(h.waits.length,0)
+  assert(final.sync[owner].complete)
+  assert.equal(h.jobs[0].switches,1)
+})
+
+test('wrong network, unreachable, blocked, or rate-limited backups never receive addresses',async()=>{
+  const {withNodes,mainnet,mainnetGenesis}=await import('../app/src/main/assets/solana-directory.js')
+  const list=['wrong','offline','denied','quota','ok'].map(s=>'https://'+s+'.provider.org/')
+  const cfg=withNodes({solana:{addresses:[owner,bob]}},{solanaDirectory:list})
+  const h=harness(cfg,event=>{
+    if(event.url===mainnet)throw failure(429,10000)
+    if(event.method==='getGenesisHash'){
+      if(event.url===list[0])return {id:0,result:'devnet'}
+      if(event.url===list[1])throw failure(-1)
+      if(event.url===list[2])throw failure(403)
+      if(event.url===list[3])return {error:{code:429}}
+      return {id:0,result:mainnetGenesis}
+    }
+    return success(event)
+  })
+  await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.equal(h.jobs[0].unavailable,2)
+  assert.deepEqual(h.events.filter(e=>e.method==='getGenesisHash').map(e=>e.url),list)
+  assert.deepEqual(h.events.filter(e=>e.method==='getBalance').map(e=>e.url),[mainnet,list[4],list[4]])
+  assert(h.events.filter(e=>e.method==='getGenesisHash').every(e=>e.params.length===0))
+  assert.equal(h.waits.length,0)
+})
+
+test('when all discovered backups fail verification resume on the cooled primary, with no invalid RPCs',async()=>{
+  const {withNodes,mainnet}=await import('../app/src/main/assets/solana-directory.js')
+  const cfg=withNodes({solana:{addresses:[owner]}},{solanaDirectory:['https://bad.provider.org/']})
+  const h=harness(cfg,(event,index)=>{
+    if(index===1)throw failure(429,10000)
+    if(event.method==='getGenesisHash')return {error:{code:-32601}}
+    return success(event)
+  })
+  await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.deepEqual(h.events.map(e=>e.method),['getBalance','getGenesisHash','getBalance'])
+  assert.equal(h.events[2].url,mainnet)
+  assert.equal(h.events[2].at-h.events[0].at,10000)
+})
+
+test('a 429 followed by PublicNode history refusal replays the exact same page on the next verified node',async()=>{
+  const {withNodes,mainnet,mainnetGenesis}=await import('../app/src/main/assets/solana-directory.js')
+  const publicNode='https://solana-rpc.publicnode.com/'
+  const next='https://other.provider.org/'
+  const cfg=withNodes({solana:{addresses:[owner]},include_spl:true},{solanaDirectory:[mainnet,publicNode,next]})
+  const head='M'.repeat(88), before='B'.repeat(88), until='A'.repeat(88), sig='Y'.repeat(88)
+  const prior={cursors:{[owner]:{head,ranges:[{before,until}]}},checked:[head],complete:false}
+  const h=harness(cfg,event=>{
+    if(event.method==='getGenesisHash')return {id:0,result:mainnetGenesis}
+    if(event.method==='getSignaturesForAddress'){
+      if(!event.params[1].before)return {result:[]}
+      if(event.url===mainnet)throw failure(429,10000)
+      if(event.url===publicNode)return {id:event.id,error:{code:-32011,message:'PRIVATE_NODE_DATA'}}
+      return {result:[{signature:sig}]}
+    }
+    if(event.method==='getTransaction')return {result:{transaction:{signatures:[sig]},meta:{err:null,preTokenBalances:[],postTokenBalances:[]}}}
+    return success(event)
+  },{sync:{[owner]:prior}})
+  const final=await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  const pages=h.events.filter(e=>e.method==='getSignaturesForAddress')
+  assert.deepEqual(pages.map(e=>e.url),[mainnet,mainnet,publicNode,next])
+  assert.equal(new Set(pages.slice(1).map(e=>e.body)).size,1)
+  assert.equal(pages[1].params[1].before,before)
+  assert.equal(pages[1].params[1].until,until)
+  assert.deepEqual(h.events.filter(e=>e.method==='getGenesisHash').map(e=>[e.url,e.params]),[[publicNode,[]],[next,[]]])
+  assert.equal(h.events.filter(e=>e.method==='getBalance').length,1)
+  assert.equal(h.events.filter(e=>e.method==='getTransaction').length,1)
+  assert.equal(h.events.at(-1).url,next)
+  assert.equal(h.waits.length,0)
+  assert.equal(h.jobs[0].switches,2)
+  assert.equal(h.jobs[0].pageRetries,1)
+  assert(!JSON.stringify(h.jobs).includes('PRIVATE_NODE_DATA'))
+  assert(final.sync[owner].complete)
+  assert.deepEqual(final.sync[owner].cursors[owner],{head,ranges:[]})
+  assert.deepEqual(final.sync[owner].checked,[head,sig])
+})
+
+test('temporary failures round-trip the same signature page until recovery, with no retry ceiling or tight loop',async()=>{
+  let attempts=0
+  const h=harness({solana,include_spl:true,solanaNodes:backups},event=>{
+    if(event.method!=='getSignaturesForAddress')return success(event)
+    if(++attempts>21)throw Error('too many calls')
+    if(attempts===21)return {result:[]}
+    return {id:event.id,error:{code:-32004}}
+  })
+  const final=await h.run()
+  const pages=h.events.filter(e=>e.method==='getSignaturesForAddress')
+  assert.equal(attempts,21)
+  assert.equal(new Set(pages.map(e=>e.body)).size,1)
+  for(const [i,e] of pages.entries())assert.equal(e.url,[solana.endpoint,...backups][i%3])
+  assert.deepEqual(h.waits.map(w=>w.until-w.at),[2000,4000,8000,16000,32000,60000])
+  assert(h.waits.every(w=>w.status==='history'&&w.continuous))
+  assert.equal(h.jobs[0].phase,'done')
+  assert.equal(h.jobs[0].pageRetries,20)
+  assert(final.sync[owner].complete)
+})
+
+test('failed signature envelopes and temporary transport failures do not turn into empty pages',async()=>{
+  for(const bad of [{id:-1,result:[]},{result:null},{result:{}},{},null,new SyntaxError('not JSON'),
+    failure(-1),failure(503,60000),failure(403)]){
+    const h=harness({solana,include_spl:true,solanaNodes:backups},event=>{
+      if(event.method!=='getSignaturesForAddress')return success(event)
+      if(event.url===solana.endpoint){
+        if(bad instanceof Error)throw bad
+        return bad
+      }
+      return {result:[]}
+    })
+    const final=await h.run()
+    const pages=h.events.filter(e=>e.method==='getSignaturesForAddress')
+    assert.deepEqual(pages.map(e=>e.url),[solana.endpoint,backups[0]])
+    assert.equal(pages[0].body,pages[1].body)
+    assert.equal(h.waits.length,0)
+    assert(final.sync[owner].complete)
+    if(bad?.retryAfterMs)assert.equal(final.cooldowns['https://sol.test'].until,pages[0].at+60000)
+  }
+})
+
+test('unavailable history backup waits for the primary quota instead of probing a denied host again',async()=>{
+  let n=0
+  const h=harness({solana,include_spl:true,solanaNodes:backups},event=>{
+    if(event.method!=='getSignaturesForAddress')return success(event)
+    if(++n===1)throw failure(429,10000)
+    if(event.url===backups[0])return {error:{code:-32601}}
+    if(event.url===backups[1])throw failure(401)
+    return {result:[]}
+  })
+  const final=await h.run()
+  const pages=h.events.filter(e=>e.method==='getSignaturesForAddress')
+  assert.deepEqual(pages.map(e=>e.url),[solana.endpoint,...backups,solana.endpoint])
+  assert.equal(pages[3].at-pages[0].at,10000)
+  assert.equal(h.waits.length,1)
+  assert.equal(h.waits[0].status,429)
+  assert(final.sync[owner].complete)
+})
+
+test('pause a retry with no backup, then resume the unchanged saved range without reloading balances',async()=>{
+  const head='Z'.repeat(88), before='B'.repeat(88), until='A'.repeat(88)
+  const data={cursors:{[owner]:{head,ranges:[{before,until}]}},checked:[head],complete:false}
+  let failing=true
+  const h=harness({solana,include_spl:true},event=>{
+    if(event.method!=='getSignaturesForAddress')return success(event)
+    if(event.params[1].before&&failing)return {error:{code:-32005}}
+    return {result:[]}
+  },{sync:{[owner]:data}})
+  h.options.report=job=>{if(job.wait?.status==='history')h.controller.abort()}
+  const partial=await h.run()
+  assert.equal(h.jobs[0].phase,'paused')
+  assert.deepEqual(partial.sync[owner],data)
+  assert.equal(h.events.filter(e=>e.method==='getSignaturesForAddress').length,2)
+  h.options.signal=new AbortController().signal
+  failing=false
+  const final=await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.equal(h.events.filter(e=>e.method==='getBalance').length,1)
+  const pages=h.events.filter(e=>e.method==='getSignaturesForAddress'&&e.params[1].before)
+  assert.equal(pages.length,2)
+  assert.deepEqual(pages[0].params,pages[1].params)
+  assert.equal(final.sync[owner].complete,true)
+  assert.deepEqual(final.sync[owner].cursors[owner],{head,ranges:[]})
+})
+
+test('invalid signature rows and denied providers never advance or erase history',async()=>{
+  const prior={cursors:{[owner]:{head:'X'.repeat(88),ranges:[]}},complete:false}
+  for(const denied of [false,true]){
+    const h=harness({solana,include_spl:true,solanaNodes:backups},event=>{
+      if(event.method!=='getSignaturesForAddress')return success(event)
+      if(denied)throw failure(403)
+      return {result:[{signature:'malformed'}]}
+    },{sync:{[owner]:prior}})
+    const final=await h.run()
+    assert.equal(h.jobs[0].phase,'failed')
+    assert.match(h.jobs[0].error.message,denied?/檢查權限/:/游標有誤/)
+    assert.equal(h.events.filter(e=>e.method==='getSignaturesForAddress').length,denied?3:1)
+    assert.deepEqual(final.sync[owner],prior)
+  }
+})
+
+test('backup consent from a quota-only version cannot silently authorize history failover',()=>{
+  const cfg={solana,include_spl:true,solanaNodes:backups}
+  const prev=JSON.stringify(['solana',solana.endpoint,[owner],[],true,false,backups])
+  for(const tx of [true,false]){
+    const saved={solana:{scope:prev,tx}}
+    assert.equal(syncPlan(cfg,saved)[0].remembered,false)
+    saved.solana.scope=permissionScope(cfg,'solana',solana.endpoint,tx)
+    assert.equal(syncPlan(cfg,saved)[0].remembered,true)
+  }
+})
+
+test('a pending v1 transaction from an older build is recovered once without reloading checked details',async()=>{
+  const signature='V'.repeat(88),cached='H'.repeat(88),mint='M'.repeat(44)
+  const cfg={solana,include_spl:true}
+  const initial={sync:{[owner]:{checked:[cached],pending:[{signature,slot:91,retry:true}],
+    cursors:{[owner]:{head:cached,ranges:[]}},complete:false}}}
+  const h=harness(cfg,e=>{
+    if(e.method==='getSignaturesForAddress'){
+      assert.equal(e.params[1].until,cached)
+      return {result:[]}
+    }
+    if(e.method!=='getTransaction')return success(e)
+    assert.equal(e.params[0],signature)
+    assert.equal(e.params[1].commitment,'finalized')
+    if(e.params[1].maxSupportedTransactionVersion!==1)return {error:{code:-32015}}
+    const token=amount=>({owner,mint,accountIndex:3,uiTokenAmount:{amount,decimals:3}})
+    return {result:{version:1,slot:91,blockTime:1700000000,transaction:{signatures:[signature]},
+      meta:{err:null,preTokenBalances:[token('1200')],postTokenBalances:[token('1950')]}}}
+  },initial)
+  const first=await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.equal(first.rows[0].deltas[mint],.75)
+  assert.equal(first.sync[owner].complete,true)
+  assert.deepEqual(first.sync[owner].pending,[])
+  assert.deepEqual(first.sync[owner].checked,[cached])
+  h.options.jobs=syncPlan(cfg)
+  assert.deepEqual((await h.run()).rows,first.rows)
+  assert.equal(h.events.filter(e=>e.method==='getTransaction').length,1)
+})
+
+test('version mismatch, missing history, timeout and quota cycle through approved providers before raw v1 succeeds',async()=>{
+  const signature='S'.repeat(88),mint='M'.repeat(44)
+  const servers=[solana.endpoint,...backups,'https://fourth.test/']
+  const probes=[]
+  const h=harness({solana,include_spl:true,solanaNodes:servers.slice(1)},e=>{
+    if(e.method==='getSignaturesForAddress')return {result:[{signature,slot:81}]}
+    if(e.method!=='getTransaction')return success(e)
+    const [sig,options]=e.params
+    assert.equal(sig,signature)
+    assert.equal(options.maxSupportedTransactionVersion,1)
+    assert.equal(options.commitment,'finalized')
+    probes.push([e.url,options.encoding])
+    if(probes.length===1)return {id:e.id,error:{code:-32015,message:'PRIVATE'}}
+    if(probes.length===2)return {result:null}
+    if(probes.length===3)throw failure(-1)
+    if(probes.length===4)throw failure(429,60000)
+    return {id:e.id,result:{version:1,slot:81,blockTime:1700000000,transaction:{signatures:[sig]},
+      meta:{err:null,preTokenBalances:[],postTokenBalances:[{owner,mint,uiTokenAmount:{amount:'17',decimals:1}}]}}}
+  })
+  const final=await h.run()
+  assert.deepEqual(probes,[...servers,servers[0]].map((url,i)=>[url,i?'json':'jsonParsed']))
+  assert.equal(h.jobs[0].phase,'done')
+  assert.equal(final.rows.length,1)
+  assert.equal(final.rows[0].deltas[mint],1.7)
+  assert(final.sync[owner].complete)
+  assert(!JSON.stringify(h.jobs[0].events).includes('PRIVATE'))
+  assert.deepEqual(h.jobs[0].events.map(e=>e.kind),['rpc','missing','offline','quota'])
+})
+
+test('a v0 compatibility probe for invalid params stays with that provider even on HTTP 429',async()=>{
+  const signature='S'.repeat(88),probes=[]
+  const h=harness({solana,include_spl:true,solanaNodes:backups},e=>{
+    if(e.method==='getSignaturesForAddress')return {result:[{signature}]}
+    if(e.method!=='getTransaction')return success(e)
+    const version=e.params[1].maxSupportedTransactionVersion
+    probes.push([e.url,version])
+    if(e.url===solana.endpoint){
+      if(version===1)return {id:e.id,error:{code:-32602}}
+      throw failure(429)
+    }
+    return {result:{version:0,transaction:{signatures:[signature]},meta:{err:null,preTokenBalances:[],postTokenBalances:[]}}}
+  })
+  const final=await h.run()
+  assert.deepEqual(probes,[[solana.endpoint,1],[solana.endpoint,0],[backups[0],1]])
+  assert.deepEqual(final.sync[owner].checked,[signature])
+  assert.equal(h.jobs[0].phase,'done')
+})
+
+test('persistent nulls and RPC detail failures rotate until resolved without starving the next owner',async()=>{
+  const signatures=['G','H','J'].map(c=>c.repeat(88))
+  const seen=[]
+  let misses=0
+  const h=harness({solana:{...solana,addresses:[owner,bob]},include_spl:true,solanaNodes:backups},e=>{
+    if(e.method==='getSignaturesForAddress')return {result:(e.params[0]===owner?signatures.slice(0,2):signatures.slice(2)).map(signature=>({signature}))}
+    if(e.method==='getTransaction'){
+      const signature=e.params[0]
+      seen.push(signature)
+      if(signature===signatures[0]&&++misses<=8){
+        if(misses===1)return {error:{code:-32011,message:'secret'}}
+        return {result:null}
+      }
+      return {result:{transaction:{signatures:[signature]},meta:{err:null,preTokenBalances:[],postTokenBalances:[]}}}
+    }
+    return success(e)
+  })
+  const final=await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.equal(h.events.filter(e=>e.method==='getBalance').length,2)
+  assert.equal(h.events.filter(e=>e.method==='getSignaturesForAddress').length,2)
+  assert.deepEqual(seen.slice(0,4),[signatures[0],signatures[1],signatures[0],signatures[2]])
+  assert.equal(seen.length,11)
+  assert(h.waits.every(w=>w.status==='details'&&w.continuous&&w.pending===1))
+  assert.deepEqual(h.waits.map(w=>w.until-w.at),[2000,4000,8000,16000,32000,60000,60000])
+  assert.equal(h.jobs[0].pending,0)
+  assert.equal(h.jobs[0].issueCount,8)
+  assert.equal(h.jobs[0].events.length,6)
+  assert.equal(h.jobs[0].progress.current,3)
+  assert.equal(h.jobs[0].progress.total,3)
+  assert(final.sync[owner].complete&&final.sync[bob].complete)
+  assert.deepEqual(h.events.filter(e=>e.params[0]===signatures[0]).map(e=>e.url),Array(3).fill([solana.endpoint,...backups]).flat())
+})
+
+test('transient backup verification outage is retried without disclosing wallet data first',async()=>{
+  const {mainnetGenesis}=await import('../app/src/main/assets/solana-directory.js')
+  const h=harness({solana,solanaNodes:[backups[0]],discovered:[backups[0]]},(e,i)=>{
+    if(i===1)throw failure(429,30000)
+    if(i===2)throw failure(-1)
+    if(e.method==='getGenesisHash')return {id:0,result:mainnetGenesis}
+    return success(e)
+  })
+  await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.deepEqual(h.events.map(e=>e.method),['getBalance','getGenesisHash','getGenesisHash','getBalance'])
+  assert.equal(h.events.at(-1).url,backups[0])
+  assert(h.events.at(-1).at<130000)
+})
+
+test('backup remains untrusted while its RPC is unhealthy and rotates on malformed balance replies',async()=>{
+  const {mainnetGenesis}=await import('../app/src/main/assets/solana-directory.js')
+  const h=harness({solana,solanaNodes:backups,discovered:backups},(e,i)=>{
+    if(i===1)return {result:null,status:429}
+    if(i===2)return {id:0,error:{code:-32005}}
+    if(e.method==='getGenesisHash')return {id:0,result:mainnetGenesis}
+    if(i===4)return {id:-999,result:{value:999}}
+    return success(e)
+  })
+  await h.run()
+  assert.deepEqual(h.events.map(e=>e.method),['getBalance','getGenesisHash','getGenesisHash','getBalance','getGenesisHash','getBalance'])
+  assert.deepEqual(h.events.map(e=>e.url),[solana.endpoint,...backups,backups[1],backups[0],backups[0]])
+  assert.deepEqual(h.jobs[0].events.map(e=>e.kind),['quota','rpc','rpc'])
+  assert.equal(h.jobs[0].phase,'done')
+})
+
+test('an older transfer cached for the sender triggers a balance check on the other approved owner, including 429 failover',async()=>{
+  const mint='M'.repeat(44), signature='D'.repeat(88)
+  const rows=[{owner,signature,deltas:{[mint]:-35},time:1700000000000}]
+  const config={solana:{...solana,addresses:[owner,bob],tokens:{[mint]:{}}},include_spl:true,solanaNodes:backups}
+  let attempts=0
+  const h=harness(config,event=>{
+    const {method,params}=event
+    if(method!=='getTokenAccountsByOwner'||!params[1].mint||params[0]!==bob)return success(event)
+    if(!attempts++)throw failure(429)
+    const info={owner:bob,mint,tokenAmount:{amount:'1234',decimals:2}}
+    return {result:{value:[{pubkey:'C'.repeat(44),account:{data:{parsed:{info}}}}]}}
+  },{rows,holdings:{solana:{'@native':10}}})
+  h.jobs[0].tx=false
+  const profile=await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.equal(profile.holdings.solana[mint],12.34)
+  assert.equal(h.jobs[0].audit.recovered,1)
+  assert.deepEqual(profile.rows,rows)
+  const lookups=h.events.filter(e=>e.params?.[1]?.mint)
+  assert.deepEqual(lookups.map(e=>e.url),[...backups,solana.endpoint])
+  assert.deepEqual(lookups.map(e=>e.params[0]),[owner,bob,bob])
+  assert.deepEqual(lookups[1].params,lookups[2].params)
+  assert(!h.events.some(e=>e.method==='getTransaction'||e.method==='getSignaturesForAddress'))
+})
+
+test('a single indexed transaction keeps both configured owners and does not fetch the archived signature again',async()=>{
+  const mint='M'.repeat(44), signature='D'.repeat(88)
+  const config={solana:{...solana,addresses:[owner,bob]},include_spl:true}
+  const leg=(owner,accountIndex)=>({accountIndex,owner,mint,uiTokenAmount:{amount:'100',decimals:1}})
+  const h=harness(config,e=>{
+    if(e.method==='getSignaturesForAddress')return {result:e.params[0]===owner?[{signature}]:[]}
+    if(e.method==='getTransaction')return {result:{slot:111,blockTime:1700000000,transaction:{signatures:[signature]},
+      meta:{err:null,preTokenBalances:[leg(owner,0)],postTokenBalances:[leg(bob,1)]}}}
+    return success(e)
+  })
+  const result=await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.deepEqual(result.rows.map(r=>[r.owner,r.deltas[mint]]).sort(),[[owner,-10],[bob,10]])
+  assert.equal(h.events.filter(e=>e.method==='getTransaction').length,1)
+  h.options.jobs=syncPlan(config)
+  assert.deepEqual((await h.run()).rows,result.rows)
+  assert.equal(h.events.filter(e=>e.method==='getTransaction').length,1)
+})
+
+test('a SOL-only refresh preserves known token holdings and does not confirm missing amounts',async()=>{
+  const mint='M'.repeat(44), extra='D'.repeat(44)
+  const h=harness({solana:{...solana,tokens:{[mint]:{},[extra]:{}}},include_spl:false},success,
+    {holdings:{solana:{'@native':7,[mint]:2}},splChecked:100,costs:{TESTx:2}})
+  const profile=await h.run()
+  assert.deepEqual(profile.holdings.solana,{'@native':1,[mint]:2})
+  assert.equal(profile.splChecked,100)
+  assert.deepEqual(profile.costs,{TESTx:2})
+  assert.match(h.jobs[0].warnings[0],/未啟用 SPL/)
+  assert.deepEqual(h.events.map(e=>e.method),['getBalance'])
+})
+
+test('SOL-only sync keeps the raw SPL snapshot with its holdings, and the next SPL update replaces both',async()=>{
+  const mint='M'.repeat(44),now=Date.now()
+  const cfg={solana:{...solana,tokens:{[mint]:{symbol:'NVDAx',coingecko:'nvidia-xstock'}}},include_spl:false}
+  const h=harness(cfg,success,{
+    holdings:{solana:{'@native':7,[mint]:2.1}},
+    nativeDetails:{solana:{liquid:5,staked:2,rawBalances:{[mint]:2}}},
+    rows:[{owner,time:now-1000,signature:'sig',deltas:{[mint]:2,[stable.USDC]:-20}}]
+  })
+  const saved=await h.run()
+  assert.deepEqual(h.events.map(e=>e.method),['getBalance'])
+  assert.equal(saved.nativeDetails.solana.liquid,1)
+  assert.equal(saved.nativeDetails.solana.staked,undefined)
+  assert.deepEqual(saved.nativeDetails.solana.rawBalances,{[mint]:2})
+  const quote=()=>({time:now,price:15,series:[[now-2000,12]]})
+  const book=buildPortfolio(cfg,saved.holdings,saved.rows,quote,'USD',now,{}, {},saved.nativeDetails.solana.rawBalances)
+  for(const asset of [book.assets.find(a=>a.mint===mint),book.stockView.assets.find(a=>a.equity)]){
+    assert.equal(asset.qty,2.1)
+    assert.equal(asset.cost,20)
+    assert.deepEqual(asset.qtySeries.map(p=>p[1]),[0,2.1,2.1])
+    assert.deepEqual(asset.valueSeries.map(p=>p[1]),[0,2.1*12,31.5])
+  }
+  const next=harness({...cfg,include_spl:true},e=>{
+    if(e.method!=='getTokenAccountsByOwner'||!e.params[1].programId?.startsWith('Tokenz'))return success(e)
+    const info={mint,owner,tokenAmount:{amount:'3000000',decimals:6,uiAmountString:'3'}}
+    return {result:{value:[{pubkey:bob,account:{data:{parsed:{info}}}}]}}
+  },saved)
+  next.jobs[0].tx=false
+  const updated=await next.run()
+  assert.equal(updated.holdings.solana[mint],3)
+  assert.equal(updated.nativeDetails.solana.rawBalances,undefined)
+})
+
+test('balance-only permission covers the exact Solana mints, including portfolio tokens',()=>{
+  const cfg={solana:{...solana,tokens:{['M'.repeat(44)]:{}}},include_spl:true}
+  const scope=permissionScope(cfg,'solana',solana.endpoint,false)
+  const approvals={solana:{tx:false,scope}}
+  assert(syncPlan(cfg,approvals)[0].remembered)
+  cfg.solana.portfolios=[{tokens:{['D'.repeat(44)]:{}}}]
+  assert(!syncPlan(cfg,approvals)[0].remembered)
+})
+
+test('a lagging RPC cannot silently replace newer inventory with zero balances',async()=>{
+  const h=harness({solana,include_spl:true,solanaNodes:backups},(e,n)=>{
+    if(e.method==='getBalance')return success(e)
+    return {result:{context:{slot:n===3?75:76},value:[]}}
+  })
+  h.jobs[0].tx=false
+  await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.equal(h.events.length,4)
+  assert.deepEqual(h.events[2].params,h.events[3].params)
+  assert.equal(h.events[2].params[2].minContextSlot,76)
+  assert.equal(h.events[3].url,backups[0])
+})
+
+test('old Osmosis LCD approval never grants order access, and opting out persists',async()=>{
+  const cfg={osmosis:config.osmosis}
+  const scope=permissionScope(cfg,'osmosis',cfg.osmosis.endpoint,false,false)
+  const legacy=JSON.stringify(JSON.parse(scope).slice(0,6))
+  assert.equal(syncPlan(cfg,{osmosis:{scope:legacy}})[0].remembered,false)
+  const jobs=syncPlan(cfg,{osmosis:{scope,tx:false,orders:false}})
+  assert(jobs[0].remembered&&!jobs[0].orders)
+  const h=harness(cfg,success)
+  h.options.jobs=jobs
+  const profile=await h.run()
+  assert.equal(jobs[0].phase,'done')
+  assert(!h.events.some(event=>event.method==='orders'))
+  assert(!profile.nativeDetails.osmosis.orders)
+})
+test('SQS 429 retries only the auxiliary request, failed snapshots preserve balances, complete empty results clear escrow',async()=>{
+  const cfg={osmosis:config.osmosis}
+  const previous={holdings:{osmosis:{'@native':23}},nativeDetails:{osmosis:{liquid:20,orders:{locked:{uosmo:3}}}}}
+  let attempts=0
+  const run=partial=>harness(cfg,event=>{
+    if(event.method!=='orders')return success(event)
+    if(!attempts++)throw failure(429,1234)
+    return {orders:[],is_best_effort:partial}
+  },previous)
+  const h=run(true)
+  const result=await h.run()
+  assert.equal(attempts,2)
+  assert.equal(h.events.length,6)
+  assert.equal(h.jobs[0].phase,'failed')
+  assert.deepEqual(result.nativeDetails,previous.nativeDetails)
+  assert.deepEqual(result.holdings,previous.holdings)
+  const next=run(false)
+  const updated=await next.run()
+  assert.equal(next.jobs[0].phase,'done')
+  assert.equal(updated.holdings.osmosis['@native'],0)
+  assert.deepEqual(updated.nativeDetails.osmosis.orders,{locked:{},claimable:{},rows:[]})
+})

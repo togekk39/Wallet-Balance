@@ -1,0 +1,28 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "transaction": { "signatures": ["sample-buy"] },
+    "blockTime": 1797282000,
+    "slot": 123456,
+    "meta": {
+      "err": null,
+      "preTokenBalances": [
+        {
+          "owner": "SAMPLE_OWNER",
+          "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "accountIndex": 1,
+          "uiTokenAmount": {"amount": "360000000", "decimals": 6}
+        }
+      ],
+      "postTokenBalances": [
+        {
+          "owner": "SAMPLE_OWNER",
+          "mint": "MINT_ADDR_NVDAx",
+          "accountIndex": 2,
+          "uiTokenAmount": {"amount": "3000000", "decimals": 6}
+        }
+      ]
+    }
+  }
+}

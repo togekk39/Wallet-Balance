@@ -1,0 +1,31 @@
+plugins {
+    id 'com.android.application' version '8.9.3'
+}
+
+android {
+    namespace = 'app.luma.wallet'
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = 'app.luma.wallet'
+        def beta = providers.gradleProperty('lumaBetaCode')
+        manifestPlaceholders = [appLabel: beta.isPresent() ? 'Luma Beta' : 'Luma']
+        if (beta.isPresent()) {
+            applicationIdSuffix = '.beta'
+            versionNameSuffix = '-beta'
+        }
+        minSdk = 26
+        targetSdk = 35
+        versionCode = beta.isPresent() ? beta.get().toInteger() : 30
+        versionName = '1.6.7'
+    }
+
+    sourceSets {
+        main.setRoot('app/src/main')
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
+    }
+}

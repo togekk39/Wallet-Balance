@@ -1,0 +1,275 @@
+import {endpoints, readBalances, syncTransactions, watchedMints, solanaBackups, reviewTransaction} from './rpc.js'
+import {checkRunning, nodeRequests, sleep} from './retry.js'
+import {sqs,feeHost} from './orders.js'
+
+export const owners=(c,k)=>[...new Set((c[k]?.addresses||[]).map(x=>x.trim()))].sort()
+
+// Match the full approved URL, including path and query. Only the host is
+// displayed because a path or query can contain a node API key.
+export function permissionScope(config,chain,url,tx,orders=false){
+  const sol=chain==='solana'
+  const contracts=sol&&config.include_spl?[...watchedMints(config)].sort():
+    ['ethereum','arbitrum'].includes(chain)?Object.keys(config[chain].tokens||{}).sort():[]
+  const scope=[chain,url,owners(config,chain),contracts,sol&&!!config.include_spl,sol&&!!config.include_sol_stake]
+  if(sol&&config.solanaNodes?.length)scope.push(config.solanaNodes)
+  if(sol&&config.discovered?.length)scope.push(config.discovered)
+  // Reconfirm old grants before using backups for transport failures or
+  // missing details, even if the list of origins has not changed.
+  if(sol&&config.solanaNodes?.length)scope.push('provider-failover-v2')
+  if(sol&&contracts.length)scope.push('spl-balance-v1',!!tx)
+  if(sol&&config.include_sol_stake||chain==='ux')scope.push('native-stake-v1')
+  // Never use an old LCD-only approval for the additional SQS host.
+  if(chain==='osmosis')scope.push('osmosis-orders-v1',!!orders)
+  return JSON.stringify(scope)
+}
+export function validApprovals(config,approvals){
+  const valid={}
+  for(const [chain,url] of Object.entries(endpoints(config))){
+    const saved=approvals?.[chain]
+    if(saved&&saved.scope===permissionScope(config,chain,url,saved.tx,saved.orders))valid[chain]=saved
+  }
+  return valid
+}
+
+export function syncPlan(config,approvals,only){
+  const approved=validApprovals(config,approvals)
+  return Object.entries(endpoints(config)).filter(([chain])=>!only||chain===only)
+    .map(([chain,endpoint])=>({
+      chain,endpoint,remembered:!!approved[chain],
+      backups:chain==='solana'?solanaBackups(endpoint,config.solanaNodes):[],
+      tx:chain==='solana'&&!!config.include_spl&&(approved[chain]?.tx??true),
+      orders:chain==='osmosis'&&(!approved[chain]||approved[chain].orders===true),
+      accounts:{},warnings:[],added:0,phase:'queued'
+    }))
+}
+
+// The bridge permits only ONE approved endpoint at a time. Do not interleave
+// node/query/close operations. Serialize read-modify-write commits separately
+// to prevent concurrent chains from overwriting each other's snapshots.
+function serialized(){
+  let tail=Promise.resolve()
+  return task=>{
+    const result=tail.then(task)
+    tail=result.catch(()=>{})
+    return result
+  }
+}
+
+async function updateChain(config,job,request,current,commit,signal,report,{now=Date.now,pause=sleep},orderRequest){
+  const wait=async (ms,pending)=>{
+    const until=now()+ms
+    job.wait={status:'details',until,pending,continuous:true}
+    report(job)
+    checkRunning(signal)
+    await pause(ms,signal)
+    checkRunning(signal)
+    job.wait=null
+  }
+  const {chain,endpoint,accounts}=job
+  const meter=progress=>{
+    job.progress=progress
+    report(job)
+  }
+  if(job.reviewing){
+    if(chain!=='solana'||!job.tx||!job.review)throw Error('請重新選擇要核對的交易')
+    job.phase='transactions'
+    meter({stage:'transactions',current:0,total:1})
+    let delay=2000, review
+    while(!(review=await reviewTransaction(config,request,current().rows,job.review))){
+      await wait(delay,1)
+      delay=Math.min(60000,delay*2)
+    }
+    checkRunning(signal)
+    await commit(()=>({review}))
+    job.different=review.different
+    job.progress.current=1
+    return true
+  }
+  if(!job.balancesSaved){
+    const warnings=new Set()
+    const spl=chain==='solana'&&config.include_spl
+    const audit={},breakdown={}
+    const balances=await readBalances(config,chain,request,{
+      audit,breakdown,orderRequest,previous:current().holdings?.solana,rows:current().rows,recheck:job.recheck,
+      accounts,onWarning:t=>warnings.add(t),
+      onBalance:(current,total)=>meter({stage:job.orders&&current>=4*owners(config,chain).length?'orders':'balances',current,total})
+    })
+    checkRunning(signal)
+    const nativeOnly=chain==='solana'&&!spl
+    if(nativeOnly&&watchedMints(config).size)warnings.add('未啟用 SPL 查詢，本次只更新 SOL。請到「錢包 → Solana」開啟。')
+    const savedAt=Date.now()
+    await commit(state=>{
+      const details={...breakdown,time:savedAt}
+      // The raw and display quantities belong to the same SPL snapshot.
+      // Refresh all SOL fields, including removing stale staking details.
+      const rawBalances=state.nativeDetails?.solana?.rawBalances
+      if(nativeOnly&&rawBalances)details.rawBalances=rawBalances
+      return {
+        holdings:{...state.holdings,[chain]:nativeOnly?{...state.holdings?.solana,...balances}:balances},
+        nativeDetails:{...state.nativeDetails,[chain]:details},
+        dates:{...state.dates,[chain]:savedAt},
+        ...(spl?{splChecked:savedAt}:{}),
+        costs:spl?{}:state.costs
+      }
+    })
+    if(spl)job.audit=audit
+    job.warnings=[...warnings]
+    job.balancesSaved=true
+    job.progress.current=job.progress.total
+  }
+  if(!job.tx)return true
+  job.phase='transactions'
+  let processed=0,known=0
+  const memo=new Map()
+  const list=owners(config,'solana')
+  const unresolved=new Set()
+  async function scan(owner,i,repairOnly){
+    checkRunning(signal)
+    const state=current()
+    const other=state.rows.filter(r=>r.owner!==owner)
+    const included=new Set(other.map(r=>r.owner+'\0'+r.signature))
+    const data=JSON.parse(JSON.stringify({...state.sync[owner],rows:state.rows.filter(r=>r.owner===owner)}))
+    const update=async({rows,...cursor})=>{
+      const count=current().rows.length
+      // Drop a pending comparison if newly discovered rows changed either
+      // side. A future manual correction should always use the latest data.
+      await commit(latest=>({rows:[...other,...rows],sync:{...latest.sync,[owner]:cursor},
+        ...(latest.review && other.length+rows.length!==count ? {review:null} : {})}))
+      job.added+=current().rows.length-count
+      report(job)
+      checkRunning(signal)
+    }
+    const onMeter=({current,total,more,deferred,repairing})=>{
+      job.deferred=deferred
+      job.repairing=repairOnly||repairing
+      const progress={stage:'transactions',current:processed+current,total:repairOnly?known:known+total,
+        more:!repairOnly&&(more||i+1<list.length)}
+      job.pending=progress.total-progress.current
+      meter(progress)
+    }
+    const result=await syncTransactions(owner,endpoint,data,request,update,{
+      accounts:accounts[owner]||[],limit:40,memo,drain:true,onMeter,repairOnly,
+      owners:list,onRelated:row=>{
+        const key=row.owner+'\0'+row.signature
+        if(included.has(key))return
+        included.add(key)
+        other.push(row)
+      }
+    })
+    // Count checked details, including those with no SPL delta. Keep missing
+    // archive entries in the denominator while moving to subsequent owners.
+    processed=job.progress.current
+    known=job.progress.total
+    if(result.complete)unresolved.delete(owner)
+    else unresolved.add(owner)
+  }
+  for(const [i,owner] of list.entries())await scan(owner,i,false)
+  // Let every owner finish their pages before another pass over only missing
+  // signatures. Never refetch the head, balances or already checked details.
+  let delay=2000
+  while(unresolved.size){
+    await wait(delay,known-processed)
+    const before=processed
+    for(const owner of unresolved)await scan(owner,0,true)
+    delay=processed>before?2000:Math.min(60000,delay*2)
+  }
+  return true
+}
+
+// Jobs retain already-saved balances and token accounts for "retry unfinished"
+// in this sheet. Durable trade checkpoints survive process death separately.
+export async function runSync({config,jobs,call,current,save,signal,report=()=>{},timing={}}){
+  const network=serialized(), write=serialized()
+  const commit=patch=>write(()=>save(patch(current()),false))
+  const now=timing.now??Date.now
+  const groups=new Map(),paces=new Map()
+  function paceFor(origin){
+    if(!paces.has(origin))paces.set(origin,{next:0,slow:0})
+    return paces.get(origin)
+  }
+  for(const job of jobs){
+    if(job.phase==='done')continue
+    const origin=new URL(job.endpoint).origin
+    if(!groups.has(origin))groups.set(origin,[])
+    groups.get(origin).push(job)
+    Object.assign(job,{phase:'queued',wait:null,error:null,pending:null,progress:null,activeHost:null,nodeIndex:0,switches:0,unavailable:0,pageRetries:0,deferred:0,repairing:false})
+  }
+  await Promise.all([...groups].map(async([origin,group])=>{
+    const cooldown=host=>current().cooldowns?.[host]
+    const remember=(block,host)=>commit(state=>{
+      const active=Object.entries(state.cooldowns||{}).filter(([,item])=>item.until>now())
+      return {cooldowns:{...Object.fromEntries(active),[host]:block}}
+    })
+    for(const job of group){
+      const {chain,endpoint}=job
+      try{
+        checkRunning(signal)
+        const backups=chain==='solana'?solanaBackups(endpoint,config.solanaNodes):[]
+        if(endpoints(config)[chain]!==endpoint || JSON.stringify(job.backups||[])!==JSON.stringify(backups) ||
+           (job.tx&&(chain!=='solana'||!config.include_spl))||(job.orders&&chain!=='osmosis')){
+          throw Error('請重新確認節點與同步範圍')
+        }
+        if(backups.length)job.activeHost=new URL(endpoint).host
+        job.phase=job.balancesSaved&&job.tx?'transactions':'balances'
+        const send=(url,body,gap,server)=>network(async()=>{
+          checkRunning(signal)
+          try{
+            await call('node',server.url)
+            checkRunning(signal)
+            server.pace.next=now()+gap
+            const response=await call('query',JSON.stringify({url,body:body?JSON.stringify(body):''}))
+            return JSON.parse(response)
+          }finally{
+            await call('node','')
+          }
+        })
+        const callbacks={
+          endpoint,signal,send,pace:paceFor(origin),backups,paceFor,cooldown,remember,...timing,
+          discovered:chain==='solana'?config.discovered:[],
+          onIssue:event=>{
+            const list=job.events??=[]
+            job.issueCount=(job.issueCount||0)+1
+            const last=list[list.length-1]
+            if(last&&['method','node','kind','code'].every(k=>last[k]===event[k])){
+              last.count++
+              last.at=event.at
+            }else{
+              list.push({...event,count:1})
+              if(list.length>6)list.shift()
+            }
+          },
+          onUnavailable:()=>{job.unavailable++},
+          onPageRetry:()=>{job.pageRetries++},
+          onSwitch:(host,index)=>{job.activeHost=host;job.nodeIndex=index;job.switches++;report(job)},
+          onWait:wait=>{job.wait=wait;report(job)}
+        }
+        const request=nodeRequests(callbacks)
+        // Independent retry/cooldown per public host. Do not use the user's
+        // LCD query string or credentials for either auxiliary request.
+        const sources=new Map()
+        const orderRequest=job.orders?async url=>{
+          const host=new URL(url).origin
+          if(host!==sqs&&host!==feeHost)throw Error('掛單查詢來源不符')
+          if(!sources.has(host))sources.set(host,nodeRequests({
+            ...callbacks,endpoint:host,pace:paceFor(host),
+            onIssue:event=>callbacks.onIssue({...event,method:host===sqs?'SQS':'get_maker_fee'}),
+            send:(target,body,gap,server)=>network(async()=>{
+              checkRunning(signal)
+              server.pace.next=now()+gap
+              return JSON.parse(await call('orders',target))
+            })
+          }))
+          return sources.get(host)(url)
+        }:undefined
+        const complete=await updateChain(config,job,request,current,commit,signal,report,timing,orderRequest)
+        job.phase=complete?'done':'partial'
+      }catch(error){
+        job.phase=signal.aborted?'paused':'failed'
+        if(!signal.aborted)job.error=error
+      }finally{
+        job.wait=null
+        report(job)
+      }
+    }
+  }))
+}

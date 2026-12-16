@@ -1,0 +1,116 @@
+fiat: [USD, EUR, TWD]
+include_sol_stake: true
+include_spl: true
+
+solana:
+  endpoint: "https://api.mainnet-beta.solana.com" # 可省略使用預設池
+  addresses:
+    - "你的SOL地址1"
+    - "你的SOL地址2"
+  tokens:
+    "MINT_ADDR_NVDAx": { symbol: NVDAx, coingecko: "nvdax" }
+    "MINT_ADDR_AAPLx": { symbol: AAPLx, coingecko: "aaplx", exclude_from_pnl: true } # 排除於 Solana 法幣小計的今日總損益與總損益；仍計入法幣小計總市值與總成本
+    "MINT_ADDR_INTCx": { symbol: INTCx, coingecko: "intcx", manual_cost: { amount: 25000, currency: "TWD" } } # 有填 manual_cost 會優先使用，不掃交易成本
+    "MINT_ADDR_ASMLx": { symbol: ASMLx, coingecko: "asmlx", hide_cost_pnl: true } # 隱藏該幣別成本/損益輸出
+    "MINT_ADDR_TSLAx": { symbol: TSLAx, coingecko: "tslax", exclude_from_subtotal_and_total: true } # 排除於 Solana 法幣小計與總計
+  portfolio:
+    name: "US Tech Basket"
+    tokens:
+      "MINT_ADDR_NVDAx": { symbol: NVDAx, coingecko: "nvidia-xstock", target_pct: 40 }
+      "MINT_ADDR_AAPLx": { symbol: AAPLx, coingecko: "apple-xstock", target_pct: 60, exclude_from_pnl: true }
+      "MINT_ADDR_TSLAx": { symbol: TSLAx, coingecko: "tesla-xstock", exclude_from_subtotal_and_total: true }
+  # Solana token rule 可用欄位：
+  # - symbol
+  # - coingecko
+  # - target_pct
+  # - manual_cost: { amount, currency }
+  # - exclude_from_pnl: true/false (預設 false；只排除於今日總損益與總損益，仍計入總市值與總成本；舊鍵 exclude_from_chain_summary 仍相容)
+  # - hide_cost_pnl: true/false (預設 false)
+  # - exclude_from_subtotal_and_total: true/false (預設 false)
+  portfolio:
+    name: "US Tech Basket2"
+    tokens:
+      - "MINT_ADDR_INTCx": { symbol: INTCx, coingecko: "intel-xstock" }
+      - "MINT_ADDR_ASMLx": { symbol: ASMLx, coingecko: "asml-xstock" }
+
+# Cosmos 系鏈：Celestia
+# denom 會自動除以 1e6，小數不用另外設定
+tia:
+  # endpoint: "https://celestia-api.polkachu.com"
+  addresses:
+    - "celestia1xxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  tokens:                        # denom/base_denom -> 價格規則
+    "utia": { symbol: TIA, coingecko: "celestia" }
+    # "stTIA": { symbol: stTIA, peg: { base: "TIA", ratio: 1.0 } }
+
+# Cosmos 系鏈：Sei
+sei:
+  # endpoint: "https://rest.sei-apis.com"
+  addresses:
+    - "sei1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  tokens:
+    "usei": { symbol: SEI, coingecko: "sei-network" }
+
+# Cosmos 系鏈：Osmosis
+osmosis:
+  # endpoint: "https://lcd.osmosis.zone"
+  addresses:
+    - "osmo1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  tokens:
+    "uosmo": { symbol: OSMO, coingecko: "osmosis" }
+
+# UX / Umee：借貸倉位 + IBC 代幣
+ux:
+  endpoint: "https://umee-api.polkachu.com"
+  addresses:
+    - "ux1你的實際地址..."
+  tokens:
+    "uumee": { symbol: UX, coingecko: "ux-chain" }
+    # 其他抵押/借款使用的 denom 也需要在這裡設定
+
+# Namada：含 盾池 估值
+namada:
+  # endpoint: "https://api.namada.info"   # 可省略採用預設
+  addresses:
+    - "tnam1你的地址..."
+  tokens:
+    "unam": { symbol: NAM, coingecko: "namada" }
+    # 其他 shielded denom 也要在此補上對應規則
+  shielded:
+    by_denom: {}
+    by_symbol: {}
+
+# Secret Network：SNIP-20（Permit 查詢）
+secret:
+  chain_id: "secret-4"
+  endpoint: "https://lcd.secret...." # 可省略改用 lcd_urls 自動挑選
+  lcd_urls:
+    - "https://secretnetwork-api.lavenderfive.com:443"
+  owners:
+    - address: "secret1你的地址..."
+      permit_file: "permit.json"
+      tokens: ["SILK"]
+  # Secret SNIP-20（需合約地址）設定已移除，合約資訊改由 permit.json 提供
+  # native_tokens 與 pools 皆改由 permit.json 提供
+
+# 價格來源：依序嘗試
+price:
+  show_current_prices: false # true 時在代幣明細顯示各幣目前單價
+  sources:
+    - kind: coingecko
+      simple_price_url: "https://api.coingecko.com/api/v3/simple/price"
+    - kind: cryptocompare
+      price_url: "https://min-api.cryptocompare.com/data/price"
+      api_key_env: CRYPTOCOMPARE_API_KEY
+
+# EVM：Ethereum / Arbitrum 原生 ETH 與指定 ERC-20 資產
+ethereum:
+  endpoint: "https://your-ethereum-rpc.example"
+  addresses: ["0x你的Ethereum地址"]
+  tokens:
+    "0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48": { symbol: USDC, coingecko: usd-coin, decimals: 6 }
+arbitrum:
+  endpoint: "https://your-arbitrum-rpc.example"
+  addresses: ["0x你的Arbitrum地址"]
+  tokens:
+    "0xaf88d065e77c8cC2239327C5EDb3A432268e5831": { symbol: USDC, coingecko: usd-coin, decimals: 6 }

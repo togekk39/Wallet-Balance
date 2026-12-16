@@ -1,0 +1,10 @@
+{
+  "sol": {
+    "liq": 0,
+    "stk": 0,
+    "unbd": 0,
+    "rewards_native": 0,
+    "tok_agg": { "MINT_ADDR_NVDAx": 2 },
+    "reward_tokens": {}
+  }
+}

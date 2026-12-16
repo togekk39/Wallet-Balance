@@ -1,0 +1,2219 @@
+/* Browser smoke suite. All requests are intercepted, no real wallet data. */
+const {chromium}=require('playwright')
+const path=require('path'),fs=require('fs'),assert=require('node:assert/strict')
+const root=path.join(__dirname,'..')
+const text=p=>fs.readFileSync(path.join(root,p),'utf-8')
+const store={},records=[]
+const consent={}
+let indexReply,bulletinReply,ordersReply
+const owner='A'.repeat(44), mint='M'.repeat(44),sig='B'.repeat(88)
+let batch=null,directoryData="",marketReply=null
+let picker='',saved='',now=Date.now(),calls=0,photo=process.env.SCREENS
+async function run(){
+ const browser=await chromium.launch({executablePath:process.env.CHROMIUM||undefined})
+ const p=await browser.newPage({viewport:{width:400,height:860},isMobile:true,hasTouch:true,locale:'zh-TW',reducedMotion:'reduce',deviceScaleFactor:2})
+ try {
+ p.setDefaultTimeout(3800)
+ const errors=[]
+ p.on('pageerror',e=>{errors.push(e.message);console.log(e.message)})
+ p.on('console',msg=>{if(msg.type()==='error')console.log(msg.text())})
+ const assets=r=>{
+   let url=new URL(r.request().url())
+   if(url.origin!=='https://appassets.androidplatform.net')throw Error('external request: '+url)
+   const file=path.join(root,'app/src/main/assets',url.pathname)
+   return fs.existsSync(file)?r.fulfill({path:file}):r.abort()
+ }
+ await p.route('**/*',assets)
+ const intervalReply=url=>{
+   const request=new URL(url),params=request.searchParams
+   assert.equal(request.hostname,'api.coingecko.com')
+   assert.deepEqual([...params.keys()],['vs_currency','from','to'])
+   const from=+params.get('from')*1000,to=+params.get('to')*1000
+   assert(from<to&&to-from<=365*86400000)
+   const step=to-from>90*86400000?86400000:3600000
+   return {prices:Array.from({length:1+Math.floor((to-from)/step)},(_,i)=>[from+i*step,88+i*.012+Math.sin(i/7)])}
+ }
+ const native=async(op,v)=>{
+   records.push([op,v])
+   if(op==='indexAccess'||op==='bulletinAccess'){
+     if(v)consent[op]=v
+     return consent[op]||'no'
+   }
+   if(op==='indexPrice'){
+     assert.equal(consent.indexAccess,'yes')
+     return JSON.stringify(indexReply(v))
+   }
+   if(op==='bulletin'){
+     assert.equal(consent.bulletinAccess,'yes')
+     return bulletinReply(v)
+   }
+   if(op==='openPublic')return ''
+   if(op==='orders')return JSON.stringify(ordersReply(v))
+   if(op==='solanaDirectory')return directoryData
+   if(op==='read')return store[v]||''
+   if(op==='pick')return picker
+   if(op==='prices'||op==='profile')store[op]=v
+   if(op==='clear') for(let k of Object.keys(store))delete store[k]
+   if(op==='export')saved=v
+   if(op==='folder')return 'local'
+   if(op==='list')return JSON.stringify([{key:'sample',stamp:'20251009',name:'sample.csv'}])
+   if(op==='file')return text('examples/trades/01-buy.csv')
+   if(op==='price'){
+     assert(!v.includes(owner)&&!v.includes(mint))
+     if(marketReply){
+       const reply=await marketReply(v)
+       return reply?.status===429?reply:JSON.stringify(reply)
+     }
+     if(v.includes('market_chart/range?'))return JSON.stringify(intervalReply(v))
+     const days=Number(new URL(v).searchParams.get('days'))
+     const steps=days===90?90*24:100
+     const prices=Array.from({length:steps+1},(_,i)=>[now-(steps-i)*86400000*days/steps,100+i*10/steps])
+     return JSON.stringify(v.includes('market_chart')?{prices}:{'nvidia-xstock':{usd:110},solana:{usd:110}})
+   }
+   if(op==='query'){
+     const {body,url}=JSON.parse(v)
+     if(batch)return batch(url,body)
+     assert.equal(url,'https://node.test/')
+     const {method,params}=JSON.parse(body)
+     let result
+     if(method==='getBalance')result={value:3500000000}
+     else if(method==='getTokenAccountsByOwner')result={value:params[1].programId.startsWith('Tokenkeg')?[{pubkey:'Y'.repeat(44),account:{data:{parsed:{info:{owner,mint,tokenAmount:{amount:'2000000',decimals:6}}}}}}]:[]}
+     else if(method==='getSignaturesForAddress')result=params[1].until?[]:[{signature:sig,blockTime:1700000000,slot:1,err:null}]
+     else if(method==='getTransaction'){calls++;result={blockTime:1700000000,slot:1,transaction:{signatures:[sig]},meta:{err:null,preTokenBalances:[],postTokenBalances:[{owner,mint,accountIndex:1,uiTokenAmount:{amount:'2000000',decimals:6}}]}}}
+     else throw Error('Unexpected RPC')
+     return JSON.stringify({result})
+   }
+   return ''
+ }
+ // Model the Android main-looper session and run the actual service modules
+ // on a separate page. The screen can be destroyed while the worker continues.
+ const worker=await browser.newPage()
+ worker.on('pageerror',e=>errors.push(e.message))
+ await worker.route('**/*',assets)
+ let session,watcher,restoreListener,display,last,failWorker=false,serial=0,visible=true
+ const publish=changes=>{
+   Object.assign(session,changes,{token:String(++serial),updated:Date.now()})
+   const report=JSON.parse(session.plan)
+   for(const job of report.jobs)for(const key of ['scope','accounts','activeHost','endpoint','backups','review'])delete job[key]
+   last={...session,plan:JSON.stringify(report)}
+   if(watcher){watcher(JSON.stringify(session));watcher=null}
+ }
+ const pause=async()=>{
+   publish({paused:true})
+   await worker.evaluate(()=>window.pauseSync())
+ }
+ await worker.exposeFunction('workerEvent',(plan,done,waiting,finished,reason)=>{
+   if(!plan)return publish({failed:true,finished:true,reason})
+   publish({plan,done,waiting,finished})
+ })
+ await worker.exposeFunction('workerCall',async(op,value)=>{
+   if(op==='plan')return session.plan
+   if(op==='read')return failWorker?'{':store.profile
+   if(op==='delay'){
+     await new Promise(resolve=>setTimeout(resolve,Number(value)))
+     return ''
+   }
+   if(op==='profile'&&display){
+     const patch=display
+     display=null
+     await native(op,JSON.stringify({...JSON.parse(value),...patch}))
+     return JSON.stringify(patch)
+   }
+   assert(['profile','node','query','orders','solanaDirectory'].includes(op))
+   return native(op,value)
+ })
+ await worker.addInitScript(()=>{
+   window.Luma={
+     post:async(id,op,v)=>{
+       const data=await window.workerCall(op,v)
+       if(data.status)window.receive(id,false,btoa('HTTP '+data.status),data.status,data.retryAfterMs)
+       else window.receive(id,true,btoa(unescape(encodeURIComponent(data))))
+     },
+     paused:()=>false,
+     failed:reason=>window.workerEvent(null,0,false,true,reason),
+     progress:(...args)=>window.workerEvent(...args)
+   }
+ })
+ await p.exposeFunction('native',async(op,value)=>{
+   assert(!['node','query','delay','orders'].includes(op),'only the foreground service may issue RPCs')
+   if(op==='syncStart'){
+     assert(!session)
+     session={id:String(++serial),plan:value,visible}
+     publish({})
+     const snapshot=JSON.stringify(session)
+     await worker.goto('https://appassets.androidplatform.net/sync-worker.html')
+     return snapshot
+   }
+   if(op==='syncWatch'){
+     if(!session&&value.startsWith('restore:'))return new Promise(resolve=>{restoreListener=resolve})
+     if(!session)return ''
+     if(session.finished||value!==session.token)return JSON.stringify(session)
+     return new Promise(resolve=>watcher=resolve)
+   }
+   if(op==='syncPause'){assert.equal(session.id,value);await pause();return ''}
+   if(op==='syncAck'){assert.equal(session.id,value);assert(session.finished);session=null;return ''}
+   if(op==='syncLast')return last?JSON.stringify(last):''
+   if(op==='syncForget'){last=null;return ''}
+   if(op==='syncHide')return ''
+   if(op==='display'){
+     assert(session)
+     display={...display,...JSON.parse(value)}
+     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','costExclusions'].includes(k)))
+     store.profile=JSON.stringify({...JSON.parse(store.profile),...display})
+     return ''
+   }
+   if(op==='profile'||op==='clear'){
+     assert(!session,'screen must not overwrite a worker checkpoint')
+     display=null
+   }
+   return native(op,value)
+ })
+ await p.addInitScript(()=>{window.Luma={appearance:()=>localStorage.theme||'light',
+    takeLaunchHint:()=>{
+      if(localStorage.launchHintShown)return false
+      localStorage.launchHintShown='yes'
+      return true
+    },
+    openSync:()=>sessionStorage.notification==='yes',
+    launchSync:()=>{
+      const first=sessionStorage.fresh==='yes'
+      delete sessionStorage.fresh
+      return localStorage.launchSync==='off'?'off':first?'start':'on'
+    },post:async(id,op,v)=>{
+    if(op==='launchSync')localStorage.launchSync=v
+    if(op==='appearance')localStorage.theme=v
+    const data=await window.native(op,v)
+    if(data.status)window.receive(id,false,btoa('HTTP '+data.status),data.status,data.retryAfterMs)
+    else window.receive(id,true,btoa(unescape(encodeURIComponent(data))))
+ }}})
+ const click=async(action,id)=>{const selector='[data-action="'+action+'"]'+(id===undefined?'':'[data-id="'+id+'"]')
+    await p.locator(selector).filter({visible:true}).first().click()
+    await p.waitForTimeout(60)
+ }
+ const screen=async name=>{
+   const overflow=await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth)
+   assert(!overflow,'overflow '+name)
+   if(photo)await p.screenshot({path:path.join(photo,name+'.png')})
+ }
+ const load=async()=>{await p.goto('https://appassets.androidplatform.net/index.html'); await p.waitForSelector('nav button');await p.waitForTimeout(200)}
+ const cdp=await p.context().newCDPSession(p)
+ const touch=(type,x,y)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:y?[{x,y}]:[]})
+ const pull=async(distance=112,photoName='',y=100)=>{
+   await touch('touchStart',180,y)
+   for(let i=1;i<=5;i++)await touch('touchMove',180,y+Math.round(distance*i/5))
+   if(photoName)await screen(photoName)
+   await touch('touchEnd')
+   await p.waitForTimeout(120)
+ }
+ const count=op=>records.filter(r=>r[0]===op).length
+ const background=selector=>p.locator(selector).evaluate(el=>getComputedStyle(el).backgroundColor)
+ await load()
+ await screen('home')
+ assert.equal(await p.locator('#main .rangeSummary,#main #chartStart,#main .asof').count(),0)
+ assert.equal(await p.locator('.periods [data-action=span]').count(),6)
+ assert.equal(await p.innerText('.periods [data-action=showHistory]'),'明細')
+ assert((await p.locator('#topHoldings .asset').first().boundingBox()).y<(await p.locator('nav').boundingBox()).y)
+ // Exercise two-finger zoom, panning and inspection on the same live chart.
+ const chartRange=()=>p.locator('#chart').evaluate(c=>[+c.dataset.from,+c.dataset.to,+c.dataset.points])
+ const full=await chartRange()
+ const ticks=await p.innerText('#chart .axis')
+ const yChart=Math.round((await p.locator('#chart').boundingBox()).y+84)
+ const two=(type,distance)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:distance?
+   [{x:200-distance,y:yChart,id:0},{x:200+distance,y:yChart,id:1}]:[]})
+ await two('touchStart',48)
+ for(const d of [60,75,90,108])await two('touchMove',d)
+ await two('touchEnd')
+ const zoomed=await chartRange()
+ assert(zoomed[1]-zoomed[0]<(full[1]-full[0])*.55&&zoomed[2]<full[2])
+ assert.notEqual(await p.innerText('#chart .axis'),ticks)
+ assert(await p.isVisible('#zoomPeriod'))
+ assert(!await p.isVisible('.chartStamp'))
+ assert.equal(await p.evaluate(()=>window.visualViewport.scale),1)
+ await touch('touchStart',240,yChart)
+ await touch('touchMove',210,yChart)
+ await touch('touchMove',170,yChart)
+ await touch('touchEnd')
+ const panned=await chartRange()
+ assert(panned[0]>zoomed[0])
+ await touch('touchStart',120,yChart)
+ await p.waitForTimeout(315)
+ await touch('touchMove',190,yChart)
+ assert(await p.isVisible('.chartStamp'))
+ assert.deepEqual(await chartRange(),panned)
+ await touch('touchEnd')
+ await click('chartZoom','reset')
+ assert.deepEqual(await chartRange(),full)
+ await click('chartZoom','in')
+ await click('chartZoom','in')
+ await click('chartZoom','out')
+ await click('chartZoom','right')
+ await click('chartZoom','left')
+ await screen('zoom')
+ const endValue=await p.innerText('#reading .big')
+ await click('showHistory')
+ assert((await p.innerText('.sheet')).includes('自訂區間'))
+ assert((await p.innerText('.sheet')).includes('共 '+(await chartRange())[2]+' 筆'))
+ assert.equal(await p.locator('.observation b').first().innerText(),endValue)
+ await click('close')
+ const doubleTap=async()=>{
+   for(let i=0;i<2;i++){
+     await touch('touchStart',196,yChart)
+     await touch('touchEnd')
+   }
+ }
+ await doubleTap()
+ assert.deepEqual(await chartRange(),full)
+ await doubleTap()
+ assert(await p.isVisible('#zoomPeriod'))
+ await two('touchStart',120)
+ for(const d of [98,70,50,40])await two('touchMove',d)
+ await two('touchEnd')
+ const wider=await chartRange()
+ assert(wider[0]<full[0]&&wider[1]===full[1]&&wider[2]>full[2])
+ assert.equal(await p.locator('.periods .on').count(),0)
+ await click('chartZoom','reset')
+ assert.deepEqual(await chartRange(),full)
+ // The preset is a shortcut. Pan without magnifying first, cross its
+ // boundary while magnified, or zoom out directly from the 24-hour chart.
+ await click('span','1')
+ const oneDay=await chartRange()
+ // The first drag at the live edge cannot choose a different mapping.
+ // Reverse part of that drag without crossing the original touch point.
+ await touch('touchStart',300,yChart)
+ await touch('touchMove',105,yChart)
+ await p.locator('.chartStamp').filter({hasText:'已到最新'}).waitFor()
+ assert.deepEqual(await chartRange(),oneDay)
+ await screen('latest-edge')
+ await touch('touchMove',160,yChart)
+ await p.waitForFunction(t=>+document.querySelector('#chart').dataset.from<t,oneDay[0])
+ const reversed=await chartRange()
+ assert.equal(reversed[1]-reversed[0],86400000)
+ assert(!await p.isVisible('.chartStamp'))
+ await touch('touchEnd')
+ await click('showHistory')
+ await p.locator('.chartGuide summary').click()
+ assert.match(await p.innerText('.chartGuide'),/右拖看較早，左拖看較新/)
+ await click('close')
+ assert.deepEqual(await chartRange(),reversed)
+ // A left drag returns to later prices and stops at the present.
+ await touch('touchStart',280,yChart)
+ await touch('touchMove',120,yChart)
+ await touch('touchEnd')
+ assert.deepEqual(await chartRange(),oneDay)
+ assert(!await p.isVisible('.chartStamp'))
+ const swipeBack=async()=>{
+   await touch('touchStart',64,yChart)
+   for(const x of [104,156,228,310])await touch('touchMove',x,yChart)
+   await touch('touchEnd')
+ }
+ await swipeBack()
+ const translated=await chartRange()
+ assert(translated[0]<oneDay[0]&&translated[1]<oneDay[1])
+ assert.equal(translated[1]-translated[0],86400000)
+ await click('eye')
+ assert.deepEqual(await chartRange(),translated)
+ assert.equal(await p.innerText('#reading .big'),'••••')
+ await click('showHistory')
+ assert(!/\$/.test(await p.innerText('#modal')))
+ assert.equal(await p.innerText('#modal #high'),'••••')
+ assert.equal(await p.innerText('#modal #chartStart b'),'••••')
+ await click('close')
+ await click('eye')
+ assert.deepEqual(await chartRange(),translated)
+ await swipeBack()
+ assert((await chartRange())[0]<translated[0])
+ await click('chartZoom','reset')
+ const anchored=await chartRange()
+ await click('chartZoom','in')
+ await swipeBack()
+ assert((await chartRange())[0]<anchored[0])
+ await click('chartZoom','reset')
+ await click('chartZoom','out')
+ const twoDays=await chartRange()
+ assert.equal(twoDays[1]-twoDays[0],2*86400000)
+ assert(twoDays[0]<anchored[0]&&twoDays[2]>anchored[2])
+ await click('chartZoom','left')
+ await click('chartZoom','left')
+ const previousDays=await chartRange()
+ assert(previousDays[1]<anchored[0])
+ await screen('earlier')
+ await click('showHistory')
+ assert((await p.innerText('.sheet')).includes('共 '+previousDays[2]+' 筆'))
+ const visibleValues=await p.locator('.observation b').allTextContents()
+ const amounts=visibleValues.map(v=>Number(v.replace(/[$,]/g,'')))
+ assert.equal(await p.innerText('#reading .big'),visibleValues[0])
+ assert.equal(await p.innerText('#low'),visibleValues[amounts.indexOf(Math.min(...amounts))])
+ assert.equal(await p.innerText('#high'),visibleValues[amounts.indexOf(Math.max(...amounts))])
+ await click('close')
+ await doubleTap()
+ assert.deepEqual(await chartRange(),anchored)
+ assert.equal(await p.innerText('.periods .on'),'1日')
+ await click('chartZoom','in')
+ await click('span','7')
+ assert(!await p.isVisible('#zoomPeriod'))
+ await click('span','30')
+ assert(!await p.isVisible('#zoomPeriod'))
+ assert.equal(count('price'),0)
+ assert.equal(count('query'),0)
+ // Search from home and return to the same list.
+ await click('quickSearch')
+ assert(await p.locator('#search').evaluate(el=>el===document.activeElement))
+ await p.fill('#search','NVIDIA')
+ assert.equal(await p.locator('#results .asset').count(),1)
+ await p.locator('#results .asset').first().click()
+ await click('back')
+ assert.equal(await p.inputValue('#search'),'NVIDIA')
+ await click('clearQuery')
+ assert.equal(await p.inputValue('#search'),'')
+ await click('home')
+ // End chart and search interactions.
+ assert.equal(await p.locator('#topHoldings .asset').count(),5)
+ await click('holdings')
+ assert.equal(await p.locator('#results .asset').count(),7)
+ await p.fill('#search','TSLA')
+ assert.equal(await p.locator('#results .asset').count(),1)
+ await click('held')
+ await p.fill('#search','nothing matches')
+ await click('resetFilter')
+ assert.equal(await p.locator('#results .asset').count(),7)
+ await click('viewMode','stock')
+ await click('priceSource','stock')
+ assert((await p.innerText('#results')).includes('示範股價'))
+ await click('priceSource','mean')
+ await click('viewMode','token')
+ await click('back')
+ await p.evaluate(()=>scrollTo(0,0))
+ await pull()
+ assert.equal(count('price'),0)
+ assert.equal(count('query'),0)
+ await click('span','7')
+ await p.mouse.move(40,260);await p.mouse.down();await p.waitForTimeout(300);await p.mouse.move(210,260);await screen('scrub')
+ assert.equal(await p.locator('#cursor').evaluate(e=>e.style.display),'')
+ await p.mouse.up()
+ await click('group','p0')
+ await screen('group')
+ const groupWindow=await chartRange()
+ await click('chartZoom','out')
+ assert((await chartRange())[0]<groupWindow[0])
+ await click('asset','solana:demo0')
+ await screen('stock')
+ const tokenWindow=await chartRange()
+ await click('chartZoom','out')
+ assert((await chartRange())[0]<tokenWindow[0])
+ assert(await p.isVisible('#zoomPeriod'))
+ await click('metric','value')
+ assert(!await p.isVisible('#zoomPeriod'))
+ await click('metric','qty')
+ assert(await p.locator('.big').innerText()==='48')
+ const qtyWindow=await chartRange()
+ await click('chartZoom','out')
+ assert((await chartRange())[0]<qtyWindow[0])
+ await click('market')
+ await screen('market')
+ await p.fill('#search','nvda')
+ assert.equal(await p.locator('#results .asset').count(),1)
+ await click('pie')
+ await screen('pies')
+ await click('allocation')
+ assert.equal(await p.locator('.sheet .asset').count(),7)
+ await click('close')
+ await click('openSlice','solana:demo0')
+ await click('back')
+ assert(await p.isVisible('.composition'))
+ await click('wallet')
+ await screen('start')
+ await click('appearance');await click('theme','dark')
+ assert.equal(await background('body'),'rgb(13, 20, 33)')
+ await click('home');await screen('dark')
+ await click('wallet');await click('appearance');await screen('themes')
+ await click('theme','oled')
+ await load()
+ assert.equal(await background('body'),'rgb(0, 0, 0)')
+ assert.equal(await background('nav'),'rgb(0, 0, 0)')
+ await screen('oled')
+ await click('wallet')
+ picker=text('examples/config.yml')
+ await click('import')
+ assert.equal(JSON.parse(store.profile).raw,picker)
+ assert.equal(await background('body'),'rgb(0, 0, 0)')
+ await screen('wallet')
+ assert((await p.innerText('#main')).includes('Luma '+text('build.gradle').match(/versionName = '([^']+)'/)[1]))
+ await click('appearance')
+ assert.equal(await background('.sheet'),'rgb(0, 0, 0)')
+ await click('theme','light')
+ assert.equal(await background('body'),'rgb(255, 255, 255)')
+ await click('export');await click('ok')
+ assert.equal(saved,picker)
+ await click('home')
+ assert.match(await p.innerText('#main'),/追蹤資產/)
+ assert(!await p.isVisible('#reading .big'))
+ assert(!await p.isVisible('.periods'))
+ await click('wallet')
+ await click('files');picker=text('examples/wallet_cache.json');await click('cache')
+ await click('home')
+ assert.equal(await p.locator('[data-action=prices]').count(),1)
+ assert(!await p.isVisible('#reading .gain'))
+ assert(!await p.isVisible('[data-action=showHistory]'))
+ await click('wallet')
+ for(let file of ['01-buy.csv','02-sell.jsonl','03-same-buy.json']){
+    await click('files');picker=text('examples/trades/'+file);await click('trades')
+ }
+ assert.equal(JSON.parse(store.profile).rows.length,2)
+ await click('files');await click('folder')
+ await click('files');await click('rescan')
+ assert.equal(records.filter(r=>r[0]==='file').length,1)
+ await click('files')
+ picker=JSON.stringify({currency:'USD',prices:{'nvidia-xstock':[[now-86400000,130],[now-1000,150]]}})
+ await click('pricefile');await click('home')
+ await screen('imported')
+ assert.equal(await p.locator('.big').textContent(),'$300.00')
+ await load()
+ assert.equal(await p.locator('.big').textContent(),'$300.00')
+ await click('wallet');await click('edit','solana')
+ await p.fill('#addresses',owner);await p.fill('#endpoint','https://node.test');await click('ok');await click('ok')
+ assert.equal(JSON.parse(store.profile).rows.length,0)
+ await click('raw')
+ const yaml=await p.inputValue('#yaml')
+ await p.fill('#yaml','[bad')
+ await click('ok');assert(await p.locator('#error').isVisible())
+ await p.fill('#yaml',yaml.replace(/MINT_ADDR_NVDAx/g,mint));await click('ok')
+ assert.equal(records.filter(r=>['query','price'].includes(r[0])).length,0)
+ for(let i=0;i<2;i++){
+   await click('syncOne');await click('approve','solana')
+   assert.equal(await p.locator('#modal .nodeReview').count(),0)
+   assert.equal(await p.locator('.singleReview').count(),1)
+   assert((await p.innerText('.sheettitle')).includes('單鏈同步'))
+   if(i===0)await screen('approval')
+   await click('ok')
+   await p.getByText('Solana 同步結果').waitFor()
+   await click('close'); await load()
+ }
+ assert.equal(JSON.parse(store.profile).rows.length,1)
+ assert.equal(calls,1)
+ await pull()
+ assert(await p.getByText('開啟公開行情？').isVisible())
+ assert.equal(count('price'),0)
+ await click('close')
+ await click('syncOne');await click('approve','solana')
+ assert(!await p.isChecked('#remember'))
+ await p.uncheck('#tx');await p.check('#remember');await click('ok')
+ assert.equal(JSON.parse(store.profile).approvals.solana.tx,false)
+ await load()
+ const before=records.length
+ await click('syncOne');await click('approve','solana')
+ await p.waitForSelector('#modal',{state:'hidden'})
+ const methods=records.slice(before).filter(r=>r[0]==='query').map(r=>JSON.parse(JSON.parse(r[1]).body).method)
+ assert(methods.includes('getBalance')&&!methods.includes('getSignaturesForAddress'))
+ await click('refresh');await click('resetPrompts');await click('close');await click('syncOne');await click('approve','solana')
+ assert(await p.isVisible('#remember'))
+ await p.check('#remember');await click('ok')
+ assert.equal(JSON.parse(store.profile).approvals.solana.tx,true)
+ await click('wallet');await click('edit','solana')
+ await p.fill('#endpoint','https://node.test/other');await click('ok')
+ assert.deepEqual(JSON.parse(store.profile).approvals,{})
+ await click('syncOne');await click('approve','solana')
+ assert(await p.isVisible('#remember'));await click('close')
+ await click('edit','solana');await p.fill('#endpoint','https://node.test');await click('ok')
+ await click('syncOne');await click('approve','solana')
+ await p.check('#remember');await click('ok')
+ await click('raw')
+ const approvedYaml=await p.inputValue('#yaml')
+ await p.fill('#yaml',approvedYaml.replace('美股範例','股票組合'));await click('ok')
+ assert(JSON.parse(store.profile).approvals.solana.tx)
+ await click('raw')
+ await p.fill('#yaml',approvedYaml.replace(mint,'D'.repeat(44)));await click('ok')
+ assert.deepEqual(JSON.parse(store.profile).approvals,{})
+ await click('raw');await p.fill('#yaml',approvedYaml);await click('ok')
+ await click('syncOne');await click('approve','solana')
+ await p.check('#remember');await click('ok')
+ await click('wallet');await click('prices');await click('ok');await p.waitForTimeout(180)
+ await click('home')
+ await screen('synced')
+ assert.equal(await p.locator('.big').textContent(),'$605.00')
+ assert(await p.isVisible('header [data-action=eye]'))
+ assert(await p.isVisible('#main .syncAll')&&await p.isVisible('#main .syncOne'))
+ await click('showHistory')
+ assert.match(await p.innerText('#modal .asof'),/截至/)
+ await screen('home-details')
+ await click('close')
+ const rpcCount=count('query'),spotCount=count('price')
+ await touch('touchStart',90,245)
+ await touch('touchMove',175,248)
+ await touch('touchMove',200,350)
+ await touch('touchEnd')
+ await pull(30)
+ await p.waitForTimeout(420)
+ // A month opens with extra cached hourly history. Moving beyond the month
+ // should reuse those prices without triggering a second download.
+ const olderRequests=records.filter(r=>r[0]==='price').slice(spotCount)
+ assert.deepEqual(olderRequests,[])
+ assert((await chartRange())[0]<now-30*86400000)
+ assert((await chartRange())[2]>600)
+ assert.equal(records.filter(([op,url])=>op==='price'&&url.endsWith('days=90')).length,2)
+ assert.equal(count('query'),rpcCount)
+ const beforeRefresh=count('price')
+ await pull(112,'pull')
+ assert(count('price')>beforeRefresh)
+ assert(records.filter(r=>r[0]==='price').slice(beforeRefresh).some(r=>r[1].includes('/simple/price')))
+ assert.equal(count('query'),rpcCount)
+ await p.locator('#pull').waitFor({state:'hidden'})
+ const period=async days=>{
+   await click('span',String(days))
+   await p.waitForFunction(days=>{
+     const chart=document.querySelector('#chart')
+     return chart&&Number(chart.dataset.to)-Number(chart.dataset.from)===days*86400000&&
+       !document.querySelector('.historyStatus')&&Number(chart.dataset.points)>10
+   },days)
+   return await p.locator('#chart .curve>path[stroke="#1570ff"]').getAttribute('d')
+ }
+ const daily=await period(1)
+ const annual=await period(365)
+ assert.notEqual(daily,annual)
+ await screen('total-year')
+ await click('group','p0')
+ assert.notEqual(await period(1),await period(365))
+ await click('asset','solana:'+mint)
+ const firstPrice=await period(1)
+ await screen('price-day')
+ const yearPrice=await period(365)
+ assert.notEqual(firstPrice,yearPrice)
+ await screen('price-year')
+ await click('showHistory')
+ assert.equal(await p.locator('.observation').count(),50)
+ assert((await p.innerText('.sheettitle')).includes('歷史價格'))
+ await screen('price-history')
+ await p.locator('#moreObservations button').click()
+ assert.equal(await p.locator('.observation').count(),100)
+ await click('close')
+ const priceCalls=count('price')
+ await click('span','1');await click('span','365');await p.waitForTimeout(350)
+ assert.equal(count('price'),priceCalls)
+ assert.equal(count('query'),rpcCount)
+ await click('wallet');await click('edit','solana')
+ await p.fill('#addresses',owner+'\n'+'C'.repeat(44));await click('ok');await click('ok')
+ const updated=JSON.parse(store.profile)
+ assert.deepEqual(updated.approvals,{})
+ assert.equal(updated.rows.length,1)
+ assert.equal(updated.rows[0].owner,owner)
+ assert(updated.sync[owner].complete)
+ assert(!updated.holdings.solana)
+ await click('wallet');await click('clear');await click('ok')
+ assert.equal(store.profile,undefined)
+ await p.setViewportSize({width:320,height:680});await screen('narrow')
+ picker=text('tests/fixtures/config.sample.yaml')
+ await click('import');await click('export');await click('ok');assert.equal(saved,picker)
+ await click('edit','solana');await p.fill('#addresses',owner);await click('ok')
+ await click('export');await click('ok')
+ assert(saved.includes(owner)&&saved.includes('US Tech Basket2')&&saved.includes('permit.json'))
+ await click('export');await p.check('#portable');await click('ok')
+ assert.equal(saved.match(/^  portfolio:/mg).length,1)
+ await click('pie');assert.equal(await p.locator('.asset').count(),2)
+ await click('group','p0');await click('basket','p0')
+ await p.fill('#basketName','科技投資');await p.locator('.weight').first().fill('25')
+ await click('ok')
+ assert(JSON.parse(store.profile).raw.includes('科技投資'))
+ await click('basket','');await p.fill('#basketName','第三組')
+ await p.selectOption('#reuse','0');await click('ok')
+ assert.equal(await p.locator('.asset').count(),3)
+ await p.setViewportSize({width:400,height:860})
+ await click('group','p2');await click('basket','p2');await screen('editor')
+ const literal='<img src=x onerror="alert(1)">'
+ await p.fill('#basketName',literal);await click('ok')
+ assert.equal(await p.locator('img').count(),0)
+ assert((await p.locator('body').textContent()).includes(literal))
+ await click('group','p2')
+ assert.equal(await p.locator('h1').textContent(),literal)
+ assert.equal(await p.locator('h1 img, img[onerror], img:not(.mark > img)').count(),0)
+ assert(await p.locator('.mark img').evaluateAll(imgs=>imgs.length>0&&imgs.every(i=>
+   i.src.startsWith('data:image/')&&i.complete&&i.naturalWidth>0)))
+ // Exercise batch review, actual HTTP error bridge, timers and manual retry.
+ const eth='0x'+'a'.repeat(40)
+ const config=`include_spl: true
+solana:
+  addresses: [${owner}]
+  endpoint: https://sol.test/secret-path?key=hidden
+ethereum:
+  addresses: ["${eth}"]
+  endpoint: https://eth.test/
+arbitrum:
+  addresses: ["${eth}"]
+  endpoint: https://arb.test/
+`
+ picker=config
+ await click('wallet');await click('import');await click('ok')
+ await click('appearance');await click('theme','dark')
+ await click('home')
+ const startCount=count('query')
+ const launch=async()=>{
+   await p.evaluate(()=>{sessionStorage.fresh='yes'})
+   await load()
+ }
+ // A fresh start must never manufacture wallet approvals.
+ await launch()
+ assert(!await p.isVisible('#modal'))
+ assert(await p.isVisible('.launchHint'))
+ assert.equal(count('query'),startCount)
+ await screen('launch-hint')
+ await click('launchSettings')
+ assert.equal(await p.getAttribute('#modal .launchSync','aria-checked'),'true')
+ await click('launchSync')
+ await click('close')
+ await launch()
+ assert(!await p.isVisible('#modal'))
+ assert(!await p.isVisible('.launchHint'))
+ assert.equal(count('query'),startCount)
+ await click('wallet')
+ assert.equal(await p.getAttribute('#main .launchSync','aria-checked'),'false')
+ await click('launchSync')
+ await click('home')
+ await click('refresh')
+ assert.equal(await p.getAttribute('#modal .launchSync','aria-checked'),'true')
+ await screen('launch-settings')
+ await click('close')
+ await click('syncOne')
+ assert.equal(await p.locator('#modal [data-action=syncAll]').count(),0)
+ assert.equal(await p.locator('#modal [data-action=approve]').count(),3)
+ assert.equal(await p.locator('.sheettitle h2').innerText(),'單鏈同步')
+ await screen('single-chooser')
+ await click('close')
+ await click('syncAll')
+ assert.equal(await p.locator('#modal [data-action=approve]').count(),0)
+ assert.equal(await p.locator('.nodeReview').count(),3)
+ assert(!(await p.innerText('#modal')).includes('secret-path'))
+ assert(!(await p.innerText('#modal')).includes('hidden'))
+ await p.locator('.nodeReview summary').first().click()
+ assert((await p.innerText('#modal')).includes(owner.slice(0,9)))
+ await screen('bulk-review')
+ await click('close')
+ assert.equal(count('query'),startCount)
+ const hits={sol:0,eth:0,arb:0}
+ let limited=1,deny=true
+ batch=(url,body)=>{
+   const host=new URL(url).hostname.split('.')[0]
+   if(host==='sol'&&JSON.parse(body).method==='getTokenAccountsByOwner'){
+     return JSON.stringify({result:{value:[]}})
+   }
+   hits[host]++
+   if(host==='sol'){
+     if(limited-->0)return {status:429,retryAfterMs:3000}
+     assert.equal(JSON.parse(body).method,'getBalance')
+     return JSON.stringify({result:{value:1000000000}})
+   }
+   if(host==='arb'&&deny)return {status:403}
+   return JSON.stringify({result:'0xde0b6b3a7640000'})
+ }
+ await click('syncAll')
+ await p.uncheck('#tx');await p.check('#remember');await click('ok')
+ await p.locator('[data-chain=solana].waiting').waitFor()
+ await p.locator('[data-chain=ethereum].done').waitFor()
+ await p.locator('[data-chain=arbitrum].failed').waitFor()
+ assert((await p.innerText('#syncLines')).includes('429'))
+ assert.equal(hits.sol,1)
+ assert.deepEqual(await p.locator('#syncLines .chainMeter').evaluateAll(bars=>bars.map(b=>[b.value,b.max])),[[0,3],[1,1],[0,1]])
+ assert.equal(await p.locator('#syncMeter').evaluate(b=>b.value),1)
+ await screen('bulk-wait')
+ assert.equal(await p.evaluate(()=>goBack()),true)
+ assert(await p.isVisible('#syncDock'))
+ assert((await p.innerText('#syncDock')).includes('1/3 鏈'))
+ const bulkId=session.id
+ await click('syncShow')
+ assert.equal(await p.locator('#syncCount').innerText(),'1 / 3')
+ await click('syncHide')
+ await launch()
+ assert.equal(session.id,bulkId)
+ assert(!await p.isVisible('#modal'))
+ await click('syncShow')
+ await p.locator('[data-chain=solana].waiting').waitFor()
+ assert.equal(await p.locator('#syncCount').innerText(),'1 / 3')
+ await p.getByText('全部鏈同步結果').waitFor({timeout:6500})
+ assert.deepEqual(hits,{sol:2,eth:1,arb:1})
+ assert.equal(await p.locator('#modal .primary').textContent(),'重試 Arbitrum')
+ await screen('bulk-result')
+ assert((await p.innerText('#modal')).includes('403'))
+ await p.locator('#modal .failed .syncEvents summary').click()
+ assert((await p.innerText('#modal .failed')).includes('eth_getBalance'))
+ assert(!(await p.innerText('#modal')).includes('secret-path'))
+ deny=false
+ await click('ok')
+ await p.waitForSelector('#modal',{state:'hidden'})
+ assert.deepEqual(hits,{sol:2,eth:1,arb:2})
+ assert.deepEqual(Object.keys(JSON.parse(store.profile).holdings).sort(),['arbitrum','ethereum','solana'])
+ // Remembered scopes start one batch, minimized, on a fresh launch only.
+ const beforeLaunch={...hits}
+ const priorBatch=batch
+ let finishLaunch
+ const waiting=new Promise(resolve=>{finishLaunch=resolve})
+ batch=async(url,body)=>{await waiting;return priorBatch(url,body)}
+ await launch()
+ await p.waitForSelector('#syncDock')
+ assert(!await p.isVisible('#modal'))
+ assert(JSON.parse(session.plan).automatic)
+ assert(!await p.isVisible('.launchHint'))
+ assert.deepEqual(JSON.parse(session.plan).jobs.map(j=>j.chain),['solana','ethereum','arbitrum'])
+ assert(!JSON.parse(session.plan).jobs.find(j=>j.chain==='solana').tx)
+ await click('wallet')
+ await click('launchSync')
+ assert.equal(await p.getAttribute('#main .launchSync','aria-checked'),'false')
+ finishLaunch()
+ await p.waitForSelector('#syncDock',{state:'hidden'})
+ for(const key of Object.keys(hits))assert.equal(hits[key],beforeLaunch[key]+1)
+ batch=priorBatch
+ const afterLaunch=count('query')
+ await launch()
+ assert.equal(count('query'),afterLaunch)
+ await click('refresh');await click('launchSync');await click('close')
+ await load()
+ assert.equal(count('query'),afterLaunch)
+ const verified=JSON.parse(store.profile)
+ store.profile=JSON.stringify({...verified,raw:verified.raw.replace('eth.test','new.test')})
+ await launch()
+ await p.waitForSelector('#syncDock',{state:'hidden'})
+ assert(!await p.isVisible('#modal'))
+ assert(!await p.isVisible('.launchHint'))
+ assert.deepEqual(hits,{sol:beforeLaunch.sol+2,eth:beforeLaunch.eth+1,arb:beforeLaunch.arb+2})
+ assert.deepEqual(JSON.parse(last.plan).jobs.map(j=>j.chain),['solana','arbitrum'])
+ assert(!(await p.innerText('body')).includes('已同步 2 條鏈'))
+ store.profile=JSON.stringify(verified)
+ Object.assign(hits,beforeLaunch)
+ await load()
+ console.log('PASS: fresh launch consent, settings persistence, minimized all-chain sync, service reattachment, disable during sync, changed endpoints')
+ await p.setViewportSize({width:320,height:680})
+ await screen('bulk-narrow')
+ limited=1
+ await click('syncAll')
+ await p.locator('[data-chain=solana].waiting').waitFor()
+ await p.locator('[data-chain=arbitrum].done').waitFor()
+ assert((await p.locator('[data-action=cancel]').boundingBox()).width>=100)
+ await click('cancel')
+ await p.getByText('同步已暫停').waitFor()
+ assert.equal(hits.sol,3)
+ await screen('bulk-pause')
+ await click('ok')
+ await p.waitForSelector('#modal',{state:'hidden',timeout:6500})
+ assert.deepEqual(hits,{sol:4,eth:2,arb:3})
+ // Changing only one endpoint requires consent again. No calls until approved.
+ await click('wallet');await click('edit','ethereum')
+ await p.fill('#endpoint','https://eth.test/other');await click('ok')
+ await click('home')
+ await click('syncAll')
+ assert.equal(await p.locator('.nodeReview:has-text("待確認")').count(),1)
+ assert.equal(await p.locator('#tx').count(),0)
+ await click('close')
+ assert.deepEqual(hits,{sol:4,eth:2,arb:3})
+ await click('wallet');await click('raw')
+ await p.fill('#yaml',config+'sei:\n  addresses: [invalid]\n');await click('ok')
+ await click('home');await click('syncAll')
+ assert((await p.innerText('#modal')).includes('略過 Sei'))
+ await click('ok')
+ await p.getByText('全部鏈同步結果').waitFor()
+ assert.equal(await p.locator('#modal .done').count(),3)
+ assert((await p.innerText('#modal')).includes('略過 Sei'))
+ assert.deepEqual(hits,{sol:5,eth:3,arb:4})
+ // Pause via notification with the activity gone, then complete the retry
+ // without any visible screen. Reopening must not submit an extra request.
+ await click('close')
+ limited=1
+ visible=false
+ await click('syncOne');await click('approve','solana')
+ await p.locator('[data-chain=solana].waiting').waitFor()
+ assert.equal(await p.locator('#syncCount').count(),0)
+ assert.equal(await p.locator('#syncLines .chainMeter').count(),1)
+ assert.equal(await p.locator('#syncLines .chainMeter').evaluate(b=>b.max),3)
+ assert((await p.innerText('#syncHint')).includes('允許'))
+ assert.equal(JSON.parse(session.plan).all,false)
+ await screen('single-wait')
+ await p.goto('about:blank')
+ await pause()
+ await worker.waitForTimeout(200)
+ assert.equal(session.finished,true)
+ await load()
+ assert(!await p.isVisible('#modal'))
+ await click('syncShow')
+ await p.getByText('同步已暫停',{exact:true}).waitFor()
+ assert.equal(session,null)
+ assert.deepEqual(hits,{sol:6,eth:3,arb:4})
+ await click('ok')
+ await p.locator('[data-chain=solana].waiting').waitFor()
+ await p.goto('about:blank')
+ await worker.waitForTimeout(3400)
+ assert.equal(session.finished,true)
+ assert.deepEqual(hits,{sol:7,eth:3,arb:4})
+ await load()
+ assert.equal(session,null)
+ assert.deepEqual(hits,{sol:7,eth:3,arb:4})
+ // Verify an in-flight detail survives an entire circuit of throttled providers.
+ await click('wallet');await click('edit','solana')
+ await p.fill('#backups','https://sol.test/duplicate')
+ await click('ok');assert(await p.isVisible('#error'))
+ await p.fill('#backups','https://backup.test/token?key=privateKey')
+ await screen('backup-edit')
+ await click('ok')
+ const localProfile=JSON.parse(store.profile)
+ assert(!localProfile.approvals.solana)
+ assert(!localProfile.raw.includes('backup.test'))
+ assert.deepEqual(localProfile.solanaNodes,['https://backup.test/token?key=privateKey'])
+ await click('export');await click('ok')
+ assert(!saved.includes('backup.test'))
+ await click('syncOne');await click('approve','solana')
+ assert((await p.innerText('#modal')).includes('backup.test'))
+ assert(!(await p.innerText('#modal')).includes('privateKey'))
+ await screen('backup-consent')
+ assert(await p.isChecked('#tx'))
+ const signatures=Array.from({length:42},(_,i)=>'s'.repeat(86)+'123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'[i]+'T')
+ const resolved=new Set()
+ let heads=0,throttled=0
+ visible=true
+ const hosts=[]
+ batch=(url,body)=>{
+   const {method,params}=JSON.parse(body)
+   hosts.push(new URL(url).host)
+   if(method==='getBalance')return JSON.stringify({result:{value:1e9}})
+   if(method==='getTokenAccountsByOwner')return JSON.stringify({result:{value:[]}})
+   if(method==='getSignaturesForAddress'){
+     heads++
+     return JSON.stringify({result:signatures.map(signature=>({signature}))})
+   }
+   assert.equal(method,'getTransaction')
+   if(resolved.size===3&&throttled++<2)return {status:429,retryAfterMs:3200}
+   assert(!resolved.has(params[0]))
+   resolved.add(params[0])
+   return JSON.stringify({result:{transaction:{signatures:[params[0]]},blockTime:1700000000,
+      meta:{err:null,preTokenBalances:[],postTokenBalances:[]}}})
+ }
+ await click('ok')
+ await p.locator('[data-chain=solana].waiting').waitFor()
+ assert((await p.innerText('#syncLines')).includes('主節點'))
+ assert(!(await p.innerText('#syncLines')).includes('privateKey'))
+ assert(!(await p.innerText('#syncLines')).includes('secret-path'))
+ assert.deepEqual(await p.locator('#syncLines .chainMeter').evaluate(b=>[b.value,b.max]),[3,42])
+ await screen('spl-cycle')
+ await p.goto('about:blank')
+ await worker.waitForTimeout(4250)
+ await load()
+ assert(!await p.isVisible('#modal'))
+ await p.evaluate(()=>{sessionStorage.notification='yes'})
+ await load()
+ await p.evaluate(()=>{delete sessionStorage.notification})
+ const meter=await p.locator('#syncLines .chainMeter').evaluate(b=>[b.value,b.max])
+ assert(meter[0]>3&&meter[0]<42)
+ assert.equal(meter[1],42)
+ await screen('spl-progress')
+ await click('syncMin')
+ await click('market')
+ await p.fill('#search','SOL')
+ await screen('sync-mini')
+ await p.getByText('同步完成 · 查看結果').waitFor({timeout:36000})
+ assert(await p.isHidden('#modal'))
+ assert.equal(await p.inputValue('#search'),'SOL')
+ assert.equal(await p.evaluate(()=>document.activeElement.id),'search')
+ await click('syncShow')
+ await p.getByText('Solana 同步結果').waitFor()
+ assert.deepEqual(await p.locator('.done .chainMeter').evaluate(b=>[b.value,b.max]),[42,42])
+ assert.deepEqual(hosts.slice(0,8),Array(8).fill('sol.test'))
+ assert.equal(hosts[8],'backup.test')
+ assert(hosts.slice(9).every(h=>h==='sol.test'))
+ assert.equal(resolved.size,42)
+ assert.equal(heads,1)
+ assert.equal(JSON.parse(store.profile).sync[owner].complete,true)
+ // Upgrade a profile that had the default mainnet, no manual backup, and
+ // "don't ask again" enabled on 1.3.2. No live wallet or providers involved.
+ const mainnet='https://api.mainnet-beta.solana.com/'
+ const primaryOnly='include_spl: true\nsolana:\n  addresses: ['+owner+']\n'
+ const old=JSON.parse(store.profile)
+ delete old.solanaAuto
+ delete old.solanaDirectory
+ Object.assign(old,{raw:primaryOnly,solanaNodes:[],cooldowns:{},sync:{},rows:[],approvals:{
+   solana:{tx:true,scope:JSON.stringify(['solana',mainnet,[owner],[],true,false])}
+ }})
+ store.profile=JSON.stringify(old)
+ const publicNode='https://solana-rpc.publicnode.com/'
+ const official='https://api.mainnet.solana.com/'
+ const tatum='https://solana-mainnet.gateway.tatum.io/'
+ const catalog=(...list)=>JSON.stringify({endpoints:list.map(http=>({network:'mainnet',http,auth:null}))})
+ directoryData=catalog(official,mainnet,publicNode,tatum,'https://not-a-node.org/?key=secret')
+ const fetched=()=>count('solanaDirectory')
+ const baseFetch=fetched()
+ const rpcEvents=[]
+ let primaryLimit=0,switched=0,releaseTx,failScan=false
+ const detailIds=[]
+ batch=async(url,body)=>{
+   const {method,params,id}=JSON.parse(body)
+   rpcEvents.push([url,method])
+   if(method==='getGenesisHash'){
+     assert.deepEqual(params,[])
+     switched=Date.now()
+     return JSON.stringify({id,result:'5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d'})
+   }
+   if(method==='getBalance')return JSON.stringify({result:{value:1e9}})
+   if(method==='getTokenAccountsByOwner')return JSON.stringify({result:{value:[]}})
+   if(method==='getSignaturesForAddress'){
+     if(failScan==='once'&&url===mainnet)return {status:429,retryAfterMs:60000}
+     if(failScan==='once'&&url===publicNode)return JSON.stringify({id,error:{code:-32011,message:'PRIVATE_RESPONSE'}})
+     if(failScan==='all')return JSON.stringify({id,error:{code:-32004,message:'PRIVATE_RESPONSE'}})
+     return JSON.stringify({result:params[1].until?[]:signatures.slice(0,3).map(signature=>({signature}))})
+   }
+   assert.equal(method,'getTransaction')
+   if(!primaryLimit){
+     primaryLimit=Date.now()
+     return {status:429,retryAfterMs:60000}
+   }
+   detailIds.push(signatures.indexOf(params[0]))
+   assert.equal(params[1].maxSupportedTransactionVersion,1)
+   assert.equal(params[1].encoding,detailIds.length===4?'json':'jsonParsed')
+   if(detailIds.length===1)return JSON.stringify({id,error:{code:-32015,message:'do not expose node error'}})
+   if(detailIds.length===2)await new Promise(resolve=>{releaseTx=resolve})
+   return JSON.stringify({id,result:{transaction:{signatures:[params[0]]},blockTime:1700000000,
+     meta:{err:null,preTokenBalances:[],postTokenBalances:[]}}})
+ }
+ await load()
+ assert.equal(fetched(),baseFetch)
+ await click('syncOne');await click('approve','solana')
+ assert.equal(fetched(),baseFetch+1)
+ assert.equal(rpcEvents.length,0)
+ assert.deepEqual(await p.locator('.backupReview li').allTextContents(),[publicNode,tatum,official].map(url=>new URL(url).host))
+ assert(await p.isChecked('#tx'))
+ assert(!await p.isChecked('#remember'))
+ await screen('auto-review')
+ await p.check('#remember')
+ await click('ok')
+ await p.getByText(/稍後補查 1 筆/).waitFor()
+ assert((await p.innerText('#syncLines')).includes('備援 1 · solana-rpc.publicnode.com'))
+ assert(!(await p.innerText('#syncLines')).includes('do not expose'))
+ assert(switched>=primaryLimit&&switched-primaryLimit<3000)
+ await screen('auto-switch')
+ await p.locator('#syncLines .syncEvents summary').click()
+ assert((await p.innerText('#syncLines .syncEvents')).includes('交易版本不相容（-32015）'))
+ assert((await p.innerText('#syncLines .syncEvents')).includes('支援至 v1'))
+ assert((await p.innerText('#syncLines .syncEvents')).includes('限流 429'))
+ assert(!(await p.innerText('#syncLines')).includes('do not expose'))
+ await screen('sync-events')
+ assert.equal(typeof releaseTx,'function')
+ const runId=session.id
+ await click('syncMin')
+ assert(await p.isHidden('#modal'))
+ assert(await p.isVisible('#syncDock'))
+ await click('pie')
+ await click('wallet')
+ await click('edit','solana')
+ assert(await p.isHidden('#modal'))
+ assert((await p.innerText('#status')).includes('請先暫停'))
+ await click('appearance');await click('theme','oled')
+ await click('prices');await click('ok')
+ await click('home')
+ await click('span','365')
+ await click('currency');await click('unit','TWD')
+ await p.waitForTimeout(300)
+ const beforePull=count('price')
+ await pull()
+ assert(count('price')>beforePull)
+ assert.equal(await p.innerText('.periods .on'),'1年')
+ await screen('sync-mini-home')
+ await click('syncAll')
+ assert(await p.isVisible('#syncLines'))
+ assert.equal(await p.evaluate(()=>goBack()),true)
+ await p.evaluate(()=>window.showWalletSync())
+ assert(await p.isVisible('#syncLines'))
+ await click('close')
+ assert.equal(session.id,runId)
+ assert.equal(fetched(),baseFetch+1)
+ await click('wallet');await click('appearance')
+ releaseTx()
+ await p.waitForFunction(()=>document.querySelector('#syncDock').hidden)
+ assert.equal(await p.innerText('#modal h2'),'外觀')
+ assert.equal(await p.innerText('nav button.selected'),'錢包')
+ assert.equal(JSON.parse(store.profile).currency,'TWD')
+ assert.equal(JSON.parse(store.profile).online,true)
+ await click('close');await click('home')
+ assert.deepEqual(detailIds,[0,1,2,0])
+ assert.equal(JSON.parse(store.profile).sync[owner].complete,true)
+ assert.deepEqual(rpcEvents.slice(4,7),[[mainnet,'getTransaction'],[publicNode,'getGenesisHash'],[publicNode,'getTransaction']])
+ const beforePageFailure=rpcEvents.length
+ failScan='once'
+ await click('syncAll')
+ await p.waitForSelector('#modal',{state:'hidden'})
+ assert.deepEqual(rpcEvents.slice(beforePageFailure).filter(e=>e[1]==='getSignaturesForAddress').slice(-2),
+   [[publicNode,'getSignaturesForAddress'],[tatum,'getSignaturesForAddress']])
+ assert.equal(JSON.parse(store.profile).sync[owner].complete,true)
+ assert.equal(fetched(),baseFetch+2)
+ assert.equal(detailIds.length,4)
+ const beforeChanged=rpcEvents.length
+ directoryData=catalog(publicNode,official)
+ await launch()
+ await p.locator('#dockLabel').filter({hasText:'待確認'}).waitFor()
+ assert(!await p.isVisible('#modal'))
+ assert.equal(rpcEvents.length,beforeChanged)
+ assert.equal(fetched(),baseFetch+3)
+ await click('syncShow')
+ assert((await p.innerText('#modal')).includes('請重新確認節點與同步範圍'))
+ await click('close')
+ await click('syncAll')
+ await p.locator('.backupReview').waitFor()
+ assert.equal(fetched(),baseFetch+4)
+ assert.equal(await p.locator('.backupReview li').count(),2)
+ assert.equal(rpcEvents.length,beforeChanged)
+ assert((await p.innerText('.backupReview')).includes('交易清單查詢失敗'))
+ failScan='all'
+ await click('ok')
+ await p.getByText(/交易清單暫時無法取得/).waitFor()
+ assert((await p.innerText('#syncLines')).includes('接續同一頁'))
+ assert(!(await p.innerText('#syncLines')).includes('PRIVATE_RESPONSE'))
+ assert((await p.innerText('#syncLines')).includes('交易清單重查 2 次'))
+ await screen('history-wait')
+ await click('cancel')
+ await p.getByText('同步已暫停').waitFor()
+ const beforeRetry=rpcEvents.length
+ directoryData=catalog(publicNode,tatum,official)
+ await click('ok')
+ await p.locator('.backupReview').waitFor()
+ assert.equal(fetched(),baseFetch+5)
+ assert.equal(rpcEvents.length,beforeRetry)
+ assert.equal(await p.locator('.backupReview li').count(),3)
+ failScan=false
+ await click('ok')
+ await p.getByText('全部鏈同步結果').waitFor()
+ assert(!rpcEvents.slice(beforeRetry).some(e=>e[1]==='getBalance'))
+ await click('close')
+ directoryData='invalid'
+ await click('syncOne');await click('approve','solana')
+ assert.equal(fetched(),baseFetch+6)
+ assert((await p.innerText('.directoryStatus')).includes('沿用上次清單'))
+ await click('close')
+ await click('wallet');await click('edit','solana')
+ assert(await p.isChecked('#solanaAuto'))
+ assert.equal(await p.inputValue('#backups'),'')
+ await screen('auto-preferences')
+ await p.uncheck('#solanaAuto')
+ await click('ok')
+ await click('export');await click('ok')
+ assert.equal(saved,primaryOnly)
+ await click('syncAll')
+ assert.equal(fetched(),baseFetch+6)
+ assert.equal(await p.locator('.backupReview').count(),0)
+ await click('close')
+ assert(records.filter(([op])=>op==='solanaDirectory').every(([,value])=>value===''))
+ // A worker startup failure must survive closing the sheet and a cold launch.
+ failWorker=true
+ const beforeFailure=rpcEvents.length
+ await click('syncAll');await click('ok')
+ await p.getByText('同步中斷',{exact:true}).waitFor()
+ assert((await p.innerText('#modal')).includes('無法讀取加密資料'))
+ await click('close')
+ failWorker=false
+ await load()
+ assert((await p.innerText('#syncDock')).includes('查看原因'))
+ await click('syncShow')
+ assert((await p.innerText('#modal')).includes('最近同步紀錄'))
+ assert((await p.innerText('#modal')).includes('無法讀取加密資料'))
+ assert(!JSON.stringify(last).includes(owner))
+ await screen('saved-failure')
+ await click('close')
+ last.finished=false
+ last.failed=false
+ last.reason=''
+ await load()
+ await click('wallet');await click('report')
+ assert((await p.innerText('#modal')).includes('沒有收到結束訊號'))
+ assert.equal(rpcEvents.length,beforeFailure)
+ await click('close')
+ // The user can reopen the app before Android redelivers the original request.
+ assert.equal(typeof restoreListener,'function')
+ session={...last,failed:false,reason:'',recovery:'process',recoveries:1,token:String(++serial)}
+ restoreListener(JSON.stringify(session))
+ await p.locator('#syncDock progress').waitFor()
+ await click('syncShow')
+ assert(await p.isVisible('#syncLines'))
+ assert((await p.innerText('#recovery')).includes('已恢復 1 次'))
+ publish({finished:true,failed:true,reason:'timeout'})
+ await p.getByText('同步中斷',{exact:true}).waitFor()
+ assert((await p.innerText('#modal')).includes('已達 Android 背景同步時限'))
+ await click('close')
+ assert.equal(rpcEvents.length,beforeFailure)
+ // Use a fresh synthetic run without the earlier provider's 60 second
+ // Retry-After. Actual retries must not bypass a saved cooldown.
+ store.profile=JSON.stringify({...JSON.parse(store.profile),cooldowns:{}})
+ await load()
+ // Missing details must remain visible, recover automatically and preserve the cursor.
+ let attempts=0
+ const missing=signatures[3]
+ batch=async(url,body)=>{
+   const {id,method}=JSON.parse(body)
+   if(method==='getBalance')return JSON.stringify({result:{value:1e9}})
+   if(method==='getTokenAccountsByOwner')return JSON.stringify({result:{value:[]}})
+   if(method==='getSignaturesForAddress')return JSON.stringify({result:[{signature:missing}]})
+   assert.equal(method,'getTransaction')
+   if(++attempts===1)return JSON.stringify({id,result:null})
+   return JSON.stringify({id,result:{transaction:{signatures:[missing]},blockTime:1700000000,
+       meta:{err:null,preTokenBalances:[],postTokenBalances:[]}}})
+ }
+ await click('syncAll');await click('ok')
+ await p.getByText(/尚缺 1 筆交易明細/).waitFor()
+ assert(await p.isVisible('#syncLines .waiting'))
+ await p.getByText('全部鏈同步結果').waitFor({timeout:6000})
+ assert.equal(attempts,2)
+ await click('close');await load()
+ await click('wallet');await click('report')
+ await p.locator('#modal .syncEvents summary').click()
+ assert((await p.innerText('#modal')).includes('節點沒有這筆明細'))
+ assert((await p.innerText('#modal')).includes('已更新餘額'))
+ assert(!JSON.stringify(last).includes(missing))
+ await screen('saved-recovery')
+ // A previous version recorded a negative transfer leg but omitted the
+ // balance. Index queries on this mock provider silently omit the position.
+ await click('close')
+ const bob='C'.repeat(44)
+ const configReview=`include_spl: true
+solana:
+  endpoint: https://verify.test/
+  addresses: [${owner}, ${bob}]
+  portfolio:
+    name: Portfolio
+    tokens:
+      ${mint}: {symbol: TESTx, coingecko: test-xstock}
+`
+ const oldRow={signature:sig,owner,slot:123,time:1700000000000,deltas:{[mint]:-2}}
+ const oldState={...JSON.parse(store.profile),solanaAuto:false,solanaNodes:[],solanaDirectory:[],raw:configReview,
+   holdings:{solana:{'@native':0}},currency:'USD',rows:[oldRow],sync:{},approvals:{},cooldowns:{},online:false,splChecked:0,review:null}
+ store.profile=JSON.stringify(oldState)
+ last=null
+ const checks=[]
+ let releaseIndex
+ batch=async(url,body)=>{
+   assert.equal(url,'https://verify.test/')
+   const {id,method,params}=JSON.parse(body)
+   checks.push(method)
+   if(method==='getBalance')return JSON.stringify({id,result:{value:0}})
+   if(method==='getTokenAccountsByOwner'){
+     const hit=params[1].mint===mint&&params[0]===bob
+     const info={owner:bob,mint,tokenAmount:{amount:'2500000',decimals:6}}
+     return JSON.stringify({id,result:{value:hit?[{pubkey:'J'.repeat(44),account:{data:{parsed:{info}}}}]:[]}})
+   }
+   if(method==='getSignaturesForAddress'){
+     if(!releaseIndex)await new Promise(resolve=>{releaseIndex=resolve})
+     return JSON.stringify({id,result:[]})
+   }
+   assert.equal(method,'getTransaction')
+   assert.equal(params[0],sig)
+   const leg=(w,i)=>({accountIndex:i,owner:w,mint,uiTokenAmount:{amount:'2',decimals:0}})
+   return JSON.stringify({id,result:{slot:123,transaction:{signatures:[sig]},blockTime:1700000000,
+     meta:{err:null,preTokenBalances:[leg(owner,0)],postTokenBalances:[leg(bob,1)]}}})
+ }
+ await load()
+ await click('asset','solana:'+mint)
+ assert((await p.innerText('.stats.double')).includes('持有數量\n0'))
+ assert((await p.innerText('.trade')).includes('數量減少'))
+ await click('recheck')
+ assert((await p.innerText('#modal')).includes('mint'))
+ assert.equal(checks.length,0)
+ await click('ok')
+ await p.getByText('持倉核對結果',{exact:true}).waitFor({timeout:7000})
+ assert((await p.innerText('#modal')).includes('已補回 1 項代幣持倉'))
+ assert(!checks.includes('getTransaction')&&!checks.includes('getSignaturesForAddress'))
+ await click('close')
+ assert((await p.innerText('.stats.double')).includes('持有數量\n2.5'))
+ await screen('restored-holding')
+ await click('movement')
+ assert((await p.innerText('#modal')).includes('無法單憑負數判定賣出'))
+ await click('verifyTrade')
+ assert((await p.innerText('#modal')).includes('公開簽章'))
+ const startAudit=checks.length
+ await click('ok')
+ await p.getByText('交易核對結果',{exact:true}).waitFor()
+ assert.deepEqual(checks.slice(startAudit),['getTransaction'])
+ assert.deepEqual(JSON.parse(store.profile).rows,[oldRow])
+ assert(!JSON.stringify(last).includes(sig))
+ await click('reviewResult')
+ assert((await p.innerText('#modal')).includes('鏈上與本機紀錄不同'))
+ await screen('trade-review')
+ await click('applyReview');await click('ok')
+ assert.equal(JSON.parse(store.profile).rows.length,2)
+ assert((await p.innerText('.trade')).includes('淨額為零'))
+ assert((await p.innerText('.stats.double')).includes('持有數量\n2.5'))
+ await click('back');await click('group','p0')
+ assert((await p.innerText('[data-action="asset"]')).includes('2.5 單位'))
+ await screen('group-unpriced')
+ const fixed=JSON.parse(store.profile)
+ // A regular sync must also check the receiving address when a legacy cache
+ // only contains a decrease on the sending address.
+ store.profile=JSON.stringify({...fixed,rows:[oldRow],holdings:{solana:{'@native':0}},splChecked:0})
+ await load()
+ await click('syncOne');await click('approve','solana');await click('ok')
+ await p.getByText('掃描中',{exact:true}).waitFor({timeout:7000})
+ await click('syncMin')
+ await p.locator('#topHoldings [data-action="asset"]').filter({hasText:'TESTx'}).filter({hasText:'2.5 枚'}).waitFor()
+ assert(!session.finished&&typeof releaseIndex==='function')
+ await click('viewMode','stock')
+ assert.equal(JSON.parse(store.profile).stockView,true)
+ releaseIndex()
+ await p.getByText('同步完成 · 查看結果').waitFor()
+ assert.equal(JSON.parse(store.profile).stockView,true)
+ assert.equal(JSON.parse(store.profile).holdings.solana[mint],2.5)
+ await click('syncShow');await click('close')
+
+ // SPCXx with a legacy stock-only journal entry. No network before review.
+ {
+ const usdc='EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
+ const raw=`fiat: [TWD, USD]
+include_spl: true
+solana:
+  endpoint: https://verify.test/
+  addresses: [${owner}]
+  portfolio:
+    name: 科技股
+    tokens:
+      ${mint}: {symbol: SPCXx, coingecko: spcxx, target_pct: 100}
+`
+ const stamp=Date.now()-1000
+ const rows=[{signature:sig,owner,slot:123,time:stamp-3600000,deltas:{[mint]:1}},
+   {signature:'D'.repeat(88),owner,slot:100,time:stamp-86400000,deltas:{[mint]:1,[usdc]:-100}}]
+ const profile={raw,holdings:{solana:{[mint]:2}},currency:'TWD',rows,dates:{},sync:{},receipts:{},costs:{},
+   approvals:{},cooldowns:{},solanaAuto:false,online:false}
+ store.profile=JSON.stringify(profile)
+ store.prices=JSON.stringify({entries:Object.fromEntries([['TWD',4800],['USD',150]].map(([unit,price])=>
+   [unit+':spacex-xstocks',{time:stamp,series:[[stamp-86400000,price*.9],[stamp,price]]}]))})
+ last=null
+ let checks=0
+ batch=async(url,body)=>{
+   assert.equal(url,'https://verify.test/')
+   const {id,method,params}=JSON.parse(body)
+   assert.equal(method,'getTransaction')
+   assert.equal(params[0],sig)
+   checks++
+   const leg=(key,n)=>({owner,accountIndex:1,mint:key,uiTokenAmount:{amount:String(n),decimals:6}})
+   return JSON.stringify({id,result:{slot:123,transaction:{signatures:[sig]},blockTime:Math.floor(rows[0].time/1000),
+     meta:{err:null,preTokenBalances:[leg(usdc,120000000)],postTokenBalances:[{...leg(mint,1000000),accountIndex:2}]}}})
+ }
+ await load()
+ const stats=()=>p.innerText('.stats.double')
+ const partial=async unit=>{
+   assert.match(await stats(),/部分成本\s*NT\$3,200.00/)
+   assert.match(await stats(),/部分未實現損益\s*NT\$1,600.00/)
+   const warning=await p.innerText('.costAlert')
+   assert(warning.includes('成本尚未完全核對'))
+   assert(warning.includes('已核對 1 / 2 '+unit))
+   assert(warning.includes('尚缺 1 '+unit))
+   assert(warning.includes('未找到對應付款'))
+ }
+ await click('viewMode','stock')
+ await click('equity','equity:SPCX')
+ await partial('股')
+ await p.locator('.costAlert').evaluate(el=>el.scrollIntoView({block:'center'}))
+ await screen('spcx-stock-coverage')
+ await click('equityCost')
+ assert.match(await p.innerText('#modal'),/SPCXx[\s\S]*未找到對應付款/)
+ await p.click('#modal [data-action=asset]')
+ await partial('枚')
+ await click('pie')
+ await click('group','p0')
+ assert.match(await p.innerText('.costSummary'),/SPCX/)
+ await click('equity','equity:SPCX')
+ await partial('股')
+ await click('home')
+ await click('eye')
+ await click('equity','equity:SPCX')
+ assert(!/[0-9]/.test(await stats()))
+ assert(await p.isVisible('.costAlert'))
+ await click('home')
+ await click('eye')
+ await click('viewMode','token')
+ await click('market')
+ await click('asset','solana:'+mint)
+ await partial('枚')
+ await p.locator('.basisLine').evaluate(el=>el.scrollIntoView({block:'center'}))
+ await screen('spcx-partial')
+ await click('costInfo')
+ assert.match(await p.innerText('#modal'),/未找到對應付款/)
+ await screen('spcx-cost')
+ await p.click('#modal [data-action=movement]')
+ assert.equal(checks,0)
+ await click('excludeReceipt')
+ await screen('exclude-confirm')
+ await click('close')
+ await partial('枚')
+ assert.equal((JSON.parse(store.profile).costExclusions||[]).length,0)
+ await click('movement',rows[1].signature)
+ assert.equal(await p.locator('[data-action=excludeReceipt]').count(),0)
+ await click('close')
+ await click('movement',sig)
+ await click('excludeReceipt')
+ await click('ok')
+ const marked=JSON.parse(store.profile)
+ assert.deepEqual(marked.costExclusions,[[mint,sig]])
+ assert.deepEqual(marked.rows,rows)
+ assert.deepEqual(marked.holdings,profile.holdings)
+ assert.equal(marked.raw,raw)
+ const excluded=async unit=>{
+   assert.equal(await p.locator('.costAlert').count(),0)
+   assert.match(await stats(),/NT\$9,600.00/)
+   assert.match(await stats(),/成本\s*NT\$3,200.00/)
+   assert.match(await stats(),/未實現損益\s*NT\$1,600.00/)
+   assert((await stats()).includes('已排除 1 '+unit))
+ }
+ await excluded('枚')
+ assert.equal(await p.locator('.excludedReceipt').count(),1)
+ await p.locator('.basisLine').evaluate(el=>el.scrollIntoView({block:'center'}))
+ await screen('excluded-token')
+ // An outstanding second receipt must keep its own alert until confirmed.
+ store.profile=JSON.stringify({...marked,rows:[rows[0],{...rows[1],deltas:{[mint]:1}}]})
+ await load()
+ await click('asset','solana:'+mint)
+ assert.match(await p.innerText('.costAlert'),/已核對 0 \/ 1 枚/)
+ await click('costInfo')
+ await p.click('#modal [data-action=movement]')
+ await click('excludeReceipt');await click('ok')
+ assert.equal(await p.locator('.costAlert').count(),0)
+ assert.match(await stats(),/已排除 2 枚/)
+ assert.match(await stats(),/未實現損益\s*—/)
+ await click('movement',sig)
+ assert(!(await p.innerText('#modal')).includes('未記錄 USDC'))
+ await click('close')
+ await click('home')
+ await click('viewMode','stock')
+ await click('equity','equity:SPCX')
+ assert.equal(await p.locator('.costAlert').count(),0)
+ assert.match(await stats(),/已排除 2 股/)
+ assert.match(await stats(),/成本\s*—/)
+ store.profile=JSON.stringify(marked)
+ await load()
+ await click('viewMode','stock')
+ await click('equity','equity:SPCX')
+ await excluded('股')
+ await click('pie');await click('group','p0')
+ assert.equal(await p.locator('.costSummary').count(),0)
+ assert.match(await p.innerText('.stats'),/NT\$3,200.00/)
+ assert.match(await p.innerText('.stats'),/NT\$1,600.00/)
+ await click('equity','equity:SPCX')
+ await excluded('股')
+ await click('home')
+ await click('viewMode','token')
+ await click('asset','solana:'+mint)
+ await click('movement',sig)
+ await click('restoreReceipt');await click('ok')
+ assert.deepEqual(JSON.parse(store.profile).costExclusions,[])
+ await partial('枚')
+ assert.equal(checks,0)
+ console.log('PASS: exclude one unpaid receipt, cancel, reprice, retain balance, reload, undo and warn again')
+ await click('movement',sig)
+ await click('verifyTrade')
+ await click('ok')
+ await p.getByText('交易核對結果',{exact:true}).waitFor()
+ assert.equal(checks,1)
+ assert.deepEqual(JSON.parse(store.profile).rows,rows)
+ await click('reviewResult')
+ assert.match(await p.innerText('#modal'),/USDC 淨支出\s*120/)
+ await screen('spcx-payment')
+ await click('applyReview'); await click('ok')
+ assert.deepEqual(JSON.parse(store.profile).holdings,profile.holdings)
+ assert.equal(JSON.parse(store.profile).rows[0].deltas[usdc],-120)
+ assert.equal(await p.locator('.costAlert').count(),0)
+ assert.match(await stats(),/推算成本\s*NT\$7,040.00/)
+ assert.match(await stats(),/未實現損益\s*NT\$2,560.00/)
+ await click('costInfo');await click('editCost')
+ await p.fill('#basis','8000');await click('ok')
+ assert.match(await stats(),/手動成本\s*NT\$8,000.00/)
+ assert.match(JSON.parse(store.profile).raw,/manual_cost/)
+ await load()
+ await click('asset','solana:'+mint)
+ await click('costInfo');await click('editCost');await click('clearCost');await click('ok')
+ assert.equal(await p.locator('.costAlert').count(),0)
+ assert.match(await stats(),/推算成本\s*NT\$7,040.00/)
+ await click('back');await click('currency');await click('unit','USD')
+ await click('asset','solana:'+mint)
+ assert.match(await stats(),/推算成本\s*\$220.00/)
+ await p.setViewportSize({width:320,height:680})
+ await click('costInfo');await screen('spcx-usd-narrow')
+ await click('close')
+ await click('back');await click('eye');await click('asset','solana:'+mint)
+ await click('costInfo')
+ assert(!/220|\$80/.test(await p.innerText('#modal')))
+ assert.equal(await p.locator('[data-action="editCost"]').count(),0)
+ await click('close')
+ await p.setViewportSize({width:400,height:860})
+ assert.deepEqual(errors,[])
+ // Cost is available after a checkpoint while a different transaction is still in flight.
+ let release
+ const confirmed=Array.from({length:6},(_,i)=>'G'.repeat(87)+'123456'[i])
+ batch=async(url,body)=>{
+   const {id,method,params}=JSON.parse(body)
+   const reply=result=>JSON.stringify({id,result})
+   if(method==='getBalance')return reply({value:0})
+   if(method==='getTokenAccountsByOwner'){
+     const info={owner,mint,tokenAmount:{amount:'200000000',decimals:8,uiAmountString:'2'}}
+     return reply({value:params[1].programId.startsWith('Tokenz')?[{pubkey:'J'.repeat(44),account:{data:{parsed:{info}}}}]:[]})
+   }
+   if(method==='getSignaturesForAddress')return reply(params[0]===owner?confirmed.map(signature=>({signature})):[])
+   assert.equal(method,'getTransaction')
+   if(params[0]===confirmed[5])await new Promise(resolve=>{release=resolve})
+   const buy=params[0]===confirmed[0]
+   const leg=(mint,n)=>({owner,mint,uiTokenAmount:{amount:String(n),decimals:6}})
+   return reply({transaction:{signatures:[params[0]]},slot:123,blockTime:Math.floor(stamp/1000),
+     meta:{err:null,preTokenBalances:buy?[leg(usdc,240000000)]:[],postTokenBalances:buy?[leg(mint,2000000)]:[]}})
+ }
+ store.profile=JSON.stringify({...profile,rows:[]})
+ last=null
+ await load()
+ await click('asset','solana:'+mint)
+ assert.match(await stats(),/缺少入帳紀錄/)
+ await click('back')
+ await click('syncOne');await click('approve','solana');await click('ok')
+ await click('syncMin')
+ await click('asset','solana:'+mint)
+ await p.locator('.stats').filter({hasText:'NT$7,680.00'}).waitFor({timeout:10000})
+ assert(session&&!session.finished)
+ await p.waitForTimeout(650)
+ assert.equal(typeof release,'function')
+ release()
+ await p.getByText('同步完成 · 查看結果').waitFor()
+ await click('syncShow');await click('close')
+ assert.match(await stats(),/未實現損益\s*NT\$1,920.00/)
+ console.log('PASS: live cost from completed Solana batch before last pending transaction')
+ console.log('PASS: SPCXx TWD partial coverage, missing payment review, local cost edit, reload, USD, masking')
+
+ // A SOL balance edit must not discard the raw snapshot for a different mint.
+ const rawBalances={[mint]:2}
+ store.profile=JSON.stringify({...profile,holdings:{solana:{[mint]:2.1,'@native':1}},
+   nativeDetails:{solana:{liquid:1,rawBalances}},
+   rows:[{...rows[0],deltas:{[mint]:2,[usdc]:-240}}]})
+ await load()
+ await click('market')
+ await click('asset','solana:@native')
+ await click('quantity');await p.fill('#quantity','3');await click('ok')
+ assert.deepEqual(JSON.parse(store.profile).nativeDetails.solana,{rawBalances})
+ await load()
+ const checkScaledHistory=async()=>{
+   await click('span','7')
+   await click('metric','qty')
+   await click('showHistory')
+   const values=await p.locator('#observations b').allTextContents()
+   assert.equal(values.at(-1),'0')
+   assert.equal(values[0],'2.1')
+   await click('close')
+   await click('metric','value')
+   await click('showHistory')
+   assert.equal(await p.locator('#observations b').last().innerText(),'NT$0.00')
+   assert.equal(await p.locator('#observations b').first().innerText(),'NT$10,080.00')
+   await click('close')
+ }
+ await click('asset','solana:'+mint)
+ await checkScaledHistory()
+ await click('home');await click('viewMode','stock')
+ await click('equity','equity:SPCX')
+ await checkScaledHistory()
+ console.log('PASS: token and stock history in display units after editing SOL and reopening the app')
+ }
+
+ // Stock valuation flow with asymmetric quantities, two issuers and one ticker.
+ const secondaryMint='T'.repeat(44)
+ const eqConfig=`fiat: [USD, TWD]
+include_spl: true
+solana:
+  addresses: [${owner}]
+  portfolio:
+    name: 科技股
+    tokens:
+      ${mint}: {symbol: NVDAx, coingecko: nvidia-xstock, target_pct: 100}
+      ${secondaryMint}: {symbol: NVDAon, coingecko: nvidia-ondo-tokenized-stock, target_pct: 100}
+`
+ const eqProfile={raw:eqConfig,holdings:{solana:{'@native':0,[mint]:9,[secondaryMint]:1}},
+   dates:{},sync:{},costs:{},rows:[],receipts:{},currency:'USD',online:false,approvals:{},solanaAuto:false}
+ const marketTime=Math.floor(Date.now()/1000)-5
+ const issuers={'nvidia-xstock':100,'nvidia-ondo-tokenized-stock':110}
+ const points=Array.from({length:241},(_,i)=>marketTime-(240-i)*10800)
+ const historyFor=price=>points.map((time,i)=>[time*1000,
+   i===240?price:price-8+8*i/240+Math.sin(i/8)*1.6+.6*Math.cos(i/2.3)+.4*Math.sin(i*1.31)])
+ store.profile=JSON.stringify(eqProfile)
+ store.prices=JSON.stringify({entries:Object.fromEntries(Object.entries(issuers).map(([id,price])=>
+   ['USD:'+id,{time:marketTime*1000,series:historyFor(price)}]))})
+ last=null
+ const stockCalls=[]
+ let expired=false
+ marketReply=url=>{
+   stockCalls.push(url)
+   assert(!url.includes(secondaryMint))
+   const request=new URL(url)
+   if(request.hostname==='query1.finance.yahoo.com'){
+     assert.equal(request.pathname,'/v8/finance/chart/NVDA')
+     return {chart:{error:null,result:[{meta:{symbol:'NVDA',currency:'USD',instrumentType:'EQUITY',
+       regularMarketTime:marketTime-(expired?900:0),regularMarketPrice:99,previousClose:98},
+       timestamp:points,indicators:{quote:[{close:historyFor(99).map(p=>p[1])}]}}]}}
+   }
+   if(url.includes('market_chart')){
+     const value=issuers[request.pathname.split('/')[4]]
+     return {prices:historyFor(value)}
+   }
+   return Object.fromEntries(Object.entries(issuers).map(([id,price])=>[id,{usd:price,last_updated_at:marketTime}]))
+ }
+ await p.setViewportSize({width:360,height:800})
+ await load()
+ await click('viewMode','stock')
+ await click('quoteMenu')
+ await click('priceSource','stock')
+ assert.match(await p.innerText('#modal'),/開啟股票報價/)
+ assert.equal(stockCalls.length,0)
+ await click('close')
+ assert.match(await p.innerText('.stockMenu'),/均價/)
+ await click('viewMode','token')
+ await click('holdings')
+ assert.equal(await p.locator('#results .asset').count(),2)
+ await click('viewMode','stock')
+ assert.equal(await p.locator('#results .equity').count(),1)
+ assert.match(await p.innerText('#results'),/10 股等值/)
+ assert.match(await p.innerText('#results'),/\$1,050.00/)
+ assert.match(await p.innerText('#results'),/發行商價差 9.52%/)
+ await screen('stock-list')
+ await click('alerts')
+ assert.match(await p.innerText('#modal'),/報價偏離警示/)
+ await p.locator('#modal [data-action="equity"][data-id="equity:NVDA"]').click()
+ assert.match(await p.innerText('.meanLine'),/\$105.00/)
+ assert.equal(await p.locator('[data-action="asset"]').count(),2)
+ await screen('issuer-detail')
+ await click('priceSource','stock')
+ assert.equal(stockCalls.length,0)
+ assert.match(await p.innerText('#modal'),/Yahoo Finance/)
+ await click('ok')
+ await p.locator('.big').filter({hasText:'$99.00'}).waitFor()
+ await screen('stock-reference')
+ assert.equal(stockCalls.filter(url=>url.includes('yahoo.com')).length,1)
+ assert.equal(JSON.parse(store.profile).equityLive,true)
+ await click('span','1')
+ const equityDay=await chartRange()
+ await click('chartZoom','out')
+ assert((await chartRange())[0]<equityDay[0])
+ assert((await chartRange())[2]>equityDay[2])
+ await click('span','30')
+ await click('back')
+ assert.match(await p.innerText('#results'),/\$990.00/)
+ await click('pie')
+ await click('group','p0')
+ assert.match(await p.innerText('.big'),/\$990.00/)
+ assert.equal(await p.locator('.equity').count(),1)
+ await screen('merged-group')
+ await click('priceSource','mean')
+ assert.match(await p.innerText('.big'),/\$1,050.00/)
+ const startMean=stockCalls.length
+ await p.waitForTimeout(500)
+ assert(!stockCalls.slice(startMean).some(url=>url.includes('yahoo.com')))
+ await click('viewMode','token')
+ assert.match(await p.innerText('.big'),/\$1,010.00/)
+ assert.equal(await p.locator('.equity').count(),0)
+ assert.equal(await p.locator('[data-action="asset"]').count(),2)
+ await click('viewMode','stock');await click('priceSource','stock')
+ await p.waitForTimeout(410)
+ expired=true
+ await p.evaluate(()=>scrollTo(0,0))
+ await pull()
+ await p.locator('.sourceText').filter({hasText:'暫用代幣均價'}).waitFor()
+ assert.match(await p.innerText('.big'),/\$1,050.00/)
+ await screen('quote-fallback')
+ await click('priceSource','mean')
+ await load()
+ assert.equal(await p.locator('.stockMenu').getAttribute('aria-pressed'),'true')
+ assert.match(await p.innerText('.stockMenu'),/均價/)
+ assert.match(await p.innerText('#topHoldings .equity'),/10 股等值/)
+ assert.match(await p.innerText('#topHoldings .equity'),/發行商價差 9.52%/)
+ assert(await p.isVisible('.priceAlert'))
+ await p.setViewportSize({width:320,height:740})
+ const beforeZoom=(await p.locator('#chart').boundingBox()).y
+ await click('chartZoom','in')
+ assert.equal((await p.locator('#chart').boundingBox()).y,beforeZoom)
+ await click('chartZoom','reset')
+ await screen('home-stock')
+ await click('quoteMenu')
+ await click('priceSource','mean')
+ assert(!await p.isVisible('#modal'))
+ await click('quoteMenu')
+ await click('priceSource','stock')
+ assert.match(await p.innerText('.stockMenu'),/股價/)
+ await click('quoteMenu')
+ await click('priceSource','mean')
+ assert.match(await p.innerText('.stockMenu'),/均價/)
+ await click('viewMode','token')
+ assert.equal(await p.locator('#topHoldings .asset').count(),2)
+ await click('viewMode','stock')
+ assert.match(await p.innerText('.stockMenu'),/均價/)
+ await click('wallet');await click('appearance');await click('theme','oled')
+ await click('home');await click('holdings')
+ await p.setViewportSize({width:320,height:740})
+ await screen('stock-oled')
+ assert.deepEqual(JSON.parse(store.profile).holdings,eqProfile.holdings)
+
+ // A month shared by all positions hides older prices in a longer holding.
+ // Reproduce the 1.5.2 failure on the home and group charts while throttled.
+ {
+   const h=3600000
+   const points=n=>Array.from({length:n*24+1},(_,i)=>[Date.now()-1500-(n*24-i)*h,100+Math.sin(i/14)])
+   const historyCalls=[]
+   const baseQueries=count('query')
+   // 27 assets have a spot value, 8 have a full history, and one more
+   // holding is unpriced. The three notices should share one control.
+   const tokens={},holdings={'@native':0},entries={}
+   for(let i=0;i<28;i++){
+     const id='test-'+i
+     tokens[id]={symbol:'TEST'+i,coingecko:id}
+     holdings[id]=1
+     if(i<27)entries['USD:'+id]={series:points(i<8?40:1)}
+   }
+   store.profile=JSON.stringify({...eqProfile,online:true,holdings:{solana:holdings},
+     raw:JSON.stringify({fiat:['USD'],solana:{addresses:[owner],tokens}})})
+   store.prices=JSON.stringify({entries,geckoStatus:429,geckoRetry:Date.now()+600000})
+   const beforePrices=count('price')
+   await load()
+   await p.waitForTimeout(300)
+   assert.equal(await p.innerText('.quoteBadge'),'缺價')
+   assert.doesNotMatch(await p.innerText('#main'),/8 \/ 27|429|部分持倉未計價|自動補價/)
+   const initial=await chartRange()
+   await click('quoteStatus')
+   const report=await p.innerText('#quoteReport')
+   assert.match(report,/8 \/ 27/)
+   assert.match(report,/CoinGecko 限流（429） · \d+:\d+:\d+ 自動補價/)
+   assert.match(report,/部分持倉未計價/)
+   await click('close')
+   assert.deepEqual(await chartRange(),initial)
+   assert.deepEqual(records.filter(([op])=>op==='price').slice(beforePrices),[])
+   for(const page of ['home','group']){
+     const stockView=page==='group',stamp=Date.now()
+     const profile={...eqProfile,stockView,online:true,raw:eqProfile.raw
+       .replace('NVDAon','AAPLx').replace('nvidia-ondo-tokenized-stock','apple-xstock')}
+     const cached=n=>({spotChecked:stamp,series:points(n),history:{30:stamp}})
+     const existing={'USD:nvidia-xstock':cached(100),'USD:apple-xstock':cached(32),
+       'USD:solana':{spotChecked:stamp,series:[[stamp,1]]}}
+     store.profile=JSON.stringify(profile)
+     store.prices=JSON.stringify({entries:existing})
+     historyCalls.length=0
+     marketReply=async url=>{
+       assert(url.includes('/coins/apple-xstock/market_chart/range?'),url)
+       historyCalls.push({url,at:Date.now()})
+       if(historyCalls.length===1)return {status:429,retryAfterMs:1800}
+       return intervalReply(url)
+     }
+     await load()
+     if(page==='group')await click('group','p0')
+     await p.waitForTimeout(240)
+     if(page==='home')assert(!await p.isVisible('.quoteBadge'))
+     else assert.equal(await p.innerText('#chartCoverage'),'')
+     await click('chartZoom','out')
+     if(page==='home')await click('quoteStatus')
+     await p.locator('#chartStatus').filter({hasText:'限流（429）'}).waitFor()
+     assert.match(await p.innerText('#chartStatus'),/自動補價/)
+     assert.match(await p.innerText('#chartCoverage'),/1 \/ 2/)
+     if(page==='home')await click('close')
+     const atLeft=async()=>assert.match(await p.locator('.curve path[stroke="#1570ff"]').getAttribute('d'),/^M0,/)
+     await atLeft()
+     await click('chartZoom','left')
+     await atLeft()
+     const target=await chartRange()
+     assert(target[2]>1200)
+     assert.equal(historyCalls.length,1)
+     await screen('limited-'+page)
+     if(page==='home'){
+       await click('quoteStatus')
+       await p.locator('#quoteReport').filter({hasText:'報價已更新'}).waitFor({timeout:6500})
+       assert(!await p.isVisible('.quoteBadge'))
+       assert.doesNotMatch(await p.innerText('#quoteReport'),/429|自動補價|1 \/ 2/)
+       await click('close')
+     }else await p.waitForFunction(()=>document.querySelector('#chartCoverage')?.textContent===''&&
+       document.querySelector('#chartStatus')?.textContent==='',null,{timeout:6500})
+     assert.equal(historyCalls.length,2)
+     assert(historyCalls[1].at-historyCalls[0].at>=1750)
+     assert(+new URL(historyCalls[1].url).searchParams.get('from')*1000<target[0])
+     assert.deepEqual((await chartRange()).slice(0,2),target.slice(0,2))
+     await atLeft()
+     await click('chartZoom','right')
+     await click('chartZoom','left')
+     assert.equal(historyCalls.length,2)
+     await screen('resumed-'+page)
+     // The same local history is navigable with all price access turned off.
+     store.profile=JSON.stringify({...profile,online:false})
+     store.prices=JSON.stringify({entries:existing})
+     await load()
+     if(page==='group')await click('group','p0')
+     await click('chartZoom','out')
+     if(page==='home')await click('quoteStatus')
+     assert.match(await p.innerText('#chartCoverage'),/1 \/ 2/)
+     if(page==='home')await click('close')
+     await atLeft()
+     await click('chartZoom','reset')
+     if(page==='home')assert(!await p.isVisible('.quoteBadge'))
+     else assert.equal(await p.innerText('#chartCoverage'),'')
+     assert.equal(historyCalls.length,2)
+   }
+   assert.equal(count('query'),baseQueries)
+   assert.deepEqual(errors,[])
+   console.log('PASS: portfolio local redraw during 429, latest interval auto-resume, token and stock mode, offline reset')
+ }
+ {
+   // A preset can hit a quota before the first price is displayed.
+   // Expiry must work without a gesture and stop after leaving the chart.
+   const stockOnly={...eqProfile,online:true,holdings:{solana:{'@native':0,[mint]:1}}}
+   store.profile=JSON.stringify(stockOnly)
+   store.prices='{}'
+   let attempts=0
+   marketReply=url=>{
+     assert(url.includes('/nvidia-xstock/market_chart?vs_currency=usd&days=90'))
+     if(++attempts!==2)return {status:429,retryAfterMs:1200}
+     const stamp=Date.now()
+     return {prices:Array.from({length:2161},(_,i)=>[stamp-(2160-i)*3600000,i+1])}
+   }
+   await load()
+   await p.locator('.quoteBadge').filter({hasText:'限流'}).waitFor()
+   await click('quoteStatus')
+   assert.match(await p.innerText('#chartStatus'),/自動補價/)
+   await click('close')
+   await p.waitForFunction(()=>Number(document.querySelector('#chart')?.dataset.points)>600)
+   assert.equal(attempts,2)
+   await click('span','7')
+   await p.waitForTimeout(330)
+   assert.equal(attempts,2)
+   store.prices='{}'
+   await load()
+   await p.locator('.quoteBadge').filter({hasText:'限流'}).waitFor()
+   await click('wallet')
+   await p.waitForTimeout(1600)
+   assert.equal(attempts,3)
+ }
+
+ // Only one day is cached. Move to a completely earlier interval, then
+ // make sure a single authorised price fetch fills that exact interval.
+ const priceProfile={...eqProfile,online:true,holdings:{solana:{'@native':1}},
+   raw:`fiat: [USD]\nsolana:\n  addresses: [${owner}]\n`}
+ const localDay=Array.from({length:25},(_,i)=>[Date.now()-(24-i)*3600000-5000,10+i])
+ const dayCache=()=>JSON.stringify({entries:{'USD:solana':{series:localDay}}})
+ store.profile=JSON.stringify(priceProfile)
+ store.prices=dayCache()
+ const chainCalls=count('query')
+ const loadedPeriods=[]
+ let acceptHistory
+ marketReply=async url=>{
+   if(url.startsWith('https://min-api.cryptocompare.com/data/v2/histohour?fsym=SOL&tsym=USD&'))return {}
+   if(url.includes('/coins/solana/market_chart/range?')){
+     loadedPeriods.push('range')
+     await new Promise(resolve=>{acceptHistory=resolve})
+     return intervalReply(url)
+   }
+   assert(url.includes('/coins/solana/market_chart?'))
+   const days=Number(new URL(url).searchParams.get('days'))
+   loadedPeriods.push(days)
+   return {prices:localDay}
+ }
+ await load()
+ await click('span','1')
+ await p.waitForTimeout(450)
+ const hours=await chartRange()
+ const startRequests=loadedPeriods.length
+ await click('chartZoom','out')
+ await click('chartZoom','left')
+ await click('chartZoom','left')
+ const requested=await chartRange()
+ assert(requested[1]<hours[0])
+ await p.locator('.quoteBadge.loading').waitFor()
+ const yEarlier=Math.round((await p.locator('#chart').boundingBox()).y+78)
+ await touch('touchStart',66,yEarlier)
+ await touch('touchMove',102,yEarlier)
+ await p.waitForFunction(start=>+document.querySelector('#chart').dataset.from<start,requested[0])
+ const beforeReply=await chartRange()
+ assert(beforeReply[0]<requested[0])
+ acceptHistory()
+ await p.waitForFunction(()=>Number(document.querySelector('#chart')?.dataset.points)>30)
+ assert(JSON.parse(store.prices).entries['USD:solana'].series[0][0]<requested[0])
+ assert.deepEqual((await chartRange()).slice(0,2),beforeReply.slice(0,2))
+ await touch('touchMove',170,yEarlier)
+ await p.waitForFunction(start=>+document.querySelector('#chart').dataset.from<start,beforeReply[0])
+ const resting=await chartRange()
+ assert(resting[0]<beforeReply[0])
+ await touch('touchEnd')
+ await p.waitForFunction(()=>Number(document.querySelector('#chart')?.dataset.points)>30)
+ assert.deepEqual(loadedPeriods.slice(startRequests),['range'])
+ assert.deepEqual((await chartRange()).slice(0,2),resting.slice(0,2))
+ await screen('history-loaded')
+ await click('chartZoom','right')
+ await click('chartZoom','left')
+ await p.waitForTimeout(420)
+ assert.deepEqual(loadedPeriods.slice(startRequests),['range'])
+ assert.equal(count('query'),chainCalls)
+ const afterExtension=count('price')
+ store.profile=JSON.stringify({...priceProfile,online:false})
+ await load()
+ await click('span','1')
+ await click('chartZoom','out')
+ await click('chartZoom','left')
+ assert((await chartRange())[0]<hours[0])
+ await p.waitForTimeout(420)
+ assert.equal(count('price'),afterExtension)
+ assert.equal(count('query'),chainCalls)
+
+ // An old isolated quote and a fresh 30-day cache flag used to hide this
+ // hole. Both a right drag and a pinch must fetch and repaint before lift.
+ {
+   const hour=3600000, day=24*hour, stamp=Date.now()
+   const sparse=()=>JSON.stringify({entries:{'USD:solana':{
+     history:{1:stamp,30:stamp},series:[[stamp-30*day,37],...localDay]}}})
+   store.profile=JSON.stringify(priceProfile)
+   store.prices=sparse()
+   const ranged=[]
+   let release
+   marketReply=async url=>{
+     assert(url.includes('/coins/solana/market_chart/range?'),url)
+     ranged.push(url)
+     await new Promise(resolve=>{release=resolve})
+     // Simulate a provider returning partial pages even though the app
+     // asks for a much longer buffer. Each gesture reaches another hole.
+     const depth=[3,10,31,80][ranged.length-1]||365
+     return {prices:intervalReply(url).prices.filter(([at])=>at>=stamp-depth*day)}
+   }
+   await load()
+   await click('span','1')
+   await p.waitForTimeout(260)
+   const before=await chartRange()
+   const y=Math.round((await p.locator('#chart').boundingBox()).y+64)
+   // A left swipe at the live edge should not even start a history request.
+   await touch('touchStart',255,y)
+   await touch('touchMove',155,y)
+   await p.locator('.chartStamp').filter({hasText:'已到最新'}).waitFor()
+   await touch('touchEnd')
+   assert.deepEqual(await chartRange(),before)
+   assert.equal(ranged.length,0)
+   await touch('touchStart',65,y)
+   await touch('touchMove',160,y)
+   await p.locator('.quoteBadge.loading').waitFor()
+   assert.equal(ranged.length,1)
+   const dragged=await chartRange()
+   assert(dragged[0]<before[0])
+   await touch('touchMove',215,y)
+   await p.waitForFunction(t=>+document.querySelector('#chart').dataset.from<t,dragged[0])
+   const held=await chartRange()
+   assert(held[0]<dragged[0])
+   assert.equal(ranged.length,1)
+   release()
+   await p.waitForFunction(n=>+document.querySelector('#chart').dataset.points>n,held[2])
+   assert.deepEqual((await chartRange()).slice(0,2),held.slice(0,2))
+   await touch('touchMove',259,y)
+   await p.waitForFunction(t=>+document.querySelector('#chart').dataset.from<t,held[0])
+   assert((await chartRange())[0]<held[0])
+   assert((await chartRange())[2]>=23)
+   await touch('touchEnd')
+   await p.waitForTimeout(100)
+   assert.equal(ranged.length,1)
+   await click('chartZoom','reset')
+   const pair=(type,d)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:d?
+     [{x:160-d,y,id:1},{x:160+d,y,id:2}]:[]})
+   await pair('touchStart',135)
+   await pair('touchMove',24)
+   await p.locator('.quoteBadge.loading').waitFor()
+   assert.equal(ranged.length,2)
+   const pinched=await chartRange()
+   release()
+   await p.waitForFunction(n=>+document.querySelector('#chart').dataset.points>n,pinched[2])
+   assert.deepEqual((await chartRange()).slice(0,2),pinched.slice(0,2))
+   await pair('touchMove',19)
+   await p.waitForFunction(t=>+document.querySelector('#chart').dataset.from<t,pinched[0])
+   assert((await chartRange())[0]<pinched[0])
+   await pair('touchEnd')
+   await p.waitForTimeout(110)
+   assert.equal(ranged.length,2)
+   await screen('moving-history')
+   // Even within the same preset there can be an internal gap between
+   // the old observation and the refreshed prices. Test the zoom control.
+   await click('span','30')
+   await p.waitForTimeout(300)
+   await click('chartZoom','in')
+   await p.locator('.quoteBadge.loading').waitFor()
+   assert.equal(ranged.length,3)
+   const inside=await chartRange()
+   release()
+   await p.waitForFunction(n=>+document.querySelector('#chart').dataset.points>n,inside[2])
+   assert.deepEqual((await chartRange()).slice(0,2),inside.slice(0,2))
+   assert.equal(count('query'),chainCalls)
+   // Move beyond the first pending window. Only the newest viewport is
+   // queued, and switching pages while it is pending cannot replace it.
+   await click('chartZoom','out')
+   await click('chartZoom','out')
+   await p.locator('.quoteBadge.loading').waitFor()
+   const initial=ranged.length
+   await click('chartZoom','left')
+   await click('chartZoom','left')
+   await click('chartZoom','left')
+   const latest=await chartRange()
+   assert.equal(ranged.length,initial)
+   release()
+   await p.waitForFunction(()=>document.getElementById('chart')?.dataset.points==='0')
+   for(let tries=0;tries<30&&ranged.length===initial;tries++)await p.waitForTimeout(40)
+   assert.equal(ranged.length,initial+1)
+   assert(+new URL(ranged.at(-1)).searchParams.get('from')*1000<latest[0])
+   await click('wallet')
+   release()
+   await p.waitForTimeout(160)
+   assert.equal(await p.locator('#main').getAttribute('data-page'),'wallet')
+   assert.equal(count('query'),chainCalls)
+   assert.deepEqual(errors,[])
+   console.log('PASS: consistent pan direction, live right drag and pinch, missing interior prices, latest viewport and stale replies')
+ }
+
+ // Public indices and bulletin feeds have independent consent and never use wallet queries.
+ const baseRequests=count('query'),basePrices=count('price')
+ const profile={raw:`fiat: [TWD]\ninclude_sol_stake: true\nsolana:\n  addresses: [${owner}]\ntia:\n  addresses: [celestia1${'x'.repeat(38)}]\nethereum:\n  addresses: [0x${'a'.repeat(40)}]\n`,
+    rows:[],dates:{},holdings:{tia:{'@native':142.37},solana:{'@native':2.8},ethereum:{'@native':1.1}},
+    nativeDetails:{tia:{liquid:30,staked:100,unbonding:10,rewards:2.37,time:Date.now(),unlockAt:Date.now()+7*86400000},
+      solana:{liquid:1,staked:1.5,unbonding:0.29,rewards:0.012345,reserve:0.01,epoch:101,time:Date.now()},
+      ethereum:{liquid:1.1,time:Date.now()}},costs:{},receipts:{},sync:{},approvals:{},online:false}
+ store.profile=JSON.stringify(profile)
+ store.prices='{}'
+ indexReply=url=>{
+   assert(!url.includes(owner)&&!url.includes('TWD'))
+   const id=url.split('%5E')[1].split('?')[0]
+   const ts=Math.floor(Date.now()/1000)-8
+   const n=url.endsWith('1d')?90:url.endsWith('5d')?145:url.endsWith('2y')?732:230
+   const step=n===90?60:n===145?1200:86400
+   const level=({GSPC:6280.42,DJI:44720.6,IXIC:20530.14,NDX:22840.1,SOX:5250.25,RUT:2230.3,VIX:16.32})[id]
+   const movement=['SOX','VIX'].includes(id)?-1:1
+   return {chart:{result:[{meta:{symbol:'^'+id,currency:'USD',instrumentType:'INDEX',regularMarketTime:ts,
+     regularMarketPrice:level,previousClose:level*(1-movement*(0.006+level%1/100)),exchangeDataDelayedBy:id==='SOX'?15:0,
+     currentTradingPeriod:{regular:{start:ts-6500,end:ts+6000}}},
+     timestamp:Array.from({length:n},(_,i)=>ts-(n-i)*step),
+     indicators:{quote:[{close:Array.from({length:n},(_,i)=>level*(1+movement*((i-n)/12000+Math.sin(i*.21)*.002+Math.cos(i*1.8)*.0005)))}]}}]}}
+ }
+ bulletinReply=key=>{
+   if(key==='solana:sgp')return JSON.stringify([{type:'file',name:'sgp-0001-solana-constitution.md'}])
+   if(key.endsWith(':news'))return `<rss><channel><item><title>生態系開發團隊公布技術藍圖 - 測試新聞</title><pubDate>${new Date().toUTCString()}</pubDate><source>測試新聞</source><link>https://news.google.com/rss/articles/CBM-testlink?oc=5</link></item><item><title>偽造連結</title><link>https://evil.test/</link><pubDate>${new Date().toUTCString()}</pubDate></item></channel></rss>`
+   if(key.endsWith(':forum'))return `<rss><channel><item><title>Proposal &amp; voting</title><pubDate>${new Date().toUTCString()}</pubDate><link>https://forum.solana.com/t/simd/142</link></item></channel></rss>`
+   return JSON.stringify({proposals:[{id:82,status:2,title:'社群提案範例 · 升級網路參數',metadata:'https://evil.test/',voting_end_time:new Date(Date.now()+86400000).toISOString()}]})
+ }
+ await p.setViewportSize({width:320,height:740})
+ await load()
+ await click('market')
+ assert.equal(count('indexPrice')+count('bulletin'),0)
+ await click('indexSettings');await click('ok')
+ await p.waitForSelector('.indexCard strong:text("6,280.42")')
+ assert.equal(count('indexPrice'),7)
+ await click('toggleIndices')
+ await screen('indices-oled')
+ await p.fill('#search','費半')
+ assert.equal(await p.locator('.indexCard').count(),1)
+ assert.match(await p.innerText('.indexCard'),/延遲/)
+ await click('clearQuery')
+ await click('wallet');await click('appearance');await click('theme','light')
+ await p.setViewportSize({width:400,height:860})
+ await click('market');await screen('benchmarks')
+ await click('index','GSPC')
+ await p.waitForFunction(()=>document.querySelector('#reading').innerText.includes('近 24 小時'))
+ assert.equal((await chartRange())[1]-(await chartRange())[0],86400000)
+ assert.match(await p.innerText('.indexMeta'),/前收/)
+ assert(records.some(([op,url])=>op==='indexPrice'&&url.endsWith('range=5d')))
+ assert(!/NT\$|\$/.test(await p.innerText('#reading')))
+ await screen('index')
+ const singleIndex=count('indexPrice')
+ for(let i=0;i<3;i++)await click('chartZoom','out')
+ await p.waitForFunction(()=>+document.getElementById('chart').dataset.points>146)
+ assert.equal(count('indexPrice'),singleIndex+1)
+ assert(records.some(([op,url])=>op==='indexPrice'&&url.endsWith('range=1mo')))
+ await click('span','365')
+ await p.waitForTimeout(360)
+ assert(records.some(([op,url])=>op==='indexPrice'&&url.endsWith('range=2y')))
+ await click('chartZoom','out')
+ assert((await chartRange())[1]-(await chartRange())[0]>=729*86400000)
+ assert((await chartRange())[2]>700)
+ await click('chartZoom','in')
+ assert(await p.isVisible('#zoomPeriod'))
+ await click('back')
+ await p.evaluate(()=>scrollTo(0,0))
+ const beforeIndexPull=count('indexPrice')
+ await pull(112,'',175)
+ assert.equal(count('indexPrice'),beforeIndexPull+7)
+ await click('indexSettings');await click('stopIndices')
+ assert.equal(consent.indexAccess,'no')
+ await click('chains')
+ assert.equal(await p.locator('[data-action="chain"]').count(),7)
+ await click('chain','tia')
+ assert.match(await p.innerText('.nativeCard'),/質押中\n100/)
+ assert.equal(count('bulletin'),0)
+ await click('newsSettings');await click('ok')
+ await p.waitForSelector('.headline')
+ assert.equal(await p.locator('.headline').count(),2)
+ assert(!/偽造連結|evil/.test(await p.innerText('#bulletins')))
+ await p.locator('.nativeCard').evaluate(x=>window.scrollBy(0,x.getBoundingClientRect().top-60))
+ await screen('chain')
+ const proposal='https://www.mintscan.io/celestia/proposals/82'
+ await click('publicLink',proposal)
+ assert.match(await p.innerText('#modal'),/www.mintscan.io/)
+ assert.equal(count('openPublic'),0)
+ await click('close')
+ await click('publicLink',proposal)
+ await click('ok')
+ assert(records.some(([op,url])=>op==='openPublic'&&url===proposal))
+ await click('back');await click('chain','solana')
+ assert.match(await p.innerText('.nativeCard'),/0\.012345/)
+ assert.match(await p.innerText('#bulletins'),/Proposal & voting/)
+ assert.match(await p.innerText('#bulletins'),/SGP-0001/)
+ assert(await p.isVisible('[data-id="https://governance.solana.com/proposals"]'))
+ await click('metric','qty');await click('eye')
+ assert(!/1\.5|0\.012345/.test(await p.innerText('.nativeCard')))
+ await click('back');await click('chain','ethereum')
+ assert.match(await p.innerText('#bulletins'),/社群共識/)
+ await click('supplement','ethereum')
+ await p.fill('#staked','4.02')
+ await click('ok')
+ assert.equal(JSON.parse(store.profile).supplement.ethereum.staked,4.02)
+ assert.equal(JSON.parse(store.profile).holdings.ethereum['@native'],1.1)
+ await click('newsSettings');await click('stopNews')
+ assert.equal(consent.bulletinAccess,'no')
+ const sent=count('bulletin')
+ await click('back');await click('chain','ux')
+ assert.equal(await p.locator('#bulletins .portals button').count(),2)
+ assert.equal(count('bulletin'),sent)
+ assert.equal(count('query'),baseRequests)
+ assert.equal(count('price'),basePrices)
+ // Independent Osmosis order consent, gated worker, list, drilldown and offline snapshots.
+ const orderOwner='osmo1'+'q'.repeat(38),book='osmo1'+'p'.repeat(58)
+ const usdDenom='ibc/231FD77ECCB2DB916D314019DA30FE013202833386B1908A191D16989AD80B5A'
+ const atomDenom='ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2'
+ const orderProfile={raw:`fiat: [USD]\nosmosis:\n  addresses: [${orderOwner}]\n  endpoint: https://osmo.test/rpc?key=private\n  tokens:\n    ${usdDenom}: {symbol: USDC, coingecko: usd-coin}\n    ${atomDenom}: {symbol: ATOM, coingecko: cosmos}\n`,
+   rows:[],dates:{},holdings:{},costs:{},receipts:{},sync:{},approvals:{},online:false}
+ const orderNow=Math.floor(Date.now()/1000)-480
+ const offer={owner:orderOwner,order_id:8,placed_at:orderNow,tick_id:-6000000,orderbookAddress:book,
+   order_direction:'ask',status:'partiallyFilled',claim_bounty:'0',base_asset:{symbol:'uosmo'},
+   quote_asset:{symbol:usdDenom},quantity:'80000000',placed_quantity:'100000000',totalFilled:'50000000'}
+ const bids=[offer,{...offer,order_direction:'bid',order_id:14,tick_id:2200000,
+   orderbookAddress:'osmo1'+'m'.repeat(58),placed_at:orderNow-86400,base_asset:{symbol:atomDenom},
+   status:'open',placed_quantity:'360000000',quantity:'360000000',totalFilled:'0'},
+   {...offer,order_id:5,placed_at:orderNow-172800,order_direction:'bid',status:'filled',
+    quantity:'30000000',placed_quantity:'30000000',totalFilled:'32000000'}]
+ batch=async url=>{
+   assert(url.startsWith('https://osmo.test/rpc/cosmos/')&&url.includes('key=private'))
+   return JSON.stringify({balances:[{denom:'uosmo',amount:'25000000'}],delegation_responses:[],unbonding_responses:[],total:[]})
+ }
+ ordersReply=url=>{
+   if(url.startsWith('https://sqs.osmosis.zone/')){
+     assert.equal(url,'https://sqs.osmosis.zone/passthrough/active-orders?userOsmoAddress='+orderOwner)
+     return {orders:bids,is_best_effort:false}
+   }
+   assert.equal(url,'https://osmosis-rest.publicnode.com/cosmwasm/wasm/v1/contract/'+book+'/smart/eyJnZXRfbWFrZXJfZmVlIjp7fX0=')
+   return {data:'0.001'}
+ }
+ store.profile=JSON.stringify(orderProfile)
+ store.prices=JSON.stringify({entries:Object.fromEntries(Object.entries({osmosis:.42,'usd-coin':1,cosmos:3.51}).map(([id,value])=>['USD:'+id,{series:[[Date.now()-5000,value]]}]))})
+ await load()
+ await click('market');await click('chains');await click('chain','osmosis')
+ await click('ordersSync')
+ assert.equal(count('orders'),0)
+ assert(await p.isChecked('#syncOrders'))
+ assert.match(await p.innerText('#modal'),/sqs.osmosis.zone/)
+ assert(!(await p.innerText('#modal')).includes('private'))
+ await click('close');await click('wallet');await click('syncAll')
+ await p.uncheck('#syncOrders');await p.check('#remember');await click('ok')
+ await p.waitForFunction(()=>document.getElementById('modal').hidden)
+ assert.equal(count('orders'),0)
+ assert.equal(JSON.parse(store.profile).holdings.osmosis['@native'],25)
+ await click('orders')
+ await click('ordersSync');await click('ok')
+ await p.waitForSelector('#modal [data-action=orders]')
+ await click('orders')
+ assert.equal(count('orders'),2)
+ const orderState=JSON.parse(store.profile)
+ assert.equal(orderState.holdings.osmosis['@native'],149.925)
+ assert.equal(orderState.holdings.osmosis[usdDenom],371.988)
+ assert.equal(orderState.nativeDetails.osmosis.liquid,25)
+ assert.equal(await p.locator('.orderCard').count(),3)
+ assert.match(await p.innerText('.orderSummary'),/381\.00/)
+ await screen('orders')
+ await click('orderDetail',0)
+ assert.match(await p.innerText('.orderFacts'),/11\.988 USDC/)
+ assert.match(await p.innerText('.orderFacts'),/20 OSMO/)
+ await screen('order-detail')
+ await click('close');await click('orderFilter','locked')
+ assert.equal(await p.locator('.orderCard').count(),2)
+ await click('orderFilter','claimable')
+ assert.equal(await p.locator('.orderCard').count(),2)
+ await click('eye')
+ await click('orderDetail',0)
+ assert(!/11\.988|20 OSMO|osmo1q/.test(await p.innerText('#modal')))
+ await click('close');await click('wallet');await click('appearance');await click('theme','oled')
+ await p.setViewportSize({width:320,height:740})
+ await load();await click('wallet');await click('orders')
+ assert.equal(count('orders'),2)
+ assert.equal(await p.locator('.orderCard').count(),3)
+ await screen('orders-oled')
+ await click('orderDetail',1);await screen('order-narrow')
+ await click('close')
+ ordersReply=()=>({orders:[],is_best_effort:true})
+ await click('ordersSync');await click('ok')
+ await p.waitForSelector('.syncLine.failed')
+ assert.match(await p.innerText('#modal'),/掛單未更新/)
+ assert.deepEqual(JSON.parse(store.profile).nativeDetails.osmosis,orderState.nativeDetails.osmosis)
+ await click('close')
+ ordersReply=()=>({orders:[],is_best_effort:false})
+ await click('ordersSync');await click('ok')
+ await p.waitForSelector('#modal [data-action=orders]');await click('orders')
+ assert.match(await p.innerText('#main'),/沒有掛單/)
+ assert.equal(JSON.parse(store.profile).holdings.osmosis['@native'],25)
+ assert.deepEqual(errors,[])
+ console.log('PASS: Osmosis active orders, per-asset totals, confirmed order hosts, private cache, failure recovery and empty result')
+ {
+ // 14:35 Taipei. A price just before the cutoff, a midnight price, and
+ // today's last quote must produce different comparisons for each preset.
+ await cdp.send('Emulation.setTimezoneOverride',{timezoneId:'Asia/Taipei'})
+ const fixed=Date.parse('2026-10-14T14:35:00+08:00'), D=86400000
+ await p.clock.setFixedTime(new Date(fixed))
+ const windows=[1,7,30,90,365]
+ const taipeiMidnight=Date.parse('2026-10-14T00:00:00+08:00')
+ const today=[[taipeiMidnight,99],[fixed-60000,100]]
+ const cutoff=d=>fixed-(d===90?92:d)*D // Jul 14 to Oct 14.
+ const cross=[...windows].reverse().map(d=>[cutoff(d)-5000,d+10]).concat(today)
+ const timedProfile={...orderProfile,raw:`fiat: [USD]\nsolana:\n  addresses: [${owner}]\n`,
+   holdings:{solana:{'@native':1}}}
+ last=null
+ store.profile=JSON.stringify(timedProfile)
+ store.prices=JSON.stringify({entries:{'USD:solana':{series:cross}}})
+ await load()
+ await click('asset')
+ for(const d of windows){
+   await click('span',String(d))
+   const strip=await p.locator('#chart').evaluate(c=>[+c.dataset.from,+c.dataset.to])
+   assert.deepEqual(strip,[cutoff(d),fixed])
+   assert((await p.innerText('.axis')).includes('10/14 14:35'))
+   assert.match(await p.innerText('#chartStart'),/起點前最後報價/)
+   assert((await p.innerText('#chartStart b')).startsWith('$'+(d+10)+'.'))
+   assert((await p.innerText('#reading .gain b')).includes('$'+Math.abs(90-d)+'.'))
+   if(d===1){
+     assert.match(await p.innerText('.axis'),/10\/13 14:35/)
+     assert.match(await p.innerText('.axis'),/10\/14 14:35/)
+     await screen('rolling-day')
+   }
+ }
+ await click('span','999')
+ assert.deepEqual((await chartRange()).slice(0,2),[cross[0][0],fixed])
+ await screen('rolling-all')
+ await click('span','1')
+ await click('chartZoom','out')
+ const customDates=await chartRange()
+ await p.clock.setFixedTime(new Date(fixed+3*3600000))
+ await p.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))
+ assert.deepEqual(await chartRange(),customDates)
+ await click('chartZoom','reset')
+ assert.deepEqual((await chartRange()).slice(0,2),[fixed+3*3600000-D,fixed+3*3600000])
+ await p.clock.setFixedTime(new Date(fixed))
+ store.profile=JSON.stringify({...timedProfile,online:true})
+ store.prices='{}'
+ const widened=[]
+ marketReply=url=>{
+   const d=Number(new URL(url).searchParams.get('days'))
+   widened.push(d)
+   return {prices:d===90&&widened.includes(1)?[[fixed-D-5000,11],...today]:today}
+ }
+ await load()
+ await click('span','1')
+ await p.locator('#reading .gain').filter({hasText:'89.00'}).waitFor()
+ await click('showHistory')
+ await p.locator('#modal #chartStart').filter({hasText:'$11.00'}).waitFor()
+ await click('close')
+ assert(widened.includes(1)&&widened.includes(90))
+ assert.match(await p.innerText('#reading .gain'),/\+.*89\.00/)
+ assert.deepEqual(errors,[])
+ console.log('PASS: Taipei rolling chart boundaries, start quote, actual returns and backfilling truncated data')
+ }
+ console.log('PASS: index charts, privacy, independent consent, public bulletins, confirmed links, native breakdowns and manual notes')
+ console.log('PASS: demo, chart zoom and pan, search and filters, wallet CRUD, file import, YAML roundtrip, cache persistence, themes, touch refresh, scoped consent, separate single and batch sync, worker continuity after screen destruction, 429 cycle, per-chain progress, pause and targeted retries, privacy, narrow viewport, automatic directory refresh, consent on changes, instant 429 switch, deferred detail repair, in-app multitasking during sync, concurrent display preferences, signature page failover and pause/resume, recovering omitted holdings, live balances, single-transaction review, internal transfers, top five holdings, all holdings, stock aggregation, issuer alerts, live quotes, price selection and expiry')
+ } catch(e){
+    console.log((await p.locator('body').innerText()).slice(-1200))
+    if(photo)await p.screenshot({path:path.join(photo,'failed.png')})
+    throw e
+ } finally {await browser.close()}
+}
+run().catch(e=>{console.error(e);process.exitCode=1})
