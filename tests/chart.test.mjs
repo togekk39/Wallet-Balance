@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {chartWindow, plot} from '../app/src/main/assets/chart.js'
+import {chartWindow, plot, scrub, zoomRange, resetRange, panRange} from '../app/src/main/assets/chart.js'
 import {chartHoldings, buildPortfolio} from '../app/src/main/assets/portfolio.js'
 
 const now=Date.UTC(2026,1,10,12), day=86400000
@@ -45,4 +45,139 @@ test('a single current quote cannot destroy the history of a priced basket or en
   assert.equal(model.total.value,370)
   assert.match(plot.subset,/1 \/ 2/)
   assert.deepEqual(plot.series,[[now-day,200],[now,220]])
+})
+
+// Exercise the actual input handlers with a fixed 374 px strip. The final
+// 14 px contain the endpoint halo rather than another slice of market time.
+function fixture(t,days=1){
+  const points=[[now-day,11],[now-day/2,20],[now,13]]
+  const range=chartWindow(points,days,now)
+  const attrs={},samples=[]
+  const marker={style:{setProperty(k,v){this[k]=v}},classList:{toggle(){}},setAttribute(){}}
+  const chart={
+    querySelector:()=>marker,setAttribute:(key,value)=>{attrs[key]=String(value)},
+    getBoundingClientRect:()=>({left:12,width:374}),setPointerCapture(){}
+  }
+  const save=globalThis.document
+  globalThis.document={getElementById:()=>chart,querySelector:()=>({textContent:'••••'})}
+  t.after(()=>{if(save)globalThis.document=save;else delete globalThis.document})
+  scrub(range,p=>samples.push(p),false)
+  const pointer=(x,y=0,id=1)=>({clientX:x+12,clientY:y,pointerId:id,pointerType:'touch',button:0})
+  return {chart,samples,marker,points,pointer,range,attrs}
+}
+
+test('scrubbing picks the last true observation over the endpoint halo, keeps gaps blank and resets on release',t=>{
+  const {chart,samples,marker,points,pointer}=fixture(t,365)
+  chart.onpointerdown(pointer(100))
+  assert.deepEqual(samples,[])
+  chart.onpointermove(pointer(374))
+  assert.deepEqual(samples,[points[2]])
+  assert.equal(marker.hidden,false)
+  assert.match(marker.textContent,/^\d{4}\/\d+\/\d+ \d\d:\d\d$/)
+  chart.onpointermove(pointer(410))
+  assert.equal(samples.length,1)
+  chart.onpointerup(pointer(410))
+  assert.equal(marker.hidden,true)
+  assert.equal(samples.at(-1),null)
+})
+
+test('vertical drags stop scrubbing, horizontal drags ignore later vertical drift and unrelated pointers',t=>{
+  const {chart,samples,pointer,points}=fixture(t)
+  chart.onpointerdown(pointer(0))
+  chart.onpointermove(pointer(1,30))
+  chart.onpointermove(pointer(180,40))
+  assert.deepEqual(samples,[points[0],null])
+  chart.onpointerdown(pointer(0))
+  chart.onpointermove(pointer(18,1))
+  chart.onpointermove(pointer(180,250))
+  chart.onpointermove(pointer(360,200,2))
+  assert.deepEqual(samples.at(-1),points[1])
+  chart.onpointercancel(pointer(180))
+  assert.equal(samples.at(-1),null)
+})
+
+test('keyboard steps through exact observations, reading only the visible masked label and restoring on blur',t=>{
+  const {chart,samples,points,attrs,range}=fixture(t)
+  assert.match(plot(range,false),/role="slider"/)
+  const key=key=>chart.onkeydown({key,preventDefault(){}})
+  key('ArrowLeft')
+  assert.equal(attrs['aria-valuenow'],'1')
+  assert.match(attrs['aria-valuetext'],/ · ••••$/)
+  key('Home')
+  key('ArrowLeft')
+  key('End')
+  chart.onblur()
+  assert.deepEqual(samples,[points[1],points[0],points[2],null])
+  assert.equal(attrs['aria-valuenow'],'2')
+})
+
+const dense=chartWindow(Array.from({length:25},(_,i)=>[now-day+i*day/24,i]),1,now)
+test('zoom keeps its anchor, recomputes extremes, and resets to the original observations',()=>{
+  const zoom=zoomRange(dense,2,.25)
+  assert.equal(zoom.from,dense.from+day/8)
+  assert.equal(zoom.to,dense.to-day*3/8)
+  assert.deepEqual(zoom.points,dense.points.slice(3,16))
+  assert.equal(zoom.low,3)
+  assert.equal(zoom.high,15)
+  assert.equal(zoom.points[0],dense.points[3])
+  const closer=zoomRange(zoom,2)
+  assert.equal(resetRange(closer),dense)
+  assert.equal(zoomRange(closer,.01),dense)
+  assert.equal(zoomRange(zoom,0),zoom)
+  assert.equal(zoomRange(zoom,NaN),zoom)
+  assert.equal(zoomRange(zoom,2,0).from,zoom.from)
+  assert.equal(zoomRange(zoom,2,1).to,zoom.to)
+})
+
+test('panning preserves scale at both boundaries and cannot extend a sparse time axis',()=>{
+  const zoom=zoomRange(dense,4)
+  const next=panRange(zoom,.5)
+  assert.equal(next.from,zoom.from+day/8)
+  assert.equal(next.to,zoom.to+day/8)
+  assert.equal(panRange(next,100).to,dense.to)
+  assert.equal(panRange(next,-100).from,dense.from)
+  const sparse=chartWindow(dense.points.slice(20),365,now)
+  const small=zoomRange(sparse,100000,0)
+  assert.equal(small.points.length,2)
+  assert.equal(small.low,20)
+  assert.equal(small.high,21)
+  assert.equal(zoomRange(small,2),small)
+  assert.equal(panRange(small,-1000),small)
+  assert.equal(resetRange(small),sparse)
+})
+
+test('pinch, horizontal pan, long press and double tap use the same chart and preserve vertical scroll',t=>{
+  const {chart,pointer,samples}=fixture(t)
+  let view=dense,prevented=0
+  scrub(view,p=>samples.push(p),false,next=>{view=next})
+  const touch=(...xs)=>({touches:xs.map(x=>pointer(x)),cancelable:true,preventDefault(){prevented++}})
+  chart.ontouchstart(touch(80))
+  chart.ontouchmove(touch(82))
+  assert.equal(prevented,0)
+  chart.ontouchstart(touch(120,240))
+  chart.ontouchmove(touch(60,300))
+  assert.equal(prevented,2)
+  assert.equal(view.to-view.from,day/2)
+  chart.ontouchend(touch())
+  const input=(event,x,timeStamp)=>chart['on'+event]({...pointer(x),timeStamp,type:event})
+  input('pointerdown',180,100)
+  input('pointermove',90,160)
+  input('pointerup',90,200)
+  assert.equal(view.from,dense.from+3*day/8)
+  const moved=view
+  input('pointerdown',180,300)
+  input('pointermove',360,610)
+  assert.equal(view,moved)
+  assert.deepEqual(samples.at(-1),view.points.at(-1))
+  input('pointerup',360,620)
+  const doubleTap=time=>{
+    input('pointerdown',180,time)
+    input('pointerup',180,time+40)
+    input('pointerdown',180,time+120)
+    input('pointerup',180,time+160)
+  }
+  doubleTap(800)
+  assert.equal(view,dense)
+  doubleTap(1100)
+  assert.equal(view.to-view.from,day/2)
 })

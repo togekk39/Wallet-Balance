@@ -11,7 +11,7 @@ import {owners, permissionScope, validApprovals, syncPlan} from './sync.js'
 import {automaticSolana,withNodes,refreshDirectory} from './solana-directory.js'
 import {demo} from './demo.js'
 import {esc, icon, mark, brand, ring, colors} from './icons.js'
-import {chartWindow, plot, scrub, spark} from './chart.js'
+import {chartWindow, plot, scrub, spark, zoomRange, panRange, resetRange, repaintChart} from './chart.js'
 
 const names={solana:'Solana',ethereum:'Ethereum',arbitrum:'Arbitrum',tia:'Celestia',sei:'Sei',osmosis:'Osmosis',ux:'UX / Umee'}
 const ticker={NVDA:'NVIDIA',AAPL:'Apple',TSLA:'Tesla',MSFT:'Microsoft',AMZN:'Amazon',ASML:'ASML',INTC:'Intel',SOL:'Solana',ETH:'Ethereum',BTC:'Bitcoin',GOOGL:'Alphabet',META:'Meta',AMD:'AMD',TSM:'TSMC',PLTR:'Palantir'}
@@ -46,6 +46,8 @@ const short=s=>s.length>20?s.slice(0,9)+'…'+s.slice(-7):s
 const dt=t=>t?new Date(t).toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'—'
 const attr=(action,data='')=>`data-action="${action}" data-id="${esc(data)}"`
 const btn=(key,body,data='',cls='',label='')=>`<button type="button" class="${cls}" ${attr(key,data)} ${label?'aria-label="'+esc(label)+'"':''}>${body}</button>`
+const toggle=(key,id,text,selected,label=text)=>`<button type="button" ${attr(key,id)} aria-label="${esc(label)}" aria-pressed="${selected}" class="${selected?'on':''}">${text}</button>`
+const privacyButton=()=>btn('eye',icon(concealed?'hide':'eye',18),'','quiet privacy',concealed?'顯示金額':'隱藏金額')
 const ib=(key,glyph,label,id='')=>btn(key,icon(glyph),id,'iconbtn',label)
 const title=(s,right='')=>`<div class="heading"><h2>${s}</h2>${right}</div>`
 const note=s=>`<p class="note">${s}</p>`
@@ -92,7 +94,7 @@ async function save(patch,repaint=true){
   }
   if(repaint){derive();render()}
 }
-function notify(msg,ms=3800){
+function notify(msg,ms=2600){
   const node=$('#status')
   clearTimeout(timer)
   node.textContent=msg
@@ -106,28 +108,40 @@ function fail(e){
   if(err){err.textContent=text;err.hidden=false}
   else notify(text,5200)
 }
+let previousFocus
 function close(){
+  if($('#modal').hidden)return
   $('#modal').hidden=true
   $('#modal').innerHTML=''
   document.body.classList.remove('locked')
+  for(const el of [$('#main'),$('nav'),$('#syncDock')])el.removeAttribute('inert')
+  if(previousFocus?.isConnected)previousFocus.focus({preventScroll:true})
+  previousFocus=null
   sheetAction=null
 }
 function sheet(name,content,ok='',action=null,style=''){
   $('#status').hidden=true
+  if($('#modal').hidden)previousFocus=document.activeElement?.closest('button')
+  for(const el of [$('#main'),$('nav'),$('#syncDock')])el.setAttribute('inert','')
   sheetAction=action
   document.body.classList.add('locked')
-  $('#modal').innerHTML=`<section class="sheet ${style}" role="dialog" aria-modal="true" aria-label="${esc(name)}">
+  $('#modal').innerHTML=`<section tabindex="-1" class="sheet ${style}" role="dialog" aria-modal="true" aria-label="${esc(name)}">
     <div class="sheettitle"><h2>${esc(name)}</h2>${ib('close','close','關閉')}</div>
-    <div class="body">${content}</div><p id="error" hidden></p>
+    <div class="body">${content}</div><p id="error" role="alert" hidden></p>
     ${ok?btn('ok',esc(ok),'','primary') : ''}</section>`
   $('#modal').hidden=false
+  $('#modal .sheet').focus({preventScroll:true})
 }
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&!$('#modal').hidden&&!busy){e.preventDefault();close()}
+})
 function confirmBox(name,text,ok,action,style=''){
   sheet(name,note(text),ok,action,style)
 }
 function navigate(page,id='',root=false){
   const current=route()
-  current.scroll=scrollY
+  Object.assign(current,{scroll:scrollY,query,metric,rail:$('.rail')?.scrollLeft||0})
+  $('#status').hidden=true
   if(root) stack=[]
   stack.push({page,id})
   if(page==='asset'||page==='equity')metric='price'
@@ -139,72 +153,153 @@ function navigate(page,id='',root=false){
 }
 window.goBack=()=>{
   if(!$('#modal').hidden){close();return true}
-  if(stack.length>1){stack.pop();render(true);scrollTo(0,route().scroll||0);lazyHistory();return true}
+  if(stack.length>1){
+    stack.pop()
+    query=route().query||''
+    metric=route().metric||'price'
+    $('#status').hidden=true
+    render(true)
+    scrollTo(0,route().scroll||0)
+    lazyHistory()
+    return true
+  }
   if(route().page!=='home'){navigate('home','',true);return true}
   return false
 }
 
-function header(name='',sub=false){
-  const badge=personal()?ib('refresh','more','更新資料'):
-    btn('import',icon('import',16)+'匯入 YML','','pill')
+function header(name='',sub=false,extra=''){
+  const badge=personal()?ib('refresh','sliders','更新資料與設定'):
+    sub?'':btn('import',icon('import',16)+'匯入 YML','','pill')
   const logo=`<span class="brand">${brand}Luma</span>${personal()?'':btn('start','示範帳戶','','sample')}`
   return `<header>${sub?ib('back','back','返回'):''}<div class="stretch">${name?`<h1>${name}</h1>`:logo}</div>
-  ${sub&&personal()?btn('currency',cur+icon('down',16),'','currency'):''}${badge}</header>`
+  ${!name?ib('quickSearch','search','搜尋行情'):''}${sub&&personal()?btn('currency',cur+icon('down',14),'','currency'):''}${extra||badge}</header>`
 }
-function summary(current,initial,t,kind,shortRange=false,end=current){
+function summary(current,initial,t,kind,shortRange=false,end=current,zoomed=false){
   const price=kind==='price', quantity=kind==='qty'
   const format=v=>quantity?amount(v):money(v,price)
   const change=known(end)&&known(initial)?end-initial:null
   const ratio=known(change)&&initial>0?100*change/initial:null
-  const label=t?dt(t):end!==current?'部分持倉':shortRange?'可用期間':({1:'近 24 小時',7:'近 1 週',30:'近 1 個月',90:'近 3 個月',365:'近 1 年',999:'全部期間'})[span]
-  const diff=known(change)?`<b class="${dir(change)}">${icon(change<0?'fall':'up',16)}${format(Math.abs(change))}${known(ratio)?' ('+pc(ratio,false).replace('-','')+')':''}</b>`:''
-  return `<div class="big">${price?format(current):privateText(format(current))}</div>
+  const label=t?'選取時間':zoomed?'區間變化':end!==current?'部分持倉':shortRange?'可用期間':({1:'近 24 小時',7:'近 1 週',30:'近 1 個月',90:'近 3 個月',365:'近 1 年',999:'全部期間'})[span]
+  const diff=known(change)?`<b class="${dir(change)}">${change===0?'':icon(change<0?'fall':'up',16)}${change<0?'−':change>0?'+':''}${format(Math.abs(change))}${known(ratio)?'<em>'+pc(ratio,false)+'</em>':''}</b>`:''
+  const text=price?format(current):privateText(format(current))
+  return `<div class="big" data-length="${text.length>15?'long':text.length>11?'medium':'short'}">${text}</div>
     <div class="gain">${!price&&concealed?'':diff}<span>${diff?label:t?dt(t):'尚無足夠歷史資料'}</span></div>`
 }
 const chartKey=()=>JSON.stringify([route().page,route().id,cur,span,state.stockView,state.equityLive])
 const stampFull=t=>new Date(t).toLocaleString('zh-TW',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false})
+function zoomPeriod(from,to){
+  const a=new Date(from),b=new Date(to)
+  const seconds=to-from<4*60_000
+  const pad=n=>String(n).padStart(2,'0')
+  function label(d,includeDate){
+    const date=(d.getMonth()+1)+'/'+d.getDate()
+    if(to-from>=2*day)return date
+    return (includeDate?date+' ':'')+pad(d.getHours())+':'+pad(d.getMinutes())+(seconds?':'+pad(d.getSeconds()):'')
+  }
+  return label(a,true)+' – '+label(b,a.toDateString()!==b.toDateString())
+}
 let historyState, chartDetail
 function graph(item,kind='value',home=false){
   const price=kind==='price', qty=kind==='qty'
   const now=Date.now()
   const {series,subset}=price?{series:item.series}:qty?{series:item.qtySeries}:
     chartHoldings(item,span===999?0:now-span*day,now)
-  const range=chartWindow(series,span,now)
-  const {points:data,partial,low,high}=range
-  const first=data.length>1?data[0][1]:null
-  const prev=`<div class="label">${home?'總資產':price?(item.equity?sourceLabel(item):'代幣價格'):qty?(item.equity?'等值股數':'持有數量'):'持倉市值'}
-    ${home?btn('currency',cur+icon('down',14),'','currency'):''}
-    ${!price?btn('eye',icon(concealed?'hide':'eye',18),'','quiet','顯示或隱藏金額'):''}</div>`
+  const full=chartWindow(series,span,now)
+  const {points:data,partial}=full
+  const key=chartKey()+kind
+  const saved=route().zoom
+  let range=saved?.key===key?zoomRange(full,saved.factor,saved.anchor):full
+  const switchable=home||route().page==='group'
+  const chartTitle=home?'總資產':price?(item.equity?sourceLabel(item):'代幣價格'):qty?(item.equity?'等值股數':'持有數量'):'持倉市值'
+  const prev=`<div class="label"><span id="chartTitle">${chartTitle}</span>
+    ${home?(personal()?btn('currency',cur+icon('down',14),'','currency'):'<span class="unit">'+cur+'</span>'):''}
+    ${!price?privacyButton():''}
+    ${switchable?viewSwitch(true):''}</div>${switchable&&state.stockView?priceSwitch():''}`
   const pending=historyState?.key===chartKey()&&historyState.loading&&!qty
   const unavailable=historyState?.key===chartKey()&&historyState.missing&&!qty
-  const noBalance=home&&!Object.keys(state.holdings).length
+  const noBalance=home&&personal()&&!Object.keys(state.holdings).length
   const noId=price&&!item.equity&&!canonicalId(item.coingecko)
   const limited=state.online&&cache.geckoRetry>now&&!liveStocks()
   const incomplete=partial||subset||data.length<2||unavailable
   const canLoad=!qty&&!noBalance&&!noId&&personal()
-  const help=noBalance?'匯入餘額快取，或查詢公開地址':noId?'請在錢包設定這個代幣的 CoinGecko ID':
+  const help=noBalance?'同步地址或匯入本機餘額，就能查看持倉。':noId?'請在錢包設定這個代幣的 CoinGecko ID':
     qty?'沒有這段期間的持倉紀錄':pending?'正在取得歷史行情…':
     !state.online?'尚無此期間的歷史價格':limited?'行情服務暫時限制查詢':'此期間的歷史報價不足'
   const retry=canLoad&&!pending&&!limited?(state.online?btn('loadHistory','重新下載','','textbtn'):btn('prices','開啟公開行情','','textbtn')):''
-  const chart=data.length>1?plot(range,qty):emptyView(help,noBalance||noId?link('wallet','管理錢包'):retry)
-  const daily=Object.keys(spans).map(n=>btn('span',spans[n],n,span===+n?'on':'')).join('')
-  const original=summary(item[kind],first,0,kind,partial,subset?data[data.length-1][1]:undefined)
-  scrubbing=()=>scrub(range,p=>{$('#reading').innerHTML=p?summary(p[1],first,p[0],kind):original},qty)
+  const setup=noBalance?(Object.keys(endpoints(cfg)).length?link('files','匯入本機資料'):link('wallet','設定地址或匯入資料')):noId?link('wallet','管理錢包'):retry
+  const chart=data.length>1?plot(range,qty):emptyView(icon('trend',26)+`<span>${help}</span>`,setup)
+  const daily=Object.keys(spans).map(n=>toggle('span',n,spans[n],span===+n)).join('')
+  const reading=(point=null)=>{
+    const visible=range.points
+    const initial=visible.length>1?visible[0][1]:null
+    const end=visible[visible.length-1]?.[1]
+    if(point)return summary(point[1],initial,point[0],kind)
+    return range.base?summary(end,initial,0,kind,false,end,true):
+      summary(item[kind],initial,0,kind,partial,subset?end:undefined)
+  }
   const mode=({current:'依目前數量回推',mixed:'依交易及目前數量推估',trades:'依交易回推持倉'})[item.historyMode]
   const stamp=price?item.sourceTime||item.time:latest(data)
   const syncing=Object.values(state.sync).some(s=>!s.complete)
-  const info=[item.partial?'僅計入有報價的持倉':'',!price&&mode?mode:'',!price&&syncing?'交易尚未同步完成':'',stamp?'截至 '+dt(stamp):'',
+  const info=noBalance?[]:[item.partial?'僅計入有報價的持倉':'',!price&&mode?mode:'',!price&&syncing?'交易尚未同步完成':'',stamp?'截至 '+dt(stamp):'',
     price&&item.source==='stock'?'Yahoo Finance':'',price&&item.fxTime?'匯率 '+dt(item.fxTime):''].filter(Boolean)
   const title=price?'歷史價格':qty?'持倉紀錄':'歷史市值'
   const value=v=>price?money(v,true):privateText(qty?amount(v):money(v))
-  chartDetail={data,subset,title,value:price?v=>prefix()+fmt(v,2,8):value}
+  chartDetail={data:range.points,subset,title,value:price?v=>prefix()+fmt(v,2,8):value,zoomed:!!range.base}
   const stats=data.length?btn('showHistory',
-    `<span><small>區間最低</small><strong>${value(low)}</strong></span><span><small>區間最高</small><strong>${value(high)}</strong></span>`+
+    `<span><small>區間最低</small><strong id="low">${value(range.low)}</strong></span><span><small>區間最高</small><strong id="high">${value(range.high)}</strong></span>`+
     `<span>${title}${icon('right',15)}</span>`,'','rangeSummary'):''
+  // Keep the gesture surface mounted when changing scale. Only the selected
+  // observations change, so no price or wallet request is needed here.
+  const zoomButton=(id,label,body)=>btn('chartZoom',body,id,'',label)
+  const tools=data.length>1?`<div class="zoomTools" role="group" aria-label="圖表縮放">
+    ${zoomButton('out','縮小圖表',icon('minus',17))}${zoomButton('in','放大圖表',icon('plus',17))}</div>`:''
+  const controls=data.length>1?`<div class="zoomContext" hidden>
+    <div>${zoomButton('left','查看較早時段',icon('back',17))}<span id="zoomPeriod"></span>
+    ${zoomButton('right','查看較晚時段',icon('arrowRight',17))}${zoomButton('reset','還原完整期間','還原')}</div>
+    <small>左右滑動平移，長按查價，連點兩下還原</small></div>`:''
+  if(tools)scrubbing=()=>{
+    const updateTools=()=>{
+      const zoomed=!!range.base
+      const context=$('.zoomContext')
+      context.hidden=!zoomed
+      $('[data-action="chartZoom"][data-id="out"]').disabled=!zoomed
+      const next=zoomRange(range,2)
+      $('[data-action="chartZoom"][data-id="in"]').disabled=next.to-next.from>=range.to-range.from
+      $('#chartTitle').textContent=zoomed?'區間末值':chartTitle
+      if(zoomed){
+        $('#zoomPeriod').textContent=zoomPeriod(range.from,range.to)
+        context.querySelector('[data-id="left"]').disabled=range.from<=full.from
+        context.querySelector('[data-id="right"]').disabled=range.to>=full.to
+      }
+    }
+    updateTools()
+    const apply=scrub(range,p=>{
+      $('#chartTitle').textContent=range.base&&!p?'區間末值':chartTitle
+      $('#reading').innerHTML=reading(p)
+    },qty,next=>{
+      range=next
+      if(next.base){
+        const duration=next.to-next.from
+        route().zoom={key,factor:(full.to-full.from)/duration,anchor:(next.from-full.from)/(full.to-full.from-duration)}
+      }else delete route().zoom
+      repaintChart(next,qty)
+      $('#reading').innerHTML=reading()
+      $('#low').textContent=value(next.low)
+      $('#high').textContent=value(next.high)
+      chartDetail.data=next.points
+      chartDetail.zoomed=!!next.base
+      updateTools()
+    })
+    chartDetail.adjust=id=>{
+      if(id==='reset')apply(resetRange(range))
+      else if(id==='in'||id==='out')apply(zoomRange(range,id==='in'?2:.5))
+      else apply(panRange(range,id==='left'?-.5:.5))
+    }
+  }
   const status=!canLoad?'':pending?'正在載入'+spans[span]+'走勢…':incomplete&&limited?'行情服務暫停查詢至 '+dt(cache.geckoRetry):
     unavailable?'部分歷史報價未能取得，已保留快取':partial&&data.length>1?'僅有 '+dt(data[0][0])+' 起的部分資料':''
-  return `<div class="hero">${prev}<div id="reading">${original}</div>${chart}
-    <div class="periods">${daily}</div>${stats}
+  return `<div class="hero">${prev}<div class="figure${tools?' hasTools':''}"><div id="reading">${reading()}</div>${tools}</div>${chart}${controls}
+    ${noBalance?'':`<div class="periods" role="group" aria-label="圖表期間">${daily}</div>`}${stats}
     ${subset?`<p class="coverage">${subset}</p>`:''}
     ${status?`<div class="historyStatus" role="status">${status}${data.length>1?retry:''}</div>`:''}
     ${personal()&&info.length?`<div class="asof">${info.join(' · ')}</div>`:''}</div>`
@@ -212,7 +307,7 @@ function graph(item,kind='value',home=false){
 
 function historySheet(){
   const {data,subset,title,value}=chartDetail
-  const label=title+' · '+spans[span]
+  const label=title+' · '+(chartDetail.zoomed?'放大區間':spans[span])
   sheet(label,note((subset?subset+'。':'')+'本機時間，最新在前。共 '+data.length+' 筆。')+
     '<div id="observations"></div><div id="moreObservations"></div>')
   let next=data.length
@@ -229,19 +324,21 @@ function historySheet(){
   append()
 }
 function groupCard(g){
-  return btn('group',`${ring(g)}<div class="stretch"><strong>${esc(g.name)}</strong><b>${privateText(money(g.value))}</b>
-    <small>${privateText(pct(g.change))} <span>${wantsStocks()?'漲跌':'24h'}</span></small></div>`,g.id,'basket')
+  return btn('group',`<span class="cardHead">${ring(g,30)}<strong>${esc(g.name)}</strong>${icon('right',15)}</span>
+    <b>${privateText(money(g.value))}</b><small>${privateText(pct(g.change))} <span>${wantsStocks()?'漲跌':'24h'}</span></small>`,g.id,'basket')
+}
+function company(a){
+  const name=ticker[a.instrument?.ticker||a.symbol]
+  return typeof name==='string'?name:''
 }
 function row(a,market=false){
-  const name=ticker[a.symbol.replace(/x$|on$/,'')]
-  const label=typeof name==='string'?name:names[a.chain]
-  const desc=market?label+(a.stock?' · 股票代幣':label===names[a.chain]?'':' · '+names[a.chain]):privateText((known(a.qty)?amount(a.qty):'—')+' '+esc(a.symbol))
-  const secondary=market?esc(desc):desc
+  const desc=market?esc(company(a)||a.instrument?.issuer||names[a.chain]):
+    privateText((known(a.qty)?amount(a.qty):'—')+' '+esc(a.symbol))
   const series=slice(a.series,1)
   const details=market?money(a.price,true):privateText(money(a.value))
-  return btn('asset',`${mark(a.symbol)}<div class="stretch"><strong>${esc(a.symbol)}</strong><small>${secondary}</small></div>
+  return btn('asset',`${mark(a.symbol)}<div class="stretch"><strong>${esc(a.symbol)}</strong><small>${desc}</small></div>
     ${spark(series.length>1?series:slice(a.series,30),a.change)}
-    <div class="right"><strong>${details}</strong><small>${pct(a.change)}</small></div>`,a.id,'asset')
+    <div class="right"><strong>${details}</strong><small>${pct(a.change)}</small></div>`,a.id,'asset quoteRow')
 }
 function sourceLabel(a){
   return ({stock:personal()?'股票報價':'示範股價',average:'代幣均價',fallback:'暫用代幣均價',none:'尚無報價'})[a.source]
@@ -253,13 +350,16 @@ function priceSwitch(){
       `<button ${attr('priceSource',id)} aria-pressed="${selected===id}">${name}</button>`).join('')
   }</div></div>`
 }
-function viewSwitch(){
-  return `<div class="tabs viewMode" role="group" aria-label="持倉顯示模式">${
-    [['token','代幣模式'],['stock','股票模式']].map(([id,name])=>{
-      const selected=(id==='stock')===!!state.stockView
-      return `<button ${attr('viewMode',id)} aria-pressed="${selected}" class="${selected?'on':''}">${name}</button>`
-    }).join('')
-  }</div>`+(state.stockView?priceSwitch():'')
+function viewSwitch(compact=false){
+  return `<div class="tabs viewMode${compact?' compact':''}" role="group" aria-label="持倉顯示模式">${
+    [['token','代幣','coins'],['stock','股票','building']].map(([id,name,glyph])=>
+      toggle('viewMode',id,(compact?'':icon(glyph,17))+name+(compact?'':'模式'),(id==='stock')===!!state.stockView,name+'模式')
+    ).join('')
+  }</div>`+(!compact&&state.stockView?priceSwitch():'')
+}
+function metricSwitch(modes){
+  return '<div class="tabs metric" role="group" aria-label="圖表內容">'+
+    modes.map(([k,s])=>toggle('metric',k,s,k===metric)).join('')+'</div>'
 }
 function warningText(a){
   const spread=a.spread>=spreadLimit-1e-9?'發行商價差 '+pc(a.spread,false):''
@@ -297,18 +397,18 @@ function equityRow(a,allocation=false){
     <small>${holding}</small><small class="sourceText">${info}</small>
     ${a.warning?`<small class="warningText">! ${warningText(a)}</small>`:''}</div>
     <div class="right"><strong>${value}</strong><small>${money(a.price,true)} / 股</small>
-    <small>${allocation?weight:pct(a.change)}</small></div>`,a.id,'asset equity')
+    <small>${allocation?weight:pct(a.change)}</small></div>${allocation?weightBar(a):''}`,a.id,'asset equity'+(allocation?' weightRow':''))
 }
 function equityDetail(a){
-  const modes=[['price','價格'],['value','市值'],['qty','股數']]
+  const modes=[['price','價格'],['value','持倉市值'],['qty','股數']]
   const quotes=a.issuers.map(r=>`<div class="observation"><span>${esc(r.issuer)}<small>${r.time?stampFull(r.time):'尚無有效時間'}</small></span>
       <strong>${money(r.price,true)}</strong></div>`).join('')
   const hint=a.source==='fallback'?'未取得近期股價或匯率，暫用代幣均價。':
     a.source==='stock'?personal()?'使用 Yahoo Finance 最近成交價，行情可能延遲。':'此頁使用模擬股價。':
     a.source==='average'?'採各發行商可用報價的算術平均。':'目前沒有可用報價。'
   const valuation=a.hideCost?'':stat('合計成本',money(a.cost))+stat('未實現損益',money(a.pnl))
-  return header(mark(a.symbol)+esc(a.symbol),true)+priceSwitch()+
-    `<div class="tabs">${modes.map(([k,s])=>btn('metric',s,k,k===metric?'on':'')).join('')}</div>`+graph(a,metric)+
+  return header(instrumentTitle(a),true)+priceSwitch()+
+    metricSwitch(modes)+graph(a,metric)+
     (a.warning?`<div class="priceAlert" role="status"><b>!</b><span>${warningText(a)}</span></div>`:'')+
     note(hint)+title('合併持倉')+
     `<div class="stats double">${stat('持倉市值',money(a.value))}${stat('等值股數',amount(a.qty))}${valuation}</div>`+
@@ -321,69 +421,107 @@ function equityDetail(a){
       <small>${money(m.price,true)} / 枚</small></div>${icon('right',16)}`,m.id,'asset')).join('')+
     note('等值股數依 YML 設定換算，預設每枚折合一股。所持資產仍是代幣，點選代幣可核對實際數量與交易。')
 }
+function searchField(text){
+  return `<div class="search">${icon('search',20)}<input id="search" type="search" value="${esc(query)}" aria-label="${text}" placeholder="${text}" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <button ${attr('clearQuery')} aria-label="清除搜尋" ${query?'':'hidden'}>${icon('searchClear',19)}</button></div>`
+}
+function matches(a){
+  if(!query.trim())return true
+  return [a.symbol,company(a),a.instrument?.issuer,a.coingecko,names[a.chain],
+    ...(a.members||[]).flatMap(m=>[m.symbol,m.instrument.issuer,names[m.chain]])]
+    .join(' ').toLowerCase().includes(query.trim().toLowerCase())
+}
+function noMatches(label){
+  return emptyView(icon('search',23)+'找不到符合的'+label,btn('resetFilter','清除搜尋與篩選','','textbtn'))
+}
 function holdingsRows(full){
-  const match=query.trim().toLowerCase()
-  const rows=view().assets.filter(a=>(a.qty!==0||a.hasMovements)&&(!full||!match||
-    [a.symbol,ticker[a.symbol],a.coingecko,names[a.chain],...(a.members||[]).flatMap(m=>[m.symbol,m.instrument.issuer])]
-      .join(' ').toLowerCase().includes(match)))
+  const rows=view().assets.filter(a=>(a.qty!==0||a.hasMovements)&&(!full||matches(a)&&(!route().held||a.qty>0)))
   if(full&&sort==='change')rows.sort((a,b)=>(b.change??-Infinity)-(a.change??-Infinity))
   if(full&&sort==='name')rows.sort((a,b)=>a.symbol.localeCompare(b.symbol))
   const items=full?rows:rows.slice(0,5)
   return items.map(a=>a.equity?equityRow(a):row(a)).join('')||
-    (full&&match?emptyView('找不到符合的持倉'):emptyView('尚無持倉',link('wallet','管理錢包')))
+    (full&&(query||route().held)?noMatches('持倉'):emptyView('尚無持倉',link('wallet','管理錢包')))
 }
 function holdingsTable(){
   return title('持有資產',link('holdings','查看全部'))+'<div id="topHoldings">'+holdingsRows(false)+'</div>'
 }
 function holdings(){
   const label=({value:'市值',change:'漲跌',name:'名稱'})[sort]
-  return header('全部持有資產',true)+viewSwitch()+
-    `<label class="search">${icon('search',20)}<input id="search" value="${esc(query)}" placeholder="搜尋股票、代幣或發行商" type="search"></label>`+
-    viewNotice(view().assets)+title('持有資產',btn('sort',label+icon('sort',16),'','quiet'))+
-    '<div id="results">'+holdingsRows(true)+'</div>'+note('含持有數量尚待確認和留有交易的資產。')
+  return header('全部持有資產',true)+viewSwitch()+searchField('搜尋股票、代幣或發行商')+
+    viewNotice(view().assets)+`<div class="listControls">
+      ${toggle('held','',`<span class="tick">${route().held?icon('check',13):''}</span>只看持有中`,!!route().held,'只看持有中')}
+      ${privacyButton()}${btn('sort',label+'排序'+icon('sort',16),'','quiet')}</div>`+
+    '<div id="results">'+holdingsRows(true)+'</div>'+note(changeNote())
 }
 function syncActions(){
   if(!personal()||!Object.keys(endpoints(cfg)).length)return ''
   return '<div class="syncActions">'+
     btn('syncAll',icon('refresh',18)+'同步全部鏈','','syncAll')+
-    btn('syncOne','單鏈同步'+icon('down',17),'','syncOne')+'</div>'
+    btn('syncOne',icon('layers',17)+'單鏈同步'+icon('down',15),'','syncOne')+'</div>'
 }
 function home(){
   const groups=view().portfolios
-  return header()+syncActions()+viewSwitch()+graph(view().total,'value',true)+viewNotice(view().assets)+
+  const first=personal()&&!Object.keys(state.holdings).length
+  return header()+graph(view().total,'value',true)+viewNotice(view().assets)+syncActions()+
     (groups.length?title('投資組合',link('pie','全部組合'))+`<div class="rail">${groups.map(groupCard).join('')}</div>`:'')+
-    holdingsTable()+note(changeNote())
+    holdingsTable()+(first?'':note(changeNote()))
 }
 function marketRows(){
-  const items=model.assets.filter(a=>(filter==='all'||(filter==='stock')===a.stock)&&
-    [a.symbol,a.coingecko,names[a.chain]].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
-  return items.map(a=>row(a,true)).join('')||emptyView('找不到符合的項目')
+  const items=model.assets.filter(a=>(filter==='all'||(filter==='held'?a.qty>0:(filter==='stock')===a.stock))&&matches(a))
+  return items.map(a=>row(a,true)).join('')||noMatches('標的')
 }
 function market(){
-  return header('行情')+`<label class="search">${icon('search',20)}<input id="search" value="${esc(query)}" placeholder="搜尋代幣、股票或鏈" type="search"></label>
-  <div class="chips">${[['all','全部'],['stock','股票代幣'],['coin','加密貨幣']].map(([k,s])=>btn('filter',s,k,k===filter?'on':'')).join('')}</div>
-  <div class="between dim"><span>追蹤清單</span><span>價格 · 24h 漲跌</span></div>
-  <div id="results">${marketRows()}</div>`+note(personal()?'追蹤 YML 內的資產。點選資產即可查看歷史價格。':'目前是離線示範資料。匯入 YML 可查看自己的追蹤清單。')
+  return header('行情')+searchField('搜尋代號、公司或區塊鏈')+
+    `<div class="chips" role="group" aria-label="行情分類">${[['all','全部'],['held','持有中'],['stock','股票代幣'],['coin','加密貨幣']].map(([k,s])=>toggle('filter',k,s,k===filter)).join('')}</div>
+    <div class="between dim"><span>追蹤清單</span><span>價格 · 24h 漲跌</span></div>
+    <div id="results">${marketRows()}</div>`+note(personal()?'點選標的查看歷史價格，下拉更新行情。':'目前顯示示範行情。匯入 YML 可查看自己的追蹤清單。')
+}
+function slicesOf(g){
+  return g.assets.filter(a=>a.value>0&&!a.excluded)
 }
 function allocation(g){
-  const slices=g.assets.filter(a=>a.value>0&&!a.excluded)
-  return `<div class="distribution">${ring(g,106)}<div class="stretch">${slices.slice(0,4).map((a,i)=>`<div class="legend"><i style="background:${colors[i]}"></i><span class="stretch">${esc(a.symbol)}</span><b>${privateText(pc(a.actual_pct,false))}</b></div>`).join('')||'尚無可估值持倉'}</div></div>`
+  const slices=slicesOf(g)
+  if(!slices.length)return emptyView('尚無可估值持倉',personal()&&!state.online?link('prices','開啟公開行情'):'')
+  const legend=slices.slice(0,4).map((a,i)=>btn('openSlice',
+    `<i style="background:${colors[i]}"></i><span class="stretch">${esc(a.symbol)}</span><b>${privateText(pc(a.actual_pct,false))}</b>`,a.id,'legend'))
+  if(slices.length>4){
+    const rest=slices.slice(4).reduce((sum,a)=>sum+a.actual_pct,0)
+    legend.push(btn('allocation',`<i></i><span class="stretch">其他 ${slices.length-4} 項</span><b>${privateText(pc(rest,false))}</b>`,'','legend'))
+  }
+  return `<div class="distribution">
+    <div class="allocationRing">${ring(g,132)}<div><b>${slices.length}</b><small>項資產</small></div></div>
+    <div class="stretch">${legend.join('')}</div></div>`
+}
+function showAllocation(){
+  const current=route().page==='group'?group(route().id):view().total
+  sheet('資產分布',slicesOf(current).map(a=>btn(a.equity?'equity':'asset',
+    `${mark(a.symbol)}<div class="stretch"><strong>${esc(a.symbol)}</strong><small>${privateText(money(a.value))}</small></div><b>${privateText(pc(a.actual_pct,false))}</b>${icon('right',16)}`,a.id,'asset')).join(''))
 }
 function changeNote(){
   return (wantsStocks()?'股票漲跌依前收盤價，代幣依 24 小時變化。':'右側百分比為 24 小時價格變化。')+'市值變化包含資金進出。'
 }
 function pies(){
-  return header('投資組合')+viewSwitch()+viewNotice(view().assets)+title('資產分布')+allocation(view().total)+title('我的組合',personal()?btn('basket',icon('plus',17)+'新增','','textbtn'):'')+
-    (view().portfolios.map(g=>btn('group',`${ring(g,58)}<div class="stretch"><strong>${esc(g.name)}</strong><small>${g.assets.length} 項資產 · 平衡分數 ${fmt(g.score,1)}</small></div><div class="right"><b>${privateText(money(g.value))}</b><small>${pct(g.change)}</small></div>`,g.id,'asset')).join('')||emptyView('在 YML 的 solana.portfolio 設定股票組合',link('raw','編輯 YML')))+
-    note('同一代幣可出現在不同組合，總資產只計一次。'+changeNote())
+  const g=view().total
+  return header('投資組合')+viewSwitch()+viewNotice(view().assets)+
+    `<section class="composition"><div class="between"><h2>資產分布</h2>${privacyButton()}</div>
+      <strong class="allocationTotal">${privateText(money(g.value))}</strong>${g.partial?'<small>僅計入已報價部位</small>':''}${allocation(g)}</section>`+
+    title('我的組合',personal()?btn('basket',icon('plus',17)+'新增','','textbtn'):'')+
+    (view().portfolios.map(g=>btn('group',`${ring(g,48)}<div class="stretch"><strong>${esc(g.name)}</strong><small>${g.assets.length} 項資產${known(g.score)?' · 平衡 '+fmt(g.score,1)+'/10':''}</small></div><div class="right"><b>${privateText(money(g.value))}</b><small>${privateText(pct(g.change))}</small></div>${icon('right',16)}`,g.id,'asset portfolioRow')).join('')||emptyView('建立組合，追蹤多項股票與代幣。',link('basket','新增投資組合')))+
+    note('跨組合的相同代幣只計入總資產一次。'+changeNote())
+}
+function weightBar(a){
+  if(concealed||a.excluded||!known(a.actual_pct))return ''
+  const target=known(a.target_pct)&&a.target_pct>=0&&a.target_pct<=100?`<i style="left:${a.target_pct}%"></i>`:''
+  return `<span class="weightBar" aria-hidden="true"><span style="width:${Math.min(100,a.actual_pct)}%"></span>${target}</span>`
 }
 function overview(g){
-  return header(esc(g.name),true)+viewSwitch()+graph(g)+viewNotice(g.assets)+
-    `<div class="stats">${stat('總成本'+(g.costPartial?'（部分）':''),money(g.cost))}${stat('未實現損益'+(g.pnlPartial?'（部分）':''),`<span class="${dir(g.pnl)}">${money(g.pnl)}</span>`)}${stat('平衡分數',fmt(g.score,1)+'/10')}</div>`+
+  const rows=g.assets.map(a=>a.equity?equityRow(a,true):btn('asset',`${mark(a.symbol)}<span class="stretch"><strong>${esc(a.symbol)}</strong><small>${privateText(amount(a.qty))} 單位 · ${privateText(money(a.value))}</small></span><b>${a.excluded?'未計入':privateText(pc(a.actual_pct,false)+' / '+pc(a.target_pct,false))}</b>${weightBar(a)}`,a.id,'asset weightRow')).join('')
+  return header(esc(g.name),true)+graph(g)+viewNotice(g.assets)+
+    title('組合概況',btn('scoreInfo',icon('info',18),'','quiet','了解平衡分數'))+
+    `<div class="stats">${stat('總成本'+(g.costPartial?'（部分）':''),money(g.cost))}${stat('未實現損益'+(g.pnlPartial?'（部分）':''),`<span class="${dir(g.pnl)}">${money(g.pnl)}</span>`)}${stat('平衡分數',known(g.score)?fmt(g.score,1)+'/10':'—')}</div>`+
     title('持倉配置',personal()?link('basket','編輯組合',g.id):'')+allocation(g)+
-    `<div class="between dim"><span>資產</span><span>實際比重 / 目標</span></div>`+
-    g.assets.map(a=>a.equity?equityRow(a,true):btn('asset',`${mark(a.symbol)}<span class="stretch"><strong>${esc(a.symbol)}</strong><small>${privateText(amount(a.qty))} 單位 · ${privateText(money(a.value))}</small></span><b>${a.excluded?'未計入':privateText(pc(a.actual_pct,false)+' / '+pc(a.target_pct,false))}</b>`,a.id,'asset')).join('')+
-    note('市值變化包含資金進出。平衡分數反映實際比重與目標的差距，最高 10 分。')
+    `<div class="between dim"><span>資產</span><span>實際比重 / 目標</span></div>`+rows+
+    note('市值變化包含資金進出。藍條顯示目前比重，標記為目標比重。')
 }
 function stockStatus(a,hasHistory){
   if(!personal()||a.chain!=='solana'||a.mint==='@native')return ''
@@ -404,7 +542,7 @@ function deltaLabel(n){
 }
 function tradeRow(t){
   const label=t.delta===0?'地址間增減 · 淨額為零':t.delta>0?'數量增加':'數量減少'
-  return btn('movement',`<div class="stretch">${label}<small>${dt(t.time)} · ${t.legs.size} 個地址</small></div>
+  return btn('movement',`<span class="tradeMark ${dir(t.delta)}">${icon(t.delta===0?'layers':t.delta>0?'up':'fall',17)}</span><div class="stretch">${label}<small>${dt(t.time)} · ${t.legs.size} 個地址</small></div>
     <b class="${dir(t.delta)}">${deltaLabel(t.delta)}</b>${icon('right',16)}`,t.signature,'trade')
 }
 function tradeSheet(mint,signature){
@@ -432,12 +570,16 @@ function tradeSheet(mint,signature){
     approve('solana',undefined,{review:{signature,mint}}).catch(fail)
   }
 }
+function instrumentTitle(a){
+  const label=[company(a),a.equity?'合併持倉':a.instrument?.issuer||names[a.chain]].filter(Boolean)
+  return mark(a.symbol)+`<span class="instrumentName">${esc(a.symbol)}<small>${esc(label.join(' · '))}</small></span>`
+}
 function detail(a){
   const trades=a.chain==='solana'?tokenMovements(personal()?state.rows:example.rows,a.mint):[]
-  const modes=[['price','價格'],['value','市值'],['qty','數量']]
+  const modes=[['price','價格'],['value','持倉市值'],['qty','數量']]
   const costLabel={cache:'快取成本',manual:'手動成本',trades:'推算成本'}[a.costSource]||'成本'
-  return header(`${mark(a.symbol)}${esc(a.symbol)}`,true)+
-    `<div class="tabs">${modes.map(([k,s])=>btn('metric',s,k,k===metric?'on':'')).join('')}</div>`+graph(a,metric)+
+  return header(instrumentTitle(a),true)+
+    metricSwitch(modes)+graph(a,metric)+
     title('我的持倉',personal()?link('quantity','編輯',a.id):'')+
     `<div class="stats double">${stat('持倉市值',money(a.value))}${stat('持有數量',amount(a.qty))}
     ${a.hideCost?'':stat(costLabel,money(a.cost))+stat('未實現損益',`<span class="${dir(a.pnl)}">${money(a.pnl)}</span>`)}</div>`+
@@ -457,27 +599,41 @@ function appearance(){
     </button>`).join(''))
 }
 function wallet(){
-  const display=actionRow('appearance','moon','外觀',themes[document.documentElement.dataset.theme])
-  const add=ib('add','plus','新增鏈或地址')
-  const intro=`<div class="safe">${icon('shield',30)}<div class="stretch"><strong>${personal()?'資料保存在此裝置':'建立你的本機錢包'}</strong>
-    <small>${personal()?'只有主動查詢時才會將公開地址送至指定節點。':'匯入 CLI 設定或手動建立。請勿填寫私鑰或助記詞。'}</small></div></div>`
-  if(!personal())return header('錢包')+intro+btn('import','匯入 YML 設定','','primary')+btn('new','手動建立','','soft')+note('示範帳戶的價格和交易皆為模擬資料，不會混入你的錢包。')+display
+  const theme=themes[document.documentElement.dataset.theme]
+  const top=header('錢包',false,btn('appearance',icon('moon',17)+theme,'','pill','外觀 · '+theme))
+  if(!personal())return top+`<section class="onboarding">
+    <span class="welcomeIcon">${icon('wallet',36)}</span><h2>加入你的錢包</h2>
+    <p>匯入原有的 YML 檔，或手動加入公開地址。請勿輸入私鑰或助記詞。</p>
+    ${btn('import',icon('import',19)+'匯入 YML 設定','','primary')}
+    ${btn('new',icon('plus',18)+'手動建立','','soft')}</section>`+
+    actionRow('start','shield','資料加密保存在這台裝置','查看示範帳戶與本機資料說明')
   const eps=endpoints(cfg)
-  return header('錢包')+syncActions()+intro+display+title('地址管理',add)+
-    Object.entries(names).filter(([k])=>cfg[k]).map(([key,name])=>{
+  const chains=Object.keys(names).filter(k=>cfg[k])
+  const total=chains.reduce((n,k)=>n+(cfg[k].addresses||[]).length,0)
+  const hasSPL=eps.solana&&cfg.include_spl&&watchedMints(cfg).size
+  const files=btn('import',icon('import',18)+'匯入 YML','','fileAction')+btn('export',icon('export',18)+'匯出 YML','','fileAction')
+  return top+`<section class="walletTop"><div class="walletStatus">
+    <span class="tile">${icon('shield',23)}</span><div class="stretch"><strong>本機錢包</strong>
+    <small>${total} 個地址 · ${Object.keys(eps).length} 條鏈可同步</small></div>
+    ${ib('report','history','最近同步紀錄')}</div>${syncActions()}</section>`+
+    (hasSPL?actionRow('recheck','search','核對 Solana 持倉','更新代幣餘額，保留交易快取'):'')+
+    title('地址管理',btn('add',icon('plus',17)+'新增地址','','textbtn'))+
+    (chains.map(key=>{
       const list=cfg[key].addresses||[]
-      return actionRow('edit','wallet',name+' · '+list.length+' 個地址',list.length?
-        short(list[0])+(eps[key]?'':' · 請檢查地址或節點'):'新增地址或設定節點',key)
-    }).join('')+title('資料管理')+
-    (eps.solana&&cfg.include_spl&&watchedMints(cfg).size?actionRow('recheck','search','核對 Solana 持倉','查詢 SPL 與 Token-2022 餘額，保留交易快取'):'')+
-    actionRow('report','history','最近同步紀錄','各鏈進度、節點切換與錯誤原因')+
-    actionRow('refresh','shield','更新設定',state.rows.length+' 筆本機交易紀錄 · 管理同步提示')+
+      const stamp=state.dates[key]
+      const desc=!list.length?'新增地址或設定節點':!eps[key]?'請檢查地址或節點':
+        (concealed?'已隱藏地址':esc(short(list[0])))+(stamp?' · '+dt(stamp):'')
+      return btn('edit',`${mark(({solana:'SOL',ethereum:'ETH',arbitrum:'ARB',tia:'TIA',sei:'SEI',osmosis:'OSMO',ux:'UX'})[key])}
+        <span class="stretch">${names[key]}<small>${desc}</small></span><small>${list.length} 個地址</small>${icon('right',17)}`,key,'actionrow chainRow')
+    }).join('')||emptyView('新增公開地址後就能查詢餘額。'))+
+    title('同步與行情')+
+    actionRow('report','history','最近同步紀錄','查看各鏈進度與節點事件')+
+    actionRow('refresh','sliders','更新設定',state.rows.length+' 筆本機交易 · 管理同步提示')+
     actionRow('prices','market','公開行情',state.online?'已開啟 · 可查詢歷史走勢':'已關閉 · 僅使用本機價格')+
+    title('本機資料')+`<div class="fileActions">${files}</div>`+
     actionRow('files','folder','匯入本機資料','CLI 餘額、交易紀錄、歷史價格')+
-    title('YML 設定')+
     actionRow('raw','pen','編輯原始 YML','代幣、投資組合、成本與進階設定')+
-    actionRow('import','import','匯入新的 YML')+actionRow('export','export','匯出 YML')+
-    btn('clear','清除本機資料','','remove')+note('Luma 1.3.6 · 唯讀資產追蹤工具，無交易或簽章功能。')
+    btn('clear','清除本機資料','','remove')+note('Luma 1.4.0 · 本機加密儲存，僅提供唯讀查詢。')
 }
 function render(enter=false){
   const {page,id}=route()
@@ -492,10 +648,25 @@ function render(enter=false){
   else if(page==='equity'&&equity(id))html=equityDetail(equity(id))
   else if(page==='group'&&group(id))html=overview(group(id))
   else html=({market,pie:pies,wallet,holdings})[page]?.()??home()
+  const rail=enter?route().rail:$('.rail')?.scrollLeft
+  $('#main').dataset.page=page
   $('#main').innerHTML=`<div class="${enter?'enter':''}">${html}</div>`
-  $('nav').innerHTML=navs.map(([key,s])=>btn(key,icon(key,24)+s,'',key===stack[0].page?'selected':'')).join('')
+  if(rail&&$('.rail'))$('.rail').scrollLeft=rail
+  const current=stack[0].page
+  if($('nav').dataset.tab!==current){
+    $('nav').dataset.tab=current
+    $('nav').innerHTML=navs.map(([key,s])=>`<button ${attr(key)}${key===current?' class="selected" aria-current="page"':''}><span>${icon(key,23)}</span>${s}</button>`).join('')
+  }
   if(scrubbing)scrubbing()
-  if($('#search'))$('#search').oninput=e=>{query=e.target.value;$('#results').innerHTML=searchResults()}
+  const field=$('#search')
+  if(field){
+    field.oninput=()=>{
+      query=field.value
+      $('[data-action="clearQuery"]').hidden=!query
+      $('#results').innerHTML=searchResults()
+    }
+    field.onkeydown=e=>{if(e.key==='Enter')field.blur()}
+  }
 }
 
 async function setRaw(raw,replacing=false,backups=state.solanaNodes,solanaAuto=state.solanaAuto??null){
@@ -1132,7 +1303,6 @@ async function changeView(settings){
   clearTimeout(pendingPrice)
   $('#status').hidden=true
   historyState=null
-  query=''
   close()
   if(personal()){
     await save(settings)
@@ -1292,6 +1462,29 @@ async function action(key,id){
   if(['cache','trades','pricefile','folder','rescan','import'].includes(key))return fileAction(key)
   switch(key){
     case 'start':return start()
+    case 'quickSearch':
+      filter='all'
+      navigate('market','',true)
+      $('#search').focus({preventScroll:true})
+      break
+    case 'clearQuery':{
+      const field=$('#search')
+      field.value=''
+      field.oninput()
+      field.focus({preventScroll:true})
+      break
+    }
+    case 'resetFilter':
+      query=''
+      if(route().page==='market')filter='all'
+      route().held=false
+      render()
+      break
+    case 'held':route().held=!route().held;render();break
+    case 'openSlice':return navigate(id.startsWith('equity:')?'equity':'asset',id)
+    case 'allocation':return showAllocation()
+    case 'chartZoom':return chartDetail?.adjust?.(id)
+    case 'scoreInfo':return sheet('平衡分數',note('分數越接近 10，表示持倉比重越接近目標。每個有目標的標的都會計入差距，同一股票的發行商部位會合併計算。')+note('尚未設定目標、同一標的的目標互相衝突或市值不完整時，分數顯示「—」。'))
     case 'appearance':return appearance()
     case 'theme':
       await call('appearance',id)
@@ -1313,9 +1506,9 @@ async function action(key,id){
     case 'quantity':return editQty(asset(id))
     case 'showHistory':return historySheet()
     case 'loadHistory':clearTimeout(pendingPrice);loadPrices(false,true).catch(fail);break
-    case 'metric':metric=id;render();lazyHistory();break
+    case 'metric':delete route().zoom;metric=id;render();lazyHistory();break
     case 'eye':concealed=!concealed;render();break
-    case 'span':span=+id;render();lazyHistory();break
+    case 'span':delete route().zoom;span=+id;render();lazyHistory();break
     case 'filter':filter=id;render();break
     case 'more':route().limit=(route().limit||25)+50;render();break
     case 'sort':return sheet('持倉排序',[['value','市值由高到低'],['change','漲幅由高到低'],['name','資產名稱']].map(([k,s])=>actionRow('sorted','sort',s,'',k,sort===k?icon('check'):'')).join(''))
