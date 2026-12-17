@@ -66,7 +66,12 @@ public final class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         vault = Vault.shared(this);
         packs = new AssetPacks(this);
-        appearance = getPreferences(MODE_PRIVATE).getString("appearance", "light");
+        SharedPreferences prefs=getPreferences(MODE_PRIVATE);
+        // The previous release used launchQuotes for both events. Copy its
+        // value once, before either switch can be changed independently.
+        if (!prefs.contains("returnQuotes"))
+            prefs.edit().putBoolean("returnQuotes",prefs.getBoolean("launchQuotes",true)).apply();
+        appearance = prefs.getString("appearance", "light");
         web = LocalWeb.create(this, new Bridge(), () -> {
             pricesAllowed = false;
             indicesAllowed = false;
@@ -355,6 +360,9 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public boolean launchQuotes() {
             return getPreferences(MODE_PRIVATE).getBoolean("launchQuotes",true);
         }
+        @JavascriptInterface public boolean returnQuotes() {
+            return getPreferences(MODE_PRIVATE).getBoolean("returnQuotes",true);
+        }
         @JavascriptInterface public boolean openSync() {
             return SyncService.SHOW_SYNC.equals(getIntent().getAction());
         }
@@ -442,7 +450,7 @@ public final class MainActivity extends Activity {
                         return;
                     }
                     switch(op) {
-                        case "launchSync": case "launchQuotes":
+                        case "launchSync": case "launchQuotes": case "returnQuotes":
                             if (!"on".equals(value) && !"off".equals(value)) throw new IOException();
                             if (!getPreferences(MODE_PRIVATE).edit().putBoolean(op,"on".equals(value)).commit())
                                 throw new IOException();

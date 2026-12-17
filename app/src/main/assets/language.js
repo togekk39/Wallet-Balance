@@ -56,19 +56,34 @@ const launchLabels={
 export const launchLabel=()=>launchLabels[locale]||launchLabels.en
 
 const launchQuotesLabels={
-  'zh-TW':'啟動或切回時更新報價','zh-CN':'启动或切回时更新报价',en:'Refresh prices on launch or return',
-  es:'Actualizar precios al abrir o volver a la app','es-419':'Actualizar precios al abrir o volver a la app',
-  fr:'Actualiser les cours à l’ouverture ou au retour',de:'Kurse beim Start und bei Rückkehr aktualisieren',
-  it:'Aggiorna i prezzi all’avvio o al rientro',pt:'Atualizar preços ao abrir ou voltar ao app',
-  nl:'Koersen bijwerken bij starten of terugkeren',pl:'Aktualizuj ceny po otwarciu aplikacji lub powrocie',
-  ru:'Обновлять котировки при запуске или возврате',tr:'Açılışta veya uygulamaya dönünce fiyatları güncelle',
-  ja:'起動時とアプリに戻ったときに価格を更新',ko:'앱 시작 또는 복귀 시 가격 업데이트',
-  hi:'ऐप खोलने या उसमें लौटने पर कीमतें अपडेट करें',id:'Perbarui harga saat membuka atau kembali ke aplikasi',
-  vi:'Cập nhật giá khi mở hoặc quay lại ứng dụng',th:'อัปเดตราคาเมื่อเปิดหรือกลับเข้าแอป',
-  ar:'تحديث الأسعار عند فتح التطبيق أو العودة إليه',sw:'Sasisha bei unapofungua au kurudi kwenye programu',
-  af:'Werk pryse by wanneer jy die toepassing oopmaak of terugkeer',yo:'Ṣe ìmúdójúìwọ̀n iye owó nígbà tí o bá ṣí àṣàfilọ́lẹ̀ tàbí padà sí i'
+  'zh-TW':'啟動時更新報價','zh-CN':'启动时更新报价',en:'Refresh prices at startup',
+  es:'Actualizar precios al iniciar','es-419':'Actualizar precios al abrir la app',
+  fr:'Actualiser les cours au démarrage',de:'Kurse beim Start aktualisieren',
+  it:'Aggiorna i prezzi all’avvio',pt:'Atualizar preços ao iniciar',
+  nl:'Koersen bijwerken bij het opstarten',pl:'Aktualizuj ceny przy uruchomieniu',
+  ru:'Обновлять котировки при запуске',tr:'Başlangıçta fiyatları güncelle',
+  ja:'起動時に価格を更新',ko:'앱 시작 시 가격 업데이트',
+  hi:'ऐप खोलते ही कीमतें अपडेट करें',id:'Perbarui harga saat aplikasi dibuka',
+  vi:'Cập nhật giá khi mở ứng dụng',th:'อัปเดตราคาเมื่อเปิดแอป',
+  ar:'تحديث الأسعار عند بدء التشغيل',sw:'Sasisha bei wakati wa kuanza',
+  af:'Werk pryse by wanneer die toepassing begin',yo:'Ṣe ìmúdójúìwọ̀n iye owó nígbà ìbẹ̀rẹ̀'
 }
 export const launchQuotesLabel=()=>launchQuotesLabels[locale]||launchQuotesLabels.en
+
+const returnQuotesLabels={
+  'zh-TW':'切回或解鎖時更新報價','zh-CN':'切回或解锁时更新报价',en:'Refresh prices on return or unlock',
+  es:'Actualizar precios al volver o desbloquear','es-419':'Actualizar precios al volver o desbloquear',
+  fr:'Actualiser les cours au retour ou au déverrouillage',de:'Kurse bei Rückkehr oder Entsperren aktualisieren',
+  it:'Aggiorna i prezzi al rientro o allo sblocco',pt:'Atualizar preços ao voltar ou desbloquear',
+  nl:'Koersen bijwerken bij terugkeer of ontgrendeling',pl:'Aktualizuj ceny po powrocie lub odblokowaniu',
+  ru:'Обновлять котировки при возврате или разблокировке',tr:'Uygulamaya dönünce veya kilidi açınca fiyatları güncelle',
+  ja:'アプリに戻ったときやロック解除時に価格を更新',ko:'앱 복귀 또는 잠금 해제 시 가격 업데이트',
+  hi:'ऐप में लौटने या फ़ोन अनलॉक करने पर कीमतें अपडेट करें',id:'Perbarui harga saat kembali atau membuka kunci',
+  vi:'Cập nhật giá khi quay lại hoặc mở khóa',th:'อัปเดตราคาเมื่อกลับเข้าแอปหรือปลดล็อก',
+  ar:'تحديث الأسعار عند العودة أو فتح القفل',sw:'Sasisha bei unaporudi au kufungua simu',
+  af:'Werk pryse by wanneer jy terugkeer of die foon ontsluit',yo:'Ṣe ìmúdójúìwọ̀n iye owó nígbà tí o bá padà tàbí ṣí fóònù'
+}
+export const returnQuotesLabel=()=>returnQuotesLabels[locale]||returnQuotesLabels.en
 
 const launchHints={
   'zh-TW':'啟動時會在背景同步已授權的鏈，可在設定中關閉。',

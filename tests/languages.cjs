@@ -40,7 +40,8 @@ async function run(){
     return ''
   })
   await page.addInitScript(()=>{
-    window.Luma={takeLauncherStart:()=>true,launchSync:()=>true,launchQuotes:()=>true,takeLaunchHint:()=>true,appearance:()=>'light',language:()=>localStorage.snapshot||'{}',post:async(id,op,key)=>{
+    window.Luma={takeLauncherStart:()=>true,launchSync:()=>true,launchQuotes:()=>true,returnQuotes:()=>false,
+      takeLaunchHint:()=>true,appearance:()=>'light',language:()=>localStorage.snapshot||'{}',post:async(id,op,key)=>{
       const response=['logos','logoAccess','language'].includes(op)?await window.requestPack(op,key):''
       if(op==='language'&&response)localStorage.snapshot=response
       window.receive(id,response!==null,btoa(unescape(encodeURIComponent(response??'pack-unavailable'))))
@@ -66,9 +67,13 @@ async function run(){
       if(process.env.SCREENS && ['en','es-419','ja','ar','de'].includes(code)&&['wallet','home'].includes(tab))
         await page.screenshot({path:path.join(process.env.SCREENS,code+tab+'.png')})
     }
-    assert.equal(await page.locator('.launchSetting[role=switch]').count(),2)
+    assert.equal(await page.locator('.launchSetting[role=switch]').count(),3)
     assert.equal(await page.getAttribute('.launchQuotes','aria-checked'),'true')
-    if(code==='en')assert.match(await page.innerText('.launchQuotes'),/Refresh prices on launch or return/)
+    assert.equal(await page.getAttribute('.returnQuotes','aria-checked'),'false')
+    if(code==='en'){
+      assert.match(await page.innerText('.launchQuotes'),/Refresh prices at startup/)
+      assert.match(await page.innerText('.returnQuotes'),/Refresh prices on return or unlock/)
+    }
     await click('languages')
     assert.equal(await page.locator('.localeRow.chosen').count(),1)
     console.log('PASS',code)

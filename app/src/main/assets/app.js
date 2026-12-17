@@ -1,4 +1,4 @@
-import {uiText,cancelQuoteLabel,locale,packs,languages,launchLabel,launchQuotesLabel,launchHintText,costWarning,applyLanguage,receiptText,stockText} from './language.js'
+import {uiText,cancelQuoteLabel,locale,packs,languages,launchLabel,launchQuotesLabel,returnQuotesLabel,launchHintText,costWarning,applyLanguage,receiptText,stockText} from './language.js'
 import {observeLogos} from './lazy-logos.js'
 import {orderView} from './order-view.js'
 import {pullToRefresh} from './pull.js'
@@ -1581,11 +1581,12 @@ function chooseChain(){
     (list||actionRow('wallet','pen',uiText('設定公開地址與 HTTPS 節點'),uiText('請確認網址與每一個地址格式正確'))))
 }
 // The launcher event is separate from returning to an existing Activity.
-// Neither switch grants access or changes an in-flight service.
+// These switches never grant access or change an in-flight service.
 const freshLaunch=window.Luma?.takeLauncherStart?.()??false
 const launchSettings={
   launchSync:window.Luma?.launchSync?.()??true,
-  launchQuotes:window.Luma?.launchQuotes?.()??true
+  launchQuotes:window.Luma?.launchQuotes?.()??true,
+  returnQuotes:window.Luma?.returnQuotes?.()??true
 }
 let showLaunchHint=false
 function launchHint(){
@@ -1602,8 +1603,10 @@ function launchSwitches(){
       <span class="tile">${icon(glyph,20)}</span>
       <span class="stretch">${esc(label)}${hint?'<small>'+esc(hint)+'</small>':''}</span>
       <span class="track" aria-hidden="true"></span></button>`
+  const hint=state.online?'':uiText('公開行情')+' · '+uiText('尚未開啟')
   return row('launchSync','refresh',launchLabel())+
-    row('launchQuotes','market',launchQuotesLabel(),state.online?'':uiText('公開行情')+' · '+uiText('尚未開啟'))
+    row('launchQuotes','market',launchQuotesLabel(),hint)+
+    row('returnQuotes','trend',returnQuotesLabel(),hint)
 }
 async function toggleLaunch(key){
   const next=!launchSettings[key]
@@ -2275,7 +2278,7 @@ function updateMarkets(scope='wallet',automatic=false){
   return followQuotes(call('quoteStart',JSON.stringify(plan)),plan)
 }
 function automaticQuotes(){
-  if(!activeQuotes&&launchSettings.launchQuotes&&personal()&&state.online)
+  if(!activeQuotes&&personal()&&state.online)
     updateMarkets('wallet',true)
 }
 let deferredReturn=false
@@ -2284,7 +2287,8 @@ function onQuoteReturn(){
   // are visible. Let an outstanding action (e.g. a file import) finish first.
   if(document.hidden)return
   if(busy){deferredReturn=true;return}
-  if(window.Luma?.takeQuoteReturn?.())automaticQuotes()
+  // Consume a disabled return too, so it cannot run when the switch is enabled later.
+  if(window.Luma?.takeQuoteReturn?.()&&launchSettings.returnQuotes)automaticQuotes()
 }
 function finishAction(){
   busy=false
@@ -2660,7 +2664,7 @@ async function action(key,id){
       if(personal())return refreshSheet()
       navigate('wallet','',true)
       return $('.launchSync')?.scrollIntoView({block:'center'})
-    case 'launchSync':case 'launchQuotes':return toggleLaunch(key)
+    case 'launchSync':case 'launchQuotes':case 'returnQuotes':return toggleLaunch(key)
     case 'resetPrompts':
       await save({approvals:{}})
       refreshSheet()
@@ -2785,7 +2789,7 @@ async function init(){
     document.addEventListener('visibilitychange',onQuoteReturn)
     const returning=window.Luma?.quoteReturnPending?.()
     if(returning)onQuoteReturn()
-    else if(freshLaunch)automaticQuotes()
+    else if(freshLaunch&&launchSettings.launchQuotes)automaticQuotes()
     if(session)return await followSync(JSON.parse(session),!!window.Luma?.openSync?.())
     if(!freshLaunch&&!returning&&!quotes)lazyHistory()
     if(!personal())return

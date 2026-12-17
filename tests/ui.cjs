@@ -248,6 +248,7 @@ async function run(){
     openQuotes:()=>sessionStorage.notification==='quotes',
     launchSync:()=>localStorage.launchSync!=='off',
     launchQuotes:()=>localStorage.launchQuotes!=='off',
+    returnQuotes:()=>localStorage.returnQuotes!=='off',
     quoteReturnPending:()=>!!sessionStorage.quoteReturn,
     takeQuoteReturn:()=>{
       if(sessionStorage.quoteReturn!=='ready')return false
@@ -259,7 +260,7 @@ async function run(){
       delete sessionStorage.fresh
       return first
     },post:async(id,op,v)=>{
-    if(op==='launchSync'||op==='launchQuotes')localStorage[op]=v
+    if(['launchSync','launchQuotes','returnQuotes'].includes(op))localStorage[op]=v
     if(op==='appearance')localStorage.theme=v
     const data=await window.native(op,v)
     if(data.status)window.receive(id,false,btoa('HTTP '+data.status),data.status,data.retryAfterMs)
@@ -748,7 +749,9 @@ arbitrum:
  await click('launchSettings')
  assert.equal(await p.getAttribute('#modal .launchSync','aria-checked'),'true')
  assert.equal(await p.getAttribute('#modal .launchQuotes','aria-checked'),'true')
- assert.match(await p.innerText('#modal .launchQuotes'),/啟動或切回時更新報價[\s\S]*尚未開啟/)
+ assert.equal(await p.getAttribute('#modal .returnQuotes','aria-checked'),'true')
+ assert.match(await p.innerText('#modal .launchQuotes'),/啟動時更新報價[\s\S]*尚未開啟/)
+ assert.match(await p.innerText('#modal .returnQuotes'),/切回或解鎖時更新報價[\s\S]*尚未開啟/)
  await click('launchSync')
  await click('close')
  await launch()
@@ -886,6 +889,9 @@ arbitrum:
  await click('refresh');await click('launchQuotes')
  assert.equal(await p.getAttribute('#modal .launchSync','aria-checked'),'false')
  assert.equal(await p.getAttribute('#modal .launchQuotes','aria-checked'),'false')
+ assert.equal(await p.getAttribute('#modal .returnQuotes','aria-checked'),'true')
+ await click('returnQuotes')
+ assert.equal(await p.getAttribute('#modal .returnQuotes','aria-checked'),'false')
  assert.equal(quoteRun.id,priceId)
  await click('close')
  finishPrices()
@@ -902,7 +908,8 @@ arbitrum:
  await pull()
  await p.waitForSelector('#quoteDock',{state:'hidden'})
  assert.equal(quoteStarts,offlineStarts+3)
- await click('refresh');await click('launchSync');await click('close')
+ // The return switch alone must not start pricing on a cold launch.
+ await click('refresh');await click('launchSync');await click('returnQuotes');await click('close')
  await load()
  assert.equal(count('query'),afterLaunch)
  const verified=JSON.parse(store.profile)
@@ -922,8 +929,8 @@ arbitrum:
  assert(!(await p.innerText('body')).includes('已同步 2 條鏈'))
  await click('wallet')
  assert.equal(await p.getAttribute('#main .launchQuotes','aria-checked'),'false')
+ assert.equal(await p.getAttribute('#main .returnQuotes','aria-checked'),'true')
  assert.equal(await p.getAttribute('#main .launchSync','aria-checked'),'true')
- await click('launchQuotes')
  // An unlocked return to the wallet must refresh prices even when no
  // chart is visible. Chain approvals and the enabled sync switch stay idle.
  const priorQueries=count('query'),priorSyncs=serial,priorQuotes=quoteStarts
@@ -957,6 +964,27 @@ arbitrum:
  assert.equal(quoteStarts,priorQuotes+2)
  assert.equal(count('query'),priorQueries)
  assert.equal(serial,priorSyncs)
+ // The opposite combination persists across a fresh launch. A skipped
+ // return must not be replayed when the user later enables that switch.
+ await click('wallet');await click('launchSync');await click('launchQuotes');await click('returnQuotes')
+ assert.equal(await p.getAttribute('#main .launchQuotes','aria-checked'),'true')
+ assert.equal(await p.getAttribute('#main .returnQuotes','aria-checked'),'false')
+ await launch()
+ await p.waitForSelector('#quoteDock',{state:'hidden'})
+ assert.equal(quoteStarts,priorQuotes+3)
+ const beforeSkipped=count('price')
+ await returnToApp()
+ assert.equal(await p.evaluate(()=>window.Luma.quoteReturnPending()),false)
+ await click('refresh')
+ assert.equal(await p.getAttribute('#modal .launchQuotes','aria-checked'),'true')
+ assert.equal(await p.getAttribute('#modal .returnQuotes','aria-checked'),'false')
+ assert.equal(await p.getAttribute('#modal .launchSync','aria-checked'),'false')
+ await click('returnQuotes');await click('launchSync');await click('close')
+ await p.evaluate(()=>window.onQuoteReturn())
+ assert.equal(count('price'),beforeSkipped)
+ assert.equal(quoteStarts,priorQuotes+3)
+ assert.equal(serial,priorSyncs)
+ console.log('PASS: independent launch and return quote switches, both settings surfaces and no replay')
  console.log('PASS: foreground quotes, duplicate callbacks, active worker and restored screen without new chain sync')
  store.profile=JSON.stringify({...verified,online:false})
  store.prices=originalPrices
