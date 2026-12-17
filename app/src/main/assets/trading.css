@@ -93,4 +93,3 @@ body:has(.deskShade){overflow:hidden}
 .deskPrivacy summary{color:var(--blue);font-weight:600;cursor:pointer}
 .deskNotice{color:var(--blue);background:var(--wash);padding:10px 12px;border-radius:12px;margin-bottom:12px;font-size:13px;font-weight:600}
 .deskSheet .deskWait{position:static}
-#airCode{width:min(96%,360px)}

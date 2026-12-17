@@ -14,9 +14,9 @@ Luma 沿用 wallet-balance 0.9.0 的 YML 結構。用公開地址即可查詢餘
 
 在「交易 → 選擇鏈 → 連結錢包」選擇同機錢包。只有取得指定主網帳戶與必要的簽署權限後，才會顯示已連線。點右上角地址可複製、切換帳戶或中斷連線。
 
-- **Solana** 可選支援純交易簽署的 MWA 錢包，不依賴 WalletConnect。Jupiter 允許免金鑰的請求預設直接使用。需要簽署登入訊息的功能另行檢查。
-- **Osmosis** 可選已安裝的 Keplr 或相容的 WalletConnect 錢包。WalletConnect 的可用性取決於 APK 是否內建專案 ID 或已設定自訂 ID，請查看該版 Release 說明。
-- **OneKey** 已加入官方 Android App 的驗證與啟動流程。官方 6.8.0 WalletConnect 未啟用 Solana 與 Cosmos，未確認支援 MWA。相容的 QR 硬體可另試 Solana AirGap。詳見[支援能力與驗收報告](docs/wallet-compatibility.md)。
+- **Gem Wallet** 的 Android 版提供 Solana 交易與訊息簽署。使用已啟用 WalletConnect 的 Luma，點「Solana → 連結錢包 → Gem Wallet」，在錢包選擇熱錢包帳戶並核准。未完成實機配對驗收。
+- **OneKey** Android 6.8.0 的 WalletConnect 尚未啟用 Solana 和 Cosmos。兩款錢包都未提供 Osmosis 所需的 Direct 簽署。目前仍可追蹤、查單與試算，無法用這兩款錢包在 Osmosis 下單或轉帳。詳見[支援能力與驗收報告](docs/wallet-compatibility.md)。
+- **免設定連線** 由維護者[設定一次 Luma 專案 ID](BUILD.md#維護者只需設定一次)，後續 APK 自動帶入。一般使用者不用申請、填入金鑰或掃碼。各版 [Release 說明](https://github.com/togekk39/Wallet-Balance/releases) 會標示有無內建 ID。未啟用的版本可先使用唯讀功能。
 
 <p>
   <img src="docs/screens/wallet-sheet.png" width="34%" alt="Solana 連結錢包選單，模擬已安裝錢包">
@@ -31,7 +31,7 @@ Luma 沿用 wallet-balance 0.9.0 的 YML 結構。用公開地址即可查詢餘
   <img src="docs/screens/trade-orders.png" width="30%" alt="Osmosis 部分成交與領取">
 </p>
 
-畫面使用模擬錢包與報價。使用本分支前請閱讀[連線與主網交易說明](docs/trading.md)。Jupiter V2 美元觸發和定期定額會把全額預算存進 Privy 託管金庫。Osmosis 支援同鏈存提款，以及 ATOM、TIA 和 USDC.n 的指定 IBC 通道。
+畫面使用模擬錢包與報價。使用本分支前請閱讀[連線與主網交易說明](docs/trading.md)。Jupiter V2 美元觸發和定期定額會把全額預算存進 Privy 託管金庫。Osmosis 的同鏈提領及 ATOM、TIA 和 USDC.n 的 IBC 轉帳需要相應主網的簽署權限。
 
 ## 在手機下載測試版
 
@@ -110,7 +110,7 @@ Luma 沿用 wallet-balance 0.9.0 的 YML 結構。用公開地址即可查詢餘
 在「錢包 → Osmosis 掛單」點「同步掛單」，或從「行情 → 區塊鏈 → Osmosis」開啟。單鏈與全部鏈同步也有「查詢 Osmosis 限價單」選項。第一次使用請確認新增的查詢來源。
 
 - 依幣別查看尚未成交而鎖定的數量，以及已成交但還沒領取的淨額。兩者只計入持倉一次。有報價時另列估值。
-- 可篩選「未成交完」或「有待領」。點單筆可查交易對、方向、限價、成交進度、已領部分、費用、時間與合約。這裡顯示追蹤地址的資料。若要領取或撤單，點「交易 · WalletConnect」並連結訂單所屬的錢包，重新查詢委託。
+- 可篩選「未成交完」或「有待領」。點單筆可查交易對、方向、限價、成交進度、已領部分、費用、時間與合約。這裡顯示追蹤地址的資料。領取或撤單需由訂單所屬帳戶簽署。這兩款熱錢包目前無法在 Luma 授權 Osmosis Direct。
 - 選擇查詢掛單時，`sqs.osmosis.zone` 會收到 Osmosis 公開地址。`osmosis-rest.publicnode.com` 只收到需要查詢費率的訂單簿合約地址。詳情保存在本機。取消勾選時，該次更新的餘額不含掛單與成交待領額。
 
 <p>

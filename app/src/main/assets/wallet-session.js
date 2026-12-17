@@ -25,7 +25,7 @@ async function init(project){
     // Do not let the SDK's global Core cache revive keys after logout.
     storage:volatileStore(),customStoragePrefix:'luma-'+hex.encode(crypto.getRandomValues(new Uint8Array(16))),
     telemetryEnabled:false,logger:'silent',
-    metadata:{name:'Luma',description:'Luma · Android',url:'https://github.com/togekk39/Wallet-Balance',
+    metadata:{name:'Luma',description:'Luma · Android',url:'https://appassets.androidplatform.net',
       icons:['https://github.com/togekk39.png']}
   })
 }
@@ -84,12 +84,17 @@ export class WalletAdapter {
 }
 
 const direct=['cosmos_getAccounts','cosmos_signDirect']
-const keplr=['keplr_getKey','keplr_signDirect']
+export const hotWallets=Object.freeze({gem:'Gem Wallet',onekey:'OneKey'})
+export function walletRoute(kind,options){
+  const route=options?.[kind]
+  if(!Object.hasOwn(hotWallets,kind))return false
+  return route===kind||kind==='onekey'&&route==='onekeyAppLink'
+}
 export class WalletConnectAdapter extends WalletAdapter {
   constructor(project,chain,show,{kind='wc',call}={}){
-    super(chain,({keplr:'Keplr',onekey:'OneKey'})[kind]||'WalletConnect')
+    super(chain,hotWallets[kind]||'WalletConnect')
     Object.assign(this,{project,show,kind,call})
-    this.required=chain===SOL?['solana_signTransaction']:kind==='keplr'?keplr:direct
+    this.required=chain===SOL?['solana_signTransaction']:direct
   }
   isAvailable(){return /^[0-9a-f]{32}$/.test(this.project)}
   async connect(){
@@ -98,7 +103,8 @@ export class WalletConnectAdapter extends WalletAdapter {
     if(manager.pending!==this)throw error('cancel')
     const namespace=chain===SOL?'solana':'cosmos'
     const methods=chain===SOL?[...this.required,'solana_signMessage']:this.required
-    const events=kind==='keplr'?['keplr_accountsChanged']:['accountsChanged','chainChanged']
+    // Gem Android advertises no Solana events. We still invalidate any event the wallet emits.
+    const events=kind==='gem'&&chain===SOL?[]:['accountsChanged','chainChanged']
     const {uri,approval}=await client.connect({
       optionalNamespaces:{[namespace]:{chains:[walletChain(chain)],methods,events}}
     })
@@ -119,7 +125,7 @@ export class WalletConnectAdapter extends WalletAdapter {
     if(!this.required.every(m=>grant.methods.includes(m)))throw error('unsupported')
     this.account=grant.account
     this.allowed=methods.filter(method=>grant.methods.includes(method))
-    this.methods=kind==='keplr'?direct:[...this.allowed]
+    this.methods=[...this.allowed]
     const name=session.peer?.metadata?.name
     if(kind==='wc'&&typeof name==='string')this.name=name.slice(0,48).replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g,'')||this.name
   }
@@ -135,19 +141,21 @@ export class WalletConnectAdapter extends WalletAdapter {
   }
   async invoke(method,params){
     const {kind,chain}=this
-    if(kind==='keplr'){
-      if(method===direct[0]){method=keplr[0];params={chainId:chain}}
-      else {
-        method=keplr[1]
-        params={chainId:chain,signer:this.account,signDoc:params.signDoc,signOptions:{preferNoSetFee:true,preferNoSetMemo:true}}
-      }
-    }
     if(!this.allowed.includes(method))throw error('unsupported')
     const pending=this.client.request({topic:this.topic,chainId:walletChain(chain),request:{method,params}})
-    if(kind!=='wc'&&this.call&&!['cosmos_getAccounts','keplr_getKey'].includes(method))
+    if(this.call&&Object.hasOwn(hotWallets,kind)&&method!=='cosmos_getAccounts')
       this.call('walletFocus',kind).catch(()=>{})
     const response=await pending
-    if(method===keplr[0])return [{address:response.bech32Address,algo:response.algo,pubkey:response.pubKey}]
+    // Reown may deliver the Gem Android JSON result as a string or an object.
+    // Only accept a signature envelope. Jupiter independently verifies the exact bytes.
+    if(kind==='gem'&&chain===SOL){
+      if(typeof response==='string'&&response.length>4096)throw error('unsupported')
+      const result=typeof response==='string'?JSON.parse(response):response
+      if(!result||typeof result!=='object'||Array.isArray(result)||
+        !(typeof result.signature==='string'||method==='solana_signTransaction'&&
+          (typeof result.transaction==='string'||typeof result.signedTransaction==='string')))throw error('unsupported')
+      return result
+    }
     return response
   }
   async disconnect(){
@@ -156,7 +164,10 @@ export class WalletConnectAdapter extends WalletAdapter {
   }
 }
 export class OneKeyWalletConnectAdapter extends WalletConnectAdapter {
-  constructor(project,show,call){super(project,SOL,show,{kind:'onekey',call})}
+  constructor(project,show,call,chain=SOL){super(project,chain,show,{kind:'onekey',call})}
+}
+export class GemWalletConnectAdapter extends WalletConnectAdapter {
+  constructor(project,show,call,chain=SOL){super(project,chain,show,{kind:'gem',call})}
 }
 
 export class Wallets {
@@ -177,7 +188,7 @@ export class Wallets {
     for(const event of ['session_delete','session_expire','session_update','session_event']){
       client.on(event,data=>{
         if(this.client!==client)return
-        if(event==='session_event'&&!['accountsChanged','chainChanged','keplr_accountsChanged'].includes(data.params?.event?.name))return
+        if(event==='session_event'&&!['accountsChanged','chainChanged'].includes(data.params?.event?.name))return
         for(const v of this.sessions.values())if(v.topic&&v.topic===data.topic)
           v.listeners.get(['session_update','session_event'].includes(event)?'changed':'disconnect')?.()
       })

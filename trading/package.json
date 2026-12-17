@@ -6,8 +6,6 @@
     "bundle": "node build.mjs"
   },
   "dependencies": {
-    "@keystonehq/bc-ur-registry-sol": "0.9.5",
-    "@ngraveio/bc-ur": "1.1.13",
     "@noble/curves": "1.9.7",
     "@noble/hashes": "1.8.0",
     "@scure/base": "1.2.6",
@@ -17,15 +15,9 @@
     "@walletconnect/sign-client": "2.26.2",
     "buffer": "6.0.3",
     "cosmjs-types": "0.11.0",
-    "process": "0.11.10",
     "qrcode-generator": "2.0.4"
   },
   "devDependencies": {
     "esbuild": "0.28.2"
-  },
-  "overrides": {
-    "@keystonehq/bc-ur-registry-sol": {
-      "uuid": "11.1.1"
-    }
   }
 }

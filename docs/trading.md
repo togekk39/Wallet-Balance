@@ -4,22 +4,24 @@
 
 ## 第一次連線
 
-1. 開啟「交易」，選 Solana 或 Osmosis，點「連結錢包」。可先填好買賣方向與數量，切到外部錢包時請保留 Luma 在背景。Android 若終止程序，請重新連線和預覽。
-2. 選擇信任的錢包，核對 App、主網和地址後授權，再返回 Luma。開啟外部 App 後仍會等待核准。拒絕或逾時後可重新配對。掃描 WalletConnect QR Code 是選用方式，配對碼含連線密鑰，請勿分享。
+1. 在已啟用 WalletConnect 的 Luma 選「交易 → Solana → 連結錢包 → Gem Wallet」。一般使用者不需要註冊 Reown、輸入 ID、複製配對碼或掃碼。未安裝時可前往 Google Play。手機無法驗證官方版本時會停止配對。
+2. 在 Gem Wallet 選擇熱錢包帳戶，核對連線來源、主網和地址後核准，再回到 Luma。切到外部錢包時請保留 Luma 在背景。只開啟錢包不會顯示已連線。拒絕、取消、逾時或 Android 終止程序後，請重新連線和預覽。
 3. 點右上角縮寫地址檢查錢包名稱、主網及完整地址，可複製或「切換帳戶」重新授權。只採用獲准的第一個相符主網帳戶，與 YML 追蹤地址分開。錢包通知帳戶、鏈或授權變更時，會取消舊的預覽和待簽署內容。重新啟動後須重新連線。
 4. 點「預覽」核對金額、最低收款、滑價、網路費用與權限。確認後再到錢包簽署。完成後回到 Luma 檢查回報。簽署內容不清楚或來源無法核實時請拒絕。Luma 不需要助記詞、私鑰、硬體 PIN 或錢包密碼。
 
-| 連線方式 | 必要條件和限制 |
+### 兩款熱錢包的支援範圍
+
+| 錢包或網路 | 必要條件和限制 |
 | --- | --- |
-| Solana 同機錢包（MWA） | 無須 Reown。選擇已安裝、願意授權主網與 `signTransactions` 的錢包，依其支援版本使用 Legacy 或 v0。每次簽署會再核對帳戶。 |
-| Solana WalletConnect | 授權 `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp` 和 `solana_signTransaction`。登入 Trigger V2 與 DCA V2 另需 `solana_signMessage`。只支援簽署後直接廣播的錢包無法使用 Jupiter 的 `/execute` 流程。 |
-| OneKey Android | 可查看相容性、前往官方下載頁或嘗試配對已驗證的版本。OneKey 6.8.0 公開程式碼未啟用 Solana、Cosmos 的 WalletConnect 方法，包含 App 管理的硬體帳戶。未查到 MWA 支援。詳見[能力表與證據](wallet-compatibility.md)。 |
-| Solana AirGap QR | 需要能掃描 Solana UR 的硬體。輸入**公開** Solana 地址、8 位十六進位主金鑰指紋與硬化路徑。用硬體掃描並簽署一次性驗證訊息，再用手機相機掃回單張 `ur:sol-signature`。送單時另行核對、掃描及簽署。支援動態請求 QR，回傳須為單張。若硬體不支援訊息驗證或報價已過期，請停止。 |
-| Osmosis 與 IBC 來源鏈 | 需要各自主網授權和 secp256k1 單簽 Direct。Keplr 請選專用同機入口。其他錢包需要標準 `cosmos_getAccounts` 和 `cosmos_signDirect`。若只提供 Amino，不能使用這套交易流程。 |
+| Gem Wallet · Solana | Android 官方原始碼提供 Solana 交易和訊息簽署。需授權 `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp` 和 `solana_signTransaction`。登入 Trigger V2 與 DCA V2 另需 `solana_signMessage`。未實機驗收。 |
+| OneKey · Solana | Android 6.8.0 沒有啟用 WalletConnect 的 Solana 方法。Luma 會解釋限制。若新版錢包新增支援，可點「嘗試新版錢包授權」。 |
+| Osmosis 與 IBC 來源鏈 | 兩款錢包目前都不提供 Cosmos 的 `cosmos_getAccounts` 和 `cosmos_signDirect`。可查追蹤地址、查看委託及試算。下單、撤單、領取、提領與 IBC 轉帳需相應主網的 secp256k1 單簽 Direct 授權。 |
+
+[測試與相容性報告](wallet-compatibility.md) 列出已核對的錢包版本、簽署格式及待驗證項目。以下交易流程描述取得所需授權後的行為。
 
 ### 連線服務
 
-- 發行說明標明 APK 是否內建 WalletConnect 專案 ID。已內建時一般使用者不用註冊。缺少 ID 時仍可追蹤、試算、使用 MWA 或 AirGap，WalletConnect 和依賴它的 Osmosis 連線入口會停用。維護者可依 [BUILD.md](../BUILD.md) 設定一次，後續建置自動帶入。
+- 每版發行說明會標明有無內建 WalletConnect 專案 ID。未啟用時可追蹤與試算。維護者依 [BUILD.md](../BUILD.md) 設定一次後重新建置即可，已下載的 APK 需覆蓋更新。
 - Jupiter 免金鑰額度為每秒 0.5 次、每分鐘 30 次，`/swap/v2/execute` 使用獨立額度。只有使用者發起的公開代幣搜尋和無 taker 試算可合併與短暫快取。預覽會重新取單。HTTP 401 請檢查自訂金鑰或重新驗證，403 請檢查地區或端點權限，429 請依等待時間稍後操作。Luma 不會自動重送。
 - 如需覆寫設定，先中斷所有錢包，再到「交易 → 進階設定 → 自訂連線服務」。自訂 ID 留白會使用內建值。個人 Jupiter API key 留白會保留原值，勾選移除才會清掉。「恢復預設設定」會一併移除兩者。設定不會存入 YML。
 
@@ -65,7 +67,7 @@
 
 ## 資料流向與驗證範圍
 
-- MWA 使用 Solana Mobile 的本機加密連線，只在執行期間保留授權。Luma 中斷時會丟棄本機授權。如需一併撤銷錢包端紀錄，請到該錢包管理已連線應用程式。AirGap 僅在主動掃描時要求相機權限，使用本機 ZXing，不會將影像存入相簿或傳給網站。
+- Android 只會將新的配對碼送到已驗證的指定錢包，不經一般瀏覽器。官方下載連結不含配對資料。Luma 不要求相機權限。
 - Jupiter 市價簽署前會再次查詢訊息費用及模擬未簽署交易，檢查收支、額外代幣扣款和巢狀授權指令。節點缺少必要欄位、交易模擬失敗或內容不符時會停止。模擬只反映當下鏈狀態，實際成交與模擬可能不同。
 
 - WalletConnect 透過 `wss://relay.walletconnect.org` 傳遞加密訊息，中繼可看到 IP 和連線資訊。WebView 限制第三方頁框，部分錢包可能顯示未驗證。配對及 Jupiter 登入狀態只保留在本次工作階段。清除 App 資料會移除本機加密設定。請同時在錢包確認不再需要的連線已中斷。

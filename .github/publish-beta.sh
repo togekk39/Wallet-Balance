@@ -30,7 +30,7 @@ Android 8.0 以上。已有 Luma Beta 請直接覆蓋更新，保留原有設定
 
 $wallet_status
 
-本版包含主網交易功能，請先用空的測試錢包驗證。請參閱[操作及風險說明]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$sha/docs/trading.md)。
+僅提供 Gem Wallet、OneKey 熱錢包入口。啟用 WalletConnect 後，可先用空的 Gem Wallet 帳戶驗證 Solana 配對。OneKey 6.8.0 未開放 Solana，兩款錢包均未開放 Osmosis Direct。請參閱[操作及風險說明]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$sha/docs/trading.md)。
 
 版本代碼 ${identity##* } · 簽署憑證 SHA-256 ${identity% *}
 來源分支 $GITHUB_REF_NAME · [提交 ${sha:0:7}]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$sha)

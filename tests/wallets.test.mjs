@@ -1,11 +1,9 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {SOL,OSMO,mints,ticket,apiBridge,jupiterLimits} from '../app/src/main/assets/trade-core.js'
-import {OneKeyWalletConnectAdapter,WalletConnectAdapter,Wallets,walletError} from '../app/src/main/assets/wallet-session.js'
-import {AirGapAdapter,SolanaMobileWalletAdapter} from '../app/src/main/assets/solana-wallets.js'
+import {OneKeyWalletConnectAdapter,GemWalletConnectAdapter,Wallets,walletError,hotWallets,walletRoute} from '../app/src/main/assets/wallet-session.js'
 import {checkSwapEffects,Jupiter,signSolana} from '../app/src/main/assets/jupiter.js'
-import {base58,base64,hex,ed25519,bech32,getTransactionDecoder} from '../app/src/main/assets/vendor/protocol.js'
-import {solRequest,solSignature} from '../app/src/main/assets/vendor/airgap.js'
+import {base58,base64,ed25519,bech32,getTransactionDecoder} from '../app/src/main/assets/vendor/protocol.js'
 
 globalThis.isSecureContext=true
 const secret=new Uint8Array(32).fill(7),key=ed25519.getPublicKey(secret),owner=base58.encode(key)
@@ -107,65 +105,72 @@ test('transaction-only wallet signs v0, verifies identical bytes and never uses 
   assert.deepEqual(calls,[sign])
   wallets.disconnect()
 })
-test('MWA uses no project ID and checks the authorized key on each call, including v0 signing',async()=>{
-  const wallets=new Wallets(noop,deny),calls=[]
-  let changed=false
-  const w=new SolanaMobileWalletAdapter({name:'Test',pkg:'test.wallet'},async(op,value)=>{
-    if(op==='mwaClear')return ''
-    assert.equal(op,'mwa')
-    const {pkg,method,data}=JSON.parse(value)
-    assert.equal(pkg,'test.wallet')
-    calls.push(method)
-    return JSON.stringify({chain:'solana:mainnet',account:base64.encode(changed?secret:key),versions:['legacy',0],
-      transaction:method==='transaction'?signed(data):undefined,messages:false})
-  })
-  await wallets.connect(w)
-  assert.equal(await signSolana(w,v0()),signed(v0()))
-  await assert.rejects(w.signMessage('no grant'))
-  assert.deepEqual(calls,['connect','transaction'])
-  changed=true
-  await assert.rejects(signSolana(w,v0()))
-  assert.equal(wallets.sessions.size,0)
-  await assert.rejects(wallets.connect(new SolanaMobileWalletAdapter({pkg:'test.wallet'},async()=>JSON.stringify({chain:'solana:devnet'}))))
-})
-test('AirGap QR carries message bytes and UUID. A public key or mismatched response alone cannot connect',async()=>{
-  const uuid='5abc902e-b569-4167-bc1a-1fa77ee1ea6c',path="m/44'/501'/0'/0'"
-  const frames=solRequest(new Uint8Array(350),path,'1234abcd',1,uuid,hex.encode(key))
-  assert(frames.length>1&&frames.every(f=>f.startsWith('ur:sol-sign-request/')))
-  // SolSignature fixture encoded separately by the Keystone registry.
-  const ur='ur:sol-signature/oeadtpdagdhtrfmhdmreinfpiorfcyctoskbvywdjzaohdfzcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxcxhkpdhpox'
-  assert.deepEqual(solSignature(ur,uuid),new Uint8Array(64).fill(32))
-  assert.throws(()=>solSignature(ur,crypto.randomUUID()))
+test('only the two official mobile routes qualify, the build ID is used without an end-user form',async()=>{
+  assert.deepEqual(Object.keys(hotWallets),['gem','onekey'])
+  assert(walletRoute('onekey',{onekey:'onekeyAppLink'}))
+  assert(walletRoute('gem',{gem:'gem'}))
+  for(const route of ['unverified','missing','unavailable','wc','onekey','https://example.com']){
+    assert(!walletRoute('gem',{gem:route}))
+  }
+  assert(!walletRoute('wc',{wc:'wc'}))
   const wallets=new Wallets(noop,deny)
-  await assert.rejects(wallets.connect(new AirGapAdapter({account:owner,path,xfp:'1234abcd'},async()=>ur)))
+  await assert.rejects(wallets.connect(new GemWalletConnectAdapter('',deny,deny)))
+  await assert.rejects(wallets.connect(new OneKeyWalletConnectAdapter('',deny,deny)))
   assert.equal(wallets.sessions.size,0)
 })
-test('Keplr and standard Cosmos Direct use their own request formats and enforce the Osmosis grant',async()=>{
+test('Gem accepts a signing-only Solana grant with no events and returns a verified v0 signature',async()=>{
+  for(const stringify of [false,true]){
+    const focused=[]
+    const {wallets,offers}=relay({request:async({chainId,request})=>{
+      assert.equal(chainId,SOL)
+      assert.equal(request.method,sign)
+      const tx=getTransactionDecoder().decode(base64.decode(request.params.transaction))
+      const out={signature:base58.encode(ed25519.sign(tx.messageBytes,secret))}
+      return stringify?JSON.stringify(out):out
+    }})
+    const w=await wallets.connect(new GemWalletConnectAdapter(project,noop,async(...args)=>focused.push(args)))
+    assert.equal(w.name,'Gem Wallet')
+    assert.deepEqual(offers[0].optionalNamespaces.solana,{chains:[SOL],methods:[sign,message],events:[]})
+    assert.equal(await signSolana(w,v0()),signed(v0()))
+    await assert.rejects(w.signMessage('not granted'))
+    assert.deepEqual(focused,[['walletFocus','gem']])
+    wallets.disconnect()
+  }
+})
+test('Gem and OneKey fail closed when Cosmos Direct or the correct mainnet is missing',async()=>{
   const doc={chainId:OSMO,accountNumber:'376',bodyBytes:'AQI=',authInfoBytes:'AwQ='}
-  for(const kind of ['keplr','wc']){
-    const methods=kind==='keplr'?['keplr_getKey','keplr_signDirect']:['cosmos_getAccounts','cosmos_signDirect']
+  for(const Adapter of [OneKeyWalletConnectAdapter,GemWalletConnectAdapter]){
+    for(const config of [{},{accounts:['cosmos:'+OSMO+':'+osmo],methods:['cosmos_signAmino']}]){
+      const {wallets}=relay(config)
+      await assert.rejects(wallets.connect(new Adapter(project,noop,noop,OSMO)),{code:'unsupported'})
+      assert.equal(wallets.sessions.size,0)
+    }
+    // Synthetic future support only. Neither published wallet currently grants this namespace.
+    const methods=['cosmos_getAccounts','cosmos_signDirect']
     const {wallets}=relay({methods,accounts:['cosmos:'+OSMO+':'+osmo],request:async({chainId,request})=>{
       assert.equal(chainId,'cosmos:osmosis-1')
-      const {method,params}=request
-      if(method===methods[0])return kind==='keplr'?{bech32Address:osmo,algo:'secp256k1',pubKey:'AQI='}:
-        [{address:osmo,algo:'secp256k1',pubkey:'AQI='}]
-      assert.equal(method,methods[1])
-      if(kind==='keplr'){
-        assert.equal(params.signer,osmo)
-        assert.equal(params.chainId,OSMO)
-        assert.equal(params.signDoc.bodyBytes,'AQI=')
-        return {signed:params.signDoc}
-      }
-      assert.equal(params.signerAddress,osmo)
-      assert.deepEqual(params.signDoc,doc)
-      return {signed:params.signDoc}
+      assert.equal(request.method,methods[1])
+      assert.equal(request.params.signerAddress,osmo)
+      assert.deepEqual(request.params.signDoc,doc)
+      return {signed:request.params.signDoc}
     }})
-    const w=await wallets.connect(new WalletConnectAdapter(project,OSMO,noop,{kind}))
-    assert.equal((await w.request('cosmos_getAccounts',{}))[0].address,osmo)
+    const w=await wallets.connect(new Adapter(project,noop,async()=>{},OSMO))
     assert.deepEqual((await w.request('cosmos_signDirect',{signerAddress:osmo,signDoc:doc})).signed,doc)
     wallets.disconnect()
-    await assert.rejects(wallets.connect(new WalletConnectAdapter(project,'noble-1',noop,{kind})))
+    await assert.rejects(wallets.connect(new Adapter(project,noop,noop,'noble-1')))
   }
+})
+test('Gem JSON message signature is normalized and send-only or malformed replies are rejected',async()=>{
+  const {wallets}=relay({methods:[message,sign],request:async({request})=>{
+    if(request.method===message)return JSON.stringify({signature:base58.encode(ed25519.sign(base58.decode(request.params.message),secret))})
+    return 'broadcast-id'
+  }})
+  const w=await wallets.connect(new GemWalletConnectAdapter(project,noop,async()=>{}))
+  const data=new TextEncoder().encode('challenge')
+  const reply=await w.signMessage(base58.encode(data))
+  assert(ed25519.verify(base58.decode(reply.signature),data,key))
+  await assert.rejects(signSolana(w,v0()))
+  wallets.disconnect()
 })
 test('public reads coalesce and expire, taker and execution never cache. Cooldown survives invalidation',async()=>{
   let time=10,limit=false

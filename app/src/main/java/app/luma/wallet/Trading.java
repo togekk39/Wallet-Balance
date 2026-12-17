@@ -67,8 +67,7 @@ final class Trading {
         switch(target) {
             case "onekey": return "onekey-wallet://wc?uri="+encoded;
             case "onekeyAppLink": return "https://app.onekey.so/wc/connect/wc?uri="+encoded;
-            case "keplr": return "keplrwallet://wcV2?"+encoded;
-            case "wc": return uri;
+            case "gem": return uri; // Gem's Android MainViewModel consumes the original wc: URI.
             default: throw new IOException();
         }
     }

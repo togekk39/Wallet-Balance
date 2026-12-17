@@ -1,10 +1,9 @@
 import {call} from './bridge.js'
-import {Wallets,WalletConnectAdapter,OneKeyWalletConnectAdapter,walletError} from './wallet-session.js'
-import {SolanaMobileWalletAdapter,AirGapAdapter} from './solana-wallets.js'
+import {Wallets,OneKeyWalletConnectAdapter,GemWalletConnectAdapter,hotWallets,walletRoute,walletError} from './wallet-session.js'
 import {Jupiter,quoteSwap,solBalance,mintInfo,searchTokens,triggerTerms,solStatus} from './jupiter.js'
 import {marketRoute,osmoOrder,osmoOrders,manageBook,transfer,prepareCosmos,spendable,cosmosStatus} from './osmosis-trade.js'
 import {modes,pickerRows,tradeView} from './trade-view.js'
-import {SOL,OSMO,t,check,ticket,apiBridge,jupiterLimits,qr,coins,mints,osmoAssets,solKey,raw,units,power} from './trade-core.js'
+import {SOL,OSMO,t,check,ticket,apiBridge,jupiterLimits,coins,mints,osmoAssets,solKey,raw,units,power} from './trade-core.js'
 
 const defaults=chain=>({
   chain,base:chain===SOL?mints[0]:coins[0],quote:chain===SOL?mints[1]:coins[3],
@@ -81,8 +80,7 @@ export class TradingDesk {
   clear(){
     this.balance=this.history=this.quote=this.plan=null
     this.notice=''
-    this.clearScan()
-    this.screen=this.error=this.uri=''
+    this.screen=this.error=''
     this.cancelRow=this.editRow=this.edit=null
     this.resume=null
   }
@@ -143,20 +141,18 @@ export class TradingDesk {
     this.countdown=setTimeout(()=>this.tick(),500)
   }
   back(){
-    if(this.scan){this.clearScan();return true}
     if(this.task)return true
     if(!this.screen)return false
     if(this.screen==='pair'){this.pairToken=null;this.wallets.abort()}
-    if(['onekey','airgap','mwa'].includes(this.screen)){this.screen='connect';this.error='';this.paint();return true}
+    if(this.screen==='walletInfo'){this.screen='connect';this.error='';this.paint();return true}
     if(this.screen==='custom'){this.screen='settings';this.error='';this.paint();return true}
-    this.screen=this.uri=this.error=''
+    this.screen=this.error=''
     this.cancelRow=this.editRow=this.edit=null
     this.resume=this.plan=null
     this.paint(true)
     return true
   }
   leave(){
-    if(this.scan)this.clearScan()
     if(!this.task&&this.screen){this.back();this.screen=''}
   }
   filtered(){
@@ -208,62 +204,27 @@ export class TradingDesk {
     this.options=JSON.parse(await call('walletOptions')||'{}')
     await this.settings('connect')
   }
-  clearScan(){
-    if(!this.scan)return
-    clearInterval(this.scan.timer)
-    this.scan.reject(Error('cancel'))
-    this.scan=null
-  }
-  scanResponse(frames,challenge){
-    return new Promise((resolve,reject)=>{
-      const scan=this.scan={frames,challenge,resolve,reject}
-      let i=0
-      this.paint()
-      if(frames.length>1)scan.timer=setInterval(()=>{
-        if(this.scan!==scan||document.hidden)return
-        const node=query('#airCode')
-        if(node)node.innerHTML=qr(frames[++i%frames.length].toUpperCase())
-      },420)
-    })
-  }
-  async readSignature(){
-    const scan=this.scan
-    if(!scan||scan.reading)return
-    scan.reading=true
-    try{scan.resolve(await call('scanSignature'))}
-    catch{scan.reject(Error('cancel'))}
-    finally{if(scan===this.scan){this.clearScan();this.paint()}}
-  }
-  pair(kind='wc',index){
-    if(this.wallets.pending)return
-    const target=this.target,token=this.pairToken={}
+  chooseWallet(kind,probe=false){
+    if(this.wallets.pending||!Object.hasOwn(hotWallets,kind))return
+    const target=this.target
+    this.pairKind=kind
+    if(!walletRoute(kind,this.options)||!this.config.project||(!probe&&(kind!=='gem'||target!==SOL))){
+      this.screen='walletInfo'
+      return this.paint()
+    }
+    const token=this.pairToken={}
     const show=async uri=>{
       if(this.pairToken!==token)return
-      this.uri=uri
-      if(kind!=='qr'){
-        await call(kind+'Open',uri)
-        if(this.pairToken!==token)return
-      }
+      await call(kind+'Open',uri)
+      if(this.pairToken!==token)return
       this.pairStatus=t('等待錢包授權','Waiting for wallet approval')
       this.paint()
     }
-    const project=this.config.project
-    let adapter
-    if(kind==='airgap'){
-      const get=k=>query('[data-field="'+k+'"]').value.trim()
-      adapter=new AirGapAdapter({account:get('public'),xfp:get('xfp'),path:get('derivation')},(...a)=>this.scanResponse(...a))
-      if(!adapter.isAvailable()){
-        this.error=t('請核對公開地址、8 位指紋與 Solana 衍生路徑。','Check public address, 8-digit fingerprint and derivation path.')
-        return this.paint()
-      }
-    }else if(kind==='mwa')adapter=new SolanaMobileWalletAdapter(this.options.mwa?.[index],call)
-    else if(kind==='onekey')adapter=new OneKeyWalletConnectAdapter(project,show,call)
-    else adapter=new WalletConnectAdapter(project,target,show,{kind:kind==='qr'?'wc':kind,call})
-    this.pairKind=kind
-    this.pairStatus=kind==='onekey'?t('正在開啟 OneKey…','Opening OneKey…'):
-      kind==='mwa'?t('等待錢包授權','Waiting for wallet approval'):t('正在連線…','Connecting…')
+    const Adapter=kind==='gem'?GemWalletConnectAdapter:OneKeyWalletConnectAdapter
+    const adapter=new Adapter(this.config.project,show,call,target)
+    this.pairStatus=t('正在開啟 ','Opening ')+hotWallets[kind]+'…'
     this.screen='pair'
-    this.uri=''
+
     this.paint()
     this.wallets.connect(adapter).then(w=>{
       if(this.pairToken!==token)return
@@ -278,8 +239,6 @@ export class TradingDesk {
     }).finally(()=>{
       if(this.pairToken!==token)return
       this.pairToken=null
-      this.uri=''
-      this.clearScan()
       this.paint(true)
     })
   }
@@ -291,7 +250,7 @@ export class TradingDesk {
     query('.deskWait')?.scrollIntoView({block:'nearest'})
     try{await fn()}
     catch(e){this.error=errorText(e)}
-    finally{this.clearScan();this.task='';this.paint(true)}
+    finally{this.task='';this.paint(true)}
   }
   auth(continuation){
     check(this.wallet?.methods.includes('solana_signMessage'),t('錢包不支援登入訊息，可改用市價或固定限價。','No message signing. Market and fixed limits remain available.'))
@@ -376,8 +335,6 @@ export class TradingDesk {
     this.screen='result'
   }
   async action(id){
-    if(id==='scan')return this.readSignature()
-    if(id==='stopScan')return this.back()
     if(this.task||this.wallets.pending&&!['return','open'].includes(id))return
     this.error=this.notice=''
     const colon=id.indexOf(':'),k=colon<0?id:id.slice(0,colon),v=colon<0?'':id.slice(colon+1)
@@ -439,14 +396,14 @@ export class TradingDesk {
       }
       case 'connect':return this.run(working,()=>this.connect(f.chain))
       case 'source':return this.run(working,()=>this.connect(coins.find(c=>c.id===f.fund.id).chain))
-      case 'onekey':case 'airgap':case 'mwa':this.screen=k;break
+      case 'wallet':return this.chooseWallet(v)
+      case 'probe':if(this.screen==='walletInfo')return this.chooseWallet(this.pairKind,true);break
       case 'download':
-        try{await call('onekeyDownload')}catch(e){this.error=walletError(e)}
+        try{if(Object.hasOwn(hotWallets,this.pairKind))await call(this.pairKind+'Download')}
+        catch(e){this.error=walletError(e)}
         break
-      case 'pair':return this.pair(v||'wc')
-      case 'mobile':return this.pair('mwa',Number(v))
       case 'open':
-        try{await call(this.pairKind+'Open',this.uri)}
+        try{await call('walletFocus',this.pairKind)}
         catch(e){this.error=walletError(e)}
         break
       case 'copy':

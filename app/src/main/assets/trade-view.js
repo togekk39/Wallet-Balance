@@ -1,4 +1,5 @@
 import {esc as e,icon,mark} from './icons.js'
+import {hotWallets,walletRoute} from './wallet-session.js'
 import {SOL,OSMO,t,qr,short,units,coins,osmoAssets} from './trade-core.js'
 
 const button=(id,html,cls='',label='',extra='')=>`<button type="button" data-desk="${e(id)}" class="${cls}" ${label?'aria-label="'+e(label)+'"':''} ${extra}>${html}</button>`
@@ -169,28 +170,24 @@ function settings(s){
     note(t('恢復預設會移除自訂 ID 和 Jupiter 金鑰。','Restoring defaults removes the custom ID and Jupiter key.'))
 }
 const customTitle=()=>t('自訂連線服務','Custom connection services')
-const choice=(id,title,detail,glyph='wallet')=>button(id,`<i>${glyph==='wc'?WC:icon(glyph,21)}</i><span><b>${e(title)}</b><small>${e(detail)}</small></span>${icon('right',17)}`,'deskChoice')
+const choice=(id,title,detail,glyph='wallet')=>button(id,`<i>${glyph==='gem'?gemIcon:icon(glyph,21)}</i><span><b>${e(title)}</b><small>${e(detail)}</small></span>${icon('right',17)}`,'deskChoice')
 const mainnet=chain=>name(chain)+' Mainnet'
+const gemIcon=`<svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h12l4 6-10 11L2 10zM2 10h20M9 4l-2 6 5 11 5-11-2-6"/></svg>`
+const notEnabled=()=>t('這版 Luma 尚未啟用 WalletConnect。仍可查行情及試算，請等候已啟用的版本。','WalletConnect is not enabled in this build. Quotes remain available while you wait for an enabled version.')
 function connect(s){
-  const {options:o,target,config}=s,sol=target===SOL,wc=!!config.project
-  const oneKey=o.onekey==='missing'?t('前往官方網站下載','Get the official app'):
-    o.onekey==='unverified'?t('無法驗證此版本','Unverified installation'):
-    t('查看 Solana 支援與硬體簽署方式','Solana compatibility and hardware signing')
-  const rows=[]
-  if(sol&&o.onekey)rows.push(choice('onekey','OneKey',oneKey))
-  if(sol&&o.mwa?.length)rows.push(choice(o.mwa.length===1?'mobile:0':'mwa',t('此裝置上的 Solana 錢包','Solana wallets on this device'),
-    'MWA · '+o.mwa.map(a=>a.name).join(' / '),'layers'))
-  if(wc&&!sol){
-    if(o.keplr)rows.push(choice('pair:keplr','Keplr',target+' · Direct'))
+  const sol=s.target===SOL
+  const row=kind=>{
+    const status=s.options[kind],supported=sol&&kind==='gem'
+    const detail=!supported?t('目前未支援此網路','Network not currently supported'):
+      status==='missing'?t('在 Google Play 安裝','Install from Google Play'):
+      !walletRoute(kind,s.options)?t('無法確認官方版本','Cannot verify installation'):
+      s.config.project?t('開啟錢包並授權','Open wallet to approve'):t('等待 Luma 啟用連線','Waiting for Luma to enable connections')
+    return choice('wallet:'+kind,hotWallets[kind],detail,kind==='gem'?'gem':'wallet')
   }
-  if(wc&&o.wc)rows.push(choice('pair','WalletConnect',t('開啟此裝置上的錢包','Open a wallet on this device'),'wc'))
-  if(wc)rows.push(choice('pair:qr',t('掃描 QR Code','Scan QR code'),t('使用另一部裝置配對','Pair from another device'),'grid'))
-  if(sol&&o.camera)rows.push(choice('airgap','AirGap QR',t('支援 Solana QR 的離線硬體錢包','Offline hardware with Solana QR support'),'shield'))
-  return `<div class="deskNetwork">${icon('globe',16)} ${e(mainnet(target))}</div>`+
-    rows.join('')+(!wc?note(t('本版未設定 WalletConnect。仍可查看資產、試算報價。','WalletConnect is not configured. Holdings and quotes are available.'))+
-      button('settings',t('進階設定','Advanced settings'),'textbtn'):'')+
-    (!sol?note(t('僅接受此主網的 Direct 簽署。跨鏈存入時需另行授權來源鏈。','Requires Direct signing on this mainnet. IBC deposits require source chain approval.')):'')+
-    note(t('交易帳戶與追蹤地址分開。只在信任的錢包核准，切勿分享配對碼。','Trading accounts are separate from watched addresses. Approve only in a trusted wallet. Keep pairing codes private.'))+
+  return `<div class="deskNetwork">${icon('globe',16)} ${e(mainnet(s.target))}</div>`+
+    row('gem')+row('onekey')+
+    (!sol?note(t('這兩款錢包目前都未提供 Cosmos Direct 簽署。此網路仍可試算，無法使用這兩款錢包下單。','Neither wallet currently offers Cosmos Direct signing. You can view quotes on this network.')):
+      !s.config.project?note(notEnabled()):note(t('請在錢包內選擇熱錢包帳戶並授權，再返回 Luma。每筆交易需另外簽署。','Approve your hot wallet account in the wallet app, then return to Luma. Sign each trade separately.')))+
     `<details class="deskPrivacy"><summary>${t('連線隱私','Connection privacy')}</summary>${note(t('WalletConnect 中繼服務可看到 IP 和連線資訊。Jupiter、SQS 與主網節點會依操作收到公開地址、交易參數及簽署內容。','The WalletConnect relay sees IP and connection metadata. Jupiter, SQS and chain endpoints receive addresses, trade details and signed transactions as needed.'))}</details>`
 }
 function panel(s){
@@ -201,22 +198,20 @@ function panel(s){
     choice('custom',customTitle(),'WalletConnect · Jupiter','sliders')
   if(screen==='custom')return settings(s)
   if(screen==='connect')return connect(s)
-  if(screen==='onekey')return note(t('OneKey 目前公開的 Android 程式碼未啟用 WalletConnect 的 Solana 簽署。使用 OneKey App 管理硬體帳戶也受此限制。','OneKey’s published Android code does not enable Solana signing over WalletConnect. This includes hardware accounts managed in the app.'))+
-    (o.onekey==='missing'?main('download',t('前往 OneKey 官方網站下載','Get OneKey from the official site')):
-      o.onekey==='unverified'?note(t('無法驗證已安裝的 OneKey，已阻擋配對。','Cannot verify the installed OneKey app. Pairing blocked.')):
-      s.config.project?choice('pair:onekey',t('嘗試 OneKey 配對','Try OneKey pairing'),t('僅接受授權 Solana 簽署的版本','Requires a version granting Solana signing'),'wc'):
-        note(t('本版未設定 WalletConnect。','WalletConnect is not configured.')))+
-    (o.camera?choice('airgap','AirGap QR',t('需支援 QR 的硬體與韌體','Requires QR-capable hardware and firmware'),'grid'):'')
-  if(screen==='mwa')return o.mwa.map((a,i)=>choice('mobile:'+i,a.name,a.pkg)).join('')
-  if(screen==='airgap')return note(t('僅輸入硬體錢包的公開資料。先用硬體簽署一次性驗證訊息，再以相機掃描簽章。切勿輸入私鑰或助記詞。','Use public hardware details only. Sign a one-time verification message on your device, then scan its signature. Never enter a seed or private key.'))+
-    field(t('Solana 公開地址','Solana public address'),'public','','','','text','text')+
-    field(t('主金鑰指紋','Master fingerprint')+' · XFP','xfp','','','8 hex','text','text')+
-    field(t('衍生路徑','Derivation path'),'derivation',"m/44'/501'/0'/0'",'','','text','text')+
-    main('pair:airgap',t('產生驗證 QR Code','Create verification QR'))
+  if(screen==='walletInfo'){
+    const kind=s.pairKind,compatible=s.target===SOL&&kind==='gem'
+    const reason=s.target===SOL?t('OneKey 目前未開放 WalletConnect 的 Solana 簽署。可使用 Gem Wallet。','OneKey does not currently offer Solana signing via WalletConnect. You can use Gem Wallet.'):
+      t('此錢包尚未提供 Cosmos Direct 簽署。連線設定無法增加錢包的簽署能力。','This wallet does not currently support Cosmos Direct signing. Connection settings cannot enable it.')
+    return (compatible?'':note(reason))+
+      (o[kind]==='missing'?main('download',kind==='gem'?t('前往 Google Play','Get it on Google Play'):t('前往 OneKey 官網','Visit OneKey')):
+       !walletRoute(kind,o)?note(t('無法驗證官方 App 或找不到配對入口。Luma 未傳出配對碼。','Could not verify the official app or find a pairing handler. No pairing code was sent.')):
+       !s.config.project?note(notEnabled()):
+        note(t('若新版錢包已支援，可重新要求此主網的授權。','If an updated wallet supports this network, you can request approval.'))+
+        main('probe',t('嘗試新版錢包授權','Try pairing an updated wallet')))
+  }
   if(screen==='pair')return `<div class="deskWait" role="status">${e(s.pairStatus)}</div>`+
-    (s.uri&&s.pairKind==='qr'?`<div class="deskQr">${qr(s.uri)}</div>`+
-      note(t('請使用另一部裝置上的錢包掃描，不要分享此配對碼。','Scan with a wallet on another device. Keep this code private.')):
-      s.uri?main('open',t('再次開啟錢包','Reopen wallet')):'')
+    note(t('請在錢包中核對主網及帳戶。授權後回到 Luma，原本的下單內容會保留。','Check the network and account in your wallet. Return to Luma after approval to continue your order.'))+
+    main('open',t('回到錢包','Return to wallet'))
   if(screen==='accounts')return [...s.sessions.values()].map((w,i)=>
     section(w.name,button('switch:'+i,t('切換帳戶','Switch account'),'pill'))+
     idCard(mainnet(w.chain)+' · '+short(w.account),w.account)+
@@ -265,22 +260,18 @@ export function pickerRows(s){
 }
 export function tradeView(s){
   const {screen,task}=s
-  const titles={edit:t('修改委託','Edit order'),settings:t('進階設定','Advanced settings'),custom:customTitle(),onekey:'OneKey',airgap:'AirGap QR',mwa:t('選擇 Solana 錢包','Choose Solana wallet'),picker:t('選擇資產','Select asset'),connect:connectLabel(),accounts:t('已連結帳戶','Accounts'),pair:connectLabel(),
+  const titles={edit:t('修改委託','Edit order'),settings:t('進階設定','Advanced settings'),custom:customTitle(),walletInfo:hotWallets[s.pairKind],picker:t('選擇資產','Select asset'),connect:connectLabel(),accounts:t('已連結帳戶','Accounts'),pair:hotWallets[s.pairKind],
     auth:t('驗證帳戶','Verify wallet'),review:t('核對委託','Review'),result:t('交易回報','Receipt'),cancel:t('確認撤單','Cancel order')}
   const pages=[['ticket',t('下單','Trade')],['orders',t('委託','Orders')]]
   if(!s.sol)pages.push(['funds',t('存提款','Funds')])
   const message=s.error?`<div class="deskError" role="alert">${e(s.error)}</div>`:
     s.notice?`<div class="deskNotice" role="status">${e(s.notice)}</div>`:''
-  const modal=s.scan||['onekey','airgap','mwa','connect','pair'].includes(screen)
-  if(modal){
-    const scan=s.scan
-    const content=scan?(scan.challenge?idCard(t('待驗證訊息','Verification message'),scan.challenge):'')+
-      note(t('以硬體掃描並核對內容，再用手機掃描硬體回傳的簽章。','Scan and verify on your hardware, then use this phone to scan its signature.'))+
-      `<div id="airCode" class="deskQr">${qr(scan.frames[0].toUpperCase())}</div>`+main('scan',t('掃描簽章','Scan signature')):panel(s)
+  if(['walletInfo','connect','pair'].includes(screen)){
+    const content=panel(s)
     return `<section class="desk"><div inert aria-hidden="true">${chainTabs(s)}${bar('section',pages,s.section,'deskSections')}${s.section==='ticket'?orderForm(s):s.section==='orders'?orderList(s):funding(s)}</div>
       <div class="deskShade"><div class="deskSheet" role="dialog" aria-modal="true" aria-labelledby="walletTitle">
-        <div class="heading"><h2 id="walletTitle">${scan?'AirGap QR':titles[screen]}</h2>
-        ${button(scan?'stopScan':'return',screen==='pair'||scan?t('取消','Cancel'):t('返回','Back'),'textbtn')}</div>
+        <div class="heading"><h2 id="walletTitle">${titles[screen]}</h2>
+        ${button('return',screen==='pair'?t('取消','Cancel'):t('返回','Back'),'textbtn')}</div>
         ${message}${content}</div></div></section>`
   }
   return `<section class="desk" dir="ltr" ${task?'inert aria-busy="true"':''}><header>${screen?

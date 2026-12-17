@@ -41,7 +41,22 @@ async function run(){
     p.setDefaultTimeout(14000)
     const errors=[],calls=[]
     let realClient=true,project='a'.repeat(32),paired=false,proposal=false,broadcasts=0,filled=false,edits=0,download=false,oneKeyOpened=false
-    const options={onekey:'missing',camera:true,wc:true,keplr:true,mwa:[{pkg:'test.wallet',name:'Local test'}]}
+    const options={onekey:'onekey',gem:'gem'}
+    const launches=[]
+    // Check the SDK output against Trading.pairing without printing the URI on failure.
+    const topics=new Set()
+    const validPairing=value=>{
+      if(value.length>1024||!/^wc:[a-f0-9]{64}@2\?[a-zA-Z0-9_=&%.+-]+$/.test(value))return false
+      const [topic,query]=value.split('?'),keys=new Set()
+      if(topics.has(topic))return false
+      topics.add(topic)
+      for(const part of query.split('&')){
+        const key=part.split('=')[0]
+        if(keys.has(key)||!/^(symKey=[a-f0-9]{64}|relay-protocol=irn|expiryTimestamp=[0-9]{10}|methods=[a-zA-Z0-9_%.-]*)$/.test(part))return false
+        keys.add(key)
+      }
+      return keys.has('symKey')&&keys.has('relay-protocol')
+    }
     p.on('pageerror',e=>errors.push(e.message))
     await p.routeWebSocket('**/*',ws=>{
       assert.equal(new URL(ws.url()).hostname,'relay.walletconnect.org')
@@ -126,15 +141,9 @@ async function run(){
     }
     await p.exposeFunction('native',(op,value)=>{
       if(op==='walletOptions')return JSON.stringify(options)
-      if(op==='onekeyOpen'){oneKeyOpened=value.startsWith('wc:');return ''}
-      if(op==='onekeyDownload'){download=true;return ''}
-      if(op==='mwa'){
-        const req=JSON.parse(value)
-        assert.equal(req.pkg,'test.wallet')
-        assert.equal(req.method,'connect')
-        return JSON.stringify({account:base64.encode(base58.decode(owner)),chain:'solana:mainnet',versions:[0,'legacy'],messages:false})
-      }
-      if(op==='wcOpen'){paired=/^wc:[a-f0-9]{64}@2\?.*&symKey=[a-f0-9]{64}/.test(value);return ''}
+      if(op==='onekeyOpen'){oneKeyOpened=validPairing(value);launches.push(op);return ''}
+      if(op==='gemDownload'||op==='onekeyDownload'){download=op;assert.equal(value,'');return ''}
+      if(op==='gemOpen'){paired=validPairing(value);launches.push(op);return ''}
       if(op==='tradeConfig'){
         if(value)project=JSON.parse(value).project
         return JSON.stringify({project,hasKey:false})
@@ -164,15 +173,22 @@ async function run(){
     await click('connect')
     await p.getByRole('dialog').waitFor()
     await shot('wallet-sheet')
-    await click('onekey');await click('download');assert(download)
-    await click('return');await click('pair:qr');await p.locator('.deskSheet .deskQr').waitFor()
-    await click('return');await click('connect');await click('pair');await desk('open').waitFor()
+    assert.deepEqual(await p.locator('.deskSheet .deskChoice b').allTextContents(),['Gem Wallet','OneKey'])
+    await click('wallet:gem')
+    await p.getByText('等待錢包授權').waitFor()
     assert(proposal&&paired)
+    assert.deepEqual(launches,['gemOpen'])
+    assert.equal(await p.locator('.deskSheet .deskQr, .deskSheet input').count(),0)
     await click('return')
+    options.onekey='missing'
+    await click('connect');await click('wallet:onekey');await click('download');assert.equal(download,'onekeyDownload')
+    await click('return');await click('return')
     options.onekey='onekey'
     await type('amount','55')
-    await click('connect');await click('onekey');await click('pair:onekey')
-    await desk('open').waitFor()
+    await click('connect');await click('wallet:onekey')
+    assert(!oneKeyOpened)
+    await click('probe')
+    await p.getByText('等待錢包授權').waitFor()
     assert(oneKeyOpened)
     const other=await browser.newPage()
     await other.bringToFront();await p.bringToFront();await other.close()
@@ -180,26 +196,30 @@ async function run(){
     assert.equal(await desk('accounts').count(),0)
     await click('return')
     assert.equal(await p.inputValue('[data-field=amount]'),'55')
-    await click('connect');await click('airgap')
-    await type('public',owner);await type('xfp','01020304')
-    await click('pair:airgap')
-    await p.locator('#airCode svg').waitFor()
-    await click('stopScan')
-    await p.getByText('已取消。').waitFor()
-    await click('return')
+    options.gem='unverified'
+    await click('connect');await click('wallet:gem')
+    assert.equal(await desk('probe').count(),0)
+    await click('return');await click('return')
+    options.gem='missing'
+    await click('connect');await click('wallet:gem');await click('download');assert.equal(download,'gemDownload')
+    await click('return');await click('return')
+    options.gem='gem'
+    assert.deepEqual(launches,['gemOpen','onekeyOpen'])
     realClient=false
-    project=''
     await start()
     await type('amount','41')
-    await click('connect');await click('mobile:0')
+    await click('connect');await click('wallet:gem')
     await desk('preview').waitFor()
     assert.equal(await p.inputValue('[data-field=amount]'),'41')
-    await click('mode:dca')
-    assert.equal(await desk('preview').count(),0)
-    await click('mode:market')
     await click('accounts');await p.getByText(owner,{exact:true}).waitFor()
+    project=''
     await click('switch:0');await p.getByRole('dialog').waitFor()
-    assert.equal(await desk('pair').count(),0)
+    await shot('hot-missing')
+    assert.equal(await p.locator('[data-field=project]').count(),0)
+    await click('wallet:gem')
+    assert.equal(await desk('probe').count(),0)
+    assert.equal(launches.length,3)
+    await click('return');await click('return')
     await click('settings')
     assert.equal(await p.locator('[data-field=project]').count(),0)
     await click('custom')
@@ -214,7 +234,7 @@ async function run(){
     await p.locator('#deskOutput').filter({hasText:'1.25 NVDAx'}).waitFor()
     await shot('trade-quote')
     assert(!broadcasts)
-    await click('connect');await click('pair');await click('preview');await desk('sign').waitFor()
+    await click('connect');await click('wallet:gem');await click('preview');await desk('sign').waitFor()
     assert.equal(broadcasts,0)
     await shot('trade-review')
     await click('return');assert.equal(broadcasts,0)
@@ -246,8 +266,11 @@ async function run(){
     await click('return')
     await click('chain:osmosis-1')
     await p.evaluate(()=>document.documentElement.dataset.theme='oled')
-    await click('connect');await desk('pair:keplr').waitFor()
-    await shot('osmosis-sheet');await click('pair');await desk('preview').waitFor()
+    await click('connect');await desk('wallet:gem').waitFor()
+    await shot('osmosis-sheet')
+    await p.getByText(/這兩款錢包目前都未提供/).waitFor()
+    // Test existing Osmosis logic using an explicit, mocked future Direct grant.
+    await click('wallet:gem');await click('probe');await desk('preview').waitFor()
     await click('mode:limit');await type('amount','30');await type('price','0.02')
     await p.locator('h1').first().click()
     assert.match(await p.innerText('#deskLimit'),/1500 OSMO/)
@@ -284,7 +307,7 @@ async function run(){
     await p.getByRole('dialog',{name:'Connect wallet'}).waitFor()
     await shot('wallet-en')
     assert.deepEqual(errors,[])
-    console.log('PASS: bilingual wallet sheets, OneKey intent and warm return, MWA, AirGap QR, WalletConnect, settings, quotes, simulated Solana and Cosmos signatures, Jupiter authentication, amend, cancel guard, partial claim, funds and logout')
+    console.log('PASS: bilingual wallet sheets, Gem and OneKey intents, warm return, missing service, WalletConnect, settings, quotes, simulated Solana and Cosmos signatures, Jupiter authentication, amend, cancel guard, partial claim, funds and logout')
   }finally{await browser.close()}
 }
 run().catch(e=>{console.error(e);process.exitCode=1})

@@ -14,4 +14,4 @@ if "--verify-build" in sys.argv:
 if row and len(row[1]) == 32:
     print("已內建 WalletConnect 專案 ID。可用鏈和簽署方式由錢包授權決定。")
 else:
-    print("本 APK 未內建 WalletConnect 專案 ID。唯讀功能可用，WalletConnect 需另外設定。")
+    print("本 APK 未內建 WalletConnect 專案 ID。可追蹤及試算，直接連線需等維護者啟用後發布新版。")

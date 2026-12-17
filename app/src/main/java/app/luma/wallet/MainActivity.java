@@ -24,9 +24,6 @@ import java.util.concurrent.*;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 public final class MainActivity extends Activity {
-    private final MobileWallet mobile=new MobileWallet(this,this::reply);
-    private static final int SCAN=92;
-    private int scanId=-1;
     private static final int PICK = 20, EXPORT = 21, FOLDER = 22;
     private final ExecutorService disk = Executors.newSingleThreadExecutor();
     private final ExecutorService downloads = Executors.newFixedThreadPool(3);
@@ -121,7 +118,6 @@ public final class MainActivity extends Activity {
         });
     }
     @Override protected void onDestroy() {
-        mobile.destroy();
         pricesAllowed = false;
         indicesAllowed = false;
         bulletinsAllowed = false;
@@ -132,7 +128,6 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
     private void disposeWeb() {
-        mobile.clear();
         SyncService.detach(watch);
         watch=null;
         if (web!=null) {
@@ -228,14 +223,6 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int mode, int result, Intent data) {
         super.onActivityResult(mode,result,data);
-        if (mobile.returned(mode)) return;
-        if (mode==SCAN) {
-            String text=result==RESULT_OK && data!=null?data.getStringExtra("SCAN_RESULT"):null;
-            boolean ok=text!=null && text.length()<1024 && text.matches("(?i)ur:sol-signature/[a-z]+");
-            if (scanId!=-1) reply(scanId,ok,ok?text:"scan-cancel");
-            scanId=-1;
-            return;
-        }
         int id=pickerId;
         pickerId=-1;
         String output=exportText;
@@ -332,25 +319,13 @@ public final class MainActivity extends Activity {
                 });
                 return;
             }
-            if (op.matches("walletOptions|walletFocus|wcOpen|onekeyOpen|keplrOpen|onekeyDownload|mwa|mwaClear|scanSignature")) {
+            if (op.matches("walletOptions|walletFocus|onekeyOpen|gemOpen|onekeyDownload|gemDownload")) {
                 runOnUiThread(() -> {
                     try {
                         if (isDestroyed() || web==null) return;
-                        if ("mwa".equals(op)) { mobile.start(id,value); return; }
-                        if ("scanSignature".equals(op)) {
-                            if (scanId!=-1) throw new IOException();
-                            Intent scan=new com.journeyapps.barcodescanner.ScanOptions()
-                                .setDesiredBarcodeFormats("QR_CODE").setBeepEnabled(false)
-                                .setCaptureActivity(SignatureScan.class).setOrientationLocked(false)
-                                .setTimeout(90000L).createScanIntent(MainActivity.this);
-                            startActivityForResult(scan,SCAN);
-                            scanId=id;
-                            return;
-                        }
                         WalletLinks links=new WalletLinks(MainActivity.this);
                         if ("walletOptions".equals(op)) { reply(id,true,links.options()); return; }
-                        if ("mwaClear".equals(op)) mobile.clear();
-                        else links.open(op,value);
+                        links.open(op,value);
                         reply(id,true,"");
                     } catch (Exception e) { reply(id,false,"wallet-unavailable"); }
                 });

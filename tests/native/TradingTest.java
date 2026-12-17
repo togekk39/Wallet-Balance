@@ -18,8 +18,11 @@ public class TradingTest {
         assert link.startsWith("onekey-wallet://wc?uri=wc%3A") && link.contains("%252C");
         assert java.net.URLDecoder.decode(link.substring(link.indexOf('=')+1),"UTF-8").equals(withMethods);
         assert Trading.walletLink("onekeyAppLink",pair).startsWith("https://app.onekey.so/wc/connect/wc?uri=wc%3A");
-        assert Trading.walletLink("keplr",pair).startsWith("keplrwallet://wcV2?wc%3A");
-        assert Trading.walletLink("wc",pair).equals(pair);
+        assert Trading.walletLink("gem",withMethods).equals(withMethods);
+        deny(()->Trading.walletLink("gem",pair+"#Intent;scheme=https;end"));
+        deny(()->Trading.walletLink("gem","https://gemwallet.com/?uri="+pair));
+        deny(()->Trading.walletLink("wc",pair));
+        deny(()->Trading.walletLink("keplr",pair));
         deny(()->Trading.walletLink("browser",pair));
         deny(()->Trading.walletLink("onekey",pair+"&redirect=https%3A%2F%2Fexample.com"));
         deny(()->Trading.walletLink("onekey",pair+"&relay-protocol=irn"));
