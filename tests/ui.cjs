@@ -990,6 +990,95 @@ arbitrum:
  assert.equal(serial,priorSyncs)
  console.log('PASS: independent launch and return quote switches, both settings surfaces and no replay')
  console.log('PASS: foreground quotes, duplicate callbacks, active worker and restored screen without new chain sync')
+ // A zero-balance stock can become eligible after the startup snapshot.
+ {
+   const original={batch,marketReply,last}
+   const existing='N'.repeat(44)
+   const endpoint='https://node.test/'
+   const scope=JSON.stringify(['solana',endpoint,[owner],[mint,existing],true,false,'spl-balance-v1',false])
+   const profile={
+     raw:'fiat: [USD]\ninclude_spl: true\ninclude_sol_stake: false\nsolana:\n  addresses: ['+owner+']\n  endpoint: '+endpoint+
+       '\n  tokens:\n    '+mint+': {symbol: SPCXx, coingecko: spcxx}\n    '+existing+': {symbol: NVDAx, coingecko: nvdax}\n',
+     approvals:{solana:{scope,tx:false}},online:true,stockView:true,equityApproved:true,equityLive:true,
+     holdings:{solana:{'@native':0,[mint]:0,[existing]:1}},rows:[],sync:{},dates:{},costs:{},nativeDetails:{}
+   }
+   await p.evaluate(()=>{sessionStorage.mockSocket='yes'})
+   for(const mode of ['quotes first','sync first','unchanged','disabled','turned off','cancelled']){
+     const before=quoteStarts,urls=[]
+     let releaseChain,releasePrices
+     const delayChain=new Promise(resolve=>{releaseChain=resolve})
+     const delayPrices=new Promise(resolve=>{releasePrices=resolve})
+     const held=mode==='unchanged'?1:0
+     store.profile=JSON.stringify({...profile,holdings:{solana:{...profile.holdings.solana,[mint]:held}}})
+     store.prices='{}'
+     batch=async(url,body)=>{
+       await delayChain
+       const {method,params}=JSON.parse(body)
+       if(method==='getBalance')return JSON.stringify({result:{value:0}})
+       assert.equal(method,'getTokenAccountsByOwner')
+       const value=params[1].programId.startsWith('Tokenkeg')?[mint,existing].map((token,i)=>({
+         pubkey:(i?'Z':'Y').repeat(44),account:{data:{parsed:{info:{owner,mint:token,tokenAmount:{amount:'1000000',decimals:6}}}}}
+       })):[]
+       return JSON.stringify({result:{value}})
+     }
+     marketReply=async url=>{
+       urls.push(url)
+       if(url.includes('/simple/price')){
+         await delayPrices
+         return {solana:{usd:80},'spacex-xstocks':{usd:10},'nvidia-xstock':{usd:20}}
+       }
+       const symbol=new URL(url).pathname.split('/').at(-1)
+       assert(['SPCX','NVDA'].includes(symbol),url)
+       const t=Math.floor(Date.now()/1000)-10
+       return {chart:{result:[{meta:{symbol,currency:'USD',instrumentType:'EQUITY',regularMarketTime:t,
+         regularMarketPrice:symbol==='SPCX'?125:75,dataGranularity:'1h'},timestamp:[t-86400,t],indicators:{quote:[{close:[60,70]}]}}]}}
+     }
+     await p.evaluate(disabled=>{localStorage.launchQuotes=disabled?'off':'on'},mode==='disabled')
+     await launch()
+     assert(session&&JSON.parse(session.plan).automatic)
+     if(mode!=='disabled'){
+       assert(quoteRun?.automatic)
+       const plan=JSON.parse(quoteRun.plan)
+       assert.equal(plan.tickers.includes('SPCX'),!!held)
+       assert.equal(plan.charts.some(([,ticker])=>ticker==='SPCX'),!!held)
+     }
+     if(mode==='cancelled'){await click('quoteShow');await click('quoteCancel')}
+     if(mode!=='sync first'){
+       releasePrices()
+       await p.waitForSelector('#quoteDock',{state:'hidden'})
+     }
+     if(mode==='turned off'){await click('wallet');await click('launchQuotes')}
+     if(mode==='quotes first')await click('wallet')
+     releaseChain()
+     await p.waitForSelector('#syncDock',{state:'hidden'})
+     assert.equal(JSON.parse(store.profile).holdings.solana[mint],1)
+     if(mode==='sync first'){
+       assert.equal(quoteStarts,before+1)
+       releasePrices()
+     }
+     if(mode==='quotes first'||mode==='sync first'){
+       for(let n=0;n<80&&!JSON.parse(store.prices).stocks?.SPCX;n++)await p.waitForTimeout(50)
+       const spcx=JSON.parse(store.prices).stocks?.SPCX
+       assert.equal(spcx?.price,125,mode)
+       assert(spcx.series.length>1)
+       assert.deepEqual(await p.evaluate(()=>JSON.parse(stockRequests.at(-1).symbols)),['NVDA','SPCX'])
+       assert.equal(urls.filter(url=>url.includes('/SPCX?')).length,1)
+       assert.equal(urls.filter(url=>url.includes('/NVDA?')).length,1)
+       assert.equal(urls.filter(url=>url.includes('/simple/price')).length,1)
+       if(mode==='quotes first')await click('home')
+       await p.locator('.big').filter({hasText:'$200.00'}).waitFor()
+     }else{
+       await p.waitForTimeout(350)
+       assert.equal(quoteStarts,before+(mode==='disabled'?0:1))
+       if(mode==='disabled')assert.equal(urls.length,0)
+       if(mode==='cancelled'||mode==='turned off')assert(!urls.some(url=>url.includes('/SPCX?')))
+     }
+     await p.waitForSelector('#quoteDock',{state:'hidden'})
+   }
+   await p.evaluate(()=>{delete sessionStorage.mockSocket})
+   ;({batch,marketReply,last}=original)
+   console.log('PASS: newly held stocks and history after startup sync in either order, no repeat or disabled/cancelled work')
+ }
  store.profile=JSON.stringify({...verified,online:false})
  store.prices=originalPrices
  Object.assign(hits,beforeLaunch)

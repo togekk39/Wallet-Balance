@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {quotePlan,runQuoteUpdate} from '../app/src/main/assets/quote-update.js'
+import {quotePlan,addedQuotes,runQuoteUpdate} from '../app/src/main/assets/quote-update.js'
 import {stockQuote,stockIssues} from '../app/src/main/assets/equities.js'
 import {indexFeed} from '../app/src/main/assets/indices.js'
 import {getQuote} from '../app/src/main/assets/quotes.js'
@@ -22,6 +22,34 @@ test('quote plans freeze public identifiers and dates without wallet fields, cha
   assert.deepEqual(token.window,{from:100,to:200})
   assert(!/private|SPCX/.test(JSON.stringify(token)))
   assert.deepEqual(quotePlan([asset],'USD',null,1,['DJI']),{days:1,indices:['DJI']})
+})
+test('a startup follow-up adds the new stock and its history without repeating earlier requests',async()=>{
+  const held={coingecko:'nvdax',instrument:{ticker:'NVDA'}}
+  const wallet=[held,asset]
+  const before=quotePlan(wallet,'USD',{history:[held],basket:true,tickers:new Set(['NVDA'])},30)
+  const after=quotePlan(wallet,'USD',{history:wallet,basket:true,tickers:new Set(['NVDA','SPCX'])},30)
+  const extra=addedQuotes(before,after)
+  assert.deepEqual(extra,{...after,ids:[],tickers:['SPCX'],charts:[['spacex-xstocks','SPCX']],automatic:true})
+  assert(!JSON.stringify(extra).includes('private'))
+  const urls=[],cache={}
+  await runQuoteUpdate(extra,cache,{
+    async get(url){urls.push(url);return chart('SPCX',125)},save(){},report(){}
+  })
+  assert.equal(stockQuote(cache,'SPCX','USD').price,125)
+  assert.equal(urls.length,1)
+  assert.match(urls[0],/\/SPCX\?interval=1h&range=3mo$/)
+  assert.equal(addedQuotes(after,after),null)
+  assert.equal(addedQuotes(after,before),null)
+  assert.equal(addedQuotes(before,{...after,unit:'TWD'}),null)
+})
+test('a newly held token can add only a chart without stock permission or a duplicate spot request',()=>{
+  const before=quotePlan([asset],'USD',{history:[],basket:true,tickers:new Set()},30)
+  const after=quotePlan([asset],'USD',{history:[asset],basket:true,tickers:new Set()},30)
+  const extra=addedQuotes(before,after)
+  assert.deepEqual(extra.ids,[])
+  assert.deepEqual(extra.tickers,[])
+  assert.deepEqual(extra.charts,[['spacex-xstocks',null]])
+  assert(!JSON.stringify(extra).includes('SPCX'))
 })
 test('background SPCX and FX are saved while tokens wait and the issuer history is skipped',async()=>{
   const saved=[],reports=[],urls=[],cache={bulletins:{test:1}}

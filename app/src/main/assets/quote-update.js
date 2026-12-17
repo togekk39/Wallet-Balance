@@ -18,6 +18,19 @@ export function quotePlan(assets,unit,targets,days,indices=[],range=null){
   return {...plan,unit,ids,charts,tickers:[...tickers],basket,window}
 }
 
+// Newly held tokens may already have a spot price from the launch batch,
+// but their charts and underlying stock symbols were not eligible then.
+export function addedQuotes(before,current){
+  if(before.unit!==current.unit)return null
+  const knownIds=new Set(before.ids),knownStocks=new Set(before.tickers)
+  const knownCharts=new Set(before.charts.map(([id])=>id))
+  const ids=current.ids.filter(id=>!knownIds.has(id))
+  const tickers=current.tickers.filter(code=>!knownStocks.has(code))
+  const charts=current.charts.filter(([id])=>!knownCharts.has(id))
+  if(!ids.length&&!tickers.length&&!charts.length)return null
+  return {...current,ids,tickers,charts,automatic:true}
+}
+
 // The native service can destroy the worker at any point. Serialize writes
 // and publish progress only after a checkpoint is on disk.
 export async function runQuoteUpdate(plan,cache,{get,save,report,stream,indexStream}){

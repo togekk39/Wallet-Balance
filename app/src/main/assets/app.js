@@ -5,7 +5,7 @@ import {pullToRefresh} from './pull.js'
 import {portals,bulletinFeed} from './bulletins.js'
 import {benchmarks,indexFeed} from './indices.js'
 import {call} from './bridge.js'
-import {quotePlan} from './quote-update.js'
+import {quotePlan,addedQuotes} from './quote-update.js'
 import {stockStream,indexStream,updateStocks,updateIndices} from './stock-stream.js'
 import {buildPortfolio, chartHoldings, tokenMovements, receiptExclusions} from './portfolio.js'
 import {stockQuote,stockIssues,refreshStocks,spreadLimit,quoteAgeDays} from './equities.js'
@@ -563,7 +563,7 @@ function stockStamp(a){
   const text=[status?status+' · '+dt(a.sourceTime):'',a.fxDelayed?fxStamp(a):''].filter(Boolean)
   return text.map(s=>`<small class="sourceText">${esc(s)}</small>`).join('')
 }
-const listedStock=a=>a.qty!==0||a.hasMovements||['group','equity'].includes(route().page)
+const listedStock=(a,page=route().page)=>a.qty!==0||a.hasMovements||['group','equity'].includes(page)
 function quoteErrors(assets){
   if(!liveStocks())return []
   const errors=new Map()
@@ -1966,12 +1966,13 @@ function paintDock(jobs,all,count,paused){
 
 async function sync(jobs,skipped,all,automatic=false){
   if(activeSync)return activeSync.open()
+  const startup=automatic?startupSnapshot():null
   const plan={skipped,all,automatic,jobs:jobs.map(job=>({
     ...job,scope:permissionScope(cfg,job.chain,job.endpoint,job.tx,job.orders)
   }))}
   const snapshot=JSON.parse(await call('syncStart',JSON.stringify(plan)))
   // Release the click handler as soon as the service has accepted the run.
-  followSync(snapshot,!automatic).catch(fail)
+  followSync(snapshot,!automatic,startup).catch(fail)
 }
 
 // The service owns wallet data. Minimize/reopen only changes the view, never
@@ -1986,8 +1987,10 @@ function showSavedResult(){
   clearDock()
   show()
 }
-async function followSync(snapshot,expand=true){
+async function followSync(snapshot,expand=true,startup){
   let {jobs,all,skipped,automatic}=JSON.parse(snapshot.plan)
+  // Reattaching to an active service can also precede its first balance save.
+  if(automatic&&startup===undefined)startup=startupSnapshot()
   const name=names[jobs[0].chain]
   const meter=()=>all?`<div id="progress"><progress id="syncMeter" max="${jobs.length}" value="0" aria-label="${uiText('已完成的鏈')}"></progress><b id="syncCount"></b></div>`:''
   const drawn=new Map()
@@ -2100,9 +2103,8 @@ async function followSync(snapshot,expand=true){
     clearDock()
     render()
   }
-  // Startup pricing owns the initial chart, including the decision to
-  // leave it offline. An automatic chain run must not start a second load.
   if(!automatic)lazyHistory()
+  else if(startup)reconcileStartup(startup).catch(fail)
   const left=jobs.filter(j=>j.phase!=='done')
   if(!snapshot.failed&&!snapshot.reportFailed&&!left.length&&!skipped.length&&jobs.every(j=>j.remembered&&!j.needsApproval&&!j.warnings.length)){
     if(automatic&&!expanded)return
@@ -2345,11 +2347,36 @@ function updateMarkets(scope='wallet',automatic=false){
     if(!plan.ids.length&&!plan.tickers.length)return
     plan.automatic=true
   }
-  if(indices.length&&indexScreen()&&!document.hidden)indexSocket?.watch(indices)
-  if(plan.tickers?.length&&!document.hidden)stream?.watch(plan.tickers,cur)
+  return startQuotePlan(plan)
+}
+function startQuotePlan(plan,watch=plan.tickers){
+  if(plan.indices.length&&indexScreen()&&!document.hidden)indexSocket?.watch(plan.indices)
+  if(watch?.length&&!document.hidden)stream?.watch(watch,cur)
   // Drain coalesced screen writes before the service reads its snapshot.
   flushQuoteCache()
   return followQuotes(call('quoteStart',JSON.stringify(plan)),plan)
+}
+// Compare the same overview before and after sync, even if the user has
+// navigated elsewhere. Only public quote descriptors cross the bridge.
+function overviewPlan(){
+  const targets=quoteTargets(false,true,{page:'home'})
+  if(!liveStocks())targets.tickers.clear()
+  return quotePlan(model.assets,cur,targets,span)
+}
+function startupSnapshot(){
+  if(!launchSettings.launchQuotes||!personal()||!state.online)return null
+  return {plan:overviewPlan(),run:activeQuotes,stocks:liveStocks()}
+}
+async function reconcileStartup({plan,run,stocks}){
+  // Wait for the first worker's final encrypted checkpoint and acknowledgement.
+  if(run)await run.task
+  if(run&&(run.cancelled||!run.snapshot?.finished||run.snapshot.reason))return
+  if(activeQuotes||!launchSettings.launchQuotes||!personal()||!state.online||
+     stocks!==liveStocks()||document.hidden||window.Luma?.quoteReturnPending?.())return
+  const current=overviewPlan()
+  const extra=addedQuotes(plan,current)
+  // Keep existing stream subscriptions while the worker fills just the gaps.
+  if(extra)return startQuotePlan(extra,current.tickers)
 }
 function automaticQuotes(){
   if(!personal()||!state.online)return
@@ -2385,7 +2412,7 @@ pullToRefresh($('#main'),$('#pull'),
     if(!state.online)return prices()
     return updateMarkets()
   })
-const stockScreen=()=>state?.stockView&&['home','holdings','pie','group','equity'].includes(route().page)
+const stockScreen=(page=route().page)=>state?.stockView&&['home','holdings','pie','group','equity'].includes(page)
 function lazyHistory(){
   clearTimeout(pendingPrice)
   if(indexScreen()&&!document.hidden&&!window.Luma?.quoteReturnPending?.())indexSocket?.watch(visibleIndices())
@@ -2570,17 +2597,16 @@ async function fillWindow(job){
     }
   }
 }
-function quoteTargets(spotOnly,manualUpdate=false){
-  const {page,id}=route()
+function quoteTargets(spotOnly,manualUpdate=false,{page,id}=route()){
   const focus=page==='equity'?equity(id):null
-  const stocks=stockScreen()||manualUpdate&&liveStocks()
+  const stocks=stockScreen(page)||manualUpdate&&liveStocks()
   const basis=page==='group'?model.portfolios.find(g=>g.id===id)?.assets||[]:
     page==='asset'?[asset(id)]:focus?focus.members:model.assets
   // Enabling public prices from the wallet loads the same holdings as home.
   const basket=page!=='asset'&&page!=='equity'
   const tracked=a=>!basket||!a.excluded&&(a.qty!==0||a.historyMode==='trades')
   // Excluding a displayed position from totals does not exclude its price.
-  const tickers=new Set(basis.filter(stocks?listedStock:tracked).map(a=>a?.instrument?.ticker).filter(Boolean))
+  const tickers=new Set(basis.filter(stocks?a=>listedStock(a,page):tracked).map(a=>a?.instrument?.ticker).filter(Boolean))
   const candidates=(stocks?[...basis,...model.assets.filter(a=>tickers.has(a.instrument?.ticker))]:basis)
     .filter(a=>canonicalId(a?.coingecko))
   const history=spotOnly||['holdings','pie'].includes(page)?[]:
