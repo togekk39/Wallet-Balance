@@ -3,4 +3,5 @@
 .walletBar label{color:var(--blue);background:var(--wash);border-radius:6px;font-weight:600;font-size:11px;padding:3px 6px}
 .walletBar button{margin-left:auto;color:var(--blue);font-weight:600}
 .walletRisk{color:var(--muted);font-size:13px;line-height:1.6;border-top:1px solid var(--line);padding:13px 0 0}
+.walletHint{color:var(--secondary);font-size:13px;line-height:1.6;margin-top:8px}
 @media(min-width:720px){body{background:var(--panel)}main{background:var(--bg);padding-inline:32px;box-shadow:0 0 28px #1624480c}}

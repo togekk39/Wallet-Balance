@@ -26,6 +26,9 @@ if(window.top===window&&window.isSecureContext&&location.protocol==='https:'){
     document.getElementById('risk').textContent=t(
       '主網交易測試版。請先用空帳戶驗證連線。簽署前請核對收款、費用和權限，請勿輸入私鑰或助記詞。',
       'Mainnet beta. Test with an empty account. Check amounts, fees and permissions before signing. Never enter a private key or seed phrase.')
+    document.getElementById('bookmark').textContent=t(
+      '在 OneKey 點右下角「⋯」加入書籤或釘選分頁，下次就不用再貼網址。',
+      'For quick access, tap ⋯ in OneKey and bookmark Luma or pin this tab.')
     desk.paint()
   }
   toggle.onclick=()=>{

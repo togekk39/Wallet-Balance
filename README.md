@@ -15,13 +15,14 @@ Luma 沿用 wallet-balance 0.9.0 的 YML 結構。用公開地址即可查詢餘
 交易不再使用 Reown 或 WalletConnect。一般使用者與維護者都不用設定 Project ID。Luma 不要求助記詞、私鑰或錢包密碼。
 
 - **Android APK** 的「連結錢包」只檢查已驗證的 OneKey 和 Gem Wallet。已核對的版本都沒有提供 Solana Mobile Wallet Adapter（MWA）或外部 App 可用的 Cosmos Direct 介面。這些版本可查行情、追蹤及試算，無法在 APK 中直連簽署。
-- **OneKey 內建瀏覽器** 開啟 [Luma 交易頁](https://togekk39.github.io/Wallet-Balance/)，選擇主網，再按「連結錢包 → OneKey」。也可從 APK 複製網址。若舊版在 Solana 顯示無法簽署，請[重新載入更新版](https://togekk39.github.io/Wallet-Balance/?v=1.7.5)。網頁使用 Solana Wallet Standard 或 Osmosis Direct，授權留在網頁。請先用空帳戶測試。已通過模擬測試，尚未實機驗收。
+- **快速切回 OneKey** 在 OneKey 內建瀏覽器開啟 [Luma 交易頁](https://togekk39.github.io/Wallet-Balance/)，點右下角「⋯」加入書籤或釘選分頁。下次在 Luma 點「交易 → OneKey ↗」。OneKey Android 6.8.0 只允許切回錢包，若未恢復原分頁，從書籤開啟即可。首次可用「連結錢包 → OneKey → 複製網址並開啟 OneKey」。
+- **OneKey 內建瀏覽器** 在交易頁選擇主網，再按「連結錢包 → OneKey」。若舊版在 Solana 顯示無法簽署，請[重新載入更新版](https://togekk39.github.io/Wallet-Balance/?v=1.7.6)。網頁使用 Solana Wallet Standard 或 Osmosis Direct，授權留在網頁。請先用空帳戶測試。已通過模擬測試，尚未實機驗收。
 - **Gem Wallet** 目前沒有可驗證的免中繼外部簽署入口。開啟錢包或輸入追蹤地址都不會顯示已連線。詳見[官方資料與相容性測試](docs/wallet-compatibility.md)。
 
 <p>
-  <img src="docs/screens/onekey-link.png" width="30%" alt="Android 複製 OneKey 交易網址">
+  <img src="docs/screens/onekey-shortcut.png" width="30%" alt="交易頁右上方的 OneKey 快捷鍵">
+  <img src="docs/screens/onekey-link.png" width="30%" alt="首次開啟及加入書籤的說明">
   <img src="docs/screens/onekey-solana.png" width="30%" alt="OneKey 瀏覽器偵測到 Solana 主網簽署介面">
-  <img src="docs/screens/onekey-osmo.png" width="30%" alt="模擬 OneKey 在 Osmosis 授權">
 </p>
 
 [GitHub Pages 自動部署](BUILD.md#onekey-靜態交易頁)使用通過測試的交易頁。請確認網址是 `https://togekk39.github.io/Wallet-Balance/`，並逐筆核對錢包要求的權限和簽署內容。

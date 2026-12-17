@@ -403,16 +403,27 @@ export class TradingDesk {
         try{if(Object.hasOwn(hotWallets,this.pairKind))await call(this.pairKind+'Download')}
         catch(e){this.error=walletError(e)}
         break
-      case 'site':
-        try{
-          await navigator.clipboard.writeText(oneKeySite)
-          this.notice=t('已複製網址，請貼到 OneKey 內建瀏覽器。','URL copied. Paste it into OneKey’s browser.')
-        }catch{this.error=t('請長按網址複製。','Touch and hold the URL to copy it.')}
-        break
-      case 'open':
-        try{if(!this.webWallet&&this.pairKind==='onekey')await call('onekeyBrowser')}
-        catch(e){this.error=walletError(e)}
-        break
+      case 'site':case 'open':{
+        const setup=this.screen==='walletInfo'&&this.pairKind==='onekey'
+        if(this.webWallet||(!setup&&(this.screen||k==='site')))return
+        return this.run(t('正在開啟 OneKey…','Opening OneKey…'),async()=>{
+          if(k==='site'){
+            try{await navigator.clipboard.writeText(oneKeySite)}
+            catch{throw Error(t('請長按網址複製，再點「開啟 OneKey」。','Touch and hold the URL to copy it, then tap Open OneKey.'))}
+          }
+          let result
+          try{result=await call('onekeyBrowser')}
+          catch(e){throw Error(walletError(e))}
+          if(result==='missing'||result==='unverified'){
+            if(!setup)await this.connect(f.chain)
+            this.options.onekey=result
+            this.pairKind='onekey'
+            this.screen='walletInfo'
+          }else if(result==='wallet'&&k==='site'){
+            this.notice=t('已複製網址，請貼到 OneKey 內建瀏覽器。','URL copied. Paste it into OneKey’s browser.')
+          }
+        })
+      }
       case 'copy':
         try{
           await navigator.clipboard.writeText([...this.sessions.values()][Number(v)].account)

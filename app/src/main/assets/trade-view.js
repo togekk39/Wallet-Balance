@@ -6,7 +6,7 @@ export const oneKeySite='https://togekk39.github.io/Wallet-Balance/'
 const button=(id,html,cls='',label='',extra='')=>`<button type="button" data-desk="${e(id)}" class="${cls}" ${label?'aria-label="'+e(label)+'"':''} ${extra}>${html}</button>`
 const note=msg=>`<p class="note">${e(msg)}</p>`
 const section=(label,right='')=>`<div class="heading"><h2>${e(label)}</h2>${right}</div>`
-const bar=(k,items,active,cls='')=>`<div class="deskBar ${cls}">${items.map(([id,title])=>button(k+':'+id,title,id===active?'on':'','','aria-pressed="'+(id===active)+'"')).join('')}</div>`
+const bar=(k,items,active,cls='',extra='')=>`<div class="deskBar ${cls}">${items.map(([id,title])=>button(k+':'+id,title,id===active?'on':'','','aria-pressed="'+(id===active)+'"')).join('')}${extra}</div>`
 const field=(label,k,value='',unit='',placeholder='0.00',type='text',mode='decimal')=>
   `<label class="deskField"><span>${e(label)}</span><span class="deskBox"><input data-field="${k}" autocomplete="off" spellcheck="false" type="${type}" inputmode="${mode}" placeholder="${e(placeholder)}" value="${e(value)}" maxlength="${k==='key'?512:128}">${unit?'<b>'+e(unit)+'</b>':''}</span></label>`
 function select(k,value,items,label){
@@ -185,7 +185,7 @@ function connect(s){
       s.webWallet?t('點此重新偵測','Tap to check again'):
       status==='unverified'?t('無法驗證官方版本','Cannot verify installation'):
       status==='missing'?t('尚未安裝','Not installed'):
-      kind==='onekey'?t('需使用錢包內建瀏覽器','Requires the in-wallet browser'):t('未提供此網路的直連','Direct connection unavailable')
+      kind==='onekey'?t('開啟錢包與設定交易頁書籤','Open wallet and set up a bookmark'):t('未提供此網路的直連','Direct connection unavailable')
     return choice('wallet:'+kind,hotWallets[kind],detail,kind==='gem'?'gem':'wallet')
   }
   const available=Object.keys(hotWallets).some(k=>walletRoute(k,s.options,s.target))
@@ -208,10 +208,16 @@ function panel(s){
   if(screen==='walletInfo'){
     const kind=s.pairKind
     if(o[kind]==='unverified')return note(t('無法驗證錢包來源，已停止連線。','Wallet identity could not be verified. Connection stopped.'))
-    if(kind==='onekey')return note(t('複製網址，貼到 OneKey 內建瀏覽器。核對網址後，在網頁選擇主網並連結錢包。授權不會傳回 Luma App。','Paste this URL into OneKey’s browser. Check the URL, select the mainnet and connect there. Approval stays on the page.'))+
-      idCard(t('Luma 交易頁','Luma trading page'),oneKeySite)+
-      main('site',t('複製交易頁網址','Copy trading URL'))+
-      (o[kind]==='missing'?button('download',t('前往 OneKey 官網','Visit OneKey'),'soft'):button('open',t('開啟 OneKey 首頁','Open OneKey home'),'soft'))
+    if(kind==='onekey'){
+      if(o.onekey==='missing')return note(t('請先安裝 OneKey，再從交易頁開啟錢包。','Install OneKey, then open it from Trade.'))+
+        main('download',t('前往 OneKey 官網','Visit OneKey'))
+      return note(t('在「交易」點 OneKey ↗ 就能切回錢包。若未回到交易頁，從書籤開啟 Luma。','Tap OneKey ↗ on Trade to switch to the wallet. If the trading tab is closed, open Luma from your bookmarks.'))+
+        main('open',t('開啟 OneKey','Open OneKey')+icon('up',17))+
+        section(t('首次設定','First visit'))+
+        note(t('在 OneKey 內建瀏覽器貼上一次網址。核對後點右下角「⋯」加入書籤或釘選分頁。授權只在錢包內有效。','Paste the URL once in OneKey’s browser. Check it, then tap ⋯ and add a bookmark or pin the tab. Approval stays in the wallet.'))+
+        idCard(t('Luma 交易頁','Luma trading page'),oneKeySite)+
+        button('site',t('複製網址並開啟 OneKey','Copy URL and open OneKey'),'soft')
+    }
     return note(t('Gem Wallet 目前未提供此主網的 App 直連介面。你仍可在 Luma 追蹤公開地址及試算。','Gem Wallet does not offer a direct app connection to this network. You can track a public address and get quotes.'))+
       (o[kind]==='missing'?button('download',t('前往 Google Play','Get it on Google Play'),'soft'):'')
   }
@@ -286,7 +292,8 @@ export function tradeView(s){
     (s.webWallet?'':button('settings',icon('sliders',20),'iconbtn',titles.settings))}</header>
     ${task?'<div class="deskWait" role="status">'+e(task)+'</div>':''}
     ${message}
-    ${screen?panel(s):chainTabs(s)+bar('section',pages,s.section,'deskSections')+
+    ${screen?panel(s):chainTabs(s)+bar('section',pages,s.section,'deskSections',
+      s.webWallet?'':button('open','OneKey'+icon('up',16),'deskOneKey',t('開啟 OneKey','Open OneKey')))+
       (s.section==='ticket'?orderForm(s):s.section==='orders'?orderList(s):funding(s))}
     ${!screen&&s.sessions.size&&!s.wallet?button('accounts',titles.accounts,'soft'):''}</section>`
 }

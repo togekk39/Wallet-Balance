@@ -49,6 +49,8 @@ git diff -- app/src/main/assets/vendor
 3. `pages` 工作與 Android 簽署分開，僅要求 `contents: write` 與 `pages: write`。[發布腳本](.github/publish-pages.py) 核對來源提交後，只將 `index.html`、`desk.js`、`desk.css`、`LICENSES.txt` 和空白 `.nojekyll` 推到 `gh-pages`，等待 GitHub 自動建置。若 15 秒後仍未排入該版本或建置失敗，才呼叫 Pages API 補送一次。請勿直接修改發布分支。
 4. HTML 以 SHA-384 鎖定腳本和樣式。每次部署後，CI 核對 Pages 建置的提交，再比對公開網址的四個檔案。若比對逾時或失敗，請先查看 Pages 的部署紀錄，再重跑失敗工作。重跑舊提交會略過已有較新後代的版本。可執行 `python3 -B tests/pages.py` 驗證發布順序、重跑、檔案白名單與遠端內容比對。
 
+Android 的「OneKey ↗」沿用既有錢包身分驗證，不需申請額外權限或建立新的 App Link。交易頁網址固定在 `WalletLinks.java` 和 `trade-view.js`。若變更 Pages 網址，請同步更新兩處、發布檢查、測試及文件。只在 OneKey 本身可處理該 HTTPS 網址時才傳入網址。OneKey Android 6.8.0 會改用一般啟動方式，能否回到原分頁由錢包決定。[測試與實機驗收步驟](docs/wallet-compatibility.md#176-從-luma-切回-onekey)。
+
 使用者在 OneKey 內建瀏覽器核對網址後直接授權。頁面拒絕 HTTP、檔案網址與內嵌框架。瀏覽器的授權和本機 App 各自獨立。網站不讀取 Android 金庫、YML 或自訂 API key。公開 API 的 CORS、地區或流量限制仍適用。
 
 CI 也會以 OneKey 6.8.0 採用的官方 WebView 注入程式驗證 Solana 與 Aptos 同名註冊、拒絕後重試、交易和訊息簽署，以及 Osmosis Direct。測試先核對套件的 SHA-512，再從封存檔讀取腳本。原生回覆和交易 API 都由測試程式模擬。官方注入程式只用於測試，不隨網頁或 APK 發布。完成上方網頁建置後，可在根目錄執行以下指令。

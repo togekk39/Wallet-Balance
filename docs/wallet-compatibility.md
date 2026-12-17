@@ -1,4 +1,4 @@
-# Luma 1.7.5 直連與測試報告
+# Luma 1.7.6 直連與測試報告
 
 **本版已移除 Reown 和 WalletConnect。** 無須設定 Project ID。APK 與 OneKey 瀏覽器網頁是獨立的執行環境，不傳送配對碼、不互相轉交簽署權限。
 
@@ -10,7 +10,17 @@
 | OneKey 內建瀏覽器 → Luma 靜態交易頁 | 使用 OneKey 註冊的 Wallet Standard，要求主網帳戶與純交易簽署。需要登入才另查訊息簽署。 | 使用 OneKey 的 `$onekey.cosmos`。每個主網分別授權，僅接受經驗證的 secp256k1 Direct。 |
 | Gem Wallet Android | 未查到可供 Luma 直接呼叫的交易簽署入口。 | 未確認支援。 |
 
-在 OneKey 內建瀏覽器開啟 [GitHub Pages 交易頁](https://togekk39.github.io/Wallet-Balance/)。從 APK 點「複製交易頁網址」只會複製固定網址。請在該頁選擇主網、連結 OneKey 並選擇熱錢包帳戶。簽署前核對帳戶、操作、金額、費用及權限。Android 的「開啟 OneKey 首頁」只切換 App，不會取得授權。請參閱[交易風險](trading.md)。
+在 OneKey 內建瀏覽器開啟 [GitHub Pages 交易頁](https://togekk39.github.io/Wallet-Balance/)，選擇主網、連結 OneKey 並選擇熱錢包帳戶。簽署前核對帳戶、操作、金額、費用及權限。請參閱[使用步驟與交易風險](trading.md)。
+
+## 1.7.6 從 Luma 切回 OneKey
+
+「交易 → OneKey ↗」只會啟動經驗證的 OneKey。若已安裝的 OneKey 能處理固定的 HTTPS 交易頁網址，Luma 便把它交給該套件。否則只啟動錢包。兩條路徑都不夾帶帳戶、訂單或授權請求，不會轉到其他瀏覽器，也不讀寫剪貼簿。
+
+OneKey Android 6.8.0 的 [Android 入口](https://github.com/OneKeyHQ/app-monorepo/blob/v6.8.0/apps/mobile/android/app/src/main/AndroidManifest.xml#L99-L145)和[連結處理程式](https://github.com/OneKeyHQ/app-monorepo/blob/v6.8.0/packages/kit/src/routes/config/deeplink/index.ts#L820-L869)未提供由外部 App 指定 Luma 網址的功能。原分頁是否恢復取決於 OneKey。建議先在交易頁點右下角「⋯」，從[選單](https://github.com/OneKeyHQ/app-monorepo/blob/v6.8.0/packages/kit/src/views/Discovery/components/MobileBrowser/useMobileBrowserOptions.tsx#L188-L277)加入書籤或釘選分頁。首次設定另有「複製網址並開啟 OneKey」，只複製公開網址。
+
+- **已模擬**　Chromium 驗證 320px 寬的中英文介面、保留輸入金額、普通開啟不寫入剪貼簿、首次複製、拒絕複製、未安裝和無法驗證。另在本機以模擬 Android API 執行 `WalletLinks.java`，12 種情境涵蓋直接開頁、改用錢包啟動器、拒絕其他套件和非空參數。直接開頁僅在模擬支援該網址的版本中測試。
+- **實機待驗收**　以空帳戶在 OneKey 加入書籤，保持分頁開啟並切到 Luma，點「交易 → OneKey ↗」查看是否返回該頁。關閉分頁、鎖定及完全結束 OneKey 後各試一次，確認仍可從書籤開啟。切回 Luma 檢查未誤顯示已連線。
+- **[相對 Beta 1079 的檔案清單](https://github.com/togekk39/Wallet-Balance/compare/814d0a8e73c4d5bd6cdad2c0a217ae5a54fa7cbb...codex/walletconnect-trading)**　更新 Android 啟動流程、交易頁快捷鍵和首次設定、網頁書籤提示、版本、測試、畫面及發布說明。維護者沿用原有簽署與 Pages 設定。
 
 ## 官方實作與限制
 
@@ -28,7 +38,7 @@
 
 在 Chromium 使用官方注入程式重現舊版錯誤。修正後確認授權請求送往 Solana，拒絕後仍未連線，再次核准後驗證模擬的交易與登入訊息簽章。另驗證 Osmosis Direct。手機的帳戶選擇、核准和簽署回覆由測試程式模擬，尚待實機驗收。[查看重現方式](../BUILD.md#onekey-靜態交易頁)。
 
-[相對 Beta 1077 的檔案差異](https://github.com/togekk39/Wallet-Balance/compare/9dd4a6e8d2fede19f05abb80ede458db277b2d49...codex/walletconnect-trading) 涵蓋瀏覽器偵測、交易介面、版本、CI、測試、畫面和說明。
+[相對 Beta 1077 的檔案差異](https://github.com/togekk39/Wallet-Balance/compare/9dd4a6e8d2fede19f05abb80ede458db277b2d49...814d0a8e73c4d5bd6cdad2c0a217ae5a54fa7cbb) 涵蓋瀏覽器偵測、交易介面、版本、CI、測試、畫面和說明。
 
 ## 驗證結果
 

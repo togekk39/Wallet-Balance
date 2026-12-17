@@ -1291,7 +1291,7 @@ function wallet(){
     title(uiText('本機資料'))+`<div class="fileActions">${files}</div>`+
     actionRow('files','folder',uiText('匯入本機資料'),uiText('CLI 餘額、交易紀錄、歷史價格'))+
     actionRow('raw','pen',uiText('編輯原始 YML'),uiText('代幣、投資組合、成本與進階設定'))+
-    btn('clear',uiText('清除本機資料'),'','remove')+note('Luma 1.7.5 · '+(locale==='zh-TW'?'本機加密儲存，交易由外部錢包簽署。':'Encrypted locally. External wallet signing.'))
+    btn('clear',uiText('清除本機資料'),'','remove')+note('Luma 1.7.6 · '+(locale==='zh-TW'?'本機加密儲存，交易由外部錢包簽署。':'Encrypted locally. External wallet signing.'))
 }
 function render(enter=false){
   const {page,id}=route()

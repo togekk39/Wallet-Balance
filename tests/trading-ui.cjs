@@ -12,7 +12,7 @@ async function run(){
     const p=await browser.newPage({viewport:{width:393,height:880},isMobile:true,hasTouch:true,reducedMotion:'reduce',locale:'zh-TW'})
     p.setDefaultTimeout(14000)
     const errors=[],calls=[]
-    let broadcasts=0,filled=false,edits=0,download=false,pending,approved=false
+    let broadcasts=0,filled=false,edits=0,download=false,pending,approved=false,oneKeyResult='wallet'
     const options={onekey:'installed',gem:'installed'},launches=[]
     p.on('pageerror',e=>errors.push(e.message))
     await p.routeWebSocket('**/*',ws=>{errors.push('unexpected socket');ws.close()})
@@ -102,7 +102,12 @@ async function run(){
     }
     await p.exposeFunction('native',async(op,value)=>{
       if(op==='walletOptions')return JSON.stringify(options)
-      if(op==='onekeyBrowser'){assert.equal(value,'');launches.push(op);return ''}
+      if(op==='onekeyBrowser'){
+        assert.equal(value,'')
+        if(['missing','unverified'].includes(options.onekey))return options.onekey
+        launches.push(oneKeyResult)
+        return oneKeyResult
+      }
       if(op==='gemDownload'||op==='onekeyDownload'){download=op;assert.equal(value,'');return ''}
       if(op==='mwa'){
         const {wallet,method}=JSON.parse(value)
@@ -137,6 +142,20 @@ async function run(){
     }
     await start()
     assert.equal(calls.length,0)
+    await p.evaluate(()=>{
+      window.copies=[]
+      Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copies.push(text)}}})
+    })
+    await shot('onekey-shortcut')
+    await type('amount','25')
+    await click('open')
+    await p.locator('.desk:not([inert])').waitFor()
+    assert.deepEqual(launches,['wallet'])
+    assert.equal(await p.inputValue('[data-field=amount]'),'25')
+    assert.equal(await desk('accounts').count(),0)
+    assert.deepEqual(await p.evaluate(()=>window.copies),[])
+    assert.equal(calls.length,0)
+    await type('amount','')
     await click('connect')
     await p.getByRole('dialog').waitFor()
     await shot('wallet-sheet')
@@ -144,18 +163,29 @@ async function run(){
     await click('wallet:onekey')
     assert.equal(await p.locator('.deskSheet .deskId div').textContent(),site)
     await shot('onekey-link')
-    await p.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}}))
     await click('site')
-    assert.equal(await p.evaluate(()=>window.copied),site)
-    assert.deepEqual(launches,[])
+    await p.locator('.deskSheet .deskNotice').waitFor()
+    assert.deepEqual(await p.evaluate(()=>window.copies),[site])
+    assert.deepEqual(launches,['wallet','wallet'])
     await p.evaluate(()=>{navigator.clipboard.writeText=async()=>{throw Error('unavailable')}})
     await click('site')
     await p.locator('.deskSheet .deskError').waitFor()
+    assert.deepEqual(launches,['wallet','wallet'])
     await click('open')
-    assert.deepEqual(launches,['onekeyBrowser'])
+    assert.deepEqual(launches,['wallet','wallet','wallet'])
     assert.equal(await desk('accounts').count(),0)
     await click('return');await click('return')
-    await click('chain:osmosis-1');await click('connect');await desk('wallet:gem').waitFor()
+    await click('chain:osmosis-1')
+    await p.setViewportSize({width:320,height:760})
+    await shot('onekey-compact')
+    oneKeyResult='page'
+    await click('open')
+    await p.locator('.desk:not([inert])').waitFor()
+    assert.equal(launches.at(-1),'page')
+    assert.equal(await desk('accounts').count(),0)
+    assert.deepEqual(await p.evaluate(()=>window.copies),[site])
+    await p.setViewportSize({width:393,height:880})
+    await click('connect');await desk('wallet:gem').waitFor()
     await p.evaluate(()=>document.documentElement.dataset.theme='oled')
     await shot('osmosis-sheet')
     await click('wallet:gem')
@@ -163,6 +193,18 @@ async function run(){
     assert.equal(await desk('site').count(),0)
     await click('return');await click('return')
     await click('chain:solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp')
+    for(const status of ['missing','unverified']){
+      options.onekey=status
+      await click('open')
+      await p.getByRole('dialog',{name:'OneKey'}).waitFor()
+      assert.equal(await desk('download').count(),status==='missing'?1:0)
+      assert.equal(await desk('open').count(),0)
+      assert.equal(await desk('site').count(),0)
+      assert.equal(launches.length,4)
+      await click('return');await click('return')
+    }
+    options.onekey='installed'
+    launches.length=0
     for(const kind of ['onekey','gem']){
       options[kind]='missing'
       await click('connect');await click('wallet:'+kind);await click('download');assert.equal(download,kind+'Download')
@@ -192,9 +234,11 @@ async function run(){
     await click('restore')
     await click('settings');await click('custom');await click('save')
     options.gem='installed'
-    assert.deepEqual(launches,['onekeyBrowser','mwa','mwa'])
+    assert.deepEqual(launches,['mwa','mwa'])
     await p.goto(site)
     assert.equal(await p.locator('head [integrity^="sha384-"]').count(),2)
+    assert.equal(await desk('open').count(),0)
+    await p.locator('#bookmark').filter({hasText:'加入書籤'}).waitFor()
     await click('connect');await click('wallet:onekey')
     assert.equal(await desk('accounts').count(),0)
     await p.getByText('已重新偵測，尚未送出授權請求。').waitFor()
@@ -343,6 +387,10 @@ async function run(){
     assert.equal(broadcasts,2)
     await p.addInitScript(()=>{if(window.Luma)window.Luma.language=()=>JSON.stringify({current:'en',mode:'en'})})
     await start()
+    await p.setViewportSize({width:320,height:760})
+    await click('chain:osmosis-1')
+    await shot('onekey-compact-en')
+    await click('chain:solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp')
     await click('connect')
     await p.getByRole('dialog',{name:'Connect wallet'}).waitFor()
     await shot('wallet-en')

@@ -330,9 +330,8 @@ public final class MainActivity extends Activity {
                         WalletLinks links=new WalletLinks(MainActivity.this);
                         if ("walletOptions".equals(op)) { reply(id,true,links.options()); return; }
                         if ("mwa".equals(op)) { mobile.start(id,value); return; }
-                        if ("mwaClear".equals(op)) mobile.clear();
-                        else links.open(op);
-                        reply(id,true,"");
+                        if ("mwaClear".equals(op)) { mobile.clear(); reply(id,true,""); return; }
+                        reply(id,true,links.open(op,value));
                     } catch (Exception e) { reply(id,false,"wallet-unavailable"); }
                 });
                 return;
