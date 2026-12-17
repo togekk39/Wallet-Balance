@@ -1,0 +1,81 @@
+import osmosis from './vendor/osmosis.js'
+
+// Public identifiers only. Denoms are the Osmosis-side base identifiers in
+// cosmos/chain-registry, not the source chain's bank denomination.
+export const wrapped={
+  solana:'So11111111111111111111111111111111111111112',
+  ethereum:'0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2',
+  arbitrum:'0x82af49447d8a07e3bd95bd0d56f35241523fbab1'
+}
+export const cosmosDenoms={
+  osmosis:'uosmo',
+  tia:'ibc/D79E7D83AB399BFFF93433E54FAA480C191248FC556924A2A8351AE2638B3877',
+  cosmoshub:'ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2',
+  sei:'ibc/71F11BC0AF8E526B80E44172EBA9D3F0A8E03950BB882325435691EBC9450B1D',
+  ux:'ibc/67795E528DF67C5606FC20F824EA39A6EF55BA133F4DC79C90A8C47A0901E17C'
+}
+export const usdcDenoms=[
+  'factory/osmo147h5x9pcj7lm0cttlaefx6sqq5vdfnmwfcqxkmjd7exqm9gc7grqhr75m0/alloyed/allUSDC',
+  'ibc/498A0751C798A0D9A389AA3691123DADA57DAA4FE165D5C75894505B876BA6E4'
+]
+// Exact, registry-confirmed Osmosis representations, including the case
+// where the wallet scan found the IBC asset before an ID was configured.
+const geckoByDenom=new Map([
+  [cosmosDenoms.tia,'celestia'],[cosmosDenoms.cosmoshub,'cosmos'],
+  [cosmosDenoms.sei,'sei-network'],[cosmosDenoms.ux,'ux-chain'],
+  ...usdcDenoms.map(id=>[id,'usd-coin'])
+])
+export const denomGecko=id=>registeredDenom(id)?geckoByDenom.get(id):undefined
+const own=(o,k)=>Object.prototype.hasOwnProperty.call(o,k)
+const alphabet='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
+export function validMint(id){
+  if(typeof id!=='string'||id.length<32||id.length>44)return false
+  // Decode the length without depending on BigInt support in older WebViews.
+  const bytes=[]
+  for(const c of id){
+    let carry=alphabet.indexOf(c)
+    if(carry<0)return false
+    for(let i=0;i<bytes.length;i++){
+      carry+=58*bytes[i]
+      bytes[i]=carry&255
+      carry>>=8
+    }
+    while(carry){bytes.push(carry&255);carry>>=8}
+  }
+  return bytes.length>0&&bytes.length+id.match(/^1*/)[0].length===32
+}
+export const evmId=id=>typeof id==='string'&&/^0x[a-f0-9]{40}$/i.test(id)&&!/^0x0+$/i.test(id)
+const denom=id=>/^(?:u[a-z0-9]{2,24}|ibc\/[A-F0-9]{64}|factory\/osmo1[a-z0-9]{38,64}\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*)$/.test(id)&&id.length<=192
+export const registeredDenom=id=>own(osmosis,id)&&denom(id)
+export function providerId({chain,assetId}){
+  if(typeof assetId!=='string')return null
+  if(assetId==='@native'){
+    if(own(wrapped,chain))return wrapped[chain]
+    if(own(cosmosDenoms,chain)&&registeredDenom(cosmosDenoms[chain]))return cosmosDenoms[chain]
+  }
+  if(chain==='solana'&&validMint(assetId))return assetId
+  if((chain==='ethereum'||chain==='arbitrum')&&evmId(assetId))return assetId.toLowerCase()
+  if(chain==='osmosis'&&(registeredDenom(assetId)||/^(ibc|factory)\//.test(assetId)&&denom(assetId)))return assetId
+  return null
+}
+export function identity({chain,mint,assetId=mint}){
+  return {chain,assetId:evmId(assetId)?assetId.toLowerCase():assetId}
+}
+export function spotKey(asset,unit){
+  const {chain,assetId}=identity(asset)
+  return unit+':'+chain+':'+assetId
+}
+
+// Pegs use the base asset's price and history, even at a 1:1 ratio.
+export function usesDirectPrice({pegged,multiplier=1}){
+  return !pegged&&multiplier===1
+}
+
+// A token observed by a balance scan does not thereby become a public
+// price target. Only config-owned rules, natives and registered denoms do.
+export function confirmedAsset(asset){
+  if(!asset||!usesDirectPrice(asset))return false
+  if(asset.mint!=='@native'&&!asset.quoteApproved&&
+     !(asset.chain==='osmosis'&&registeredDenom(asset.mint)))return false
+  return !!providerId(identity(asset))
+}

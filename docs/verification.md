@@ -1,5 +1,31 @@
 # 驗證範圍
 
+## 分鏈報價驗證（2026-12-17 UTC）
+
+### 可重現測試
+
+- `TZ=UTC node --test tests/*.test.mjs` 和 `TZ=Asia/Taipei node --test tests/*.test.mjs` 各通過 281 項。[25 項分鏈測試](../tests/price-router.test.mjs)使用固定回應與可控制的時鐘，涵蓋跨鏈同址、流動池選擇、缺價合批、不同幣別與資產清單並行、重複匯率請求合併、單筆報價寫入順序、限流與恢復、過期保護、股票倍率、取消與背景快取。另驗證修改 `peg` 後依基準資產重算估值與走勢，包含離線、1 比 1 掛鉤和基準缺價的情況。原有圖表、損益與股票模式仍納入測試。
+- Chromium 執行 `tests/ui.cjs` 與 `tests/languages.cjs`。模擬 Android 橋接及獨立工作頁，檢查原有授權、拒絕與撤回、未知 mint 排除、選填金鑰、來源詳情、前景輪詢、背景工作與語言切換。另驗證切回 App 時只有分鏈資產也會更新報價，且不啟動鏈上同步。啟動同步新增 SPCX 持倉時，會補查股價和走勢、保留既有訂閱，並略過已查詢的 Jupiter 報價。新授權文案提供繁中、簡中及英文，其他語言先用英文。
+- Android API 35 類別編譯與 `tests/native/run.sh`。新增 [PriceGrantTest](../tests/native/PriceGrantTest.java) 檢查自動與手動更新的授權範圍、進度資料、金鑰格式、跨鏈誤用、50／30／18 批次邊界、越權網址、額外欄位及取消。CI 的 Android Preview 執行 Node 測試、`assembleRelease` 和 `lintRelease`，測試不依賴線上行情。
+
+### 正式服務抽查
+
+以下使用開發環境的 HTTPS 請求，只帶公開資產識別碼及必要參數，未使用錢包、私人金鑰或付費方案。價格僅供核對回應格式。正式服務抽查與 CI 分開。
+
+| 服務 | 觀察結果 |
+| --- | --- |
+| Jupiter | 免金鑰 `GET /price/v3?ids=…` 回 HTTP 200。WSOL、USDC 以 mint 為鍵，WSOL 取樣含 `usdPrice: 58.15082672618543`、`blockId: 482691860`、`decimals: 9`、`liquidity`、`priceChange24h` 和 `createdAt`。回應有 `x-ratelimit-current`、`-remaining`、`-reset`。依官方 [Price V3](https://github.com/jup-ag/docs/blob/1cf655b0ec0215e12a8fd24e363e2b5fc2345d91/price/index.mdx)、[OpenAPI](https://github.com/jup-ag/docs/blob/1cf655b0ec0215e12a8fd24e363e2b5fc2345d91/openapi-spec/price/v3/price.yaml) 和[限額文件](https://github.com/jup-ag/docs/blob/1cf655b0ec0215e12a8fd24e363e2b5fc2345d91/portal/rate-limits.mdx)核對每批 50 個、免金鑰每秒 0.5 次。未壓測限額。 |
+| 股票代幣 | 以 CoinGecko 三個正式 ID 的 `platforms.solana` 取得公開 mint，再由 Jupiter 批次取回 SPCXx、NVDAx、NVDAon。另用 Solana 主網 `getMultipleAccounts` 比對這三個公開 mint 的顯示倍率。NVDAx 的 `usdPrice` 136.45185295634633 × 有效倍率 1.0028200945446666 等於 `usdPricePrescaled` 136.83666008247818。兩者與 `stockData.price` 135.93 含義不同。保留[精簡的真實回應](../tests/fixtures/jupiter-stock.json)，測試用顯示數量乘 `usdPrice`，並核對兩家發行商的每股均價。 |
+| Osmosis SQS | `GET /tokens/prices?base=uosmo` 與多個完整 denom 的逗號批次均為 HTTP 200。OSMO、TIA、ATOM、SEI 和 Token Factory allUSDC 有值。回傳結構為「完整 base → 完整報價 denom → 十進位字串」。報價鍵為 `factory/osmo147h5x9pcj7lm0cttlaefx6sqq5vdfnmwfcqxkmjd7exqm9gc7grqhr75m0/alloyed/allUSDC`。TIA 樣本為 `"0.251869441854468421057425329811403232"`。UX／UMEE 對應的 IBC 鍵回傳 `{}`，應視為缺價。已核對 [Chain Registry](https://github.com/cosmos/chain-registry/blob/master/osmosis/assetlist.json) 的完整映射。無法區分 SQS 內部是否動用備援。 |
+| CoinGecko | `GET /api/v3/simple/price` 以 `usd-coin` 及 `twd,usd` 回 HTTP 200。取樣包含 `twd: 33.1037654283976`、`usd: 0.9995943325038833`、`last_updated_at: 1797529014` 及兩種 24 小時變動。另查三個股票代幣 ID 均有美元報價。 |
+| DEX Screener | 使用兩條鏈各自的正式 WETH，分別呼叫 `/tokens/v1/ethereum/{address}`、`/tokens/v1/arbitrum/{address}`。開發環境的 CONNECT 通道均回 HTTP 403，未接觸來源伺服器。兩條鏈的格式、流動池過濾和備援只通過模擬測試，仍需在可直連的網路核對正式回應。 |
+
+另讓實際 `PriceRouter` 透過 curl 直接讀取 Jupiter、SQS 及 CoinGecko 正式回應。八個公開資產中有七個取得 TWD 價格，當輪 USD/TWD 為 33.1185。UX 回傳空物件，該次刻意未傳備援 ID，確認沒有產生零價。再以舊版 UX 的 CoinGecko ID `ux-chain` 重跑，除了匯率，只補查這個缺價 ID，HTTP 200 仍無有效價格。另查 `umee` 只收到過期資料，沒有改用相近代號補價。服務錯誤、冷卻與恢復另以固定資料驗證。
+
+### 尚待驗證
+
+開發環境亦阻擋 Jupiter 文件網站、DEX Screener 文件及 Osmosis 端點文件網站。Jupiter 規格另由官方文件原始碼確認。尚未在實體 Android 手機、個人 Jupiter 金鑰、實際股票拆分生效瞬間或真實斷線切網下測試。SQS 的 UX 報價可用性與 DEX Screener 兩條鏈的正式資料仍待確認。
+
 ## 邏輯與資料相容性
 
 使用 Node.js 22.12 以上，在專案根目錄執行以下指令。
@@ -8,7 +34,7 @@
 node --test tests/*.test.mjs
 ```
 
-UTC 及 Asia/Taipei 各 254 項通過。包含原 CLI 範本的重複投資組合、註解和擴充欄位、二次匯入、資產配置回推、報價快取、成本優先順序、失敗續讀、去重與七條鏈的模擬節點回應。另以模擬節點測試連續 9 次限流、155 秒等待、213 筆明細分批完成、暫停與重複分頁防護。另測同一筆明細連續收到 15 次 HTTP 或 JSON 限流，確認依序輪過主節點與兩個核准的備援共五圈後成功，整個過程只計入一筆明細。已檢查只查餘額時也會持續輪替、所有節點限流時自動回到主節點、手動暫停可中止倒數，以及已核對與待查的交易筆數。另用 Solana 公開系統程式地址呼叫主網 getBalance、getSignaturesForAddress 和 getTransaction，三項均收到有效回覆。沒有使用任何個人錢包進行實測。
+UTC 及 Asia/Taipei 各 281 項通過。包含原 CLI 範本的重複投資組合、註解和擴充欄位、二次匯入、資產配置回推、報價快取、成本優先順序、失敗續讀、去重與七條鏈的模擬節點回應。另以模擬節點測試連續 9 次限流、155 秒等待、213 筆明細分批完成、暫停與重複分頁防護。另測同一筆明細連續收到 15 次 HTTP 或 JSON 限流，確認依序輪過主節點與兩個核准的備援共五圈後成功，整個過程只計入一筆明細。已檢查只查餘額時也會持續輪替、所有節點限流時自動回到主節點、手動暫停可中止倒數，以及已核對與待查的交易筆數。另用 Solana 公開系統程式地址呼叫主網 getBalance、getSignaturesForAddress 和 getTransaction，三項均收到有效回覆。沒有使用任何個人錢包進行實測。
 
 用模擬 SPCXx 驗證 3,000 筆小額交易、不同穩定幣買入、部分賣出、清倉、原始及顯示數量不同、缺少部分付款和匯率。在 Chromium 驗證手動總成本的儲存與移除、補回付款前的確認、隱藏金額、切換 USD／TWD 和單筆交易仍在等待時，已下載交易的成本可先顯示。
 

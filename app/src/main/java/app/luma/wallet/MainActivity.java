@@ -27,7 +27,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public final class MainActivity extends Activity {
     private static final int PICK = 20, EXPORT = 21, FOLDER = 22;
     private final ExecutorService disk = Executors.newSingleThreadExecutor();
-    private final ExecutorService downloads = Executors.newFixedThreadPool(3);
+    private final ExecutorService downloads = Executors.newFixedThreadPool(6);
     private final Map<String, Uri> journal = new HashMap<>();
     private WebView web;
     private FrameLayout frame;
@@ -52,6 +52,7 @@ public final class MainActivity extends Activity {
     private int pickerId = -1;
     private String exportText;
     private volatile boolean pricesAllowed;
+    private volatile Markets.Grant marketGrant=Markets.Grant.NONE;
     private volatile boolean stocksAllowed;
     private volatile boolean indicesAllowed;
     private volatile boolean bulletinsAllowed;
@@ -237,7 +238,7 @@ public final class MainActivity extends Activity {
         try {
             switch (op) {
                 case "quoteStart":
-                    QuoteSession quotes=QuoteService.start(this,value,pricesAllowed,stocksAllowed,indicesAllowed);
+                    QuoteSession quotes=QuoteService.start(this,value,pricesAllowed,stocksAllowed,indicesAllowed,marketGrant);
                     reply(id,true,quotes.snapshot());
                     if (!quotes.automatic) askForNotifications();
                     break;
@@ -442,6 +443,7 @@ public final class MainActivity extends Activity {
                 return;
             }
             if ("price".equals(op) || "indexPrice".equals(op)) {
+                final Markets.Grant grant=marketGrant;
                 downloads.execute(() -> {
                     try {
                         if ("indexPrice".equals(op)) {
@@ -449,7 +451,8 @@ public final class MainActivity extends Activity {
                             return;
                         }
                         if (!pricesAllowed) throw new IOException();
-                        reply(id,true,Markets.download(value,stocksAllowed));
+                        reply(id,true,Markets.download(value,stocksAllowed,grant,
+                            ()->pricesAllowed && grant==marketGrant && !QuoteService.hasSession(),()->vault.read("jupiter")));
                     } catch (Markets.HttpError e) {
                         reply(id,false,"行情服務回應 " + e.getMessage(),e.status,e.retryAfterMs);
                     } catch (Exception e) { reply(id,false,"暫時無法取得行情"); }
@@ -481,9 +484,28 @@ public final class MainActivity extends Activity {
                             runOnUiThread(MainActivity.this::applyAppearance);
                             break;
                         case "allow":
-                            stocksAllowed="stocks".equals(value);
-                            pricesAllowed=stocksAllowed || "yes".equals(value);
-                            if (!stocksAllowed) stockChannel.close();
+                            try {
+                                JSONObject options=value.startsWith("{")?new JSONObject(value):null;
+                                marketGrant=options==null?Markets.Grant.NONE:Markets.Grant.from(options.getJSONArray("assets"));
+                                stocksAllowed=options==null?"stocks".equals(value):options.getBoolean("stocks");
+                                pricesAllowed=options!=null || stocksAllowed || "yes".equals(value);
+                            } catch (JSONException invalid) {
+                                pricesAllowed=false;
+                                stocksAllowed=false;
+                                marketGrant=Markets.Grant.NONE;
+                                throw invalid;
+                            } finally {
+                                if (!stocksAllowed) stockChannel.close();
+                            }
+                            break;
+                        case "jupiterKey":
+                            if ("delete".equals(value)) vault.write("jupiter","");
+                            else if (!value.isEmpty()) {
+                                if (!pricesAllowed || marketGrant==Markets.Grant.NONE || !Markets.validKey(value))
+                                    throw new IOException();
+                                vault.write("jupiter",value);
+                            }
+                            out=vault.read("jupiter").isEmpty()?"no":"yes";
                             break;
                         case "bulletinAccess":
                         case "indexAccess":
@@ -503,7 +525,7 @@ public final class MainActivity extends Activity {
                             out=enabled?"yes":"no";
                             break;
                         case "read":
-                            if ("sync".equals(value)) throw new IOException();
+                            if (!"prices".equals(value)&&!"profile".equals(value)) throw new IOException();
                             out=vault.read(value);
                             break;
                         case "display": vault.updateDisplay(value); break;
@@ -516,7 +538,7 @@ public final class MainActivity extends Activity {
                             break;
                         case "retain": releaseFolders(value); break;
                         case "clear":
-                            pricesAllowed=false; stocksAllowed=false; indicesAllowed=false;
+                            pricesAllowed=false; stocksAllowed=false; indicesAllowed=false; marketGrant=Markets.Grant.NONE;
                             stockChannel.close();
                             indexChannel.close();
                             bulletinsAllowed=false;

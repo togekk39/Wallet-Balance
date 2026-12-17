@@ -3,6 +3,7 @@ import {CASH,stablePayment,cleanSum} from './chain.js'
 import {instrument, compareIssuers} from './equities.js'
 import {bound,startTolerance} from './chart.js'
 import {symbols as osmosisSymbols} from './vendor/osmosis.js'
+import {denomGecko} from './price-assets.js'
 
 // Pure valuation of the local wallet snapshot. Monetary values are display
 // estimates in the selected currency. Null means unknown, including for cost.
@@ -28,6 +29,8 @@ const byValue = (a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity)
 function descriptors(config, holdings) {
   const bases = new Map(Object.values(NATIVE).map(([symbol, id]) => [symbol, id]))
   const all = []
+  const owners=new Set(Object.keys(NATIVE).flatMap(k=>config[k]?.addresses||[])
+    .map(a=>String(a).toLowerCase()))
   for (const chain of new Set([...Object.keys(config), ...Object.keys(holdings)])) {
     if (!own(NATIVE, chain)) continue
     const cfg = config[chain] || {}
@@ -59,19 +62,20 @@ function descriptors(config, holdings) {
       const localSymbol=chain==='osmosis'&&own(osmosisSymbols,mint)?osmosisSymbols[mint]:null
       const label = rule.symbol || localSymbol || (mint.length > 16 ? mint.slice(0, 6) + '…' + mint.slice(-4) : mint)
       if (rule.symbol && rule.coingecko) bases.set(rule.symbol, rule.coingecko)
-      all.push({id: chain + ':' + mint, chain, mint, symbol: label, rule, qty})
+      const quoteApproved=rules.has(mint)&&!owners.has(mint.toLowerCase())&&!(rule.peg&&!rule.coingecko)
+      all.push({id: chain + ':' + mint, chain, mint, symbol: label, rule, qty,quoteApproved})
     }
   }
   return all.map(({rule, ...asset}) => {
     // Never infer a price query from an unconfigured address or raw mint.
     const sol = asset.chain === 'solana'
     const base = rule.peg?.base ?? rule.symbol
-    const coingecko = rule.coingecko || bases.get(base) || null
+    const coingecko = rule.coingecko || (asset.chain==='osmosis'&&!rule.peg&&denomGecko(asset.mint)) || bases.get(base) || null
     const multiplier = !rule.coingecko && rule.peg ? rule.peg.ratio : 1
     const underlying = instrument(rule)
     const stock = !!underlying || /xstock|ondo-tokenized/i.test(coingecko)
     return {
-      ...asset, coingecko, multiplier, stock, instrument:underlying,
+      ...asset, coingecko, multiplier, pegged:!!rule.peg&&!rule.coingecko, stock, instrument:underlying,
       target_pct: sol ? number(rule.target_pct) : null,
       excluded: sol && !!rule.exclude_from_subtotal_and_total,
       excludePnl: sol && !!(rule.exclude_from_pnl ?? rule.exclude_from_chain_summary),
@@ -177,7 +181,7 @@ function remainingCost(qty, changes, exclusions) {
 }
 
 function market(asset, quote, currency, now) {
-  const q = asset.coingecko ? quote(asset, currency) || {} : {}
+  const q = asset.coingecko||asset.quoteApproved||asset.chain==='osmosis' ? quote(asset, currency) || {} : {}
   const prices = new Map()
   const factor = asset.multiplier
   function record(time, price) {
@@ -195,7 +199,7 @@ function market(asset, quote, currency, now) {
   const change = price === null ? null : number(q.change)
   const value = asset.qty === 0 ? 0 : price !== null && known(asset.qty) ? number(price * asset.qty) : null
   const dayPnl = known(value) && known(change) && change > -100 ? number(value * change / (100 + change)) : null
-  return {...asset, price, change, dayPnl, time, series, value}
+  return {...asset, price, change, dayPnl, time, series, value,quoteInfo:q.quoteInfo}
 }
 
 // Journal deltas are in unscaled units. Only the current Token-2022 display
@@ -251,7 +255,7 @@ function converter(assets, quote, currency) {
       // quotes far apart in time instead of silently treating a stale price as FX.
       let rate = null
       for (const a of assets) {
-        if (!positive(a.price) || !a.coingecko) continue
+        if (!positive(a.price) || !a.coingecko&&!a.quoteInfo) continue
         const other = quote(a, source)
         if (positive(other?.price) && (!a.time || !other.time || Math.abs(a.time - other.time) <= AS_OF_LIMIT)) {
           rate = a.price / (other.price * a.multiplier)

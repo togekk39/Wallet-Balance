@@ -22,9 +22,9 @@ public final class QuoteService extends Service {
     private static volatile QuoteSession session;
     private static QuoteService owner;
 
-    static QuoteSession start(Context context,String plan,boolean prices,boolean stocks,boolean indices) throws JSONException {
+    static QuoteSession start(Context context,String plan,boolean prices,boolean stocks,boolean indices,Markets.Grant grant) throws JSONException {
         if (session!=null) return session;
-        QuoteSession next=new QuoteSession(plan,prices,stocks,indices);
+        QuoteSession next=new QuoteSession(plan,prices,stocks,indices,grant);
         session=next;
         try {
             context.startForegroundService(new Intent(context,QuoteService.class).putExtra("id",next.id));
@@ -89,7 +89,7 @@ public final class QuoteService extends Service {
             else startForeground(NOTICE,notification());
             run.publish();
             watchdog();
-            io=Executors.newFixedThreadPool(3);
+            io=Executors.newFixedThreadPool(6);
             runtime=LocalWeb.create(getApplicationContext(),new Bridge(run),()->finish("renderer"));
             runtime.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT,false);
             runtime.loadUrl(LocalWeb.ORIGIN+"quote-worker.html");
@@ -208,7 +208,7 @@ public final class QuoteService extends Service {
                         break;
                     case "price":
                         if (!task.prices) throw new IOException();
-                        result=Markets.download(value,task.stocks);
+                        result=Markets.download(value,task.stocks,task.grant,()->!task.finished,()->vault.read("jupiter"));
                         break;
                     case "indexPrice": result=Markets.downloadIndex(value,task.indices); break;
                     default: throw new IOException();

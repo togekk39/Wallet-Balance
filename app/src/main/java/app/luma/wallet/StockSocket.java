@@ -13,7 +13,7 @@ import org.json.*;
 final class StockSocket extends WebSocketListener {
     private static final Request REQUEST=new Request.Builder()
         .url("wss://streamer.finance.yahoo.com/?version=2")
-        .header("User-Agent","Luma/1.7.9 (Android; public quotes)").build();
+        .header("User-Agent","Luma/1.8.0 (Android; public quotes)").build();
     static final StockSocket INSTANCE=new StockSocket(new OkHttpClient.Builder()
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .pingInterval(20,TimeUnit.SECONDS).build());

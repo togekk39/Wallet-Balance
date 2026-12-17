@@ -228,7 +228,7 @@ async function run(){
    if(op==='display'){
      assert(session)
      display={...display,...JSON.parse(value)}
-     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','costExclusions'].includes(k)))
+     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','costExclusions'].includes(k)))
      store.profile=JSON.stringify({...JSON.parse(store.profile),...display})
      return ''
    }
@@ -293,6 +293,13 @@ async function run(){
    await p.waitForTimeout(120)
  }
  const count=op=>records.filter(r=>r[0]===op).length
+ // The gesture can end before the separate quote WebView is ready. Check
+ // actual bridge calls, including for the test that deliberately blocks one.
+ const waitForRequests=async(op,expected,finished=true)=>{
+   for(let i=0;i<80&&(count(op)<expected||finished&&quoteRun);i++)await p.waitForTimeout(50)
+   assert(count(op)>=expected,op+' did not reach the worker')
+   if(finished)assert(!quoteRun,'quote worker did not finish')
+ }
  const returnToApp=()=>p.evaluate(()=>{
    sessionStorage.quoteReturn='ready'
    window.onQuoteReturn()
@@ -646,6 +653,7 @@ async function run(){
  assert.equal(count('query'),rpcCount)
  const beforeRefresh=count('price')
  await pull(112,'pull')
+ await waitForRequests('price',beforeRefresh+1)
  await p.waitForSelector('#quoteDock',{state:'hidden'})
  assert(count('price')>beforeRefresh)
  assert(records.filter(r=>r[0]==='price').slice(beforeRefresh).some(r=>r[1].includes('/simple/price')))
@@ -1003,13 +1011,13 @@ arbitrum:
      holdings:{solana:{'@native':0,[mint]:0,[existing]:1}},rows:[],sync:{},dates:{},costs:{},nativeDetails:{}
    }
    await p.evaluate(()=>{sessionStorage.mockSocket='yes'})
-   for(const mode of ['quotes first','sync first','unchanged','disabled','turned off','cancelled']){
+   for(const mode of ['quotes first','sync first','routed','unchanged','disabled','turned off','cancelled']){
      const before=quoteStarts,urls=[]
      let releaseChain,releasePrices
      const delayChain=new Promise(resolve=>{releaseChain=resolve})
      const delayPrices=new Promise(resolve=>{releasePrices=resolve})
      const held=mode==='unchanged'?1:0
-     store.profile=JSON.stringify({...profile,holdings:{solana:{...profile.holdings.solana,[mint]:held}}})
+     store.profile=JSON.stringify({...profile,chainQuotes:mode==='routed',holdings:{solana:{...profile.holdings.solana,[mint]:held}}})
      store.prices='{}'
      batch=async(url,body)=>{
        await delayChain
@@ -1023,6 +1031,7 @@ arbitrum:
      }
      marketReply=async url=>{
        urls.push(url)
+       if(url.includes('jup.ag'))return {So11111111111111111111111111111111111111112:{usdPrice:80,blockId:1,liquidity:50000}}
        if(url.includes('/simple/price')){
          await delayPrices
          return {solana:{usd:80},'spacex-xstocks':{usd:10},'nvidia-xstock':{usd:20}}
@@ -1039,6 +1048,7 @@ arbitrum:
      if(mode!=='disabled'){
        assert(quoteRun?.automatic)
        const plan=JSON.parse(quoteRun.plan)
+       if(mode==='routed')assert.deepEqual(plan.assets,[{chain:'solana',assetId:'@native',coingecko:'solana'}])
        assert.equal(plan.tickers.includes('SPCX'),!!held)
        assert.equal(plan.charts.some(([,ticker])=>ticker==='SPCX'),!!held)
      }
@@ -1056,7 +1066,7 @@ arbitrum:
        assert.equal(quoteStarts,before+1)
        releasePrices()
      }
-     if(mode==='quotes first'||mode==='sync first'){
+     if(mode==='quotes first'||mode==='sync first'||mode==='routed'){
        for(let n=0;n<80&&!JSON.parse(store.prices).stocks?.SPCX;n++)await p.waitForTimeout(50)
        const spcx=JSON.parse(store.prices).stocks?.SPCX
        assert.equal(spcx?.price,125,mode)
@@ -1065,6 +1075,7 @@ arbitrum:
        assert.equal(urls.filter(url=>url.includes('/SPCX?')).length,1)
        assert.equal(urls.filter(url=>url.includes('/NVDA?')).length,1)
        assert.equal(urls.filter(url=>url.includes('/simple/price')).length,1)
+       assert.equal(urls.filter(url=>url.includes('jup.ag')).length,mode==='routed'?1:0)
        if(mode==='quotes first')await click('home')
        await p.locator('.big').filter({hasText:'$200.00'}).waitFor()
      }else{
@@ -1315,6 +1326,7 @@ arbitrum:
  let resumePrices
  marketReply=url=>url.includes('/simple/price')?new Promise(resolve=>{resumePrices=()=>resolve({})}):{}
  await pull()
+ await waitForRequests('price',beforePull+1,false)
  assert(count('price')>beforePull)
  assert.equal(await p.innerText('.periods .on'),'1年')
  await p.locator('#quoteDock').waitFor()
@@ -2528,6 +2540,89 @@ solana:
    console.log('PASS: consistent pan direction, live right drag and pinch, missing interior prices, latest viewport and stale replies')
  }
 
+ // Provider opt-in is separate from the existing public price permission.
+ {
+   const wrapped='So11111111111111111111111111111111111111112'
+   const configured='EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
+   const other='Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'
+   store.profile=JSON.stringify({raw:'fiat: [USD]\nsolana:\n  addresses: ['+owner+']\n  tokens:\n    '+configured+': {symbol: USDC, coingecko: usd-coin}\n',
+     currency:'USD',online:true,rows:[],dates:{},holdings:{solana:{'@native':2,[configured]:3,[other]:1}},
+     nativeDetails:{},costs:{},receipts:{},sync:{},approvals:{}})
+   store.prices='{}'
+   const sent=[]
+   marketReply=url=>{
+     sent.push(url)
+     assert(!url.includes(other)&&!url.includes(owner))
+     if(url.includes('/price/v3?'))return {
+       [wrapped]:{usdPrice:80,liquidity:50000,blockId:1},
+       [configured]:{usdPrice:1,liquidity:25000,priceChange24h:.02,blockId:2}}
+     if(url.includes('market_chart'))return {prices:[[Date.now()-86400000,1],[Date.now()-10000,1]]}
+     return {solana:{usd:70},'usd-coin':{usd:1}}
+   }
+   await load()
+   await click('wallet');await click('prices')
+   await p.locator('[data-action=routePrices]').waitFor()
+   assert(!sent.some(url=>url.includes(configured)||url.includes('jup.ag')))
+   await click('routePrices')
+   assert.match(await p.innerText('#modal'),/Jupiter[\s\S]*DEX Screener[\s\S]*Osmosis SQS/)
+   await screen('chain-consent')
+   await click('close')
+   assert(!JSON.parse(store.profile).chainQuotes)
+   await click('prices');await click('routePrices');await click('ok')
+   for(let i=0;i<80&&(!sent.some(u=>u.includes('jup.ag'))||quoteRun);i++)await p.waitForTimeout(50)
+   assert(JSON.parse(store.profile).chainQuotes)
+   const requested=sent.filter(url=>url.includes('jup.ag'))
+   assert.equal(requested.length,1)
+   assert.deepEqual(new URL(requested[0]).searchParams.get('ids').split(',').sort(),[configured,wrapped])
+   assert.equal(JSON.parse(store.prices).spots['USD:solana:@native'].price,80)
+   await click('prices');await screen('chain-settings')
+   await click('sourceReport')
+   assert.match(await p.innerText('#modal'),/Jupiter[\s\S]*取得時間/)
+   await screen('chain-sources')
+   await click('close');await click('prices');await click('jupiterKey')
+   await p.locator('#jupiterSecret').fill('test-public-fixture')
+   await click('ok')
+   await p.locator('[data-action=legacyPrices]').waitFor()
+   assert(records.some(([op,key])=>op==='jupiterKey'&&key==='test-public-fixture'))
+   assert(!JSON.stringify(store).includes('test-public-fixture'))
+   await click('close');await click('home')
+   await p.locator('.big').filter({hasText:'$163.00'}).waitFor()
+   await p.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))
+   await p.waitForTimeout(200)
+   assert.equal(sent.filter(u=>u.includes('jup.ag')).length,1)
+   for(let i=0;i<115&&sent.filter(u=>u.includes('jup.ag')).length<2;i++)await p.waitForTimeout(100)
+   const visible=sent.filter(u=>u.includes('jup.ag')).length
+   assert.equal(visible,2)
+   assert(!sent.some(u=>u.includes('test-public-fixture')))
+   // Android can restore WebView visibility while the lock screen still has focus.
+   await p.evaluate(()=>{sessionStorage.quoteReturn='pending'})
+   await p.waitForTimeout(5200)
+   assert.equal(sent.filter(u=>u.includes('jup.ag')).length,visible)
+   // An automatic plan with only routed assets has no legacy IDs or tickers.
+   const starts=quoteStarts,queries=count('query'),requests=count('price')
+   await returnToApp()
+   await waitForRequests('price',requests+1)
+   assert.equal(quoteStarts,starts+1)
+   assert.equal(count('query'),queries)
+   assert.equal(sent.filter(u=>u.includes('jup.ag')).length,visible+1)
+   await click('wallet');await click('prices')
+   await click('legacyPrices')
+   for(let i=0;i<80&&quoteRun;i++)await p.waitForTimeout(50)
+   assert.equal(JSON.parse(store.profile).chainQuotes,false)
+   assert.equal(sent.filter(u=>u.includes('jup.ag')).length,visible+1)
+   await click('prices');await click('disable')
+   const disabled=sent.length
+   await click('home')
+   await p.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))
+   await p.waitForTimeout(400)
+   assert.equal(sent.length,disabled)
+   assert(!JSON.parse(store.profile).online)
+   assert.deepEqual(errors,[])
+   marketReply=null
+   console.log('PASS: routing opt-in, scoped worker, unknown mint exclusion, sources and revocation')
+ }
+
+
  // Public indices and bulletin feeds have independent consent and never use wallet queries.
  const baseRequests=count('query'),basePrices=count('price'),baseIndices=count('indexPrice')
  const profile={raw:`fiat: [TWD]\ninclude_sol_stake: true\nsolana:\n  addresses: [${owner}]\ntia:\n  addresses: [celestia1${'x'.repeat(38)}]\nethereum:\n  addresses: [0x${'a'.repeat(40)}]\n`,
@@ -2598,6 +2693,7 @@ solana:
  await p.evaluate(()=>scrollTo(0,0))
  const beforeIndexPull=count('indexPrice')
  await pull(112,'',175)
+ await waitForRequests('indexPrice',beforeIndexPull+7)
  await p.waitForSelector('#quoteDock',{state:'hidden'})
  assert.equal(count('indexPrice'),beforeIndexPull+7)
  await click('indexSettings');await click('stopIndices')

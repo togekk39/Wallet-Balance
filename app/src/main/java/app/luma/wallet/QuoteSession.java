@@ -1,15 +1,21 @@
 package app.luma.wallet;
 
 import java.util.UUID;
+import java.util.Arrays;
+import java.util.Iterator;
+import java.util.List;
 import java.util.function.Consumer;
 import org.json.*;
 
-/** One public market refresh at startup or by hand. No addresses or wallet access.
+/** One manual or automatic public market refresh. No owner addresses or wallet access.
  * The plan stays in memory, only an opaque ID is sent through Android IPC. */
 final class QuoteSession {
+    private static final List<String> PLAN_FIELDS=Arrays.asList(
+        "unit","ids","assets","charts","tickers","basket","days","indices","window","automatic");
     final String id=UUID.randomUUID().toString();
     final String plan;
     final boolean prices, stocks, indices, automatic;
+    final Markets.Grant grant;
     private Consumer<String> listener;
     private int revision;
     int hits, charts, done, total, checkpoint;
@@ -18,12 +24,22 @@ final class QuoteSession {
     String reason="";
 
     QuoteSession(String plan, boolean pricesAllowed, boolean stocksAllowed, boolean indicesAllowed) throws JSONException {
+        this(plan,pricesAllowed,stocksAllowed,indicesAllowed,Markets.Grant.NONE);
+    }
+    QuoteSession(String plan,boolean pricesAllowed,boolean stocksAllowed,boolean indicesAllowed,Markets.Grant allowed) throws JSONException {
         this.plan=plan;
         JSONObject request=new JSONObject(plan);
+        for(Iterator<String> fields=request.keys();fields.hasNext();)
+            if(!PLAN_FIELDS.contains(fields.next()))throw new JSONException("Unexpected plan field");
+        if(request.has("automatic") && !(request.opt("automatic") instanceof Boolean))
+            throw new JSONException("Invalid automatic flag");
         automatic=request.optBoolean("automatic");
         prices=request.has("unit");
         stocks=request.has("tickers") && request.getJSONArray("tickers").length()>0;
         indices=request.getJSONArray("indices").length()>0;
+        if (request.has("assets") && (!prices || !pricesAllowed || !(request.opt("assets") instanceof JSONArray)))
+            throw new JSONException("Missing market permission");
+        grant=allowed.subset(request.optJSONArray("assets"));
         if ((!prices && !indices) || (prices && !pricesAllowed) ||
             (stocks && (!prices || !stocksAllowed)) || (indices && !indicesAllowed))
             throw new JSONException("Market permission required");
