@@ -57,18 +57,21 @@ def matches(files, query):
 
 
 def deploy(commit, files):
-    # GITHUB_TOKEN pushes do not trigger GitHub Pages by themselves.
-    subprocess.run(["gh", "api", "-X", "POST", API, "--silent"], check=True)
+    # GitHub can queue a branch build on push. A second request cancels it.
+    # Allow the queue to catch up before requesting a missing build on token pushes.
+    requested = False
     for attempt in range(36):
         time.sleep(5)
         status = subprocess.run(["gh", "api", API + "/latest"], stdout=subprocess.PIPE)
         if status.returncode:
             continue
         build = json.loads(status.stdout)
-        if build["commit"] != commit:
+        if build["commit"] != commit or build["status"] == "errored":
+            if attempt >= 2 and not requested:
+                print(f"Requesting missing or failed Pages build for {commit}")
+                subprocess.run(["gh", "api", "-X", "POST", API, "--silent"], check=True)
+                requested = True
             continue
-        if build["status"] == "errored":
-            raise RuntimeError(f"Pages build failed for {commit}")
         if build["status"] == "built" and matches(files, f"build={commit}&try={attempt}"):
             print(f"Verified {URL} and all three assets against {commit}")
             return

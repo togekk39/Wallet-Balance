@@ -46,7 +46,7 @@ git diff -- app/src/main/assets/vendor
 
 1. [Android Preview](.github/workflows/android-preview.yml) 的 `web` 工作依提交分別執行邏輯測試、`npm run web` 及攔截網路的交易介面測試。共用 UI、錢包介面及授權條款打包在 `build/onekey/`。通過後保留 `Luma-OneKey-<commit>` 成品 30 天。重建相同的版本標記可在 `trading/` 執行 `LUMA_WEB_REVISION=$(git rev-parse HEAD) npm run web`。
 2. 只有原始儲存庫的 `codex/walletconnect-trading` 與包含此工作流程的 `main` 可發布。一般推送的多筆提交按第一父系順序逐一部署。手動執行只建置當次選定的分支頂端，PR 事件與分支副本無權部署。限制發布分支的寫入權限，勿把 API 金鑰或測試帳戶加入網頁。
-3. `pages` 工作與 Android 簽署分開，僅要求 `contents: write` 與 `pages: write`。[發布腳本](.github/publish-pages.py) 核對來源提交後，只將 `index.html`、`desk.js`、`desk.css`、`LICENSES.txt` 和空白 `.nojekyll` 推到 `gh-pages`，再呼叫 GitHub Pages 建置 API。請勿直接修改發布分支。
+3. `pages` 工作與 Android 簽署分開，僅要求 `contents: write` 與 `pages: write`。[發布腳本](.github/publish-pages.py) 核對來源提交後，只將 `index.html`、`desk.js`、`desk.css`、`LICENSES.txt` 和空白 `.nojekyll` 推到 `gh-pages`，等待 GitHub 自動建置。若 15 秒後仍未排入該版本或建置失敗，才呼叫 Pages API 補送一次。請勿直接修改發布分支。
 4. HTML 以 SHA-384 鎖定腳本和樣式。每次部署後，CI 核對 Pages 建置的提交，再比對公開網址的四個檔案。若比對逾時或失敗，請先查看 Pages 的部署紀錄，再重跑失敗工作。重跑舊提交會略過已有較新後代的版本。可執行 `python3 -B tests/pages.py` 驗證發布順序、重跑、檔案白名單與遠端內容比對。
 
 使用者在 OneKey 內建瀏覽器核對網址後直接授權。頁面拒絕 HTTP、檔案網址與內嵌框架。瀏覽器的授權和本機 App 各自獨立。網站不讀取 Android 金庫、YML 或自訂 API key。公開 API 的 CORS、地區或流量限制仍適用。

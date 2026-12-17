@@ -67,7 +67,7 @@ class Pages(unittest.TestCase):
             self.assertEqual(git("rev-parse", "origin/gh-pages"), head)
             self.assertEqual(deploy.call_count, 3)
 
-    def test_request_build_then_verify_every_file_and_retry_stale_content(self):
+    def test_branch_build_verifies_every_file_and_retries_stale_content(self):
         files = {name: name.encode() for name in pages.FILES}
         responses = [b"old", *files.values()]
         def request(args, **kwargs):
@@ -77,10 +77,24 @@ class Pages(unittest.TestCase):
             return CompletedProcess(args, 0, responses.pop(0))
         with patch.object(pages.time, "sleep"), patch.object(pages.subprocess, "run", side_effect=request) as run:
             pages.deploy("site", files)
-            self.assertEqual(run.call_args_list[0].args[0][2:5], ["-X", "POST", pages.API])
+            self.assertFalse(any("POST" in call.args[0] for call in run.call_args_list))
             self.assertEqual(responses, [])
             with patch.object(pages, "matches", return_value=False), self.assertRaises(RuntimeError):
                 pages.deploy("site", files)
+
+    def test_missing_build_requested_once_after_grace_period(self):
+        for commit, status in [("older", "built"), ("site", "errored")]:
+            posted = []
+            def request(args, **kwargs):
+                if "POST" in args:
+                    posted.append(args)
+                    return CompletedProcess(args, 0)
+                build = {"commit": "site", "status": "built"} if posted else {"commit": commit, "status": status}
+                return CompletedProcess(args, 0, json.dumps(build))
+            with patch.object(pages.time, "sleep") as wait, patch.object(pages.subprocess, "run", side_effect=request):
+                pages.deploy("site", {})
+                self.assertEqual(posted, [["gh", "api", "-X", "POST", pages.API, "--silent"]])
+                self.assertEqual(wait.call_count, 4)
 
 
 if __name__ == "__main__":
