@@ -2,7 +2,7 @@ import {canonicalId,refreshPrices,refreshHistory,backfillHistory} from './quotes
 import {refreshStocks,stockQuote} from './equities.js'
 import {indexFeed} from './indices.js'
 
-// Freeze the public targets at the time of the gesture. Never serialize a
+// Freeze the public targets when the update starts. Never serialize a
 // portfolio, token account, quantity, URL or an activity's navigation stack.
 export function quotePlan(assets,unit,targets,days,indices=[],range=null){
   const plan={days,indices}

@@ -55,6 +55,21 @@ const launchLabels={
 }
 export const launchLabel=()=>launchLabels[locale]||launchLabels.en
 
+const launchQuotesLabels={
+  'zh-TW':'啟動時更新報價','zh-CN':'启动时更新报价',en:'Refresh prices at startup',
+  es:'Actualizar precios al iniciar','es-419':'Actualizar precios al abrir la app',
+  fr:'Actualiser les cours au démarrage',de:'Kurse beim Start aktualisieren',
+  it:'Aggiorna i prezzi all’avvio',pt:'Atualizar preços ao iniciar',
+  nl:'Koersen bijwerken bij het opstarten',pl:'Aktualizuj ceny przy uruchomieniu',
+  ru:'Обновлять котировки при запуске',tr:'Başlangıçta fiyatları güncelle',
+  ja:'起動時に価格を更新',ko:'앱 시작 시 가격 업데이트',
+  hi:'ऐप खोलते ही कीमतें अपडेट करें',id:'Perbarui harga saat aplikasi dibuka',
+  vi:'Cập nhật giá khi mở ứng dụng',th:'อัปเดตราคาเมื่อเปิดแอป',
+  ar:'تحديث الأسعار عند بدء التشغيل',sw:'Sasisha bei wakati wa kuanza',
+  af:'Werk pryse by wanneer die toepassing begin',yo:'Ṣe ìmúdójúìwọ̀n iye owó nígbà ìbẹ̀rẹ̀'
+}
+export const launchQuotesLabel=()=>launchQuotesLabels[locale]||launchQuotesLabels.en
+
 const launchHints={
   'zh-TW':'啟動時會在背景同步已授權的鏈，可在設定中關閉。',
   'zh-CN':'启动时会在后台同步已授权的链，可在设置中关闭。',

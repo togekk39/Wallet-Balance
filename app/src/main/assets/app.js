@@ -1,4 +1,4 @@
-import {uiText,cancelQuoteLabel,locale,packs,languages,launchLabel,launchHintText,costWarning,applyLanguage,receiptText,stockText} from './language.js'
+import {uiText,cancelQuoteLabel,locale,packs,languages,launchLabel,launchQuotesLabel,launchHintText,costWarning,applyLanguage,receiptText,stockText} from './language.js'
 import {observeLogos} from './lazy-logos.js'
 import {orderView} from './order-view.js'
 import {pullToRefresh} from './pull.js'
@@ -88,7 +88,7 @@ function derive(){
   }
 }
 async function save(patch,repaint=true){
-  if(manual&&['raw','currency','stockView','equityLive','equityApproved','online'].some(k=>k in patch))
+  if(activeQuotes&&['raw','currency','stockView','equityLive','equityApproved','online'].some(k=>k in patch))
     await stopQuotes()
   const preferencesOnly=Object.keys(patch).every(k=>['currency','online','stockView','equityLive','equityApproved','costExclusions'].includes(k))
   if(activeSync&&preferencesOnly){
@@ -291,7 +291,7 @@ function graph(item,kind='value',home=false){
     ${home&&personal()?`<button type="button" ${attr('quoteStatus')} class="quoteBadge" aria-haspopup="dialog" hidden>${icon('info',15)}<span></span></button>`:''}
     ${!price&&!(home&&personal())?privacyButton():''}
     ${switchable?viewSwitch(true):''}</div>${switchable&&!home&&state.stockView?priceSwitch():''}`
-  const pending=index?feed.loading(item.id)||manual?.plan?.indices.includes(item.id):historyState?.key===chartKey()&&historyState.loading&&!qty
+  const pending=index?feed.loading(item.id)||activeQuotes?.plan?.indices.includes(item.id):historyState?.key===chartKey()&&historyState.loading&&!qty
   const unavailable=index?feed.failed(item.id,requestedDays()):historyState?.key===chartKey()&&historyState.missing&&!qty
   const limited=online&&historyLimit(index)
   const help=noBalance?uiText('同步或匯入餘額後即可查看走勢'):noId?uiText('請在錢包設定這個代幣的 CoinGecko ID'):
@@ -733,7 +733,7 @@ let feed
 async function indexAccess(change=''){
   if(change==='no'||change==='yes')await stopQuotes()
   const allowed=await call('indexAccess',change)==='yes'
-  const next=allowed?indexFeed(cache,async url=>JSON.parse(await call('indexPrice',url)),()=>feed===next&&!manual):null
+  const next=allowed?indexFeed(cache,async url=>JSON.parse(await call('indexPrice',url)),()=>feed===next&&!activeQuotes):null
   feed=next
 }
 function indexSettings(){
@@ -793,7 +793,7 @@ function indexDetail(id){
 }
 async function refreshIndices(force=false,history=false){
   const current=feed, target=route(), single=target.page==='index'
-  const visible=()=>feed===current&&route()===target&&!document.hidden&&!manual
+  const visible=()=>feed===current&&route()===target&&!document.hidden&&!activeQuotes
   if(!current||!visible()||(!single&&target.page!=='market'))return
   const ids=single?[target.id]:benchmarks.map(b=>b.id)
   const days=single&&history?requestedDays():0
@@ -802,7 +802,7 @@ async function refreshIndices(force=false,history=false){
     const pending=current.loading(single?target.id:undefined)
     if(single&&pending)renderMarket()
     const changed=await task
-    if(feed!==current||manual)return
+    if(feed!==current||activeQuotes)return
     if(visible()&&(pending||changed||force))single?renderMarket():paintIndices()
     if(changed||current.blocked())await call('prices',JSON.stringify(cache))
   }catch(e){fail(e)}
@@ -1023,7 +1023,7 @@ async function refreshBulletins(force=false){
     if(await task&&f===notices){
       // A bulletin may finish alongside a service checkpoint in the same
       // encrypted file. Write only after adopting the service's last prices.
-      while(manual)await manual.task
+      while(activeQuotes)await activeQuotes.task
       if(f===notices)await call('prices',JSON.stringify(cache))
     }
   }catch(e){fail(e)}
@@ -1291,7 +1291,7 @@ async function setLanguage(code){
     delete $('nav').dataset.tab
     render()
     activeSync?.paint()
-    if(manual?.snapshot)paintQuotes()
+    if(activeQuotes?.snapshot)paintQuotes()
     if(syncResult)showDock(true)
     const setting=$('[data-action="languages"]')
     setting?.scrollIntoView({block:'nearest'})
@@ -1317,7 +1317,7 @@ function wallet(){
     <p>${uiText('匯入原有的 YML 檔，或手動加入公開地址。請勿輸入私鑰或助記詞。')}</p>
     ${btn('import',icon('import',19)+uiText('匯入 YML 設定'),'','primary')}
     ${btn('new',icon('plus',18)+uiText('手動建立'),'','soft')}</section>`+
-    resourceRows()+launchSwitch()+actionRow('start','shield',uiText('資料加密保存在這台裝置'),uiText('查看示範帳戶與本機資料說明'))
+    resourceRows()+launchSwitches()+actionRow('start','shield',uiText('資料加密保存在這台裝置'),uiText('查看示範帳戶與本機資料說明'))
   const eps=endpoints(cfg)
   const chains=Object.keys(names).filter(k=>cfg[k])
   const total=chains.reduce((n,k)=>n+(cfg[k].addresses||[]).length,0)
@@ -1339,7 +1339,7 @@ function wallet(){
       return btn('edit',`${mark(({solana:'SOL',ethereum:'ETH',arbitrum:'ARB',tia:'TIA',sei:'SEI',osmosis:'OSMO',ux:'UX'})[key])}
         <span class="stretch">${names[key]}<small>${desc}</small></span><small>${list.length} ${uiText('個地址')}</small>${icon('right',17)}`,key,'actionrow chainRow')
     }).join('')||emptyView(uiText('新增公開地址後就能查詢餘額。')))+
-    title(uiText('同步與行情'))+launchSwitch()+
+    title(uiText('同步與行情'))+launchSwitches()+
     actionRow('report','history',uiText('最近同步紀錄'),uiText('查看各鏈進度與節點事件'))+
     actionRow('refresh','sliders',uiText('更新設定'),state.rows.length+uiText(' 筆本機交易 · 管理同步提示'))+
     actionRow('prices','market',uiText('公開行情'),state.online?uiText('已開啟 · 可查詢歷史走勢'):uiText('已關閉 · 僅使用本機價格'))+
@@ -1348,7 +1348,7 @@ function wallet(){
     title(uiText('本機資料'))+`<div class="fileActions">${files}</div>`+
     actionRow('files','folder',uiText('匯入本機資料'),uiText('CLI 餘額、交易紀錄、歷史價格'))+
     actionRow('raw','pen',uiText('編輯原始 YML'),uiText('代幣、投資組合、成本與進階設定'))+
-    btn('clear',uiText('清除本機資料'),'','remove')+note(uiText('Luma 1.7.8 · 本機加密儲存，僅提供唯讀查詢。'))
+    btn('clear',uiText('清除本機資料'),'','remove')+note(uiText('Luma 1.7.9 · 本機加密儲存，僅提供唯讀查詢。'))
 }
 function render(enter=false){
   const {page,id}=route()
@@ -1580,10 +1580,14 @@ function chooseChain(){
   sheet(uiText('單鏈同步'),note(uiText('選擇本次要更新的鏈。只會查詢此鏈已確認的節點。'))+
     (list||actionRow('wallet','pen',uiText('設定公開地址與 HTTPS 節點'),uiText('請確認網址與每一個地址格式正確'))))
 }
-// This preference belongs to the device. It never changes a node approval
-// or an in-flight job, even when toggled while the worker owns the profile.
-const launchMode=window.Luma?.launchSync?.()||'on'
-let autoSync=launchMode!=='off',showLaunchHint=false
+// Consume the launcher event once for both independent device preferences.
+// Neither switch grants access or changes an in-flight service.
+const freshLaunch=window.Luma?.takeLauncherStart?.()??false
+const launchSettings={
+  launchSync:window.Luma?.launchSync?.()??true,
+  launchQuotes:window.Luma?.launchQuotes?.()??true
+}
+let showLaunchHint=false
 function launchHint(){
   return showLaunchHint?`<aside class="launchHint"><span class="stretch">${esc(launchHintText())}</span>
     ${link('launchSettings',uiText('設定'))}${ib('dismissLaunch','close',uiText('關閉'))}</aside>`:''
@@ -1592,22 +1596,26 @@ function dismissLaunch(){
   showLaunchHint=false
   $('.launchHint')?.remove()
 }
-function launchSwitch(){
-  return `<button class="actionrow launchSync" data-action="launchSync" role="switch" aria-checked="${autoSync}">
-    <span class="tile">${icon('refresh',20)}</span>
-    <span class="stretch">${esc(launchLabel())}</span><span class="track" aria-hidden="true"></span></button>`
+function launchSwitches(){
+  const row=(key,glyph,label,hint='')=>
+    `<button class="actionrow launchSetting ${key}" data-action="${key}" role="switch" aria-checked="${launchSettings[key]}">
+      <span class="tile">${icon(glyph,20)}</span>
+      <span class="stretch">${esc(label)}${hint?'<small>'+esc(hint)+'</small>':''}</span>
+      <span class="track" aria-hidden="true"></span></button>`
+  return row('launchSync','refresh',launchLabel())+
+    row('launchQuotes','market',launchQuotesLabel(),state.online?'':uiText('公開行情')+' · '+uiText('尚未開啟'))
 }
-async function toggleLaunchSync(){
-  const next=!autoSync
-  await call('launchSync',next?'on':'off')
-  autoSync=next
+async function toggleLaunch(key){
+  const next=!launchSettings[key]
+  await call(key,next?'on':'off')
+  launchSettings[key]=next
   dismissLaunch()
-  document.querySelectorAll('.launchSync').forEach(el=>el.setAttribute('aria-checked',String(next)))
+  document.querySelectorAll('.launchSetting[data-action="'+key+'"]').forEach(el=>el.setAttribute('aria-checked',String(next)))
 }
 function refreshSheet(){
   if(!personal())return start()
   const approved=validApprovals(cfg,state.approvals)
-  sheet(uiText('更新資料'),launchSwitch()+actionRow('syncOne','refresh',uiText('單鏈同步'),uiText('選擇要查詢的區塊鏈'))+
+  sheet(uiText('更新資料'),launchSwitches()+actionRow('syncOne','refresh',uiText('單鏈同步'),uiText('選擇要查詢的區塊鏈'))+
     (Object.keys(approved).length?actionRow('resetPrompts','shield',uiText('恢復同步提示'),uiText('下次查詢各鏈時重新確認節點與範圍')):'')+
     title(uiText('價格與檔案'))+actionRow('prices','market',uiText('公開行情'),state.online?uiText('開啟中 · 更新價格與圖表'):uiText('尚未開啟'))+
     actionRow('files','folder',uiText('匯入本機資料'),uiText('餘額快取、交易檔、價格歷史'))+
@@ -2068,7 +2076,9 @@ async function followSync(snapshot,expand=true){
     clearDock()
     render()
   }
-  lazyHistory()
+  // Startup pricing owns the initial chart, including the decision to
+  // leave it offline. An automatic chain run must not start a second load.
+  if(!automatic)lazyHistory()
   const left=jobs.filter(j=>j.phase!=='done')
   if(!snapshot.failed&&!snapshot.reportFailed&&!left.length&&!skipped.length&&jobs.every(j=>j.remembered&&!j.needsApproval&&!j.warnings.length)){
     if(automatic&&!expanded)return
@@ -2144,10 +2154,10 @@ function prices(){
     actionRow('disable','offline',uiText('關閉公開行情'),uiText('保留本機價格與走勢'))+
     note(uiText('僅查詢公開價格，不會使用 YML 中自訂的報價網址或金鑰。')))
 }
-let manual=null
-const updating=()=>!!manual
+let activeQuotes=null
+const updating=()=>!!activeQuotes
 function paintQuotes(){
-  const s=manual?.snapshot
+  const s=activeQuotes?.snapshot
   if(!s||s.finished)return
   const label=s.total?uiText('正在取得歷史行情…')+' '+s.done+'/'+s.total:uiText('正在更新公開行情…')
   const dock=$('#quoteDock')
@@ -2170,7 +2180,7 @@ function paintQuotes(){
     uiText('縮小後可繼續使用 App。允許 Luma 顯示通知，即可在通知列查看進度。')
 }
 window.showQuotes=()=>{
-  if(!manual?.snapshot||manual.snapshot.finished||$('#quoteProgress'))return
+  if(!activeQuotes?.snapshot||activeQuotes.snapshot.finished||$('#quoteProgress'))return
   sheet(uiText('行情更新'),'<div id="quoteProgress"><strong id="quoteStage"></strong>'+
     '<progress class="chainMeter" aria-labelledby="quoteStage"></progress><small id="quoteCount"></small>'+
     '<p class="note" id="quoteHint"></p></div>')
@@ -2181,7 +2191,7 @@ window.showQuotes=()=>{
   paintQuotes()
 }
 async function stopQuotes(){
-  const run=manual
+  const run=activeQuotes
   if(!run)return
   run.cancelled=true
   await run.ready.catch(()=>{})
@@ -2193,10 +2203,10 @@ function followQuotes(start,plan){
   stopHistoryWake()
   ++refreshEpoch
   backfill=null
-  const run=manual={key:chartKey(),ready:start,plan}
+  const run=activeQuotes={key:chartKey(),ready:start,plan}
   historyState=plan?.charts?.length?{key:run.key,loading:true}:null
   async function follow(){
-    let checkpoint=0
+    let checkpoint=0,expanded=false
     try{
       let data=await start
       while(data){
@@ -2223,10 +2233,11 @@ function followQuotes(start,plan){
         if(!s.finished)await call('quoteCancel',s.id).catch(fail)
         await call('quoteAck',s.id).catch(fail)
       }
-      if($('#quoteProgress'))close()
+      expanded=!!$('#quoteProgress')
+      if(expanded)close()
       $('#quoteDock').hidden=true
       document.body.classList.remove('hasQuotes')
-      manual=null
+      activeQuotes=null
       if(run.backfill&&!run.cancelled&&customWindow())queueBackfill()
       historyState=plan?.charts?.length?{key:run.key,at:Date.now(),missing:s?.charts<s?.total}:null
       derive()
@@ -2239,18 +2250,23 @@ function followQuotes(start,plan){
         s?.reason==='timeout'?'已達 Android 背景同步時限。請回到 App 重新開始。':'暫時無法取得行情'
       return notify(uiText(message),5000)
     }
+    if(s.automatic&&!expanded&&(s.hits||s.charts))return
     notify(s.hits||s.charts?uiText('已取得')+' '+s.hits+' '+uiText('項報價')+'、'+s.charts+' '+uiText('組走勢，其餘保留快取'):
       uiText('行情未更新，已保留快取。請檢查網路與代幣識別碼'))
   }
   run.task=follow().catch(fail)
   return start.catch(()=>{})
 }
-function updateMarkets(scope='wallet'){
-  if(manual)return window.showQuotes()
+function updateMarkets(scope='wallet',automatic=false){
+  if(activeQuotes)return window.showQuotes()
   const indices=scope==='wallet'?[]:route().page==='index'?[route().id]:benchmarks.map(b=>b.id)
   const targets=scope==='indices'?null:quoteTargets(false,true)
   if(targets&&!liveStocks())targets.tickers.clear()
   const plan=quotePlan(model.assets,cur,targets,requestedDays(),indices,customWindow()?chartDetail.viewport:null)
+  if(automatic){
+    if(!plan.ids.length&&!plan.tickers.length)return
+    plan.automatic=true
+  }
   return followQuotes(call('quoteStart',JSON.stringify(plan)),plan)
 }
 pullToRefresh($('#main'),$('#pull'),
@@ -2276,7 +2292,7 @@ function lazyHistory(){
   }
   if(feed&&['market','index'].includes(route().page)){
     pendingPrice=setTimeout(async()=>{
-      if(manual)await manual.task
+      if(activeQuotes)await activeQuotes.task
       if(key===chartKey())refreshIndices(false,true)
     },100)
     return
@@ -2286,7 +2302,7 @@ function lazyHistory(){
     !(['asset','equity'].includes(route().page)&&metric==='qty')
   if(!relevant())return
   pendingPrice=setTimeout(async()=>{
-    if(updating())await manual.task
+    if(updating())await activeQuotes.task
     if(relevant()&&!updating()&&!customWindow())loadPrices().catch(fail)
   },200)
 }
@@ -2309,7 +2325,7 @@ document.addEventListener('visibilitychange',rollChartClock)
 // per chart runs at a time, with only the latest position waiting behind it.
 const pendingHistory=new Map()
 function queueBackfill(force=false){
-  if(manual){manual.backfill=true;return}
+  if(activeQuotes){activeQuotes.backfill=true;return}
   const screen=route(),key=chartKey()
   if(!screen.zoom){
     backfill=null
@@ -2332,7 +2348,7 @@ function queueBackfill(force=false){
   })
 }
 function currentWindow(job){
-  if(manual||job!==backfill||job.screen!==route()||job.key!==chartKey()||
+  if(activeQuotes||job!==backfill||job.screen!==route()||job.key!==chartKey()||
       job.storage!==cache||!chartDetail?.viewport.base)return false
   return job.screen.page==='index'?!!feed&&job.indices===feed:
     personal()&&state.online&&!(['asset','equity'].includes(job.screen.page)&&metric==='qty')
@@ -2475,7 +2491,7 @@ function quoteTargets(spotOnly,manualUpdate=false){
   return {history,tickers,candidates,stocks,basket}
 }
 async function loadPrices(force=false,spotOnly=false){
-  if(manual)return window.showQuotes()
+  if(activeQuotes)return window.showQuotes()
   const epoch=++refreshEpoch
   const unit=cur,days=requestedDays(),key=chartKey()
   const custom=customWindow()
@@ -2623,7 +2639,7 @@ async function action(key,id){
       if(personal())return refreshSheet()
       navigate('wallet','',true)
       return $('.launchSync')?.scrollIntoView({block:'center'})
-    case 'launchSync':return toggleLaunchSync()
+    case 'launchSync':case 'launchQuotes':return toggleLaunch(key)
     case 'resetPrompts':
       await save({approvals:{}})
       refreshSheet()
@@ -2740,15 +2756,17 @@ async function init(){
     const session=await call('syncWatch')
     const quotes=await call('quoteWatch')
     derive()
-    showLaunchHint=launchMode==='start'&&window.Luma?.takeLaunchHint?.()
+    const startChains=freshLaunch&&launchSettings.launchSync
+    showLaunchHint=startChains&&window.Luma?.takeLaunchHint?.()
     render()
     if(quotes)followQuotes(Promise.resolve(quotes))
+    else if(freshLaunch&&launchSettings.launchQuotes&&personal()&&state.online)updateMarkets('wallet',true)
     if(session)return await followSync(JSON.parse(session),!!window.Luma?.openSync?.())
-    if(!quotes)lazyHistory()
+    if(!freshLaunch&&!quotes)lazyHistory()
     if(!personal())return
     // Only a manual sync may request consent. One unapproved chain must
     // never block other chains or open a review sheet at startup.
-    const jobs=launchMode==='start'?syncPlan(cfg,state.approvals).filter(j=>j.remembered):[]
+    const jobs=startChains?syncPlan(cfg,state.approvals).filter(j=>j.remembered):[]
     if(!jobs.length)return recentReport(true).catch(fail)
     busy=true
     try{await sync(jobs,[],true,true)}

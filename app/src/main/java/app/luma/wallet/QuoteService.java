@@ -22,14 +22,14 @@ public final class QuoteService extends Service {
     private static volatile QuoteSession session;
     private static QuoteService owner;
 
-    static String start(Context context,String plan,boolean prices,boolean stocks,boolean indices) throws JSONException {
-        if (session!=null) return session.snapshot();
+    static QuoteSession start(Context context,String plan,boolean prices,boolean stocks,boolean indices) throws JSONException {
+        if (session!=null) return session;
         QuoteSession next=new QuoteSession(plan,prices,stocks,indices);
         session=next;
         try {
             context.startForegroundService(new Intent(context,QuoteService.class).putExtra("id",next.id));
         } catch (RuntimeException unavailable) { next.finish("startup"); }
-        return next.snapshot();
+        return next;
     }
     static boolean hasSession() { return session!=null; }
     static void watch(String token,Consumer<String> reply) {

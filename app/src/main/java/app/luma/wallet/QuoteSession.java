@@ -4,12 +4,12 @@ import java.util.UUID;
 import java.util.function.Consumer;
 import org.json.*;
 
-/** One user-initiated public market refresh. No addresses or wallet access.
+/** One public market refresh at startup or by hand. No addresses or wallet access.
  * The plan stays in memory, only an opaque ID is sent through Android IPC. */
 final class QuoteSession {
     final String id=UUID.randomUUID().toString();
     final String plan;
-    final boolean prices, stocks, indices;
+    final boolean prices, stocks, indices, automatic;
     private Consumer<String> listener;
     private int revision;
     int hits, charts, done, total, checkpoint;
@@ -20,6 +20,7 @@ final class QuoteSession {
     QuoteSession(String plan, boolean pricesAllowed, boolean stocksAllowed, boolean indicesAllowed) throws JSONException {
         this.plan=plan;
         JSONObject request=new JSONObject(plan);
+        automatic=request.optBoolean("automatic");
         prices=request.has("unit");
         stocks=request.has("tickers") && request.getJSONArray("tickers").length()>0;
         indices=request.getJSONArray("indices").length()>0;
@@ -33,7 +34,7 @@ final class QuoteSession {
         try {
             return new JSONObject().put("id",id).put("token",token())
                 .put("hits",hits).put("charts",charts).put("done",done).put("total",total)
-                .put("checkpoint",checkpoint).put("visible",visible)
+                .put("checkpoint",checkpoint).put("visible",visible).put("automatic",automatic)
                 .put("finished",finished).put("reason",reason).toString();
         } catch (JSONException impossible) { throw new AssertionError(impossible); }
     }

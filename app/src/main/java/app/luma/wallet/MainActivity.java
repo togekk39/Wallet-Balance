@@ -46,7 +46,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        // Do not start a second sync on a notification tap, Activity restore,
+        // Do not start new work on a notification tap, Activity restore,
         // WebView reload (e.g. language change), or return from another app.
         launcherStart.set(state==null && Intent.ACTION_MAIN.equals(getIntent().getAction()));
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -173,8 +173,9 @@ public final class MainActivity extends Activity {
         try {
             switch (op) {
                 case "quoteStart":
-                    reply(id,true,QuoteService.start(this,value,pricesAllowed,stocksAllowed,indicesAllowed));
-                    askForNotifications();
+                    QuoteSession quotes=QuoteService.start(this,value,pricesAllowed,stocksAllowed,indicesAllowed);
+                    reply(id,true,quotes.snapshot());
+                    if (!quotes.automatic) askForNotifications();
                     break;
                 case "quoteWatch":
                     quoteWatch=result -> reply(id,true,result);
@@ -296,10 +297,14 @@ public final class MainActivity extends Activity {
         journal.clear();
     }
     private final class Bridge implements LocalWeb.Bridge {
-        @JavascriptInterface public String launchSync() {
-            boolean first=launcherStart.getAndSet(false);
-            if (!getPreferences(MODE_PRIVATE).getBoolean("launchSync",true)) return "off";
-            return first ? "start" : "on";
+        @JavascriptInterface public boolean takeLauncherStart() {
+            return launcherStart.getAndSet(false);
+        }
+        @JavascriptInterface public boolean launchSync() {
+            return getPreferences(MODE_PRIVATE).getBoolean("launchSync",true);
+        }
+        @JavascriptInterface public boolean launchQuotes() {
+            return getPreferences(MODE_PRIVATE).getBoolean("launchQuotes",true);
         }
         @JavascriptInterface public boolean openSync() {
             return SyncService.SHOW_SYNC.equals(getIntent().getAction());
@@ -388,9 +393,9 @@ public final class MainActivity extends Activity {
                         return;
                     }
                     switch(op) {
-                        case "launchSync":
+                        case "launchSync": case "launchQuotes":
                             if (!"on".equals(value) && !"off".equals(value)) throw new IOException();
-                            if (!getPreferences(MODE_PRIVATE).edit().putBoolean("launchSync","on".equals(value)).commit())
+                            if (!getPreferences(MODE_PRIVATE).edit().putBoolean(op,"on".equals(value)).commit())
                                 throw new IOException();
                             break;
                         case "appearance":
