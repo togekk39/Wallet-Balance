@@ -218,3 +218,33 @@ export const cancelQuoteLabel=()=>({'zh-TW':'取消更新','zh-CN':'取消更新
     de:'Abbrechen',it:'Annulla',pt:'Cancelar',nl:'Annuleren',pl:'Anuluj',ru:'Отменить',tr:'İptal',
     ja:'キャンセル',ko:'취소',hi:'रद्द करें',id:'Batal',vi:'Hủy',th:'ยกเลิก',ar:'إلغاء',
     sw:'Ghairi',af:'Kanselleer',yo:'Fagilé'})[locale]||'Cancel update'
+
+// Available immediately, including with previously downloaded language packs.
+const watchLabels={
+  'zh-TW':['自選清單','加入','移除','上移','下移','尚未加入任何標的','已加入','較前收','搜尋公司、美股或 ETF 代號','編輯自選清單不影響持倉和交易紀錄。'],
+  'zh-CN':['自选列表','添加','移除','上移','下移','还没有添加标的','已添加','较前收','搜索公司、美股或 ETF 代码','编辑自选列表不影响持仓和交易记录。'],
+  en:['Watchlist','Add','Remove','Move up','Move down','Your watchlist is empty','Added','vs. close','Company, US stock or ETF ticker','Editing your watchlist keeps your holdings and trades intact.'],
+  ja:['ウォッチリスト','追加','削除','上へ','下へ','リストは空です','追加済み','前日比','米国株・ETFのティッカー','保有資産や取引履歴には影響しません。'],
+  ko:['관심 목록','추가','삭제','위로','아래로','관심 목록이 비어 있습니다','추가됨','전일 대비','미국 주식 또는 ETF 티커','관심 목록만 변경됩니다. 보유 자산과 거래 내역은 유지됩니다.'],
+  es:['Favoritos','Añadir','Quitar','Subir','Bajar','Tu lista está vacía','Añadido','vs. cierre','Símbolo de acción o ETF de EE. UU.','Los cambios solo afectan a la lista. Se conservan tus posiciones y operaciones.'],
+  fr:['Favoris','Ajouter','Retirer','Monter','Descendre','Votre liste est vide','Ajouté','vs clôture','Symbole boursier américain ou ETF','Seule la liste change. Vos actifs et transactions sont conservés.'],
+  de:['Watchlist','Hinzufügen','Entfernen','Nach oben','Nach unten','Deine Watchlist ist leer','Hinzugefügt','zum Schlusskurs','US-Aktien- oder ETF-Kürzel','Nur die Liste ändert sich. Positionen und Transaktionen bleiben erhalten.'],
+  it:['Preferiti','Aggiungi','Rimuovi','Sposta su','Sposta giù','La lista è vuota','Aggiunto','vs chiusura','Simbolo azione USA o ETF','Le modifiche riguardano solo la lista. Posizioni e operazioni restano invariate.'],
+  pt:['Favoritos','Adicionar','Remover','Subir','Descer','A lista está vazia','Adicionado','vs. fecho','Símbolo de ação ou ETF dos EUA','Apenas a lista é alterada. As posições e transações são mantidas.'],
+  nl:['Volglijst','Toevoegen','Verwijderen','Omhoog','Omlaag','Je volglijst is leeg','Toegevoegd','t.o.v. slotkoers','Amerikaans aandeel of ETF-symbool','Alleen de volglijst verandert. Bezittingen en transacties blijven behouden.'],
+  pl:['Obserwowane','Dodaj','Usuń','W górę','W dół','Lista jest pusta','Dodano','od zamknięcia','Symbol akcji USA lub ETF','Zmiany dotyczą tylko listy. Pozycje i transakcje pozostają bez zmian.'],
+  ru:['Избранное','Добавить','Убрать','Вверх','Вниз','Список пуст','Добавлено','к закрытию','Тикер акции США или ETF','Меняется только список. Активы и сделки сохраняются.'],
+  tr:['İzleme listesi','Ekle','Kaldır','Yukarı','Aşağı','Liste boş','Eklendi','kapanışa göre','ABD hissesi veya ETF kodu','Yalnızca liste değişir. Varlıklar ve işlemler korunur.'],
+  hi:['वॉचलिस्ट','जोड़ें','हटाएँ','ऊपर ले जाएँ','नीचे ले जाएँ','वॉचलिस्ट खाली है','जोड़ा गया','पिछले बंद भाव से','अमेरिकी शेयर या ETF टिकर','केवल सूची बदलेगी। होल्डिंग और लेनदेन सुरक्षित रहेंगे।'],
+  id:['Pantauan','Tambah','Hapus','Naik','Turun','Daftar pantauan kosong','Ditambahkan','vs penutupan','Kode saham AS atau ETF','Hanya daftar yang berubah. Aset dan transaksi tetap tersimpan.'],
+  vi:['Theo dõi','Thêm','Xóa','Lên','Xuống','Danh sách trống','Đã thêm','so với đóng cửa','Mã cổ phiếu Mỹ hoặc ETF','Chỉ danh sách thay đổi. Tài sản và giao dịch được giữ nguyên.'],
+  th:['รายการติดตาม','เพิ่ม','นำออก','เลื่อนขึ้น','เลื่อนลง','รายการว่าง','เพิ่มแล้ว','เทียบราคาปิด','สัญลักษณ์หุ้นสหรัฐฯ หรือ ETF','เปลี่ยนเฉพาะรายการติดตาม สินทรัพย์และธุรกรรมยังคงเดิม'],
+  ar:['قائمة المتابعة','إضافة','إزالة','رفع','خفض','القائمة فارغة','تمت الإضافة','مقابل الإغلاق','رمز سهم أمريكي أو صندوق متداول','تتغير القائمة فقط وتبقى الحيازات والمعاملات كما هي.'],
+  sw:['Orodha','Ongeza','Ondoa','Sogeza juu','Sogeza chini','Orodha ni tupu','Imeongezwa','dhidi ya bei ya kufunga','Alama ya hisa ya Marekani au ETF','Orodha pekee itabadilika. Mali na miamala itabaki vilevile.'],
+  af:['Dophoulys','Voeg by','Verwyder','Skuif op','Skuif af','Die lys is leeg','Bygevoeg','teenoor sluiting','VSA-aandeel of ETF-simbool','Net die lys verander. Bates en transaksies bly behoue.'],
+  yo:['Àtòjọ àkíyèsí','Fi kún','Yọ kúrò','Gbé sókè','Gbé sísàlẹ̀','Àtòjọ ṣófo','A ti fi kún','sí iye ìparí','Àmì ọjà US tàbí ETF','Àtòjọ nìkan ló yí padà. Ohun ìní àti ìdúnàádúrà wà bí wọ́n ti rí.']
+}
+export function watchText(){
+  const [title,add,remove,up,down,empty,added,close,ticker,hint]=watchLabels[locale==='es-419'?'es':locale]||watchLabels.en
+  return {title,add,remove,up,down,empty,added,close,ticker,hint}
+}

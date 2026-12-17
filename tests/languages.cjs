@@ -64,6 +64,15 @@ async function run(){
       if(tab!=='home')await click(tab)
       const width=await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)
       assert.equal(width,0,code+' '+tab)
+      if(tab==='market'){
+        for(const action of ['watchAdd','watchEdit']){
+          await click(action)
+          const fits=await page.locator('.watchEditor').evaluate(sheet=>
+            [sheet,sheet.querySelector('#watchOptions')].every(el=>el.scrollWidth<=el.clientWidth))
+          assert(fits,code+' '+action)
+          await click('close')
+        }
+      }
       if(process.env.SCREENS && ['en','es-419','ja','ar','de'].includes(code)&&['wallet','home'].includes(tab))
         await page.screenshot({path:path.join(process.env.SCREENS,code+tab+'.png')})
     }

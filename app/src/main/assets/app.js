@@ -1,9 +1,10 @@
-import {uiText,cancelQuoteLabel,locale,packs,languages,launchLabel,launchQuotesLabel,returnQuotesLabel,launchHintText,costWarning,applyLanguage,receiptText,stockText,streamNotice} from './language.js'
+import {uiText,watchText,cancelQuoteLabel,locale,packs,languages,launchLabel,launchQuotesLabel,returnQuotesLabel,launchHintText,costWarning,applyLanguage,receiptText,stockText,streamNotice} from './language.js'
 import {observeLogos} from './lazy-logos.js'
 import {orderView} from './order-view.js'
 import {pullToRefresh} from './pull.js'
 import {portals,bulletinFeed} from './bulletins.js'
 import {benchmarks,indexFeed} from './indices.js'
+import {companies,customQuote,watchlist,watchQuote,watchTargets} from './watchlist.js'
 import {call} from './bridge.js'
 import {quotePlan,addedQuotes} from './quote-update.js'
 import {stockStream,indexStream,updateStocks,updateIndices} from './stock-stream.js'
@@ -22,13 +23,13 @@ import {esc, icon, mark, brand, ring, colors} from './icons.js'
 import {chartWindow, periodStart, plot, scrub, spark, zoomRange, panRange, resetRange, restoreRange, historyPeriod, historyGap, repaintChart} from './chart.js'
 
 const names={solana:'Solana',ethereum:'Ethereum',arbitrum:'Arbitrum',tia:'Celestia',sei:'Sei',osmosis:'Osmosis',ux:'UX / Umee'}
-const ticker={SPCX:'SpaceX',NVDA:'NVIDIA',AAPL:'Apple',TSLA:'Tesla',MSFT:'Microsoft',AMZN:'Amazon',ASML:'ASML',INTC:'Intel',SOL:'Solana',ETH:'Ethereum',BTC:'Bitcoin',GOOGL:'Alphabet',META:'Meta',AMD:'AMD',TSM:'TSMC',PLTR:'Palantir'}
+const ticker={...companies,SOL:'Solana',ETH:'Ethereum',BTC:'Bitcoin'}
 const $=s=>document.querySelector(s)
 const day=86400000, spans={1:'1日',7:'1週',30:'1月',90:'3月',365:'1年',999:'全部'}
 const blank='fiat: [USD, TWD, EUR]\ninclude_sol_stake: false\ninclude_spl: true\nsolana:\n  addresses: []\n  tokens: {}\n'
-const empty=raw=>({raw,solanaNodes:[],solanaAuto:null,solanaDirectory:[],approvals:{},cooldowns:{},rows:[],costExclusions:[],review:null,splChecked:0,holdings:{},nativeDetails:{},supplement:{},costs:{},sync:{},dates:{},receipts:{},folder:'',online:false,chainQuotes:false,stockView:false,equityLive:false,equityApproved:false})
+const empty=raw=>({raw,solanaNodes:[],solanaAuto:null,solanaDirectory:[],approvals:{},cooldowns:{},rows:[],costExclusions:[],review:null,splChecked:0,holdings:{},nativeDetails:{},supplement:{},costs:{},sync:{},dates:{},receipts:{},folder:'',watchlist:null,online:false,chainQuotes:false,stockView:false,equityLive:false,equityApproved:false})
 const known=Number.isFinite
-let state, cache, cfg, model, example, cur, stack=[{page:'home'}], span=30, metric='price', sort='value', filter='all', query='', concealed=false
+let state, cache, cfg, model, watch, example, cur, stack=[{page:'home'}], span=30, metric='price', sort='value', query='', concealed=false
 let sheetAction, busy=false, activeSync, syncResult, timer, scrubbing, refreshEpoch=0, pendingPrice=null
 const route=()=>stack[stack.length-1]
 const personal=()=>!!state.raw
@@ -40,13 +41,16 @@ const equity=id=>{
   return (parent?.page==='group'?group(parent.id)?.assets:view().assets)?.find(a=>a.id===id)
 }
 const wantsStocks=()=>state.stockView&&state.equityLive
-const liveStocks=()=>wantsStocks()&&state.online&&state.equityApproved&&personal()
+const watchScreen=(page=route().page)=>page==='market'||page==='watch'
+const stockAccess=()=>state.online&&state.equityApproved&&personal()
+const liveStocks=(page=route().page)=>stockAccess()&&(watchScreen(page)?watch.list.mode==='stock':wantsStocks())
 const chainMode=()=>personal()&&state.online&&state.chainQuotes===true
 const allowPrices=()=>{
   if(!state.online)return call('allow','no')
-  if(!chainMode())return call('allow',liveStocks()?'stocks':'yes')
+  const stocks=!!stockAccess()&&(wantsStocks()||watch.list.mode==='stock')
+  if(!chainMode())return call('allow',stocks?'stocks':'yes')
   const assets=priceTargets(model.assets,true).assets||[]
-  return call('allow',JSON.stringify({stocks:!!liveStocks(),assets}))
+  return call('allow',JSON.stringify({stocks,assets}))
 }
 const fmt=(v,min=2,max=min)=>known(v)?v.toLocaleString('en-US',{minimumFractionDigits:min,maximumFractionDigits:max}):'—'
 const amount=v=>known(v)&&v!==0&&Math.abs(v)<1e-8?v.toLocaleString('en-US',{maximumSignificantDigits:6}):fmt(v,0,9)
@@ -81,7 +85,7 @@ function derive(){
   const now=Date.now()
   const choice=state.stockView?{requested:state.equityLive,get:symbol=>{
     if(!personal())return example.stock(symbol)
-    if(liveStocks())return stockQuote(cache,symbol,cur,now)
+    if(stockAccess()&&wantsStocks())return stockQuote(cache,symbol,cur,now)
   }}:null
   if(!personal()){
     if(!example) example=demo(now)
@@ -94,13 +98,14 @@ function derive(){
     if(!/^[A-Z]{3,5}$/.test(cur)) cur='USD'
     model=buildPortfolio(cfg,state.holdings,state.rows,(a,c)=>getQuote(a,c,cache,state.online?chainMode():'offline'),cur,now,state.costs,choice,state.nativeDetails?.solana?.rawBalances,excludedReceipts)
   }
+  watch=watchlist(model.assets,state.watchlist,!personal())
 }
 async function save(patch,repaint=true){
   if(['raw','currency','stockView','equityLive','equityApproved','online','chainQuotes'].some(k=>k in patch)){
     stopStockStream()
     await stopQuotes()
   }
-  const preferencesOnly=Object.keys(patch).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','costExclusions'].includes(k))
+  const preferencesOnly=Object.keys(patch).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','costExclusions','watchlist'].includes(k))
   if(activeSync&&preferencesOnly){
     // Patch the latest encrypted snapshot without writing stale wallet data.
     await call('display',JSON.stringify(patch))
@@ -161,13 +166,14 @@ function confirmBox(name,text,ok,action,style=''){
 function navigate(page,id='',root=false){
   showLaunchHint=false
   const current=route()
+  if(watchScreen()||watchScreen(page))stopStockStream()
   Object.assign(current,{scroll:scrollY,query,metric,rail:$('.rail')?.scrollLeft||0})
   $('#status').hidden=true
   if(root) stack=[]
   if(current.page==='index')span=current.previousSpan
   stack.push({page,id,previousSpan:span})
   if(page==='index')span=1
-  if(page==='asset'||page==='equity')metric='price'
+  if(page==='asset'||page==='equity'||page==='watch')metric='price'
   query=''
   close()
   render(true)
@@ -177,6 +183,7 @@ function navigate(page,id='',root=false){
 window.goBack=()=>{
   if(!$('#modal').hidden){close();return true}
   if(stack.length>1){
+    if(watchScreen())stopStockStream()
     if(route().page==='index')span=route().previousSpan
     stack.pop()
     query=route().query||''
@@ -211,7 +218,7 @@ function summary(current,initial,t,kind,shortRange=false,end=current,zoomed=fals
   return `${headline(text)}
     <div class="gain">${!price&&concealed?'':diff}<span>${diff?label:t?dt(t):uiText('尚無足夠歷史資料')}</span></div>`
 }
-const chartKey=()=>JSON.stringify([route().page,route().id,cur,span,state.stockView,state.equityLive,
+const chartKey=()=>JSON.stringify([route().page,route().id,cur,span,watchScreen()?watch.list.mode:state.stockView,state.equityLive,
   ['asset','equity'].includes(route().page)?metric:'value'])
 const requestedDays=()=>route().zoom?.key===chartKey()?route().zoom.days:span
 const customWindow=()=>route().zoom?.key===chartKey()&&!!chartDetail?.viewport.base
@@ -272,7 +279,7 @@ function graph(item,kind='value',home=false){
   const presetStart=periodStart(span,now)
   const noBalance=home&&personal()&&!Object.keys(state.holdings).length
   const noId=!index&&price&&!item.equity&&!canonicalId(item.coingecko)
-  const canLoad=index?!!feed:!qty&&!noBalance&&!noId&&personal()
+  const canLoad=index?!!feed:!qty&&!noBalance&&!noId&&personal()&&(!item.publicQuote||!item.equity||stockAccess())
   const online=canLoad&&(index||state.online)
   const exchange=index||item.source==='stock'
   const deep=exchange||(item.assets||item.members||[item]).some(a=>a.source==='stock'||historyDepth(a)>365)
@@ -476,7 +483,7 @@ function graph(item,kind='value',home=false){
       if(!online||key!==chartKey())return
       const {page,id}=route()
       const fresh=index?feed?.quote(id):home?view().total:page==='group'?group(id):
-        page==='equity'?equity(id):asset(id)
+        page==='equity'?equity(id):page==='watch'?watchItem(id):asset(id)
       if(!fresh)return
       full=makeWindow(fresh)
       timeline=full.timeline
@@ -524,13 +531,13 @@ function groupCard(g){
     <b class="${text.length>12?'wideValue':''}">${text}</b>${delta?`<small>${delta}</small>`:''}`,g.id,'basket')
 }
 function company(a){
-  const name=ticker[a.instrument?.ticker||a.symbol]
+  const name=(a.equity||a.instrument?companies:ticker)[a.instrument?.ticker||a.symbol]
   return typeof name==='string'?name:''
 }
 function row(a,context='holdings'){
   const preview=context==='home',market=context==='market'
   const unit=preview?(a.equity?uiText('股等值'):uiText('枚')):esc(a.symbol)
-  const desc=market?esc(company(a)||a.instrument?.issuer||names[a.chain]):
+  const desc=market?esc(watchDescription(a)):
     privateText(known(a.qty)?amount(a.qty)+' '+unit:'—')
   const series=slice(a.series,1)
   const details=market?money(a.price,true):privateText(money(a.value))
@@ -539,8 +546,8 @@ function row(a,context='holdings'){
   const prices=preview&&!known(a.value)&&!a.series.length?icon('right',17):
     spark(series.length>1?series:slice(a.series,30),a.change)+
     `<div class="right"><strong>${details}</strong><small>${pct(a.change)}</small></div>`
-  return btn(a.equity?'equity':'asset',`${mark(a)}<div class="stretch"><strong>${esc(a.symbol)}</strong>
-    ${preview&&!known(a.qty)?'':`<small>${desc}</small>`}${preview?stockStamp(a):''}${flags?`<small class="warningText">${flags}</small>`:''}</div>
+  return btn(a.publicQuote?'watch':a.equity?'equity':'asset',`${mark(a)}<div class="stretch"><strong>${esc(a.symbol)}</strong>
+    ${preview&&!known(a.qty)?'':`<small>${desc}</small>`}${preview||market?stockStamp(a):''}${flags?`<small class="warningText">${flags}</small>`:''}</div>
     ${prices}`,a.id,'asset quoteRow'+(a.equity?' equity':''))
 }
 function sourceLabel(a){
@@ -616,17 +623,21 @@ function priceSwitch(){
   }</div></div>`
 }
 function viewSwitch(compact=false){
+  const market=route().page==='market'
+  const stock=market?watch.list.mode==='stock':!!state.stockView
   const stockMenu=compact&&route().page==='home'&&state.stockView
-  return `<div class="tabs viewMode${compact?' compact':''}" role="group" aria-label="${uiText('持倉顯示模式')}">${
+  const label=market?watchText().title:uiText('持倉顯示模式')
+  return `<div class="tabs viewMode${compact?' compact':''}" role="group" aria-label="${label}">${
     [['token',uiText('代幣'),'coins'],['stock',uiText('股票'),'building']].map(([id,name,glyph])=>{
       if(stockMenu&&id==='stock'){
         const source=wantsStocks()?uiText('股價'):uiText('均價')
         return `<button type="button" class="on stockMenu" ${attr('quoteMenu')} aria-pressed="true" aria-haspopup="dialog"
           aria-label="${uiText('股票模式')}，${wantsStocks()?uiText('股票報價'):uiText('代幣均價')}，${uiText('切換估值依據')}">${uiText('股票')} · ${source}${icon('down',14)}</button>`
       }
-      return toggle('viewMode',id,(compact?'':icon(glyph,17))+name+(compact?'':uiText('模式')),(id==='stock')===!!state.stockView,name+uiText('模式'))
+      const text=name+(market&&!locale.startsWith('zh')?'':uiText('模式'))
+      return toggle('viewMode',id,compact?name:icon(glyph,17)+text,(id==='stock')===stock,text)
     }).join('')
-  }</div>`+(!compact&&state.stockView?priceSwitch():'')
+  }</div>`+(!market&&!compact&&stock?priceSwitch():'')
 }
 function quoteMenu(){
   const tail=selected=>selected?icon('check',20):''
@@ -716,11 +727,11 @@ function searchField(text){
   return `<div class="search">${icon('search',20)}<input id="search" type="search" value="${esc(query)}" aria-label="${text}" placeholder="${text}" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false">
     <button ${attr('clearQuery')} aria-label="${uiText('清除搜尋')}" ${query?'':'hidden'}>${icon('searchClear',19)}</button></div>`
 }
-function matches(a){
-  if(!query.trim())return true
+function matches(a,term=query){
+  if(!term.trim())return true
   return [a.symbol,company(a),a.instrument?.issuer,a.coingecko,names[a.chain],
     ...(a.members||[]).flatMap(m=>[m.symbol,m.instrument.issuer,names[m.chain]])]
-    .join(' ').toLowerCase().includes(query.trim().toLowerCase())
+    .join(' ').toLowerCase().includes(term.trim().toLowerCase())
 }
 function noMatches(label){
   return emptyView(icon('search',23)+uiText('找不到符合的')+label,btn('resetFilter',uiText('清除搜尋與篩選'),'','textbtn'))
@@ -798,11 +809,15 @@ function indexPanel(){
     (feed.blocked()?note(uiText('來源暫時限制查詢，將於 ')+dt(cache.indexRetry)+uiText(' 後再試。')):'')
 }
 let touchingBoard=false
-document.addEventListener('touchstart',e=>{touchingBoard=!!e.target.closest('#indices')},{passive:true})
+document.addEventListener('touchstart',e=>{touchingBoard=route().page==='market'&&!!e.target.closest('#main')},{passive:true})
 function finishBoard(){
   if(!touchingBoard)return
   touchingBoard=false
-  if(route().repaint){delete route().repaint;setTimeout(paintIndices,100)}
+  if(route().repaint){
+    const screen=route()
+    delete screen.repaint
+    setTimeout(()=>{if(route()===screen)renderMarket()},100)
+  }
 }
 document.addEventListener('touchend',finishBoard,{passive:true})
 document.addEventListener('touchcancel',finishBoard,{passive:true})
@@ -844,16 +859,126 @@ function pollBulletins(){
 setInterval(pollBulletins,30000)
 document.addEventListener('visibilitychange',pollBulletins)
 
+const watchItems=()=>watch.list[watch.list.mode].map(id=>watch.catalog[watch.list.mode].get(id))
+const watchItem=id=>watchQuote(watch.catalog[watch.list.mode].get(id),cur,cache,personal()?null:example)
+function watchDescription(a){
+  if(a.equity)return (company(a)||uiText('股票'))+(a.source==='stock'&&personal()&&!stockAccess()?' · '+uiText('快取'):'')
+  if(a.publicQuote&&a.instrument)return [company(a),a.instrument.issuer].filter(Boolean).join(' · ')
+  if(a.publicQuote)return company(a)||(a.coingecko===a.symbol?'CoinGecko':a.coingecko)
+  return [a.instrument?.issuer||company(a),names[a.chain]].filter((s,i,all)=>s&&all.indexOf(s)===i).join(' · ')
+}
+function watchAccess(stock){
+  if(!personal())return ''
+  if(stock&&!stockAccess())return btn('watchStocks',icon('trend',17)+uiText('開啟股票報價')+' · Yahoo Finance','','watchAccess')
+  if(!stock&&!state.online)return btn('prices',icon('trend',17)+uiText('開啟公開行情'),'','watchAccess')
+  return ''
+}
 function marketRows(){
-  const items=model.assets.filter(a=>(filter==='all'||(filter==='held'?a.qty>0:(filter==='stock')===a.stock))&&matches(a))
-  return items.map(a=>row(a,'market')).join('')||(query&&feed&&matchingIndices().length?'':noMatches(uiText('標的')))
+  const copy=watchText(),stock=watch.list.mode==='stock',items=watchItems()
+  const results=items.filter(a=>matches(a))
+  if(!results.length){
+    if(query&&feed&&matchingIndices().length)return ''
+    return emptyView(icon(query?'search':'list',24)+(query?uiText('找不到符合的')+uiText('標的'):copy.empty),
+      btn('watchAdd',icon('plus',17)+copy.add+' '+(stock?uiText('股票'):uiText('代幣')),'','soft'))
+  }
+  const change=stock?copy.close:'24h '+uiText('漲跌')
+  return watchAccess(stock)+
+    `<div class="between dim watchColumns"><span>${uiText('標的')}</span><span>${uiText('價格')} (${cur}) · ${change}</span></div>`+
+    results.map(a=>row(watchItem(a.id),'market')).join('')+
+    note(!personal()?uiText('示範帳戶使用模擬行情'):stock?'Yahoo Finance · '+uiText('報價可能延遲'):uiText('點選標的查看歷史價格，下拉更新行情。'))
 }
 function market(){
-  return header(uiText('行情'),false,btn('chains',icon('layers',17)+uiText('區塊鏈'),'','pill')+ib('refresh','sliders',uiText('更新資料與設定')))+searchField(uiText('搜尋代號、公司或區塊鏈'))+`<section id="indices">${indexPanel()}</section>`+
-    `<div class="chips" role="group" aria-label="${uiText('行情分類')}">${[['all',uiText('全部')],['held',uiText('持有中')],['stock',uiText('股票代幣')],['coin',uiText('加密貨幣')]].map(([k,s])=>toggle('filter',k,s,k===filter)).join('')}</div>
-    <div class="between dim"><span>${uiText('追蹤清單')}</span><span>${uiText('價格')} · 24h ${uiText('漲跌')}</span></div>
-    <div id="results">${marketRows()}</div>`+note(personal()?uiText('點選標的查看歷史價格，下拉更新行情。'):uiText('目前顯示示範行情。匯入 YML 可查看自己的追蹤清單。'))
+  const copy=watchText(),mode=watch.list.mode,total=watch.list[mode].length
+  const actions=(total?btn('watchEdit',icon('pen',16)+uiText('編輯'),'','quiet'):'')+
+    btn('watchAdd',icon('plus',17)+copy.add,'','pill')
+  return header(uiText('行情'),false,btn('chains',icon('layers',17)+uiText('區塊鏈'),'','pill')+ib('refresh','sliders',uiText('更新資料與設定')))+
+    viewSwitch()+searchField(mode==='stock'?copy.ticker:uiText('搜尋代號、公司或區塊鏈'))+
+    `<div class="watchHead"><h2>${copy.title}<span>${total}</span></h2>${actions}</div>
+    <div id="results">${marketRows()}</div><section id="indices">${indexPanel()}</section>`
 }
+function watchDetail(a){
+  const related=a.equity?model.assets.filter(m=>m.instrument?.ticker===a.symbol):[]
+  const subtitle=a.equity?company(a)||uiText('股票'):a.coingecko
+  const name=mark(a)+`<span class="instrumentName">${esc(a.symbol)}<small>${esc(subtitle)}</small></span>`
+  return header(name,true)+watchAccess(a.equity)+graph(a,'price')+
+    note(!personal()?uiText('示範帳戶使用模擬行情'):a.equity?'Yahoo Finance · '+uiText('報價可能延遲'):'CoinGecko · '+esc(a.coingecko))+
+    (related.length?title(uiText('股票代幣'))+related.map(m=>row(m,'market')).join(''):'')
+}
+async function saveWatch(next){
+  const switched=watch.list.mode!==next.mode
+  await save({watchlist:next},false)
+  // A ticker may have been removed while the first stream frame was pending.
+  ++refreshEpoch
+  stopStockStream()
+  watch=watchlist(model.assets,next,!personal())
+  if(switched&&stockAccess()&&!wantsStocks())await allowPrices()
+  close()
+  query=''
+  render()
+  lazyHistory()
+}
+function watchEditor(adding){
+  const copy=watchText(),mode=watch.list.mode,stock=mode==='stock'
+  const catalog=new Map(watch.catalog[mode]),current=watch.list[mode],draft=[...current],existing=new Set(current)
+  const name=stock?uiText('股票'):uiText('代幣')
+  const space=locale.startsWith('zh')?'':' '
+  const label=adding?copy.add+space+name:uiText('編輯')+space+copy.title
+  const placeholder=stock?copy.ticker:uiText('代號')+' / CoinGecko ID'
+  const search=`<div class="search">${icon('search',19)}<input id="watchSearch" type="search" aria-label="${placeholder}" placeholder="${placeholder}" value="${esc(query)}" autocomplete="off" autocapitalize="off" spellcheck="false"></div>`
+  sheet(label,(adding?search:note(copy.hint))+'<div id="watchOptions"></div>',uiText('儲存'),async()=>{
+    await saveWatch({...watch.list,[mode]:draft})
+    notify(uiText('已儲存變更'))
+  },'watchEditor')
+  const options=$('#watchOptions'),input=$('#watchSearch'),saveButton=$('#modal [data-action=ok]')
+  const identity=a=>mark(a)+`<span class="stretch"><strong>${esc(a.symbol)}</strong><small>${esc(watchDescription(a))}</small></span>`
+  const control=(key,glyph,label,i,disabled=false)=>`<button type="button" data-action="${key}" data-id="${i}" class="iconbtn" aria-label="${esc(label+' '+catalog.get(draft[i]).symbol)}" ${disabled?'disabled':''}>${icon(glyph,18)}</button>`
+  function update(){
+    const term=input?.value.trim()||''
+    if(adding){
+      const items=[...catalog.values()].filter(a=>matches(a,term))
+      const custom=personal()&&term?customQuote(mode,term):null
+      items.sort((a,b)=>Number(existing.has(a.id))-Number(existing.has(b.id)))
+      if(custom&&!catalog.has(custom.id)&&!items.some(a=>[a.symbol,company(a)].some(s=>s.toLowerCase()===term.toLowerCase())||
+        !stock&&canonicalId(a.coingecko)===custom.coingecko))items.push(custom)
+      const selected=new Set(draft)
+      options.innerHTML=items.map(a=>{
+        const saved=existing.has(a.id),checked=selected.has(a.id)
+        return `<button type="button" class="watchChoice" ${attr('watchPick',a.id)} aria-pressed="${checked}" ${saved?'disabled':''}>
+          ${identity(a)}<span class="watchCheck">${saved?copy.added:icon(checked?'check':'plus',18)}</span></button>`
+      }).join('')||emptyView(uiText('找不到符合的')+uiText('標的'))
+      const count=draft.length-current.length
+      saveButton.disabled=!count
+      saveButton.textContent=count?copy.add+' ('+count+')':copy.add
+    }else{
+      options.innerHTML=draft.map((id,i)=>`<div class="watchChoice">${identity(catalog.get(id))}
+        ${control('watchUp','chevronUp',copy.up,i,!i)}${control('watchDown','down',copy.down,i,i===draft.length-1)}
+        ${control('watchRemove','delete',copy.remove,i)}</div>`).join('')||emptyView(copy.empty)
+      saveButton.disabled=current.length===draft.length&&draft.every((id,i)=>id===current[i])
+    }
+  }
+  if(input){
+    input.oninput=()=>{update();options.scrollTop=0}
+    input.onkeydown=e=>{if(e.key==='Enter')input.blur()}
+  }
+  options.onclick=e=>{
+    const button=e.target.closest('button')
+    if(!button||button.disabled)return
+    e.stopPropagation()
+    const {action,id}=button.dataset
+    if(adding){
+      if(!catalog.has(id))catalog.set(id,customQuote(mode,input.value.trim()))
+      const i=draft.indexOf(id)
+      if(i<0)draft.push(id)
+      else draft.splice(i,1)
+    }else{
+      const i=Number(id),[item]=draft.splice(i,1)
+      if(action!=='watchRemove')draft.splice(action==='watchUp'?i-1:i+1,0,item)
+    }
+    update()
+  }
+  update()
+}
+
 function slicesOf(g){
   return g.assets.filter(a=>a.value>0&&!a.excluded)
 }
@@ -1400,6 +1525,7 @@ function render(enter=false){
   else if(page==='chains')html=chainList()
   else if(page==='chain')html=chainDetail(id)
   else if(page==='asset'&&asset(id))html=detail(asset(id))
+  else if(page==='watch')html=watchDetail(watchItem(id))
   else if(page==='equity'&&equity(id))html=equityDetail(equity(id))
   else if(page==='group'&&group(id))html=overview(group(id))
   else html=({market,pie:pies,wallet,holdings})[page]?.()??home()
@@ -2163,21 +2289,26 @@ async function changeView(settings){
   }
 }
 function viewMode(id){
+  if(route().page==='market'){
+    if(id!==watch.list.mode)return saveWatch({...watch.list,mode:id})
+    return
+  }
   const stockView=id==='stock'
   if(stockView!==!!state.stockView)return changeView({stockView})
 }
 function priceSource(id){
   const equityLive=id==='stock'
   if(!state.stockView||equityLive===!!state.equityLive)return
-  if(equityLive&&personal()&&(!state.equityApproved||!state.online)){
-    return confirmBox(uiText('開啟股票報價？'),
-      uiText('Yahoo Finance 會收到你的 IP、美股或 ETF 代號，以及換算所需的幣別。')+
-      stockText(quoteAgeDays).consent+
-      (!state.online?uiText('同時啟用 CoinGecko 與 CryptoCompare 公開代幣行情。'):'')+
-      uiText('不會傳送錢包地址、持有數量或交易紀錄。'),uiText('開啟股票報價'),
-      ()=>changeView({online:true,equityApproved:true,equityLive:true}))
-  }
+  if(equityLive&&personal()&&!stockAccess())return approveStocks({equityLive:true})
   return changeView({equityLive})
+}
+function approveStocks(settings={}){
+  return confirmBox(uiText('開啟股票報價？'),
+    uiText('Yahoo Finance 會收到你的 IP、美股或 ETF 代號，以及換算所需的幣別。')+
+    (settings.equityLive?stockText(quoteAgeDays).consent:streamNotice()+' '+uiText('使用 Yahoo Finance 最近成交價，行情可能延遲。'))+
+    (!state.online?uiText('同時啟用 CoinGecko 與 CryptoCompare 公開代幣行情。'):'')+
+    uiText('不會傳送錢包地址、持有數量或交易紀錄。'),uiText('開啟股票報價'),
+    ()=>changeView({online:true,equityApproved:true,...settings}))
 }
 // New provider consent must also be readable with an older offline pack.
 const marketCopy=()=>{
@@ -2444,12 +2575,14 @@ function updateMarkets(scope='wallet',automatic=false){
   if(targets&&!liveStocks())targets.tickers.clear()
   // A return may land on one asset or group. Include other held stocks,
   // while keeping chart requests scoped to the current view.
-  if(automatic&&liveStocks())for(const a of model.assets){
+  if(automatic&&liveStocks()&&!watchScreen())for(const a of model.assets){
     if(a.instrument?.ticker&&(a.qty!==0||a.hasMovements))targets.tickers.add(a.instrument.ticker)
   }
-  const plan=quotePlan(model.assets,cur,targets,requestedDays(),indices,customWindow()?chartDetail.viewport:null,chainMode())
+  const assets=watchScreen()&&targets?targets.candidates:model.assets
+  const days=route().page==='market'?0:requestedDays()
+  const plan=quotePlan(assets,cur,targets,days,indices,customWindow()?chartDetail.viewport:null,chainMode())
+  if(!indices.length&&!plan.assets?.length&&!plan.ids.length&&!plan.tickers.length)return
   if(automatic){
-    if(!plan.assets?.length&&!plan.ids.length&&!plan.tickers.length)return
     plan.automatic=true
   }
   return startQuotePlan(plan)
@@ -2468,24 +2601,24 @@ function startQuotePlan(plan,watch=plan.tickers){
 // navigated elsewhere. Only public quote descriptors cross the bridge.
 function overviewPlan(){
   const targets=quoteTargets(false,true,{page:'home'})
-  if(!liveStocks())targets.tickers.clear()
+  if(!liveStocks('home'))targets.tickers.clear()
   return quotePlan(model.assets,cur,targets,span,[],null,chainMode())
 }
 function startupSnapshot(){
   if(!launchSettings.launchQuotes||!personal()||!state.online)return null
-  return {plan:overviewPlan(),run:activeQuotes,stocks:liveStocks(),routed:chainMode()}
+  return {plan:overviewPlan(),run:activeQuotes,stocks:liveStocks('home'),routed:chainMode()}
 }
 async function reconcileStartup({plan,run,stocks,routed}){
   // Wait for the first worker's final encrypted checkpoint and acknowledgement.
   if(run)await run.task
   if(run&&(run.cancelled||!run.snapshot?.finished||run.snapshot.reason))return
   if(activeQuotes||!launchSettings.launchQuotes||!personal()||!state.online||
-     stocks!==liveStocks()||routed!==chainMode()||navigator.onLine===false||
+     stocks!==liveStocks('home')||routed!==chainMode()||navigator.onLine===false||
      document.hidden||window.Luma?.quoteReturnPending?.())return
   const current=overviewPlan()
   const extra=addedQuotes(plan,current)
   // Keep existing stream subscriptions while the worker fills just the gaps.
-  if(extra)return startQuotePlan(extra,current.tickers)
+  if(extra)return startQuotePlan(extra,watchScreen()?[]:current.tickers)
 }
 function automaticQuotes(){
   if(!personal()||!state.online)return
@@ -2518,10 +2651,12 @@ pullToRefresh($('#main'),$('#pull'),
     if(feed&&route().page==='index')return updateMarkets('indices')
     if(feed&&route().page==='market')return updateMarkets(personal()&&state.online?'both':'indices')
     if(!personal())return notify(uiText('示範帳戶使用模擬行情'))
+    if(watchScreen()&&watch.list.mode==='stock'&&!stockAccess())return approveStocks()
     if(!state.online)return prices()
     return updateMarkets()
   })
-const stockScreen=(page=route().page)=>state?.stockView&&['home','holdings','pie','group','equity'].includes(page)
+const stockScreen=(page=route().page)=>watchScreen(page)?watch.list.mode==='stock':
+  state?.stockView&&['home','holdings','pie','group','equity'].includes(page)
 function lazyHistory(){
   clearTimeout(pendingPrice)
   if(indexScreen()&&!document.hidden&&!window.Luma?.quoteReturnPending?.())indexSocket?.watch(visibleIndices())
@@ -2530,23 +2665,25 @@ function lazyHistory(){
     queueBackfill()
     return
   }
-  if(feed&&['market','index'].includes(route().page)){
-    pendingPrice=setTimeout(async()=>{
-      if(activeQuotes)await activeQuotes.task
-      if(key===chartKey())refreshIndices(false,true)
-    },100)
-    return
-  }
   const relevant=()=>key===chartKey()&&personal()&&state.online&&
-    (stockScreen()||['home','asset','group'].includes(route().page))&&
+    (watchScreen()||stockScreen()||['home','asset','group'].includes(route().page))&&
     !(['asset','equity'].includes(route().page)&&metric==='qty')
-  if(!relevant())return
+  if(!indexScreen()&&!relevant())return
   pendingPrice=setTimeout(async()=>{
     if(updating())await activeQuotes.task
+    if(key===chartKey()&&indexScreen())refreshIndices(false,true)
     if(relevant()&&!updating()&&!customWindow())loadPrices().catch(fail)
-  },200)
+  },indexScreen()?100:200)
 }
 function renderMarket(){
+  // Preserve the search field, active touch target and pull gesture while
+  // prices arrive. The toolbar and mode only change on a user action.
+  if(route().page==='market'){
+    if(touchingBoard){route().repaint=true;return}
+    $('#results').innerHTML=marketRows()
+    paintIndices()
+    return
+  }
   if(chartDetail?.defer?.(render))chartDetail.rebase?.()
   else render()
 }
@@ -2711,7 +2848,7 @@ async function refreshVisibleTokens(){
   // Visibility may change before Android has confirmed focus after unlock.
   const visible=()=>!document.hidden&&!window.Luma?.quoteReturnPending?.()
   if(pollingTokens||!model||!chainMode()||!visible()||navigator.onLine===false||
-    activeQuotes||busy||!$('#modal').hidden||!['home','market','holdings','asset','group','equity','pie'].includes(route().page))return
+    activeQuotes||busy||!$('#modal').hidden||!['home','market','watch','holdings','asset','group','equity','pie'].includes(route().page))return
   const screen=route(),storage=cache,unit=cur,epoch=refreshEpoch
   const valid=()=>epoch===refreshEpoch&&storage===cache&&!activeQuotes&&chainMode()&&unit===cur&&
     visible()&&route()===screen&&navigator.onLine!==false
@@ -2740,8 +2877,10 @@ setInterval(refreshVisibleTokens,5000)
 document.addEventListener('visibilitychange',refreshVisibleTokens)
 window.addEventListener('online',refreshVisibleTokens)
 function quoteTargets(spotOnly,manualUpdate=false,{page,id}=route()){
+  if(page==='market')return watchTargets(watchItems())
+  if(page==='watch')return watchTargets([watchItem(id)],!spotOnly)
   const focus=page==='equity'?equity(id):null
-  const stocks=stockScreen(page)||manualUpdate&&liveStocks()
+  const stocks=stockScreen(page)||manualUpdate&&liveStocks(page)
   const basis=page==='group'?model.portfolios.find(g=>g.id===id)?.assets||[]:
     page==='asset'?[asset(id)]:focus?focus.members:model.assets
   // Enabling public prices from the wallet loads the same holdings as home.
@@ -2761,14 +2900,15 @@ async function loadPrices(force=false){
   if(navigator.onLine===false)return
   if(activeQuotes)return window.showQuotes()
   const epoch=++refreshEpoch
-  const unit=cur,days=requestedDays(),key=chartKey()
+  const board=route().page==='market'
+  const unit=cur,days=board?0:requestedDays(),key=chartKey()
   const custom=customWindow()
   const {history,tickers,candidates,stocks,basket}=quoteTargets(custom)
   const screen=route(),initialZoom=screen.zoom
   const local=cache
   const valid=()=>epoch===refreshEpoch&&state.online&&unit===cur&&navigator.onLine!==false
   const current=()=>valid()&&chartKey()===key
-  if(!history.length&&!stocks)return
+  if(!history.length&&!stocks&&!(board&&candidates.length))return
   let requests=0,ok=0,next=0
   const get=async url=>{
     if(!valid())throw Error('cancel')
@@ -2805,13 +2945,13 @@ async function loadPrices(force=false){
     }
   }
   try{
-    if(stocks){
+    if(stocks||board){
       // A slow token provider must not hold back an available stock quote.
       let waitingForTokens=true
       async function loadStocks(){
         if(!stocks||!liveStocks()||!tickers.size||document.hidden||window.Luma?.quoteReturnPending?.())return 0
         const count=await updateStocks(stream,[...tickers],unit,local,get,days,force,
-          ()=>current()&&liveStocks()&&!document.hidden,history.length>0)
+          ()=>current()&&liveStocks()&&!document.hidden,history.length>0||screen.page==='watch')
         if(waitingForTokens&&requests&&current()){derive();renderMarket()}
         return count
       }
@@ -2820,7 +2960,7 @@ async function loadPrices(force=false){
           .finally(()=>{waitingForTokens=false}),
         loadStocks()
       ])
-      if(valid()){
+      if(valid()&&(!board||requests)){
         if(requests)await call('prices',JSON.stringify(local))
         if(valid()){derive();renderMarket()}
       }
@@ -2838,7 +2978,7 @@ async function loadPrices(force=false){
     if(requests&&history.length)await call('prices',JSON.stringify(local))
   }finally{
     if(valid()){
-      const redraw=requests||historyState?.loading||historyState?.missing!==(ok<history.length)
+      const redraw=!board&&(requests||historyState?.loading||historyState?.missing!==(ok<history.length))
       historyState={key,days,at:Date.now(),missing:ok<history.length}
       if(redraw){derive();renderMarket()}
     }
@@ -2870,8 +3010,11 @@ async function action(key,id){
     case 'refreshIndices':close();updateMarkets('indices');break
     case 'stopIndices':await indexAccess('no');close();render();break
     case 'start':return start()
+    case 'watchAdd':return watchEditor(true)
+    case 'watchEdit':return watchEditor(false)
+    case 'watchStocks':return approveStocks()
+    case 'watch':return navigate(key,id)
     case 'quickSearch':
-      filter='all'
       navigate('market','',true)
       $('#search').focus({preventScroll:true})
       break
@@ -2884,7 +3027,6 @@ async function action(key,id){
     }
     case 'resetFilter':
       query=''
-      if(route().page==='market')filter='all'
       route().held=false
       render()
       break
@@ -2935,7 +3077,6 @@ async function action(key,id){
     case 'metric':delete route().zoom;metric=id;render();lazyHistory();break
     case 'eye':concealed=!concealed;render();break
     case 'span':delete route().zoom;span=+id;render();lazyHistory();break
-    case 'filter':filter=id;render();break
     case 'more':route().limit=(route().limit||25)+50;render();break
     case 'sort':return sheet(uiText('持倉排序'),[['value',uiText('市值由高到低')],['change',uiText('漲幅由高到低')],['name',uiText('資產名稱')]].map(([k,s])=>actionRow('sorted','sort',s,'',k,sort===k?icon('check'):'')).join(''))
     case 'sorted':sort=id;close();render();break
@@ -3009,7 +3150,7 @@ document.addEventListener('click',async e=>{
   }
   if(key==='dismissResult')return clearDock()
   if(key==='syncShow'&&syncResult)return showSavedResult()
-  if(busy&&!['back','home','pie','wallet','market','asset','group','filter','eye','span','metric','more','close'].includes(key)){
+  if(busy&&!['back','home','pie','wallet','market','asset','group','watch','eye','span','metric','more','close'].includes(key)){
     notify(uiText('正在處理，請稍候'));return
   }
   const outer=!busy

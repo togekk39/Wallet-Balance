@@ -45,6 +45,15 @@ const ccSymbols = {
   uniswap:'UNI', binancecoin:'BNB', tron:'TRX', aave:'AAVE', near:'NEAR'
 }
 
+// The watchlist picker shares the price adapters' exact public IDs.
+export const tokenSymbols=new Map([
+  ...Object.entries(ccSymbols),
+  ...Object.entries(stockIds).map(([name,id])=>{
+    const suffix=name.endsWith('on')?'on':'x'
+    return [id,name.slice(0,-suffix.length).toUpperCase()+suffix]
+  })
+])
+
 export function canonicalId(value) {
   if (typeof value !== 'string') return ''
   const id = value.trim().toLowerCase()
