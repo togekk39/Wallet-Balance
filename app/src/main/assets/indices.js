@@ -49,13 +49,16 @@ export function indexStatus(q,failed=false,now=Date.now()){
 }
 
 export function indexFeed(cache,get,enabled,clock=Date.now){
-  const pending=new Map(),errors=new Set()
+  // A service update can finish with no screen attached. Share only the
+  // failed fixed code/range flags, never exception messages or responses.
+  const pending=new Map()
+  const failed=key=>!!cache.indexErrors?.[key]
   const value=id=>codes.has(id)?cache.indices?.[id]:null
   const blocked=()=>cache.indexRetry>clock()
   function quote(id){
     const q=value(id)
     const change=q?.previous?(q.price/q.previous-1)*100:null
-    const status=indexStatus(q,errors.has(id+'1d')||blocked(),clock())
+    const status=indexStatus(q,failed(id+'1d')||blocked(),clock())
     return {...q,id,change,status,series:q?.series||[]}
   }
   async function load(id,days,range,interval,key){
@@ -75,7 +78,7 @@ export function indexFeed(cache,get,enabled,clock=Date.now){
       latest.fetched={...old?.fetched,[range]:now}
       cache.indices??={}
       cache.indices[id]=latest
-      errors.delete(key)
+      if(cache.indexErrors)delete cache.indexErrors[key]
       return true
     }catch(error){
       if(enabled()){
@@ -83,7 +86,8 @@ export function indexFeed(cache,get,enabled,clock=Date.now){
           cache.indexRetry=clock()+Math.max(minute,error.retryAfterMs||0)
           cache.indexStatus=error.status
         }
-        errors.add(key)
+        cache.indexErrors??={}
+        cache.indexErrors[key]=true
       }
       return false
     }
@@ -97,7 +101,7 @@ export function indexFeed(cache,get,enabled,clock=Date.now){
     const elapsed=now-current?.fetched?.[range]
     const closed=indexStatus(current,false,now)===uiText('休市')
     const ttl=days!==0?15*minute:closed?5*minute:25_000
-    if(!force&&!errors.has(key)&&elapsed>=0&&elapsed<ttl)return false
+    if(!force&&!failed(key)&&elapsed>=0&&elapsed<ttl)return false
     const task=load(id,days,range,interval,key).finally(()=>pending.delete(key))
     pending.set(key,task)
     return task
@@ -119,5 +123,5 @@ export function indexFeed(cache,get,enabled,clock=Date.now){
   }
   return {quote,refresh,blocked,
     loading:id=>[...pending.keys()].some(k=>!id||k.startsWith(id)),
-    failed:(id,days)=>blocked()||errors.has(id+chartPeriod(days)[0])}
+    failed:(id,days)=>blocked()||failed(id+chartPeriod(days)[0])}
 }

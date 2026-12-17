@@ -235,13 +235,16 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 .singleReview small{display:block;margin-top:4px}
 .syncControls{margin-top:9px}
 .sheet .syncHide{align-self:center;margin:3px auto 0;min-height:40px}
-#syncDock{display:flex;align-items:center;position:fixed;left:50%;transform:translateX(-50%);bottom:calc(67px + env(safe-area-inset-bottom));z-index:3;width:100%;max-width:640px;background:var(--wash);color:var(--blue);padding:0 12px}
-.locked #syncDock{display:none}
-.hasSync main{padding-bottom:calc(157px + env(safe-area-inset-bottom))}
-.hasSync:not(.locked) #status{bottom:calc(135px + env(safe-area-inset-bottom))}
+#syncDock,#quoteDock{display:flex;align-items:center;position:fixed;left:50%;transform:translateX(-50%);bottom:calc(67px + env(safe-area-inset-bottom));z-index:3;width:100%;max-width:640px;background:var(--wash);color:var(--blue);padding:0 12px}
+.locked #syncDock,.locked #quoteDock{display:none}
+.hasSync #quoteDock{bottom:calc(120px + env(safe-area-inset-bottom));border-bottom:1px solid var(--line)}
+.hasSync,.hasQuotes{--dock-height:53px}
+.hasSync.hasQuotes{--dock-height:106px}
+.hasSync main,.hasQuotes main{padding-bottom:calc(104px + var(--dock-height) + env(safe-area-inset-bottom))}
+.hasSync:not(.locked) #status,.hasQuotes:not(.locked) #status{bottom:calc(82px + var(--dock-height) + env(safe-area-inset-bottom))}
 .dockOpen{flex:1;gap:12px;font-size:14px;font-weight:600;min-height:53px;padding:6px 7px;text-align:left}
 .dockOpen>svg:last-child{transform:rotate(180deg)}
-#dockLabel{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#dockLabel,#quoteLabel{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dockOpen .chainMeter{margin:6px 0 0;height:4px}
 .dockOpen .chainMeter::-webkit-progress-bar{background-color:var(--bg)}
 .nodeReview,.syncLine{border-bottom:1px solid var(--line)}
@@ -314,7 +317,8 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 .quoteSwitch>div{gap:4px}
 .quoteSwitch button{min-height:36px;border-radius:22px;padding:0 13px;border:1px solid var(--line);font-weight:550}
 .quoteSwitch button[aria-pressed=true]{background:var(--wash);border-color:transparent;color:var(--blue)}
-.valuationInfo{font-size:12px;color:var(--secondary);line-height:1.65;margin-top:9px}
+.valuationInfo{display:flex;align-items:center;justify-content:space-between;gap:3px 10px;flex-wrap:wrap;font-size:12px;color:var(--secondary);line-height:1.65;margin-top:9px}
+.valuationInfo .textbtn{font-size:13px;max-width:100%}
 .priceAlert,.asset .warningText{color:#975007}
 .priceAlert{margin-top:14px;gap:9px;justify-content:flex-start;padding:10px 13px;border-radius:13px;width:100%;background:#fff3de;line-height:1.5;text-align:left;font-size:13px;font-weight:600}
 .priceAlert b{border:1.5px solid currentColor;line-height:15px;min-width:18px;height:18px;border-radius:50%;text-align:center}
@@ -322,7 +326,7 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 :root:is([data-theme=dark],[data-theme=oled]) .asset .warningText{color:#ffce73}
 .equity .stretch,.equity .right,.observation span,.asset .stretch{overflow-wrap:anywhere}
 .equity .sourceText,.asset .warningText{font-size:12px;font-weight:550}
-.equity .sourceText{color:var(--secondary)}
+.equity .sourceText{color:var(--secondary);white-space:normal}
 .meanLine{color:var(--blue);font-weight:600}
 @media(max-width:360px){.quoteSwitch button{padding:0 10px}.equity{gap:9px}.equity .mark{height:36px;width:36px}.equity .right strong{font-size:15px}}
 /* Local wallet and position controls */
@@ -416,6 +420,11 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 .quoteIssue{padding:14px 0;line-height:1.6;font-size:15px;text-wrap:pretty}
 .quoteIssue+.quoteIssue{border-top:1px solid var(--line)}
 .quoteIssue small{margin-bottom:4px;font-size:13px;color:var(--secondary)}
+.quoteIssue .issueHead{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:2px 10px}
+.quoteIssue small+small{margin:4px 0 0}
+[data-page=equity] .figure+.asof{margin-top:4px;text-wrap:pretty}
+[data-page=equity] .figure+.asof span{display:inline-block}
+[data-page=equity] .quoteIssue{background:var(--panel);border-radius:12px;padding:10px 13px;margin-top:10px;font-size:14px}
 .quoteIssue .historyStatus{font:inherit;color:inherit;margin:0;flex-wrap:wrap;gap:4px 12px}
 .quoteIssue .historyStatus button{font-size:14px;min-height:40px}
 @media(max-width:410px){

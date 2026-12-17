@@ -274,11 +274,15 @@ test('padded retry and fallback cannot mark a partial response complete or repla
   assert.equal(getQuote(coin,'USD',cache).series[0][1],20)
 })
 test('samples in the same price bucket on opposite sides of a rolling cutoff both survive',async t=>{
-  const at=now+2*minute
+  // Calendar presets keep local clock time even across a daylight-saving change.
+  const at=new Date(2025,5,11,12,2).getTime()
+  const month=new Date(2025,4,11,12,2).getTime()
+  const quarter=new Date(2025,2,11,12,2).getTime()
   t.mock.method(Date,'now',()=>at)
   for(const days of [1,7,30,90]){
-    const length=({30:31,90:92})[days]||days
-    const cache={},calls=[],start=at-length*day
+    const start=days===90?quarter:days===30?month:at-days*day
+    const length=Math.ceil((at-start)/day)
+    const cache={},calls=[]
     await refreshHistory(stock,'USD',cache,async url=>{
       const n=Number(new URL(url).searchParams.get('days'))
       calls.push(n)

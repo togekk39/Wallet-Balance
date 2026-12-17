@@ -96,6 +96,37 @@ const costWarnings={
 }
 export const costWarning=()=>costWarnings[locale]||costWarnings.en
 
+// Older downloaded packs say the market close always triggers token pricing.
+const stockLabels={
+  'zh-TW':['錯誤詳情','報價已超過 # 天','報價時間晚於裝置時間','股票模式每分鐘檢查一次。休市或延遲時會標示最近成交時間，缺少有效股價或匯率才暫用代幣均價。'],
+  'zh-CN':['错误详情','报价已超过 # 天','报价时间晚于设备时间','股票模式每分钟检查一次。休市或延迟时会标明最近成交时间，缺少有效股价或汇率才暂用代币均价。'],
+  en:['Error details','Quote older than # days','Quote time is ahead of the device clock','Stock mode checks every minute and shows the last trade time for closed markets or delayed quotes. Token averages apply if the stock price or exchange rate is unavailable.'],
+  es:['Detalles del error','Cotización de hace más de # días','La hora de la cotización supera la del dispositivo','Se consulta cada minuto. Si el mercado está cerrado o hay retraso, se muestra la hora de la última operación. Si falta el precio o el tipo de cambio, se usa la media de los tokens.'],
+  'es-419':['Detalles del error','Cotización de hace más de # días','La hora de la cotización supera la del dispositivo','Se consulta cada minuto. Si el mercado está cerrado o hay demora, se muestra la hora de la última operación. Si falta el precio o el tipo de cambio, se usa el promedio de los tokens.'],
+  fr:['Détails de l’erreur','Cours de plus de # jours','Heure du cours en avance sur l’appareil','Vérification chaque minute. En cas de fermeture ou de retard, l’heure du dernier échange s’affiche. Sans cours ou taux de change valide, la moyenne des tokens est utilisée.'],
+  de:['Fehlerdetails','Kurs älter als # Tage','Kurszeit liegt vor der Gerätezeit','Minütliche Abfrage. Bei Börsenschluss oder Verzögerung wird die letzte Handelszeit angezeigt. Fehlt ein gültiger Aktien- oder Wechselkurs, gilt der Token-Durchschnitt.'],
+  it:['Dettagli errore','Quotazione di oltre # giorni fa','Ora della quotazione successiva a quella del dispositivo','Controllo ogni minuto. A mercato chiuso o in caso di ritardi si mostra l’ora dell’ultimo scambio. Se manca il prezzo o il cambio si usa la media dei token.'],
+  pt:['Detalhes do erro','Cotação com mais de # dias','A hora da cotação está à frente da hora do dispositivo','Consulta a cada minuto. Com o mercado fechado ou em atraso, é exibida a hora da última negociação. Sem cotação ou câmbio válido, usa-se a média dos tokens.'],
+  nl:['Foutdetails','Koers ouder dan # dagen','Koerstijd ligt voor op de apparaatklok','Controle elke minuut. Bij sluiting of vertraging zie je het tijdstip van de laatste transactie. Bij een ontbrekende koers of wisselkoers geldt het tokengemiddelde.'],
+  pl:['Szczegóły błędu','Kurs sprzed ponad # dni','Czas notowania wyprzedza zegar urządzenia','Sprawdzanie co minutę. Po zamknięciu giełdy lub przy opóźnieniu widać czas ostatniej transakcji. Gdy brak ceny lub kursu waluty, używana jest średnia tokenów.'],
+  ru:['Сведения об ошибке','Котировка старше # дней','Время котировки опережает часы устройства','Проверка каждую минуту. При закрытой бирже или задержке показано время последней сделки. Если нет цены или курса валюты, используется средняя цена токенов.'],
+  tr:['Hata ayrıntıları','Fiyat # günden eski','Fiyat zamanı cihaz saatinden ileride','Her dakika kontrol edilir. Piyasa kapalıysa veya veri gecikirse son işlem saati gösterilir. Fiyat ya da kur yoksa token ortalaması kullanılır.'],
+  ja:['エラーの詳細','# 日を超えた価格データ','価格の時刻が端末の時刻より先です','株価を毎分確認します。休場中や遅延時は最終約定時刻を表示し、有効な株価や為替レートがない場合はトークン平均価格を使います。'],
+  ko:['오류 세부 정보','#일이 지난 시세','시세 시간이 기기 시간보다 앞섭니다','매분 확인합니다. 휴장 또는 지연 시 마지막 체결 시간을 표시하며 유효한 주가나 환율이 없을 때 토큰 평균가를 사용합니다.'],
+  hi:['त्रुटि विवरण','# दिन से पुराना भाव','भाव का समय डिवाइस के समय से आगे है','हर मिनट जाँच होती है। बाज़ार बंद होने या देरी पर आखिरी सौदे का समय दिखता है। भाव या विनिमय दर न मिलने पर टोकन का औसत इस्तेमाल होता है।'],
+  id:['Detail kesalahan','Harga lebih dari # hari lalu','Waktu harga mendahului jam perangkat','Diperiksa tiap menit. Saat pasar tutup atau data terlambat, waktu transaksi terakhir ditampilkan. Jika harga atau kurs tidak tersedia, rata-rata token digunakan.'],
+  vi:['Chi tiết lỗi','Báo giá cũ hơn # ngày','Thời gian báo giá đi trước đồng hồ thiết bị','Kiểm tra mỗi phút. Khi đóng cửa hoặc có độ trễ, giờ giao dịch cuối sẽ hiện ra. Nếu thiếu giá hoặc tỷ giá, ứng dụng dùng giá token trung bình.'],
+  th:['รายละเอียดข้อผิดพลาด','ราคาเก่ากว่า # วัน','เวลาราคาอยู่หลังเวลาปัจจุบันของอุปกรณ์','ตรวจสอบทุกนาที เมื่อตลาดปิดหรือข้อมูลล่าช้าจะแสดงเวลาซื้อขายล่าสุด หากไม่มีราคาหุ้นหรืออัตราแลกเปลี่ยนจะใช้ราคาเฉลี่ยของโทเคน'],
+  ar:['تفاصيل الخطأ','السعر أقدم من # أيام','وقت السعر يسبق ساعة الجهاز','يُفحص السعر كل دقيقة. يظهر وقت آخر صفقة عند الإغلاق أو التأخير. يُستخدم متوسط الرموز عند غياب سعر السهم أو سعر الصرف.'],
+  sw:['Maelezo ya hitilafu','Bei ya zaidi ya siku # zilizopita','Muda wa bei uko mbele ya saa ya kifaa','Bei hukaguliwa kila dakika. Soko likifungwa au bei ikichelewa, muda wa muamala wa mwisho huonyeshwa. Bila bei au kiwango cha ubadilishaji, wastani wa tokeni hutumika.'],
+  af:['Foutbesonderhede','Prys ouer as # dae','Pryskwotasie is voor die toestel se tyd','Pryse word elke minuut nagegaan. By sluiting of vertraging word die laaste handelstyd gewys. As die prys of wisselkoers ontbreek, word die gemiddelde tokenprys gebruik.'],
+  yo:['Àlàyé àṣìṣe','Iye ti pé ju ọjọ́ # lọ','Àkókò iye ṣáájú aago ẹ̀rọ','A máa ń yẹ iye wò ní ìṣẹ́jú kọ̀ọ̀kan. Nígbà ìdádúró tàbí tí ọjà bá ti pa, àkókò ìṣòwò tó kẹ́yìn máa hàn. Bí iye tàbí òṣùwọ̀n pàṣípààrọ̀ bá ṣòro láti rí, a máa lo ìpíndọ́gba iye tókẹ̀nì.']
+}
+export function stockText(days){
+  const [details,expired,future,consent]=stockLabels[locale]||stockLabels.en
+  return {details,expired:expired.replace('#',days),future,consent}
+}
+
 // The confirmation must also work offline with an older verified language pack.
 const receiptLabels={
   'zh-TW':['不計入成本與損益','恢復計入成本與損益','已排除','僅套用於這筆入帳的剩餘數量。持倉、市值和交易紀錄不變，可隨時在此撤銷。'],
@@ -126,3 +157,8 @@ export function receiptText(){
   const [exclude,restore,excluded,explanation]=receiptLabels[locale]||receiptLabels.en
   return {exclude,restore,excluded,explanation}
 }
+
+export const cancelQuoteLabel=()=>({'zh-TW':'取消更新','zh-CN':'取消更新',es:'Cancelar','es-419':'Cancelar',fr:'Annuler',
+    de:'Abbrechen',it:'Annulla',pt:'Cancelar',nl:'Annuleren',pl:'Anuluj',ru:'Отменить',tr:'İptal',
+    ja:'キャンセル',ko:'취소',hi:'रद्द करें',id:'Batal',vi:'Hủy',th:'ยกเลิก',ar:'إلغاء',
+    sw:'Ghairi',af:'Kanselleer',yo:'Fagilé'})[locale]||'Cancel update'
