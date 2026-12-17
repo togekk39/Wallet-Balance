@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {coins,mints,OSMO,SOL,raw,units,ticket,address,solKey,unitPrice} from '../app/src/main/assets/trade-core.js'
-import {Wallets,permissions} from '../app/src/main/assets/wallet-session.js'
+import {Wallets,WalletAdapter} from '../app/src/main/assets/wallet-session.js'
 import {ed25519,base64,base58,bech32,hex,sha256,ripemd160,secp256k1,SignDoc,TxBody,TxRaw,AuthInfo,MsgExecuteContract,MsgSend,MsgTransfer,getTransactionDecoder} from '../app/src/main/assets/vendor/protocol.js'
 import {inspectSolana,Jupiter,quoteSwap,exactTerms,triggerTerms,signSolana,searchTokens,mintInfo,swapDeadline,solStatus} from '../app/src/main/assets/jupiter.js'
 import {marketRoute,limitTick,swapMessage,osmoOrder,manageBook,transfer,prepareCosmos,cosmosStatus} from '../app/src/main/assets/osmosis-trade.js'
@@ -33,24 +33,19 @@ test('exact quantities never pass through floats or silently round user input',(
   assert.throws(()=>ticket({...osm,bps:'10000'}))
   assert(mints.every(a=>solKey(a.id)))
 })
-test('WalletConnect requires correct CAIP chain and validated account, not the watched address',()=>{
-  const ns={accounts:[SOL+':'+owner],methods:['solana_signTransaction']}
-  assert.equal(permissions({namespaces:{solana:ns}},SOL).account,owner)
-  assert.throws(()=>permissions({namespaces:{solana:ns}},OSMO))
-  assert.throws(()=>permissions({namespaces:{cosmos:{accounts:['cosmos:osmosis-1:'+osmo+'q']}}},OSMO))
-  assert.equal(permissions({namespaces:{['cosmos:'+OSMO]:{accounts:['cosmos:'+OSMO+':'+osmo]}}},OSMO).account,osmo)
+test('a signing session requires a valid account for the selected chain and signing methods',async()=>{
+  for(const [chain,account,methods] of [[OSMO,owner,['cosmos_getAccounts','cosmos_signDirect']],
+    [SOL,osmo,['solana_signTransaction']],[OSMO,osmo,['cosmos_signAmino']],[SOL,owner,['solana_signAndSendTransaction']]]){
+    const wallet=Object.assign(new WalletAdapter(chain,'OneKey'),{account,methods,connect:valid})
+    const wallets=new Wallets(valid)
+    await assert.rejects(wallets.connect(wallet))
+    assert.equal(wallets.sessions.size,0)
+  }
 })
 test('account changes while wallet is signing invalidate the pending transaction',async()=>{
-  const events={},session={topic:'m',expiry:Date.now()/1000+100,namespaces:{solana:{accounts:[SOL+':'+owner],methods:['solana_signTransaction']}}}
-  const client={on:(k,cb)=>events[k]=cb,session:{get:()=>session},
-    connect:async opts=>{
-      assert.deepEqual(opts.optionalNamespaces.solana.chains,[SOL])
-      return {uri:'test',approval:async()=>session}
-    },
-    request:async()=>{events.session_update({topic:'m'});return {}},disconnect:async()=>{}}
-  const wallets=new Wallets(valid,async()=>client)
-  await assert.rejects(wallets.open('invalid',SOL,denied))
-  const w=await wallets.open('0'.repeat(32),SOL,valid)
+  const wallets=new Wallets(valid)
+  const w=await wallets.connect(Object.assign(new WalletAdapter(SOL,'OneKey'),{connect:valid,
+    account:owner,methods:['solana_signTransaction'],invoke:async()=>{wallets.drop(SOL);return {}}}))
   await assert.rejects(w.request('solana_signMessage',{}))
   await assert.rejects(w.request('solana_signTransaction',{}))
   assert.equal(wallets.sessions.size,0)

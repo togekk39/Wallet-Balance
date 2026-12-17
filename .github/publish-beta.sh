@@ -21,16 +21,14 @@ while read -r sha expected; do
   tag="android-beta-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
   if [[ "$sha" != "$GITHUB_SHA" ]]; then tag+="-$sha"; fi
   url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag/Luma-beta.apk"
-  wallet_status=$(python3 .github/check-project.py "$dir/Luma-beta.apk")
+  python3 .github/check-direct.py "$dir/Luma-beta.apk"
   cat > "$RUNNER_TEMP/notes.md" <<NOTES
 [下載 Luma Beta APK]($url) · [SHA-256 校驗檔]($url.sha256)
 
 Android 8.0 以上。已有 Luma Beta 請直接覆蓋更新，保留原有設定與本機資料。請勿先解除安裝。
 獨立的 Luma Dev 與舊版 Preview 使用不同套件，資料各自保存。
 
-$wallet_status
-
-僅提供 Gem Wallet、OneKey 熱錢包入口。啟用 WalletConnect 後，可先用空的 Gem Wallet 帳戶驗證 Solana 配對。OneKey 6.8.0 未開放 Solana，兩款錢包均未開放 Osmosis Direct。請參閱[操作及風險說明]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$sha/docs/trading.md)。
+已移除 Reown 與 WalletConnect。APK 僅檢查 OneKey 和 Gem Wallet 的 Solana 原生直連能力。已查核的 Android 版本都未提供這項協定，安裝 APK 不能直接簽署。OneKey 內建瀏覽器的交易頁是獨立工作階段。請先閱讀[相容性與待驗證項目]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$sha/docs/wallet-compatibility.md)和[交易風險]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$sha/docs/trading.md)。
 
 版本代碼 ${identity##* } · 簽署憑證 SHA-256 ${identity% *}
 來源分支 $GITHUB_REF_NAME · [提交 ${sha:0:7}]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$sha)

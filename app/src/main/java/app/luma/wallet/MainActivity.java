@@ -36,6 +36,7 @@ public final class MainActivity extends Activity {
     private Vault vault;
     private AssetPacks packs;
     private final ExecutorService artwork = Executors.newFixedThreadPool(2);
+    private final MobileWallet mobile=new MobileWallet(this,this::reply);
     private int pickerId = -1;
     private String exportText;
     private volatile boolean pricesAllowed;
@@ -118,6 +119,7 @@ public final class MainActivity extends Activity {
         });
     }
     @Override protected void onDestroy() {
+        mobile.destroy();
         pricesAllowed = false;
         indicesAllowed = false;
         bulletinsAllowed = false;
@@ -128,6 +130,7 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
     private void disposeWeb() {
+        mobile.clear();
         SyncService.detach(watch);
         watch=null;
         if (web!=null) {
@@ -223,6 +226,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int mode, int result, Intent data) {
         super.onActivityResult(mode,result,data);
+        if (mobile.returned(mode)) return;
         int id=pickerId;
         pickerId=-1;
         String output=exportText;
@@ -319,13 +323,15 @@ public final class MainActivity extends Activity {
                 });
                 return;
             }
-            if (op.matches("walletOptions|walletFocus|onekeyOpen|gemOpen|onekeyDownload|gemDownload")) {
+            if (op.matches("walletOptions|onekeyBrowser|onekeyDownload|gemDownload|mwa|mwaClear")) {
                 runOnUiThread(() -> {
                     try {
                         if (isDestroyed() || web==null) return;
                         WalletLinks links=new WalletLinks(MainActivity.this);
                         if ("walletOptions".equals(op)) { reply(id,true,links.options()); return; }
-                        links.open(op,value);
+                        if ("mwa".equals(op)) { mobile.start(id,value); return; }
+                        if ("mwaClear".equals(op)) mobile.clear();
+                        else links.open(op);
                         reply(id,true,"");
                     } catch (Exception e) { reply(id,false,"wallet-unavailable"); }
                 });
@@ -419,7 +425,7 @@ public final class MainActivity extends Activity {
                                 config=Trading.configure(config,value);
                                 vault.write("trading",config.toString());
                             }
-                            out=Trading.configuration(config,getString(R.string.wc_project));
+                            out=Trading.configuration(config);
                             break;
                         case "read":
                             if ("sync".equals(value) || "trading".equals(value)) throw new IOException();

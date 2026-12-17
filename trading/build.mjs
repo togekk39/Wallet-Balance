@@ -3,7 +3,7 @@ import {readFileSync,writeFileSync,existsSync} from 'node:fs'
 import {dirname} from 'node:path'
 
 const libs=new Set(),licenses=[]
-for(const entry of ['protocol','walletconnect']){
+for(const entry of ['protocol']){
   const result=await build({
     entryPoints:[entry+'.js'],bundle:true,format:'esm',target:'es2020',minify:true,metafile:true,
     outfile:'../app/src/main/assets/vendor/'+entry+'.js',platform:'browser',write:false,legalComments:'external',

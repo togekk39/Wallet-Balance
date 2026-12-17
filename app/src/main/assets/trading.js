@@ -1,5 +1,5 @@
 import {call} from './bridge.js'
-import {Wallets,OneKeyWalletConnectAdapter,GemWalletConnectAdapter,hotWallets,walletRoute,walletError} from './wallet-session.js'
+import {Wallets,SolanaMobileWalletAdapter,hotWallets,walletRoute,walletError} from './wallet-session.js'
 import {Jupiter,quoteSwap,solBalance,mintInfo,searchTokens,triggerTerms,solStatus} from './jupiter.js'
 import {marketRoute,osmoOrder,osmoOrders,manageBook,transfer,prepareCosmos,spendable,cosmosStatus} from './osmosis-trade.js'
 import {modes,pickerRows,tradeView} from './trade-view.js'
@@ -18,14 +18,15 @@ const query=selector=>document.querySelector('.desk '+selector)
 const receiptStatus=r=>r.updated?t('已修改委託','Order updated'):r.failed?t('交易失敗','Failed')+(r.code?' · '+r.code:''):r.pending?t('等待確認','Pending confirmation'):t('已確認','Confirmed')
 
 export class TradingDesk {
-  constructor({active,repaint,getAssets,api=apiBridge(call),sessionFactory}){
+  constructor({active,repaint,getAssets,api=apiBridge(call),webWallet}){
     this.active=active
     this.repaint=repaint
     this.getAssets=getAssets
     this.api=jupiterLimits(api)
     this.options={}
     this.generation=0
-    this.wallets=new Wallets(()=>this.lost(),sessionFactory)
+    this.webWallet=webWallet
+    this.wallets=new Wallets(()=>this.lost())
     this.sessions=this.wallets.sessions
     this.solAssets=[...mints]
     this.receipts=[]
@@ -41,8 +42,7 @@ export class TradingDesk {
       if(k==='search'){
         this.search=node.value
         query('#tokenResults').innerHTML=pickerRows(this)
-      }else if(k==='project')this.project=node.value.trim()
-      else if(this.screen==='edit'&&Object.hasOwn(this.edit,k))this.edit[k]=node.value.trim()
+      }else if(this.screen==='edit'&&Object.hasOwn(this.edit,k))this.edit[k]=node.value.trim()
       else if(Object.hasOwn(this.f,k)){
         this.f[k]=node.value.trim()
         if(k==='interval')query('.deskFractions')?.querySelectorAll('button').forEach(b=>{
@@ -193,36 +193,27 @@ export class TradingDesk {
     return a
   }
   async settings(next){
-    this.config=JSON.parse(await call('tradeConfig')||'{}')
+    this.config=this.webWallet?{}:JSON.parse(await call('tradeConfig')||'{}')
     this.api.configure(this.config.hasKey)
-    this.project=this.config.custom||''
     this.screen=next
   }
   async connect(chain){
     this.target=chain
     this.notice=''
-    this.options=JSON.parse(await call('walletOptions')||'{}')
+    this.options=this.webWallet?this.webWallet.options(chain):JSON.parse(await call('walletOptions')||'{}')
     await this.settings('connect')
   }
-  chooseWallet(kind,probe=false){
+  chooseWallet(kind){
     if(this.wallets.pending||!Object.hasOwn(hotWallets,kind))return
     const target=this.target
     this.pairKind=kind
-    if(!walletRoute(kind,this.options)||!this.config.project||(!probe&&(kind!=='gem'||target!==SOL))){
+    if(!walletRoute(kind,this.options,target)){
       this.screen='walletInfo'
       return this.paint()
     }
     const token=this.pairToken={}
-    const show=async uri=>{
-      if(this.pairToken!==token)return
-      await call(kind+'Open',uri)
-      if(this.pairToken!==token)return
-      this.pairStatus=t('等待錢包授權','Waiting for wallet approval')
-      this.paint()
-    }
-    const Adapter=kind==='gem'?GemWalletConnectAdapter:OneKeyWalletConnectAdapter
-    const adapter=new Adapter(this.config.project,show,call,target)
-    this.pairStatus=t('正在開啟 ','Opening ')+hotWallets[kind]+'…'
+    const adapter=this.webWallet?this.webWallet.create(target):new SolanaMobileWalletAdapter(kind,this.options,call)
+    this.pairStatus=t('等待錢包授權','Waiting for wallet approval')
     this.screen='pair'
 
     this.paint()
@@ -335,7 +326,7 @@ export class TradingDesk {
     this.screen='result'
   }
   async action(id){
-    if(this.task||this.wallets.pending&&!['return','open'].includes(id))return
+    if(this.task||this.wallets.pending&&id!=='return')return
     this.error=this.notice=''
     const colon=id.indexOf(':'),k=colon<0?id:id.slice(0,colon),v=colon<0?'':id.slice(colon+1)
     const f=this.f,working=t('正在核對資料…','Verifying details…')
@@ -378,9 +369,9 @@ export class TradingDesk {
         const key=query('[data-field="key"]').value.trim()
         const remove=query('[data-field="removeKey"]')?.checked
         return this.run(working,async()=>{
-          check(k==='restore'||/^(?:[a-f0-9]{32})?$/.test(this.project)&&/^[a-zA-Z0-9._-]{0,512}$/.test(key),t('請核對連線設定。','Check the connection settings.'))
+          check(k==='restore'||/^[a-zA-Z0-9._-]{0,512}$/.test(key),t('請核對連線設定。','Check the connection settings.'))
           check(!this.sessions.size,t('請先中斷錢包再變更設定。','Disconnect wallets before changing settings.'))
-          this.config=JSON.parse(await call('tradeConfig',JSON.stringify(k==='restore'?{project:'',key:''}:{project:this.project,key:remove?'':key||undefined})))
+          this.config=JSON.parse(await call('tradeConfig',JSON.stringify(k==='restore'?{key:''}:{key:remove?'':key||undefined})))
           this.api.invalidate()
           this.api.configure(this.config.hasKey)
           this.notice=k==='restore'?t('已恢復預設連線服務。','Default services restored.'):t('已儲存設定。','Settings saved.')
@@ -397,13 +388,12 @@ export class TradingDesk {
       case 'connect':return this.run(working,()=>this.connect(f.chain))
       case 'source':return this.run(working,()=>this.connect(coins.find(c=>c.id===f.fund.id).chain))
       case 'wallet':return this.chooseWallet(v)
-      case 'probe':if(this.screen==='walletInfo')return this.chooseWallet(this.pairKind,true);break
       case 'download':
         try{if(Object.hasOwn(hotWallets,this.pairKind))await call(this.pairKind+'Download')}
         catch(e){this.error=walletError(e)}
         break
       case 'open':
-        try{await call('walletFocus',this.pairKind)}
+        try{if(!this.webWallet&&this.pairKind==='onekey')await call('onekeyBrowser')}
         catch(e){this.error=walletError(e)}
         break
       case 'copy':

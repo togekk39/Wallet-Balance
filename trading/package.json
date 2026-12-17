@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "bundle": "node build.mjs"
+    "bundle": "node build.mjs",
+    "web": "node web/build.mjs"
   },
   "dependencies": {
     "@noble/curves": "1.9.7",
@@ -12,7 +13,7 @@
     "@solana/addresses": "8.6.0",
     "@solana/transaction-messages": "8.6.0",
     "@solana/transactions": "8.6.0",
-    "@walletconnect/sign-client": "2.26.2",
+    "@wallet-standard/app": "1.1.1",
     "buffer": "6.0.3",
     "cosmjs-types": "0.11.0",
     "qrcode-generator": "2.0.4"

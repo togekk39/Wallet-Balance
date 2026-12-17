@@ -1,0 +1,34 @@
+import {getWallets} from '@wallet-standard/app'
+import {TradingDesk} from '../../app/src/main/assets/trading.js'
+import {apiBridge,t} from '../../app/src/main/assets/trade-core.js'
+import {applyLanguage} from '../../app/src/main/assets/language.js'
+import {webRequest} from './api.mjs'
+import {oneKey} from './onekey.mjs'
+import '../../app/src/main/assets/styles.css'
+import '../../app/src/main/assets/trading.css'
+import './surface.css'
+
+if(window.top===window&&window.isSecureContext&&location.protocol==='https:'){
+  const app=document.getElementById('desk')
+  const registry=getWallets()
+  const desk=new TradingDesk({active:()=>true,repaint:()=>{app.innerHTML=desk.render()},getAssets:()=>[],
+    webWallet:oneKey(window,registry),api:apiBridge(webRequest)})
+  let lang=navigator.language.startsWith('zh')?'zh-TW':'en'
+  const toggle=document.getElementById('lang')
+  function render(){
+    applyLanguage(lang,{mode:lang,current:lang,system:lang,text:{'總覽':'Overview'}})
+    toggle.textContent=t('English','繁體中文')
+    document.getElementById('risk').textContent=t(
+      '主網交易測試版。請先用空帳戶驗證連線。簽署前請核對收款、費用和權限，請勿輸入私鑰或助記詞。',
+      'Mainnet beta. Test with an empty account. Check amounts, fees and permissions before signing. Never enter a private key or seed phrase.')
+    desk.paint()
+  }
+  toggle.onclick=()=>{
+    if(desk.task||desk.screen)return
+    lang=lang==='en'?'zh-TW':'en'
+    render()
+  }
+  document.documentElement.dataset.theme=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'
+  addEventListener('pagehide',()=>desk.disconnect())
+  render()
+}

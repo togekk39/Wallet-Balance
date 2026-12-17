@@ -160,58 +160,57 @@ function orderList(s){
 
 function settings(s){
   const {config}=s
-  return note(t('選填。清空自訂 ID 可使用本版預設值。','Optional. Clear the custom ID to use the build default.'))+
-    field('Reown Project ID','project',s.project,'',t('32 位十六進位字元','32 hex digits'),'text','text')+
-    field('Jupiter API key · '+optional(),'key','','',config.hasKey?t('已加密儲存，留空保留','Saved. Leave blank to keep'):optional(),'password','text')+
+  return field('Jupiter API key · '+optional(),'key','','',config.hasKey?t('已加密儲存，留空保留','Saved. Leave blank to keep'):optional(),'password','text')+
     (config.hasKey?`<label class="check"><input type="checkbox" data-field="removeKey">${t('移除已存金鑰','Remove saved key')}</label>`:'')+
     note(t('金鑰由 Android 加密保存，僅送往 api.jup.ag。部分端點或額度需要 API 金鑰。切勿輸入私鑰或助記詞。','Android encrypts the key and only sends it to api.jup.ag. Some endpoints or quotas require it. Never enter a private key or seed phrase.'))+
     main('save',t('儲存設定','Save settings'))+
     button('restore',t('恢復預設設定','Restore defaults'),'soft')+
-    note(t('恢復預設會移除自訂 ID 和 Jupiter 金鑰。','Restoring defaults removes the custom ID and Jupiter key.'))
+    note(t('恢復預設會移除 Jupiter 金鑰。','Restoring defaults removes the Jupiter key.'))
 }
 const customTitle=()=>t('自訂連線服務','Custom connection services')
 const choice=(id,title,detail,glyph='wallet')=>button(id,`<i>${glyph==='gem'?gemIcon:icon(glyph,21)}</i><span><b>${e(title)}</b><small>${e(detail)}</small></span>${icon('right',17)}`,'deskChoice')
 const mainnet=chain=>name(chain)+' Mainnet'
 const gemIcon=`<svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h12l4 6-10 11L2 10zM2 10h20M9 4l-2 6 5 11 5-11-2-6"/></svg>`
-const notEnabled=()=>t('這版 Luma 尚未啟用 WalletConnect。仍可查行情及試算，請等候已啟用的版本。','WalletConnect is not enabled in this build. Quotes remain available while you wait for an enabled version.')
 function connect(s){
-  const sol=s.target===SOL
   const row=kind=>{
-    const status=s.options[kind],supported=sol&&kind==='gem'
-    const detail=!supported?t('目前未支援此網路','Network not currently supported'):
-      status==='missing'?t('在 Google Play 安裝','Install from Google Play'):
-      !walletRoute(kind,s.options)?t('無法確認官方版本','Cannot verify installation'):
-      s.config.project?t('開啟錢包並授權','Open wallet to approve'):t('等待 Luma 啟用連線','Waiting for Luma to enable connections')
+    const status=s.options[kind]
+    const detail=walletRoute(kind,s.options,s.target)?
+      (s.webWallet?t('在錢包內授權','Approve in this wallet'):t('在手機直接授權','Approve on this phone')):
+      s.webWallet?t('找不到此網路的簽署介面','Signing unavailable on this network'):
+      status==='unverified'?t('無法驗證官方版本','Cannot verify installation'):
+      status==='missing'?t('尚未安裝','Not installed'):
+      kind==='onekey'?t('需使用錢包內建瀏覽器','Requires the in-wallet browser'):t('未提供此網路的直連','Direct connection unavailable')
     return choice('wallet:'+kind,hotWallets[kind],detail,kind==='gem'?'gem':'wallet')
   }
+  const available=Object.keys(hotWallets).some(k=>walletRoute(k,s.options,s.target))
   return `<div class="deskNetwork">${icon('globe',16)} ${e(mainnet(s.target))}</div>`+
-    row('gem')+row('onekey')+
-    (!sol?note(t('這兩款錢包目前都未提供 Cosmos Direct 簽署。此網路仍可試算，無法使用這兩款錢包下單。','Neither wallet currently offers Cosmos Direct signing. You can view quotes on this network.')):
-      !s.config.project?note(notEnabled()):note(t('請在錢包內選擇熱錢包帳戶並授權，再返回 Luma。每筆交易需另外簽署。','Approve your hot wallet account in the wallet app, then return to Luma. Sign each trade separately.')))+
-    `<details class="deskPrivacy"><summary>${t('連線隱私','Connection privacy')}</summary>${note(t('WalletConnect 中繼服務可看到 IP 和連線資訊。Jupiter、SQS 與主網節點會依操作收到公開地址、交易參數及簽署內容。','The WalletConnect relay sees IP and connection metadata. Jupiter, SQS and chain endpoints receive addresses, trade details and signed transactions as needed.'))}</details>`
+    row('onekey')+(s.webWallet?'':row('gem'))+
+    note(available?t('請在錢包內選擇熱錢包帳戶並核准。每筆交易需另外簽署。','Choose a hot wallet account and approve. Each transaction needs a separate signature.'):
+      s.webWallet?t('請在 OneKey 內建瀏覽器開啟本頁，確認錢包支援所選主網。','Open this page in the OneKey browser and check support for the selected mainnet.'):
+      t('目前無法從這支手機直接授權此主網。仍可查行情與試算。','Neither wallet offers a direct app connection to this mainnet here. Quotes are available.'))+
+    `<details class="deskPrivacy"><summary>${t('連線隱私','Connection privacy')}</summary>`+
+    note(t('連線只在本次使用期間有效。查詢及交易時，節點或交易服務會收到公開地址與請求內容。','The session is temporary. Nodes and trading APIs receive public addresses and query details when used.'))+'</details>'
 }
 function panel(s){
   const {screen,plan,options:o}=s
   if(screen==='settings')return facts([
-    ['WalletConnect',s.config.custom?t('自訂','Custom'):s.config.project?t('使用內建服務','Built in'):t('未設定','Not configured')],
+    [t('錢包連線','Wallet connection'),t('直接授權','Direct approval')],
     ['Jupiter',s.config.hasKey?t('自訂','Custom'):t('免金鑰','Keyless')]])+
-    choice('custom',customTitle(),'WalletConnect · Jupiter','sliders')
+    choice('custom',customTitle(),'Jupiter API key','sliders')
   if(screen==='custom')return settings(s)
   if(screen==='connect')return connect(s)
   if(screen==='walletInfo'){
-    const kind=s.pairKind,compatible=s.target===SOL&&kind==='gem'
-    const reason=s.target===SOL?t('OneKey 目前未開放 WalletConnect 的 Solana 簽署。可使用 Gem Wallet。','OneKey does not currently offer Solana signing via WalletConnect. You can use Gem Wallet.'):
-      t('此錢包尚未提供 Cosmos Direct 簽署。連線設定無法增加錢包的簽署能力。','This wallet does not currently support Cosmos Direct signing. Connection settings cannot enable it.')
-    return (compatible?'':note(reason))+
-      (o[kind]==='missing'?main('download',kind==='gem'?t('前往 Google Play','Get it on Google Play'):t('前往 OneKey 官網','Visit OneKey')):
-       !walletRoute(kind,o)?note(t('無法驗證官方 App 或找不到配對入口。Luma 未傳出配對碼。','Could not verify the official app or find a pairing handler. No pairing code was sent.')):
-       !s.config.project?note(notEnabled()):
-        note(t('若新版錢包已支援，可重新要求此主網的授權。','If an updated wallet supports this network, you can request approval.'))+
-        main('probe',t('嘗試新版錢包授權','Try pairing an updated wallet')))
+    const kind=s.pairKind
+    if(s.webWallet)return note(t('本頁需要 OneKey 在內建瀏覽器提供的簽署介面。若錢包未提供此網路的授權，仍可使用試算。','Open this page in OneKey’s browser. If signing is unavailable for this network, you can still request quotes.'))
+    if(o[kind]==='unverified')return note(t('無法驗證錢包來源，已停止連線。','Wallet identity could not be verified. Connection stopped.'))
+    const reason=kind==='onekey'?
+      t('此版本只能開啟 OneKey 首頁。直連需要先將 Luma 交易網頁部署到 HTTPS 網址，再用 OneKey 內建瀏覽器開啟。授權只在該網頁有效。','This app can open OneKey’s home screen. Direct approval requires the Luma trading page hosted on HTTPS and opened in OneKey’s browser. Approval stays in that page.'):
+      t('Gem Wallet 目前未提供此主網的 App 直連介面。你仍可在 Luma 追蹤公開地址及試算。','Gem Wallet does not offer a direct app connection to this network. You can track a public address and get quotes.')
+    return note(reason)+(o[kind]==='missing'?button('download',kind==='gem'?t('前往 Google Play','Get it on Google Play'):t('前往 OneKey 官網','Visit OneKey'),'soft'):
+      kind==='onekey'?button('open',t('開啟 OneKey 首頁','Open OneKey home'),'soft'):'')
   }
   if(screen==='pair')return `<div class="deskWait" role="status">${e(s.pairStatus)}</div>`+
-    note(t('請在錢包中核對主網及帳戶。授權後回到 Luma，原本的下單內容會保留。','Check the network and account in your wallet. Return to Luma after approval to continue your order.'))+
-    main('open',t('回到錢包','Return to wallet'))
+    note(t('請在錢包中核對主網及帳戶，再核准連線。','Check the mainnet and account in your wallet before approving.'))
   if(screen==='accounts')return [...s.sessions.values()].map((w,i)=>
     section(w.name,button('switch:'+i,t('切換帳戶','Switch account'),'pill'))+
     idCard(mainnet(w.chain)+' · '+short(w.account),w.account)+
@@ -278,7 +277,7 @@ export function tradeView(s){
     button('return',icon('back'),'iconbtn',t('返回','Back'))+'<h1>'+titles[screen]+'</h1>':
     '<h1 class="stretch">'+t('交易','Trade')+'</h1>'+
     button(s.wallet?'accounts':'connect',icon('wallet',17)+(s.wallet?e(short(s.wallet.account)):connectLabel()),'pill')+
-    button('settings',icon('sliders',20),'iconbtn',titles.settings)}</header>
+    (s.webWallet?'':button('settings',icon('sliders',20),'iconbtn',titles.settings))}</header>
     ${task?'<div class="deskWait" role="status">'+e(task)+'</div>':''}
     ${message}
     ${screen?panel(s):chainTabs(s)+bar('section',pages,s.section,'deskSections')+

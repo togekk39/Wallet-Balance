@@ -12,15 +12,16 @@ Luma 沿用 wallet-balance 0.9.0 的 YML 結構。用公開地址即可查詢餘
 
 ## 交易
 
-在「交易 → 選擇鏈 → 連結錢包」選擇同機錢包。只有取得指定主網帳戶與必要的簽署權限後，才會顯示已連線。點右上角地址可複製、切換帳戶或中斷連線。
+交易不再使用 Reown 或 WalletConnect。一般使用者與維護者都不用設定 Project ID。Luma 不要求助記詞、私鑰或錢包密碼。
 
-- **Gem Wallet** 的 Android 版提供 Solana 交易與訊息簽署。使用已啟用 WalletConnect 的 Luma，點「Solana → 連結錢包 → Gem Wallet」，在錢包選擇熱錢包帳戶並核准。未完成實機配對驗收。
-- **OneKey** Android 6.8.0 的 WalletConnect 尚未啟用 Solana 和 Cosmos。兩款錢包都未提供 Osmosis 所需的 Direct 簽署。目前仍可追蹤、查單與試算，無法用這兩款錢包在 Osmosis 下單或轉帳。詳見[支援能力與驗收報告](docs/wallet-compatibility.md)。
-- **免設定連線** 由維護者[設定一次 Luma 專案 ID](BUILD.md#維護者只需設定一次)，後續 APK 自動帶入。一般使用者不用申請、填入金鑰或掃碼。各版 [Release 說明](https://github.com/togekk39/Wallet-Balance/releases) 會標示有無內建 ID。未啟用的版本可先使用唯讀功能。
+- **Android APK** 的「連結錢包」只檢查已驗證的 OneKey 和 Gem Wallet。已核對的版本都沒有提供 Solana Mobile Wallet Adapter（MWA）或外部 App 可用的 Cosmos Direct 介面。這些版本可查行情、追蹤及試算，無法在 APK 中直連簽署。
+- **OneKey 內建瀏覽器** 另有一份 [Luma 靜態交易頁](BUILD.md#onekey-靜態交易頁)。部署到 HTTPS 後，在 OneKey 開啟該頁，即可請求 Solana Wallet Standard 或 Osmosis Direct 授權。網頁與 APK 的授權分開，沒有自動傳回。已通過模擬測試，尚未實機驗收。
+- **Gem Wallet** 目前沒有可驗證的免中繼外部簽署入口。開啟錢包或輸入追蹤地址都不會顯示已連線。詳見[官方資料與相容性測試](docs/wallet-compatibility.md)。
 
 <p>
-  <img src="docs/screens/wallet-sheet.png" width="34%" alt="Solana 連結錢包選單，模擬已安裝錢包">
-  <img src="docs/screens/osmosis-sheet.png" width="34%" alt="Osmosis 連結錢包選單，模擬已安裝錢包">
+  <img src="docs/screens/wallet-sheet.png" width="30%" alt="Android 原生連線能力">
+  <img src="docs/screens/onekey-web.png" width="30%" alt="OneKey 瀏覽器交易網頁">
+  <img src="docs/screens/onekey-osmo.png" width="30%" alt="模擬 OneKey 在 Osmosis 授權">
 </p>
 
 同一張委託單可以切換 Solana 和 Osmosis。先選交易對及買賣方向，再輸入支付金額。市價可以先試算。預覽會顯示實際簽署帳戶、金額、費用和有效時間。從「委託」查單、撤單和確認交易回報。
@@ -110,7 +111,7 @@ Luma 沿用 wallet-balance 0.9.0 的 YML 結構。用公開地址即可查詢餘
 在「錢包 → Osmosis 掛單」點「同步掛單」，或從「行情 → 區塊鏈 → Osmosis」開啟。單鏈與全部鏈同步也有「查詢 Osmosis 限價單」選項。第一次使用請確認新增的查詢來源。
 
 - 依幣別查看尚未成交而鎖定的數量，以及已成交但還沒領取的淨額。兩者只計入持倉一次。有報價時另列估值。
-- 可篩選「未成交完」或「有待領」。點單筆可查交易對、方向、限價、成交進度、已領部分、費用、時間與合約。這裡顯示追蹤地址的資料。領取或撤單需由訂單所屬帳戶簽署。這兩款熱錢包目前無法在 Luma 授權 Osmosis Direct。
+- 可篩選「未成交完」或「有待領」。點單筆可查交易對、方向、限價、成交進度、已領部分、費用、時間與合約。這裡顯示追蹤地址的資料。領取或撤單需由訂單所屬帳戶簽署。APK 目前無法取得這兩款錢包的 Osmosis 授權。OneKey 的交易網頁另行取得主網授權。
 - 選擇查詢掛單時，`sqs.osmosis.zone` 會收到 Osmosis 公開地址。`osmosis-rest.publicnode.com` 只收到需要查詢費率的訂單簿合約地址。詳情保存在本機。取消勾選時，該次更新的餘額不含掛單與成交待領額。
 
 <p>
@@ -148,7 +149,7 @@ Luma 沿用 wallet-balance 0.9.0 的 YML 結構。用公開地址即可查詢餘
 - **公開行情**可單獨開關。啟用後，更新價格及開啟走勢畫面時，CoinGecko 或 CryptoCompare 可看到來源 IP、查詢的標的與幣別。選用「股票報價」後會向 Yahoo Finance 查詢股票代號和必要匯率。行情服務不接收錢包地址。關閉時可使用既有快取和手動匯入的歷史資料。
 - **指數與公告**各自預設關閉，開啟後僅查固定指數代號或公開鏈名。Google 新聞、GitHub、社群論壇、Snapshot 或預設的 Cosmos REST 來源可能看到 IP 與所查鏈別，不會收到地址或持倉。新聞無法取得時嘗試顯示 GitHub 專案發布消息。點開外部連結後，瀏覽器與網站有各自的隱私設定。
 - **交易連線**獨立於公開行情與追蹤地址同步。試算、搜尋、配對和提交會連線至相應服務。請參閱[資料流向與驗證範圍](docs/trading.md)。中斷連線、清除本機資料或解除安裝都不會取消已送出的委託。
-- **本機匯出**產生明文 YML，可能包含節點的 API 金鑰。交易頁的 Jupiter API key 和 WalletConnect 連線不會寫入 YML。請避免雲端同步資料夾，先確認系統檔案選擇器的目的地。
+- **本機匯出**產生明文 YML，可能包含節點的 API 金鑰。交易頁的 Jupiter API key 和錢包連線資料不會寫入 YML。請避免雲端同步資料夾，先確認系統檔案選擇器的目的地。
 - 目前同時保留一份設定。取代整份設定前會提示清除舊餘額與交易。單獨調整地址時會清除受影響鏈的合計餘額，保留其他地址的 Solana 交易進度。解除安裝會清除所有 App 私有資料。
 - 支援 Solana、Ethereum、Arbitrum、Celestia、Sei、Osmosis、UX。舊檔中的 Namada 與 Secret 欄位可保留供匯出，不進行查詢、估值或顯示。
 

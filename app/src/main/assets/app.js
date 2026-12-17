@@ -1044,7 +1044,7 @@ function orderPanel(){
 function orders(){
   const view=osmosisView()
   return header(uiText('Osmosis 掛單'),true,privacyButton())+
-    btn('tradeOrders',icon('trade',18)+tradeLabel()+' · WalletConnect','','soft')+title(uiText('限價單')+(view.count?' · '+view.count+uiText(' 筆'):''),orderRefresh())+
+    btn('tradeOrders',icon('trade',18)+tradeLabel(),'','soft')+title(uiText('限價單')+(view.count?' · '+view.count+uiText(' 筆'):''),orderRefresh())+
     view.summary()+view.list(route().orderFilter,route().limit)
 }
 function chainSection(k){
@@ -1269,7 +1269,7 @@ function wallet(){
     <span class="tile">${icon('shield',23)}</span><div class="stretch"><strong>${uiText('本機錢包')}</strong>
     <small>${total} ${uiText('個地址')} · ${Object.keys(eps).length} ${uiText('條鏈可同步')}</small></div>
     ${ib('report','history',uiText('最近同步紀錄'))}</div>${syncActions()}</section>`+
-    actionRow('trade','trade',tradeLabel(),'WalletConnect · Solana / Osmosis')+
+    actionRow('trade','trade',tradeLabel(),'Solana · Osmosis')+
     (hasSPL?actionRow('recheck','search',uiText('核對 Solana 持倉'),uiText('更新代幣餘額，保留交易快取')):'')+
     (cfg.osmosis?actionRow('orders','list',uiText('Osmosis 掛單'),uiText('查看鎖定金額、成交進度與待領明細')):'')+
     actionRow('chains','layers',uiText('區塊鏈詳情'),uiText('原生幣、質押獎勵、治理投票與新聞'))+
@@ -1291,7 +1291,7 @@ function wallet(){
     title(uiText('本機資料'))+`<div class="fileActions">${files}</div>`+
     actionRow('files','folder',uiText('匯入本機資料'),uiText('CLI 餘額、交易紀錄、歷史價格'))+
     actionRow('raw','pen',uiText('編輯原始 YML'),uiText('代幣、投資組合、成本與進階設定'))+
-    btn('clear',uiText('清除本機資料'),'','remove')+note('Luma 1.7.2 · '+(locale==='zh-TW'?'本機加密儲存，交易由外部錢包簽署。':'Encrypted locally. External wallet signing.'))
+    btn('clear',uiText('清除本機資料'),'','remove')+note('Luma 1.7.3 · '+(locale==='zh-TW'?'本機加密儲存，交易由外部錢包簽署。':'Encrypted locally. External wallet signing.'))
 }
 function render(enter=false){
   const {page,id}=route()

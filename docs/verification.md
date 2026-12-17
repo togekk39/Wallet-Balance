@@ -1,10 +1,10 @@
 # 驗證範圍
 
-## 1.7.2 Android 熱錢包
+## 1.7.3 錢包直連
 
-[本次測試報告、相容性證據及變更清單](wallet-compatibility.md) 區分實作、模擬與實機。新增的 `tests/wallets.test.mjs` 已包含在一般 Node 測試指令中。維護者可依 [BUILD.md](../BUILD.md) 確認發行 APK 的 WalletConnect 內建狀態，另用空錢包驗證授權，無須送出交易。
+[本次相容性、測試與檔案清單](wallet-compatibility.md) 區分 Android 原生直連、OneKey 瀏覽器內授權與實機限制。執行 `node tests/trading-ui.cjs` 前請依 [BUILD.md](../BUILD.md#onekey-靜態交易頁) 先產出 `build/onekey`。
 
-[1.7.1 舊版報告](https://github.com/togekk39/Wallet-Balance/blob/4f3cdce9267edf10e3a4cefa640cae570c3913bd/docs/wallet-compatibility.md) 與下列歷史記錄描述當時版本的入口。1.7.2 只提供 Gem Wallet 與 OneKey 同機連線。
+[1.7.2 舊版](https://github.com/togekk39/Wallet-Balance/blob/c86311e61f86346c23abe59c6edea5f57cf81f1b/docs/wallet-compatibility.md)、[1.7.1 舊版](https://github.com/togekk39/Wallet-Balance/blob/4f3cdce9267edf10e3a4cefa640cae570c3913bd/docs/wallet-compatibility.md) 及以下歷史紀錄僅描述當時的驗收方式。新版已移除中繼連線。
 
 ## 1.7.0 交易模組
 

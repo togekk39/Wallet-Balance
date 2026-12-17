@@ -11,41 +11,15 @@ public class TradingTest {
         String id="019f0530-36a7-77da-a38f-ed9414bb996b";
         String path="/trigger/v2/orders/price/"+id;
         String owner="osmo1twq36c866tdjhp4jgsayr0un5rn7adv4xwm0e7qs78te65pmynqqzwulk4";
-        String pair="wc:"+new String(new char[64]).replace('\0','0')+"@2?expiryTimestamp=1797462994&relay-protocol=irn&symKey="+new String(new char[64]).replace('\0','a');
-        assert Trading.pairing(pair);
-        String withMethods=pair.replace("relay-protocol","methods=wc_sessionPropose%2Cwc_authRequest&relay-protocol");
-        String link=Trading.walletLink("onekey",withMethods);
-        assert link.startsWith("onekey-wallet://wc?uri=wc%3A") && link.contains("%252C");
-        assert java.net.URLDecoder.decode(link.substring(link.indexOf('=')+1),"UTF-8").equals(withMethods);
-        assert Trading.walletLink("onekeyAppLink",pair).startsWith("https://app.onekey.so/wc/connect/wc?uri=wc%3A");
-        assert Trading.walletLink("gem",withMethods).equals(withMethods);
-        deny(()->Trading.walletLink("gem",pair+"#Intent;scheme=https;end"));
-        deny(()->Trading.walletLink("gem","https://gemwallet.com/?uri="+pair));
-        deny(()->Trading.walletLink("wc",pair));
-        deny(()->Trading.walletLink("keplr",pair));
-        deny(()->Trading.walletLink("browser",pair));
-        deny(()->Trading.walletLink("onekey",pair+"&redirect=https%3A%2F%2Fexample.com"));
-        deny(()->Trading.walletLink("onekey",pair+"&relay-protocol=irn"));
-        deny(()->Trading.walletLink("onekey","wc%3A"+pair));
-        // In-memory unit fixtures only. These values never reach a build or the SDK.
-        String builtin="resource-placeholder";
-        for(String stored:new String[]{"{}","{\"project\":\"\"}","{\"project\":\"  \"}"}){
-            JSONObject state=new JSONObject(Trading.configuration(new JSONObject(stored),builtin));
-            assert state.getString("project").equals(builtin) && state.getString("custom").isEmpty();
-        }
-        String custom=String.join("",java.util.Collections.nCopies(32,"0"));
-        JSONObject saved=Trading.configure(new JSONObject(),new JSONObject().put("project",custom).put("key","only-for-test").toString());
-        String response=Trading.configuration(saved,builtin);
-        assert new JSONObject(response).getString("project").equals(custom) && !response.contains("only-for-test");
-        JSONObject restored=Trading.configure(saved,"{\"project\":\"\",\"key\":\"\"}");
-        assert new JSONObject(Trading.configuration(restored,builtin)).getString("project").equals(builtin);
-        assert !new JSONObject(Trading.configuration(restored,"")).getBoolean("hasKey");
-        assert new JSONObject(Trading.configuration(restored,"")).getString("project").isEmpty();
-        deny(()->Trading.configure(saved,"{\"project\":\"malformed\"}"));
+        JSONObject old=new JSONObject().put("project","retired").put("key","only-for-test");
+        String response=Trading.configuration(old);
+        assert new JSONObject(response).getBoolean("hasKey") && !response.contains("only-for-test") && !response.contains("project");
+        JSONObject saved=Trading.configure(old,"{}");
+        assert saved.getString("key").equals("only-for-test") && !saved.has("project");
+        JSONObject restored=Trading.configure(saved,"{\"key\":\"\"}");
+        assert !new JSONObject(Trading.configuration(restored)).getBoolean("hasKey");
+        deny(()->Trading.configure(saved,"{\"key\":\"bad header\"}"));
         assert new Trading.Failure(429,"7").retryAfterMs==7000;
-        assert !Trading.pairing("https://example.com/"+pair);
-        assert !Trading.pairing(pair+"#Intent;end");
-        assert !Trading.pairing(pair.replace("symKey","other"));
         String[] get={"/tokens/v2/search?query=SOL","/swap/v2/order?inputMint=SOL&amount=100",
             "/trigger/v1/getTriggerOrders?user=123","/trigger/v2/vault","/trigger/v2/vault/register",
             "/trigger/v2/orders/history/dca?state=past","/trigger/v2/orders/history?state=active",
@@ -77,6 +51,6 @@ public class TradingTest {
         deny(()->Trading.updateEndpoint("sqs",path,"{}"));
         deny(()->Trading.updateEndpoint("jup","/trigger/v2/orders/dca/"+id,"{}"));
         assert Trading.endpoint("solana","/",true,"{\"method\":\"simulateTransaction\"}").startsWith("https://api.mainnet-beta.solana.com/");
-        System.out.println("PASS: trading allowlists, wallet links, Retry-After, fresh/legacy/custom/reset connection settings");
+        System.out.println("PASS: trading allowlists, Retry-After, legacy and reset Jupiter settings");
     }
 }

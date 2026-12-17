@@ -1,84 +1,79 @@
-# Luma 1.7.2 熱錢包相容性與測試報告
+# Luma 1.7.3 直連與測試報告
 
-[PR #2](https://github.com/togekk39/Wallet-Balance/pull/2) 的 Android 選單只列 Gem Wallet 與 OneKey。使用者在外部 App 選擇熱錢包帳戶。Luma 可以驗證套件、授權帳戶與簽署內容，無法透過 WalletConnect 判斷私鑰的保存方式。
+**本版已移除 Reown 和 WalletConnect。** 無須設定 Project ID。APK 與 OneKey 瀏覽器網頁是獨立的執行環境，不傳送配對碼、不互相轉交簽署權限。
 
-## 一般使用者與維護者
+## 可以使用的範圍
 
-一般使用者在已啟用的版本點「交易 → Solana → 連結錢包 → Gem Wallet」，核對主網與帳戶後在錢包核准。每筆交易另行預覽及簽署。無需輸入 ID、註冊 Reown、複製連線碼或掃碼。
-
-維護者需[一次設定](../BUILD.md#維護者只需設定一次) Luma 專用的 `LUMA_WC_PROJECT_ID`。CI 會將這個公開識別碼打包並檢查簽署後的 APK。請以各版 Release 說明確認有無內建。未啟用時仍可追蹤、查行情及試算。啟用服務不會新增錢包缺少的簽署方法。
-
-## WalletConnect 能力
-
-| Android 熱錢包 | Solana 主網 | Osmosis 與 IBC | Luma 的處理 |
-| --- | --- | --- | --- |
-| Gem Wallet | 官方 Android 程式碼列出 `solana_signTransaction`、`solana_signMessage`。本機已模擬這兩種回覆。 | 未列出 Cosmos。 | 服務已啟用且 App 驗證通過時直接發起 Solana 配對。 |
-| OneKey 6.8.0 | 官方 WalletConnect 設定未啟用 Solana，沒有可確認的回傳格式。 | 同一份設定未啟用 Cosmos。 | 顯示限制。若安裝新版且已啟用連線，可主動嘗試重新授權。 |
-
-- **Solana** 只接受 `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp` 帳戶與純交易簽署。訊息簽署只供需要驗證身分的功能使用。Gem 發起配對時不要求事件，若收到帳戶、鏈或授權變更仍會使舊預覽失效。交易可接受簽章或完整簽署交易，須核對原始內容與 Ed25519 簽章。拒絕以批次或先行廣播取代簽署。Jupiter `/execute` 不會自動重送。
-- **Osmosis** 需要 `cosmos:osmosis-1`、`cosmos_getAccounts` 與 `cosmos_signDirect`。IBC 存入還須核對來源鏈。這兩款錢包目前都無法用來下單、撤單、領取、提領或簽署 IBC。既有的交易邏輯以模擬授權回歸測試。
-- **連線狀態** 只有取得未過期、主網與方法正確的授權才會顯示已連線。錢包啟動、回到前景與開啟下載頁都不算授權成功。配對只在記憶體保留。詳細風險見[交易說明](trading.md)。
-
-## 官方證據與 Android 身分檢查
-
-- Gem Wallet 的 [Android Manifest](https://github.com/gemwalletcom/gem-android/blob/eed4e2e1d58b412719ff661a7a89b345bdd25fca/app/src/main/AndroidManifest.xml) 和 [MainViewModel](https://github.com/gemwalletcom/gem-android/blob/eed4e2e1d58b412719ff661a7a89b345bdd25fca/app/src/main/kotlin/com/gemwallet/android/MainViewModel.kt) 接受原始 `wc:` URI。[命名空間](https://github.com/gemwalletcom/gem-android/blob/eed4e2e1d58b412719ff661a7a89b345bdd25fca/data/repositories/src/main/kotlin/com/gemwallet/android/data/repositoreis/bridge/Namespace.kt)及[授權邏輯](https://github.com/gemwalletcom/gem-android/blob/eed4e2e1d58b412719ff661a7a89b345bdd25fca/data/repositories/src/main/kotlin/com/gemwallet/android/data/repositoreis/bridge/BridgesRepository.kt)列出 Android 端方法。另核對 [Solana 請求](https://github.com/gemwalletcom/core/blob/8a173f8d5fa048732163fb88acaafb2af4292ab9/crates/gem_wallet_connect/src/request_handler/solana.rs)和[簽章回覆](https://github.com/gemwalletcom/core/blob/8a173f8d5fa048732163fb88acaafb2af4292ab9/crates/gem_wallet_connect/src/response_handler.rs)。核心程式庫支援的個別方法仍須以 Android 端實際授權為準。
-- OneKey 的[官方行動連結](https://developer.onekey.so/en/connect-to-software/mobile-deeplinks/)、[6.8.0 設定](https://github.com/OneKeyHQ/app-monorepo/blob/v6.8.0/packages/shared/src/walletConnect/constant.ts)及[開發分支快照](https://github.com/OneKeyHQ/app-monorepo/blob/cddd2a11bbfd1408da314472da2890491b136e1e/packages/shared/src/walletConnect/constant.ts)分別說明啟動方式和支援鏈。Luma 優先使用已驗證的 `https://app.onekey.so/wc/connect/wc`，也支援 `onekey-wallet://wc`，僅編碼一次。OneKey 內建瀏覽器的 Solana provider 不會自動注入 Luma。
-- 用 `aapt2` 與 `apksigner` 核對官方 APK。每次啟動前重新檢查指定套件、Android 12 以上的已驗證網域或下表憑證。商店版本可能採用不同憑證。兩種驗證都不通過時拒絕傳送。下載頁只接受內建網址，不含配對資料。
-
-| 官方 APK | 套件 | 簽署憑證 SHA-256 |
+| 環境 | Solana | Osmosis 與 IBC |
 | --- | --- | --- |
-| [Gem Wallet 1.3.100](https://github.com/gemwalletcom/gem-android/releases/tag/1.3.100) | `com.gemwallet.android` | `b57d7024a923b36a3538e19ed2199ec1e2003b73601e9b0fd7d2affaafa1717b` |
-| [OneKey 6.8.0](https://github.com/OneKeyHQ/app-monorepo/releases/tag/v6.8.0) | `so.onekey.app.wallet` | `f5cc38b706a5c1d6f094785dfdf58e093ce3314e35a7f35b2a79c1050c07e384` |
+| Luma APK → OneKey 或 Gem Wallet | 已實作指定套件的本機 MWA 授權與簽署。兩款已核對的錢包都未宣告這個入口，因此目前仍無法直連。 | 兩款錢包都未查到可由外部 Android App 直接呼叫的 Direct 簽署。 |
+| OneKey 內建瀏覽器 → Luma 靜態交易頁 | 使用 OneKey 註冊的 Wallet Standard，要求主網帳戶與純交易簽署。需要登入才另查訊息簽署。 | 使用 OneKey 的 `$onekey.cosmos`。每個主網分別授權，僅接受經驗證的 secp256k1 Direct。 |
+| Gem Wallet Android | 未查到可供 Luma 直接呼叫的交易簽署入口。 | 未確認支援。 |
 
-## 測試結果
+靜態交易頁需透過獨立且可信的 HTTPS 網址在 OneKey 開啟。建置會產出[靜態檔案](../BUILD.md#onekey-靜態交易頁)，不會自動部署至公開網站。請在該頁選擇主網、連結 OneKey 並選擇熱錢包帳戶。簽署前核對帳戶、操作、金額、費用及權限。Android 的「開啟 OneKey 首頁」只切換 App，不會取得授權。請參閱[交易風險](trading.md)。
 
-| 範圍 | 本次結果 |
+## 官方實作與限制
+
+- **OneKey Android** 核對 [6.8.0 發行版](https://github.com/OneKeyHQ/app-monorepo/releases/tag/v6.8.0)、[Android Manifest](https://github.com/OneKeyHQ/app-monorepo/blob/cddd2a11bbfd1408da314472da2890491b136e1e/apps/mobile/android/app/src/main/AndroidManifest.xml) 和[連結處理](https://github.com/OneKeyHQ/app-monorepo/blob/cddd2a11bbfd1408da314472da2890491b136e1e/packages/kit/src/routes/config/deeplink/index.ts)。未找到直接授權及簽署用的 Android URI。一般瀏覽器政策[預設限制本機位址](https://github.com/OneKeyHQ/app-monorepo/blob/cddd2a11bbfd1408da314472da2890491b136e1e/packages/kit/src/views/WebView/utils/dappWebViewNavigationPolicy.ts)。Luma 不要求開發者模式，不架設本機 HTTP 服務。
+- **OneKey 瀏覽器** [偵測說明](https://developer.onekey.so/en/connect-to-software/provider/solana/detecting-the-provider/)、[注入程式](https://github.com/OneKeyHQ/cross-inpage-provider/blob/48cb30261efea5c654ab75d99a44e8ed6e65eda6/packages/providers/inpage-providers-hub/src/injectWeb3Provider.ts)及 [Wallet Standard 實作](https://github.com/OneKeyHQ/cross-inpage-provider/blob/48cb30261efea5c654ab75d99a44e8ed6e65eda6/packages/providers/onekey-solana-provider/src/wallet-standard/wallet.ts)。只在頂層 HTTPS 頁面偵測 OneKey 介面。確認 `solana:mainnet`、公鑰、地址與交易方法。只用 `solana:signTransaction` 取回簽署位元組，經 Jupiter 送出前核對原始訊息與 Ed25519 簽章。拒絕先行廣播替代方案。訊息簽章只用於相應登入流程。
+- **OneKey Cosmos** [網頁介面](https://github.com/OneKeyHQ/cross-inpage-provider/blob/48cb30261efea5c654ab75d99a44e8ed6e65eda6/packages/providers/onekey-cosmos-provider/src/OnekeyCosmosProvider.ts)和 [App 端處理](https://github.com/OneKeyHQ/app-monorepo/blob/cddd2a11bbfd1408da314472da2890491b136e1e/packages/kit-bg/src/providers/ProviderApiCosmos.ts)。原始碼的 `_getKeyFromAccount` 回傳 `secp251k1` 拼法。對此拼法及 `secp256k1` 都必須驗證壓縮曲線點，重算 Bech32 地址並核對來源鏈。拒絕標示為硬體的帳戶。簽署前後重新取得公鑰，並核對整份 SignDoc、費用與簽章。個別鏈仍取決於該版本實際授權。
+- **Gem Wallet** 查驗 [1.3.100 官方 APK](https://github.com/gemwalletcom/gem-android/releases/tag/1.3.100) 和 [1.3.105](https://github.com/gemwalletcom/gem-android/releases/tag/1.3.105) 的 [Manifest](https://github.com/gemwalletcom/gem-android/blob/eed4e2e1d58b412719ff661a7a89b345bdd25fca/app/src/main/AndroidManifest.xml)、[MainViewModel](https://github.com/gemwalletcom/gem-android/blob/eed4e2e1d58b412719ff661a7a89b345bdd25fca/app/src/main/kotlin/com/gemwallet/android/MainViewModel.kt) 及[深層連結解析器](https://github.com/gemwalletcom/core/blob/8a173f8d5fa048732163fb88acaafb2af4292ab9/crates/primitives/src/deeplink.rs)。`wc:` 會發起 WalletConnect 配對，`gem:` 的資產等連結未提供簽署 API。這版不呼叫兩者。
+- **Android 驗證** 只接受 `so.onekey.app.wallet`、`com.gemwallet.android`。每次開啟授權前重新核對 Android 已驗證網域或[已核對的 APK 憑證](../app/src/main/java/app/luma/wallet/WalletLinks.java)，確認指定套件能接收 [Solana MWA](https://docs.solanamobile.com/) 的本機請求。商店若使用不同簽署金鑰且無法驗證網域，會停止。Luma 不讀取私鑰。錢包未揭露的帳戶類型無法由 App 獨立證明。
+
+## 驗證結果
+
+| 測項 | 結果 |
 | --- | --- |
-| 邏輯與設定 | `node --test tests/*.test.mjs` 通過 269 項。原生測試通過，涵蓋新安裝與舊版空值、自訂及恢復預設、配對 URI 格式和連結白名單。 |
-| 模擬連線 | `tests/trading-ui.cjs` 使用打包的 WalletConnect SDK 和攔截的中繼檢查兩次新配對、缺 ID、未安裝、無法驗證、切回前景及中英文選單。以模擬錢包驗證拒簽、取消、逾時、錯鏈、缺方法、帳戶變更、v0 簽章、Jupiter 節流與防重送、Osmosis 下單撤單、領取及存提款。 |
-| 既有介面 | `tests/ui.cjs`、`tests/languages.cjs` 通過，含 YML、持倉、成本、歷史資料、語言和外觀。 |
-| Android 與打包 | Debug 和未簽署 Release 建置通過，`lintRelease` 無問題。Debug 簽章、簽署回歸測試及 Beta 版號測試通過。重新打包前端成功，正式相依套件稽核未報漏洞。 |
-| 實機待驗收 | 未使用 Galaxy A55 / Android 17 驗證覆蓋安裝、真實中繼、錢包回跳或簽署。尚無法確認 Gem Wallet 對 Legacy、v0、SPL、Token-2022、xStocks、Ondo 及各種 Jupiter 訂單的實機相容性。未使用真實資金、廣播或成交。 |
+| 邏輯 | `node --test tests/*.test.mjs` 共 272 項通過，含 37 項交易和錢包測試。驗證拒簽、逾時、取消、錯誤鏈、帳戶改變、v0、惡意回覆、簽章及防重送。 |
+| 介面與模擬 | `tests/trading-ui.cjs` 在攔截網路的 Chromium 測試中英文版、兩款錢包偵測、原生 MWA 模擬和 OneKey 網頁。模擬 Solana 市價、驗證訊息、改單、Osmosis 限價、撤單防護、部分成交與存提款。`tests/ui.cjs`、`tests/languages.cjs` 及原生測試通過。 |
+| 公開唯讀查詢 | Jupiter SOL/USDC、SQS OSMO/USDC.n 與 Osmosis 節點資訊回應成功。檢查 Solana RPC、Jupiter execute 和 Osmosis simulate 的 CORS 預檢回應。未向這些端點送出已簽署交易。實際網站來源和額度仍可能受限。 |
+| 打包 | Debug、未簽署 Release 與網頁打包成功。`lintRelease` 0 錯誤，2 項可升級提示涉及 Android Gradle 外掛及 MWA。Debug 簽章、簽署回歸、Beta 版號及無中繼檢查通過。npm 正式依賴稽核未報漏洞。 |
+| 未驗收 | Galaxy A55 / Android 17 覆蓋安裝、真實 OneKey 瀏覽器授權、錢包拒簽和交易模擬、各股票代幣與 Cosmos 來源鏈。未用真實資金，未執行主網成交或轉帳。 |
 
-實機請先以空帳戶核對安裝來源、主網、地址、拒絕與取消、逾時、重新配對、切換帳戶及中斷連線。切換 App 後請檢查待簽署內容。若授權與金額無法核實，請取消。
+## 本次檔案清單
 
-## 本次變更清單
-
-相對於 [上一版](https://github.com/togekk39/Wallet-Balance/commit/4f3cdce9267edf10e3a4cefa640cae570c3913bd) 共 34 個檔案。M 表示修改，D 表示移除。只保留兩款熱錢包入口，移除 MWA、硬體 QR 掃描、Keplr 專用入口及相關相依套件。保留存入地址的顯示功能。
+相對於 [Beta 1071](https://github.com/togekk39/Wallet-Balance/commit/c86311e61f86346c23abe59c6edea5f57cf81f1b) 共 41 個檔案。A 為新增，M 為修改，D 為移除。
 
 ```text
-D  app/src/main/assets/solana-wallets.js
-D  app/src/main/assets/vendor/airgap.js
-D  app/src/main/java/app/luma/wallet/MobileWallet.java
-D  app/src/main/java/app/luma/wallet/SignatureScan.java
-D  gradle.properties
-D  trading/airgap-shim.js
-D  trading/airgap.js
-D  trading/base58check.js
-M  .github/check-project.py
+A  .github/check-direct.py
+D  .github/check-project.py
 M  .github/publish-beta.sh
-M  BUILD.md
-M  README.md
-M  app/src/main/AndroidManifest.xml
+M  .github/workflows/android-preview.yml
 M  app/src/main/assets/app.js
+M  app/src/main/assets/index.html
+M  app/src/main/assets/trade-core.js
 M  app/src/main/assets/trade-view.js
-M  app/src/main/assets/trading.css
 M  app/src/main/assets/trading.js
 M  app/src/main/assets/vendor/LICENSE-trading.txt
+D  app/src/main/assets/vendor/walletconnect.js
 M  app/src/main/assets/wallet-session.js
 M  app/src/main/java/app/luma/wallet/MainActivity.java
+A  app/src/main/java/app/luma/wallet/MobileWallet.java
 M  app/src/main/java/app/luma/wallet/Trading.java
 M  app/src/main/java/app/luma/wallet/WalletLinks.java
 M  build.gradle
+M  BUILD.md
+A  docs/screens/onekey-osmo.png
+A  docs/screens/onekey-web.png
 M  docs/screens/osmosis-sheet.png
 M  docs/screens/wallet-sheet.png
 M  docs/trading.md
 M  docs/verification.md
 M  docs/wallet-compatibility.md
+A  gradle.properties
+M  README.md
 M  tests/native/TradingTest.java
 M  tests/trading-ui.cjs
+M  tests/trading.test.mjs
 M  tests/wallets.test.mjs
 M  trading/build.mjs
 M  trading/package-lock.json
 M  trading/package.json
+D  trading/walletconnect.js
+A  trading/web/api.mjs
+A  trading/web/build.mjs
+A  trading/web/desk.js
+A  trading/web/index.html
+A  trading/web/onekey.mjs
+A  trading/web/surface.css
 ```

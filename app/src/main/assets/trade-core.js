@@ -87,7 +87,6 @@ export const coins=[
   {chain:'celestia',prefix:'celestia',denom:'utia',symbol:'TIA',from:'channel-2',to:'channel-6994',gas:10},
   {chain:'noble-1',prefix:'noble',denom:'uusdc',symbol:'USDC.n',from:'channel-1',to:'channel-750',gas:100}
 ].map(c=>({...c,d:6,id:!c.to?c.denom:'ibc/'+hex.encode(sha256(textBytes('transfer/'+c.to+'/'+c.denom))).toUpperCase()}))
-export function walletChain(chain){return chain===SOL?chain:'cosmos:'+chain}
 export const params=obj=>new URLSearchParams(obj).toString()
 export function apiBridge(call){
   return async(service,path,body,token,patch=false)=>{

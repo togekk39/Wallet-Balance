@@ -1,92 +1,40 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {SOL,OSMO,mints,ticket,apiBridge,jupiterLimits} from '../app/src/main/assets/trade-core.js'
-import {OneKeyWalletConnectAdapter,GemWalletConnectAdapter,Wallets,walletError,hotWallets,walletRoute} from '../app/src/main/assets/wallet-session.js'
+import {Wallets,SolanaMobileWalletAdapter,hotWallets,walletRoute} from '../app/src/main/assets/wallet-session.js'
 import {checkSwapEffects,Jupiter,signSolana} from '../app/src/main/assets/jupiter.js'
-import {base58,base64,ed25519,bech32,getTransactionDecoder} from '../app/src/main/assets/vendor/protocol.js'
+import {base58,base64,ed25519,bech32,getTransactionDecoder,secp256k1,sha256,ripemd160} from '../app/src/main/assets/vendor/protocol.js'
 
+import {oneKey} from '../trading/web/onekey.mjs'
+import {endpoint,webRequest} from '../trading/web/api.mjs'
 globalThis.isSecureContext=true
 const secret=new Uint8Array(32).fill(7),key=ed25519.getPublicKey(secret),owner=base58.encode(key)
-const account=SOL+':'+owner,sign='solana_signTransaction',message='solana_signMessage'
-const osmo=bech32.encode('osmo',bech32.toWords(new Uint8Array(20).fill(9)))
 const noop=()=>{},deny=()=>assert.fail('unexpected request')
-const project='0'.repeat(32) // stubbed SignClient only
-function relay({accounts=[account],methods=[sign],request=deny,approve,timeout=5000}={}){
-  const events={},ended=[],sessions=new Map(),offers=[]
-  let serial=0
-  const client={core:{relayer:{transportClose:async()=>{}}},session:{get:k=>sessions.get(k)},
-    on:(name,handler)=>{events[name]=handler},request,
-    async disconnect({topic}){ended.push(topic)},
-    async connect(offer){
-      offers.push(offer)
-      const topic='pair'+ ++serial
-      const session={topic,expiry:Date.now()/1000+120,namespaces:{[Object.keys(offer.optionalNamespaces)[0]]:{accounts,methods}}}
-      sessions.set(topic,session)
-      return {uri:'wc:'+topic,approval:async()=>{await approve?.();return session}}
-    }}
-  const wallets=new Wallets(noop,async()=>client,timeout)
-  return {events,ended,sessions,wallets,offers}
-}
+const mainnet='solana:mainnet'
 function deferred(){
-  let resolve,reject
-  const promise=new Promise((yes,no)=>{resolve=yes;reject=no})
-  return {promise,resolve,reject}
+  let resolve
+  const promise=new Promise(done=>resolve=done)
+  return {promise,resolve}
 }
-const tick=()=>new Promise(resolve=>setTimeout(resolve,0))
-
-test('OneKey launch and Android foreground return alone cannot authorize an account',async()=>{
-  const answer=deferred(),opened=[]
-  const {wallets,offers}=relay({approve:()=>answer.promise})
-  const pending=wallets.connect(new OneKeyWalletConnectAdapter(project,uri=>opened.push(uri),noop))
-  await tick()
-  assert.deepEqual(opened,['wc:pair1'])
-  assert.equal(wallets.sessions.size,0)
-  assert.deepEqual(offers[0].optionalNamespaces.solana.chains,[SOL])
-  assert.deepEqual(offers[0].optionalNamespaces.solana.methods,[sign,message])
-  answer.resolve()
-  const w=await pending
-  assert.equal(w.getAccount(),owner)
-  assert.deepEqual(w.getCapabilities(),[sign])
-  await assert.rejects(new Jupiter(deny,w).authenticate())
-  wallets.disconnect()
-  assert.throws(()=>w.valid())
-})
-test('OneKey rejection, wrong mainnet, no transaction capability and send-only sessions never connect',async()=>{
-  for(const config of [{approve:async()=>{throw {code:5000}}},{accounts:['solana:devnet:'+owner]},
-    {accounts:[]},{methods:[message]},{methods:['solana_signAllTransactions']},{methods:['solana_signAndSendTransaction']}]){
-    const {wallets}=relay(config)
-    await assert.rejects(wallets.connect(new OneKeyWalletConnectAdapter(project,noop,noop)),
-      e=>[5000,'unsupported'].includes(e.code)&&!walletError(e).includes('wc:'))
-    assert.equal(wallets.sessions.size,0)
-  }
-})
-test('timeout and cancellation discard late approvals, retry always creates a new pairing',async()=>{
-  for(const cancel of [true,false]){
-    const approval=deferred(),launched=[]
-    const {wallets,ended}=relay({approve:()=>approval.promise,timeout:cancel?500:15})
-    const start=()=>wallets.connect(new OneKeyWalletConnectAdapter(project,u=>launched.push(u),noop))
-    const pending=start()
-    await tick()
-    if(cancel)wallets.abort()
-    await assert.rejects(pending,{code:cancel?'cancel':'timeout'})
-    approval.resolve()
-    await tick()
-    assert.equal(wallets.sessions.size,0)
-    assert.deepEqual(ended,['pair1'])
-    await start()
-    assert.deepEqual(launched,['wc:pair1','wc:pair2'])
-    wallets.disconnect()
-  }
-})
-test('chain change cancels an in-flight request immediately even before the wallet responds',async()=>{
-  const wait=deferred(),{wallets,events}=relay({request:()=>wait.promise})
-  const wallet=await wallets.open(project,SOL,noop)
-  const pending=wallet.signTransaction('unsigned')
-  events.session_event({topic:wallet.topic,params:{event:{name:'chainChanged'}}})
-  await assert.rejects(pending)
-  wait.resolve({signature:'late'})
-  assert.equal(wallets.sessions.size,0)
-})
+function page(){
+  const scope={location:{protocol:'https:'},isSecureContext:true,$onekey:{solana:{isOneKey:true}}}
+  scope.top=scope
+  const a={address:owner,publicKey:key,chains:[mainnet],features:['solana:signTransaction','solana:signMessage']}
+  const wallet={name:'OneKey',accounts:[a],chains:[mainnet],features:{
+    'standard:connect':{connect:async()=>({accounts:wallet.accounts})},
+    'standard:events':{on:(event,listener)=>{wallet.notify=listener;return ()=>{wallet.notify=noop}}},
+    'solana:signTransaction':{signTransaction:async({account,transaction,chain})=>{
+      assert.equal(chain,mainnet)
+      assert.equal(account,a)
+      return [{signedTransaction:base64.decode(signed(base64.encode(transaction)))}]
+    }},
+    'solana:signAndSendTransaction':{signAndSendTransaction:deny},
+    'solana:signMessage':{signMessage:async({message})=>[{signedMessage:message,signature:ed25519.sign(message,secret)}]}
+  }}
+  const registry={get:()=>[wallet]}
+  const api=oneKey(scope,registry)
+  return {scope,wallet,registry,api,wallets:new Wallets(noop)}
+}
 function v0(){
   const program=base58.decode('JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4')
   return base64.encode(new Uint8Array([1,...new Uint8Array(64),128,1,0,1,2,...key,...program,...new Uint8Array(32),1,1,1,0,1,9,0]))
@@ -96,81 +44,152 @@ function signed(transaction){
   bytes.set(ed25519.sign(tx.messageBytes,secret),1)
   return base64.encode(bytes)
 }
-test('transaction-only wallet signs v0, verifies identical bytes and never uses sign-and-send or batch signing',async()=>{
-  const calls=[]
-  const {wallets}=relay({methods:[sign,'solana_signAndSendTransaction','solana_signAllTransactions'],
-    request:async({request:{method,params}})=>{calls.push(method);return {transaction:signed(params.transaction)}}})
-  const wallet=await wallets.open(project,SOL,noop)
-  assert.equal(await signSolana(wallet,v0()),signed(v0()))
-  assert.deepEqual(calls,[sign])
-  wallets.disconnect()
-})
-test('only the two official mobile routes qualify, the build ID is used without an end-user form',async()=>{
-  assert.deepEqual(Object.keys(hotWallets),['gem','onekey'])
-  assert(walletRoute('onekey',{onekey:'onekeyAppLink'}))
-  assert(walletRoute('gem',{gem:'gem'}))
-  for(const route of ['unverified','missing','unavailable','wc','onekey','https://example.com']){
-    assert(!walletRoute('gem',{gem:route}))
+test('OneKey discovery only accepts a secure top-level page, a unique wallet and its own provider',()=>{
+  for(const change of [p=>p.scope.top={},p=>p.scope.isSecureContext=false,p=>p.scope.location.protocol='http:',
+    p=>delete p.scope.$onekey,p=>p.wallet.name='Other',p=>p.registry.get=()=>[p.wallet,p.wallet],
+    p=>delete p.wallet.features['solana:signTransaction'],p=>p.wallet.chains=['solana:devnet']]){
+    const p=page()
+    change(p)
+    assert.equal(p.api.options(SOL).onekey,'unavailable')
+    assert(!p.api.create(SOL).isAvailable())
   }
-  assert(!walletRoute('wc',{wc:'wc'}))
-  const wallets=new Wallets(noop,deny)
-  await assert.rejects(wallets.connect(new GemWalletConnectAdapter('',deny,deny)))
-  await assert.rejects(wallets.connect(new OneKeyWalletConnectAdapter('',deny,deny)))
+})
+test('transaction-only OneKey signs v0, verifies identical bytes and never calls send or batch signing',async()=>{
+  const {api,wallet,wallets}=page()
+  delete wallet.features['solana:signMessage']
+  const session=await wallets.connect(api.create(SOL))
+  assert.deepEqual(session.methods,['solana_signTransaction'])
+  assert.equal(await signSolana(session,v0()),signed(v0()))
+  await assert.rejects(session.signMessage('bad'))
+  wallets.disconnect()
+  assert.throws(()=>session.valid())
+})
+test('OneKey refuses unapproved, mismatched, devnet and send-only grants',async()=>{
+  for(const change of [p=>p.wallet.accounts=[],p=>p.wallet.accounts[0].address=mints[1].id,
+    p=>p.wallet.accounts[0].chains=['solana:devnet'],p=>p.wallet.accounts[0].features=['solana:signAndSendTransaction'],
+    p=>p.wallet.features['standard:connect'].connect=async()=>{throw {code:4001}}]){
+    const p=page()
+    change(p)
+    await assert.rejects(p.wallets.connect(p.api.create(SOL)))
+    assert.equal(p.wallets.sessions.size,0)
+  }
+})
+test('closing the connection or timeout cannot revive a late OneKey grant',async()=>{
+  for(const close of [false,true]){
+    const {api,wallet}=page(),answer=deferred()
+    const wallets=new Wallets(noop,close?5000:20)
+    wallet.features['standard:connect'].connect=()=>answer.promise
+    const promise=wallets.connect(api.create(SOL))
+    if(close)wallets.abort()
+    await assert.rejects(promise,{code:close?'cancel':'timeout'})
+    answer.resolve({accounts:wallet.accounts})
+    await new Promise(r=>setTimeout(r,0))
+    assert.equal(wallets.sessions.size,0)
+  }
+})
+test('OneKey change while signing invalidates the old session before approval returns',async()=>{
+  const {api,wallet,wallets}=page(),answer=deferred()
+  wallet.features['solana:signTransaction'].signTransaction=()=>answer.promise
+  const w=await wallets.connect(api.create(SOL)),promise=w.signTransaction(v0())
+  wallet.notify()
+  await assert.rejects(promise)
+  answer.resolve([{signedTransaction:base64.decode(signed(v0()))}])
   assert.equal(wallets.sessions.size,0)
 })
-test('Gem accepts a signing-only Solana grant with no events and returns a verified v0 signature',async()=>{
-  for(const stringify of [false,true]){
-    const focused=[]
-    const {wallets,offers}=relay({request:async({chainId,request})=>{
-      assert.equal(chainId,SOL)
-      assert.equal(request.method,sign)
-      const tx=getTransactionDecoder().decode(base64.decode(request.params.transaction))
-      const out={signature:base58.encode(ed25519.sign(tx.messageBytes,secret))}
-      return stringify?JSON.stringify(out):out
-    }})
-    const w=await wallets.connect(new GemWalletConnectAdapter(project,noop,async(...args)=>focused.push(args)))
-    assert.equal(w.name,'Gem Wallet')
-    assert.deepEqual(offers[0].optionalNamespaces.solana,{chains:[SOL],methods:[sign,message],events:[]})
-    assert.equal(await signSolana(w,v0()),signed(v0()))
-    await assert.rejects(w.signMessage('not granted'))
-    assert.deepEqual(focused,[['walletFocus','gem']])
-    wallets.disconnect()
+test('OneKey verifies the returned login message and Jupiter receives the base58 signature',async()=>{
+  const {api,wallet,wallets}=page(),data=Uint8Array.of(9,1,2,3)
+  const w=await wallets.connect(api.create(SOL))
+  assert(ed25519.verify(base58.decode((await w.signMessage(base58.encode(data))).signature),data,key))
+  wallet.features['solana:signMessage'].signMessage=async()=>[{signedMessage:key,signature:new Uint8Array(64)}]
+  await assert.rejects(w.signMessage(base58.encode(data)))
+})
+test('Android only allows direct Solana routes for the two selected wallets',async()=>{
+  assert.deepEqual(Object.keys(hotWallets),['onekey','gem'])
+  assert(!walletRoute('other',{other:'mwa'},SOL))
+  for(const kind of Object.keys(hotWallets)){
+    assert(!walletRoute(kind,{[kind]:'installed'},SOL))
+    assert(!walletRoute(kind,{[kind]:'mwa'},OSMO))
+    const calls=[]
+    const session=await new Wallets(noop).connect(new SolanaMobileWalletAdapter(kind,{[kind]:'mwa'},async(op,value)=>{
+      assert.equal(op,'mwa')
+      const req=JSON.parse(value)
+      assert.equal(req.wallet,kind)
+      calls.push(req.method)
+      return JSON.stringify({account:base64.encode(key),versions:[0,'legacy'],chain:mainnet,
+        transaction:req.data&&signed(req.data)})
+    }))
+    assert.equal(await signSolana(session,v0()),signed(v0()))
+    assert.deepEqual(calls,['connect','transaction'])
   }
 })
-test('Gem and OneKey fail closed when Cosmos Direct or the correct mainnet is missing',async()=>{
-  const doc={chainId:OSMO,accountNumber:'376',bodyBytes:'AQI=',authInfoBytes:'AwQ='}
-  for(const Adapter of [OneKeyWalletConnectAdapter,GemWalletConnectAdapter]){
-    for(const config of [{},{accounts:['cosmos:'+OSMO+':'+osmo],methods:['cosmos_signAmino']}]){
-      const {wallets}=relay(config)
-      await assert.rejects(wallets.connect(new Adapter(project,noop,noop,OSMO)),{code:'unsupported'})
-      assert.equal(wallets.sessions.size,0)
-    }
-    // Synthetic future support only. Neither published wallet currently grants this namespace.
-    const methods=['cosmos_getAccounts','cosmos_signDirect']
-    const {wallets}=relay({methods,accounts:['cosmos:'+OSMO+':'+osmo],request:async({chainId,request})=>{
-      assert.equal(chainId,'cosmos:osmosis-1')
-      assert.equal(request.method,methods[1])
-      assert.equal(request.params.signerAddress,osmo)
-      assert.deepEqual(request.params.signDoc,doc)
-      return {signed:request.params.signDoc}
-    }})
-    const w=await wallets.connect(new Adapter(project,noop,async()=>{},OSMO))
-    assert.deepEqual((await w.request('cosmos_signDirect',{signerAddress:osmo,signDoc:doc})).signed,doc)
-    wallets.disconnect()
-    await assert.rejects(wallets.connect(new Adapter(project,noop,noop,'noble-1')))
+test('Android rejects unverified installs, wrong chains and an account switch during reauthorization',async()=>{
+  const grant={chain:mainnet,versions:[0],account:base64.encode(key)}
+  const wallets=new Wallets(noop)
+  for(const status of ['missing','unverified','installed','provider']){
+    await assert.rejects(wallets.connect(new SolanaMobileWalletAdapter('gem',{gem:status},deny)))
+  }
+  const make=()=>new SolanaMobileWalletAdapter('gem',{gem:'mwa'},async()=>JSON.stringify(grant))
+  grant.chain='solana:devnet'
+  await assert.rejects(wallets.connect(make()))
+  grant.chain=mainnet
+  const w=await wallets.connect(make())
+  grant.account=base64.encode(new Uint8Array(32))
+  await assert.rejects(w.signTransaction(v0()))
+  assert.equal(wallets.sessions.size,0)
+})
+function cosmos(){
+  const p=page()
+  const pub=secp256k1.getPublicKey(secret),osmo=bech32.encode('osmo',bech32.toWords(ripemd160(sha256(pub))))
+  const grant={bech32Address:osmo,pubKey:pub,algo:'secp251k1'}
+  const provider={isOneKey:true,enable:async()=>true,getKey:async()=>grant,on:noop,
+    signDirect:async(chain,owner,doc)=>{
+      assert.equal(chain,OSMO)
+      assert.equal(owner,osmo)
+      assert(doc.bodyBytes instanceof Uint8Array)
+      return {signed:doc,signature:{signature:'mock'}}
+    }}
+  p.scope.$onekey.cosmos=provider
+  const doc={bodyBytes:'AQI=',authInfoBytes:'AwQ=',accountNumber:'376',chainId:OSMO}
+  return {...p,provider,grant,doc,osmo}
+}
+test('Osmosis checks key derivation, validates the chain and preserves Direct bytes and account number',async()=>{
+  const {api,provider,wallets,doc,osmo}=cosmos()
+  const w=await wallets.connect(api.create(OSMO))
+  const [k]=await w.request('cosmos_getAccounts',{})
+  assert.equal(k.address,osmo)
+  assert.equal(k.algo,'secp256k1')
+  const sign=()=>w.request('cosmos_signDirect',{signerAddress:osmo,signDoc:doc})
+  assert.deepEqual((await sign()).signed,doc)
+  provider.signDirect=async(chain,owner,d)=>({signed:{...d,authInfoBytes:Uint8Array.of(5)}})
+  assert.notDeepEqual((await sign()).signed,doc)
+  doc.chainId='cosmoshub-4'
+  await assert.rejects(sign())
+})
+test('Osmosis rejects Amino-only wallets, bad public keys, wrong address, hardware and refusal',async()=>{
+  for(const change of [p=>delete p.provider.signDirect,p=>p.provider.isOneKey=false,p=>p.provider.enable=async()=>false,
+    p=>p.grant.pubKey=new Uint8Array(33),p=>p.grant.bech32Address=p.osmo+'q',p=>p.grant.isNanoLedger=true,
+    p=>p.grant.algo='ethsecp256k1']){
+    const p=cosmos()
+    change(p)
+    await assert.rejects(p.wallets.connect(p.api.create(OSMO)))
+    assert.equal(p.wallets.sessions.size,0)
   }
 })
-test('Gem JSON message signature is normalized and send-only or malformed replies are rejected',async()=>{
-  const {wallets}=relay({methods:[message,sign],request:async({request})=>{
-    if(request.method===message)return JSON.stringify({signature:base58.encode(ed25519.sign(base58.decode(request.params.message),secret))})
-    return 'broadcast-id'
-  }})
-  const w=await wallets.connect(new GemWalletConnectAdapter(project,noop,async()=>{}))
-  const data=new TextEncoder().encode('challenge')
-  const reply=await w.signMessage(base58.encode(data))
-  assert(ed25519.verify(base58.decode(reply.signature),data,key))
-  await assert.rejects(signSolana(w,v0()))
-  wallets.disconnect()
+test('Osmosis address changes while approving invalidate the signed request',async()=>{
+  const {api,provider,grant,wallets,doc,osmo}=cosmos()
+  const w=await wallets.connect(api.create(OSMO))
+  provider.signDirect=async()=>{grant.bech32Address='wrong';return {signed:doc}}
+  await assert.rejects(w.request('cosmos_signDirect',{signerAddress:osmo,signDoc:doc}))
+  assert.equal(wallets.sessions.size,0)
+})
+test('web trading accepts only dedicated origins and routes and will not issue requests on invalid input',async()=>{
+  const q={service:'jup',path:'/swap/v2/order?foo=bar'}
+  assert.equal(endpoint(q),'https://api.jup.ag'+q.path)
+  for(const input of [{...q,path:'//example.org'},{...q,path:'/swap/v2/order/../execute'},
+    {...q,token:'bad'},{...q,service:'constructor'},{...q,patch:true},{service:'solana',path:'/',body:'{"method":"sendTransaction"}'},
+    {service:OSMO,path:'/cosmos/tx/v1beta1/txs',token:'bad',body:'{}'},{service:'sqs',path:'/private'}]){
+    await assert.rejects(webRequest('tradeRequest',JSON.stringify(input)))
+  }
 })
 test('public reads coalesce and expire, taker and execution never cache. Cooldown survives invalidation',async()=>{
   let time=10,limit=false

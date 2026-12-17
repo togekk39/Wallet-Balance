@@ -73,6 +73,17 @@ jobs:
           node-version: '22'
       - name: Test wallet logic
         run: node --test tests/*.test.mjs
+      - name: Build static OneKey trading files
+        working-directory: trading
+        run: |
+          npm ci --ignore-scripts --no-audit
+          npm run web
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Luma-OneKey-${{ matrix.sha }}
+          path: build/onekey/
+          if-no-files-found: error
+          retention-days: 30
       - name: Ensure Android SDK 35
         run: |
           if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
@@ -80,7 +91,6 @@ jobs:
           fi
       - name: Build and lint unsigned beta
         env:
-          LUMA_WC_PROJECT_ID: ${{ vars.LUMA_WC_PROJECT_ID }}
           BETA_CODE: ${{ matrix.code }}
         shell: bash
         run: |
@@ -102,7 +112,7 @@ jobs:
           # The download action flattens a single matching artifact. Bind the
           # revision to the file itself, including when just one build passed.
           cp build/outputs/apk/release/Luma-release-unsigned.apk "build/${{ matrix.sha }}.apk"
-          python3 .github/check-project.py "build/${{ matrix.sha }}.apk" --verify-build
+          python3 .github/check-direct.py "build/${{ matrix.sha }}.apk"
       - uses: actions/upload-artifact@v6
         with:
           name: unsigned-beta-${{ matrix.sha }}

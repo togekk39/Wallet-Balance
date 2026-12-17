@@ -12,7 +12,7 @@ import android.os.Build;
 import java.io.IOException;
 import org.json.JSONObject;
 
-/** Only these two Android wallet packages may receive a fresh pairing URI. */
+/** Only verified, explicitly selected packages may receive a local association. */
 final class WalletLinks {
     private static final String ONE="so.onekey.app.wallet", GEM="com.gemwallet.android";
     // apksigner verify --print-certs on the OneKey 6.8.0 and Gem Wallet 1.3.100 release APKs.
@@ -48,7 +48,6 @@ final class WalletLinks {
             PackageInfo info=pm.getPackageInfo(pkg,Build.VERSION.SDK_INT>=28 ?
                 PackageManager.GET_SIGNING_CERTIFICATES:PackageManager.GET_SIGNATURES);
             boolean verified=verifiedDomain(pkg,gem?"gemwallet.com":"app.onekey.so");
-            if (!gem && verified && resolves(view("https://app.onekey.so/wc/connect/wc",ONE))) return "onekeyAppLink";
             if (!verified) {
                 Signature[] signers=Build.VERSION.SDK_INT>=28 ? info.signingInfo.getApkContentsSigners():info.signatures;
                 if (signers==null || signers.length!=1) return "unverified";
@@ -57,8 +56,7 @@ final class WalletLinks {
                     hash.append(String.format(java.util.Locale.ROOT,"%02x",b&255));
                 if (!(gem?GEM_CERT:ONE_CERT).contentEquals(hash)) return "unverified";
             }
-            if (!resolves(view(gem?"wc:pair":"onekey-wallet://wc",pkg))) return "unavailable";
-            return gem?"gem":"onekey";
+            return resolves(view("solana-wallet:/v1/associate/local?association=&port=0",pkg)) ? "mwa" : "installed";
         } catch (PackageManager.NameNotFoundException missing) { return "missing"; }
         catch (Exception unavailable) { return "unverified"; }
     }
@@ -67,26 +65,25 @@ final class WalletLinks {
         return new JSONObject().put("gem",route(GEM)).put("onekey",route(ONE)).toString();
     }
 
-    void open(String command,String value) throws Exception {
+    String localPackage(String wallet) throws IOException {
+        String pkg="onekey".equals(wallet)?ONE:"gem".equals(wallet)?GEM:null;
+        if (pkg==null || !"mwa".equals(route(pkg))) throw new IOException();
+        return pkg;
+    }
+
+    void open(String command) throws Exception {
         if ("onekeyDownload".equals(command) || "gemDownload".equals(command)) {
             String official="gemDownload".equals(command)?
                 "https://play.google.com/store/apps/details?id=com.gemwallet.android":"https://onekey.so/download/";
             app.startActivity(view(official,null));
             return;
         }
-        boolean foreground="walletFocus".equals(command);
-        String target=foreground?value:"gemOpen".equals(command)?"gem":"onekeyOpen".equals(command)?"onekey":"";
-        if (!"gem".equals(target) && !"onekey".equals(target)) throw new IOException();
-        String pkg="gem".equals(target)?GEM:ONE;
-        // Revalidate after the chooser, also when bringing a signing request to the foreground.
-        String route=route(pkg);
-        if (!target.equals(route) && !("onekey".equals(target) && "onekeyAppLink".equals(route))) throw new IOException();
-        if (foreground) {
-            Intent launch=pm.getLaunchIntentForPackage(pkg);
-            if (launch==null) throw new IOException();
-            app.startActivity(launch);
-        } else {
-            app.startActivity(view(Trading.walletLink(route,value),pkg));
-        }
+        if (!"onekeyBrowser".equals(command)) throw new IOException();
+        String status=route(ONE);
+        if (!"installed".equals(status) && !"mwa".equals(status)) throw new IOException();
+        // No public dApp URL intent in OneKey. Launch the verified wallet without any address or transaction.
+        Intent launch=pm.getLaunchIntentForPackage(ONE);
+        if (launch==null) throw new IOException();
+        app.startActivity(launch);
     }
 }
