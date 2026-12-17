@@ -1,4 +1,4 @@
-import {spotKey} from './price-assets.js'
+import {spotKey,usesDirectPrice} from './price-assets.js'
 import {uiText} from './language.js'
 // Read-only public prices. This module has no access to the wallet or RPC client.
 // Only the public CoinGecko ID and display currency enter the URL builder.
@@ -116,7 +116,7 @@ export function getQuote(asset, currency, cache = {}, useChain=true) {
   const code=fiat(currency)
   const item=entry(cache,canonicalId(asset?.coingecko),code)
   const series=item.series||[]
-  const key=asset?.chain&&useChain?spotKey(asset,code):null
+  const key=asset?.chain&&useChain&&usesDirectPrice(asset)?spotKey(asset,code):null
   const spot=key&&cache.spots?.[key]
   const issue=key&&cache.spotErrors?.[key]
   const last=series[series.length-1]

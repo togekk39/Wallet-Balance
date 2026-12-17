@@ -6,6 +6,7 @@ import {PriceRouter,priceTargets,refreshTokens} from '../app/src/main/assets/pri
 import {quotePlan,addedQuotes,runQuoteUpdate} from '../app/src/main/assets/quote-update.js'
 import {getQuote,mergePriceFile} from '../app/src/main/assets/quotes.js'
 import {buildPortfolio} from '../app/src/main/assets/portfolio.js'
+import {parseConfig} from '../app/src/main/assets/config.js'
 
 const usdc='EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
 const address=n=>'0x'+n.toString(16).padStart(40,'0')
@@ -340,6 +341,48 @@ test('first fallback respects newer imported prices and offline mode selects the
   assert.equal(getQuote(stock,'USD',cache,'offline').price,101)
   assert.equal(getQuote(stock,'USD',cache,false).price,101)
   assert.equal(quote(cache,stock).price,100)
+})
+
+test('switching a quoted token to a SOL peg uses only base prices and scales the entire series once',async()=>{
+  const cache={},time=clock(),denom=usdcDenoms[1]
+  const baseTime=(Math.floor(time.now()/1000)-10)*1000
+  const holding=(rule,mode=true)=>{
+    const config=parseConfig('osmosis:\n  tokens:\n    '+denom+': {'+rule+'}\n')
+    const wallet=buildPortfolio(config,{osmosis:{[denom]:3}},[],(a,c)=>getQuote(a,c,cache,mode),'USD',time.now())
+    return wallet.assets.find(a=>a.mint===denom)
+  }
+  const direct='coingecko: usd-coin',peg='peg: {base: SOL, ratio: 0.01}'
+  const router=new PriceRouter(cache,async()=>({solana:{usd:100,usd_24h_change:5,last_updated_at:baseTime/1000}}),time)
+  const d=targets([holding(direct)]).assets[0]
+  router.applyObservation(d,'USD',{price:1,quoteDenom:usdcDenoms[0]},{usdcUsd:1})
+  assert.equal(holding(direct).price,1)
+  cache.spotErrors[spotKey(d,'USD')]={source:'Osmosis SQS',status:429}
+  const base=targets([holding(peg)])
+  assert.deepEqual(base,{ids:['solana']})
+  mergePriceFile(JSON.stringify({currency:'USD',prices:{solana:[[baseTime-3600000,80]]}}),cache)
+  await router.refresh(base,'USD',true)
+  for(const mode of [true,'offline',false]){
+    const a=holding(peg,mode)
+    assert.equal(a.price,1)
+    assert.equal(a.value,3)
+    assert.equal(a.change,5)
+    assert.deepEqual(a.series,[[baseTime-3600000,.8],[baseTime,1]])
+    assert.equal(a.quoteInfo.source,'CoinGecko')
+    assert.equal(a.quoteInfo.error,null)
+  }
+  assert.equal(holding(direct+', '+peg).quoteInfo.source,'Osmosis SQS')
+})
+
+test('a 1:1 peg without a base price ignores cached token prices and errors, including offline',()=>{
+  const a={...token('osmosis',cosmosDenoms.tia,'solana'),pegged:true,multiplier:1}
+  const key=spotKey(a,'USD')
+  const cache={spots:{[key]:{price:9,fetchedAt:Date.now()}},spotErrors:{[key]:{status:429}}}
+  for(const mode of [true,'offline']){
+    const q=getQuote(a,'USD',cache,mode)
+    assert.equal(q.price,null)
+    assert.deepEqual(q.series,[])
+    assert.equal(q.quoteInfo,undefined)
+  }
 })
 
 test('SQS scan accepts registered ATOM, excludes strangers and preserves configured pegs',async()=>{

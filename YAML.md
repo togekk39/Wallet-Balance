@@ -16,7 +16,8 @@ App 使用本機的 [yaml 2.9.1](https://www.npmjs.com/package/yaml/v/2.9.1) 瀏
 
 - Solana 使用 `tokens` 或組合中設定的完整 mint。xStocks 與 Ondo 分別設定自己的 mint 和 `coingecko` ID。Ethereum 與 Arbitrum 以各鏈的 ERC-20 合約地址為鍵，地址相同也會分開查價。請先向發行商核對，勿填入持有人地址。同步時發現的陌生代幣不會自動提交給新服務。
 - 原生幣無需新增設定。內部以 `@native` 表示原生資產，查價時用 WSOL、各鏈 WETH 或正式 Osmosis denom。Osmosis 的 IBC 與 Token Factory 資產使用完整的 `ibc/…` 或 `factory/…` 識別碼。原生 TIA 的 `utia` 對應由 App 處理，不依代號猜測 IBC 路線。
-- 保留 `coingecko` 欄位供備援、歷史與本機匯入使用。未設定時，若無已知對應 ID，這些功能可能無法補價。原有 `peg` 計算仍適用。`shares_per_token` 表示每個顯示單位代表的股數，請勿再次乘入 Token-2022 已反映的顯示倍率。
+- 保留 `coingecko` 欄位供備援、歷史與本機匯入使用。未設定時，若無已知對應 ID，這些功能可能無法補價。`shares_per_token` 表示每個顯示單位代表的股數，請勿再次乘入 Token-2022 已反映的顯示倍率。
+- 只有設定 `peg` 且未指定 `coingecko` 時，才會按基準資產的價格和走勢乘上 `ratio`。例如 `peg: {base: SOL, ratio: 0.01}` 在 SOL 報價 100 美元時，每枚估值為 1 美元。若缺少基準報價，會保留缺價狀態，即使離線也不會套用代幣原先的分鏈快取。
 
 詳見[公開行情與隱私範圍](PRICES.md#啟用公開行情時)。
 

@@ -66,10 +66,15 @@ export function spotKey(asset,unit){
   return unit+':'+chain+':'+assetId
 }
 
+// Pegs use the base asset's price and history, even at a 1:1 ratio.
+export function usesDirectPrice({pegged,multiplier=1}){
+  return !pegged&&multiplier===1
+}
+
 // A token observed by a balance scan does not thereby become a public
 // price target. Only config-owned rules, natives and registered denoms do.
 export function confirmedAsset(asset){
-  if(!asset||asset.pegged||asset.multiplier!==undefined&&asset.multiplier!==1)return false
+  if(!asset||!usesDirectPrice(asset))return false
   if(asset.mint!=='@native'&&!asset.quoteApproved&&
      !(asset.chain==='osmosis'&&registeredDenom(asset.mint)))return false
   return !!providerId(identity(asset))
