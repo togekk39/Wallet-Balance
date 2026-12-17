@@ -1,5 +1,6 @@
 import {call} from './bridge.js'
 import {runQuoteUpdate} from './quote-update.js'
+import {stockStream,indexStream} from './stock-stream.js'
 
 // This WebView belongs to the service. It never receives wallet data and
 // must not use document visibility, screen navigation or throttled timers.
@@ -7,6 +8,7 @@ async function start(){
   const plan=JSON.parse(await call('plan'))
   const cache=JSON.parse(await call('cache')||'{}')
   await runQuoteUpdate(plan,cache,{
+    stream:stockStream(window),indexStream:indexStream(window),
     get:async(url,index)=>JSON.parse(await call(index?'indexPrice':'price',url)),
     save:()=>call('save',JSON.stringify(cache)),
     report:(hits,charts,done,total)=>window.Luma.progress(hits,charts,done,total)

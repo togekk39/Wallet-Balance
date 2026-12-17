@@ -35,10 +35,14 @@ public final class MainActivity extends Activity {
     private final java.util.concurrent.atomic.AtomicBoolean launcherStart =
         new java.util.concurrent.atomic.AtomicBoolean();
     private final QuoteReturn quoteReturn=new QuoteReturn();
+    private final Consumer<String> sendQuote=script->
+        runOnUiThread(()->{if (web!=null && !isDestroyed()) web.evaluateJavascript(script,null);});
+    private final StockSocket.Channel stockChannel=StockSocket.INSTANCE.new Channel(false,sendQuote);
+    private final StockSocket.Channel indexChannel=StockSocket.INSTANCE.new Channel(true,sendQuote);
     private boolean resumed;
     private final BroadcastReceiver screen=new BroadcastReceiver() {
         @Override public void onReceive(Context context,Intent intent) {
-            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) quoteReturn.leave();
+            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) leaveQuotes();
             else checkQuoteReturn(hasWindowFocus());
         }
     };
@@ -120,11 +124,16 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onUserLeaveHint() {
         super.onUserLeaveHint();
-        quoteReturn.leave();
+        leaveQuotes();
     }
     @Override protected void onStop() {
-        quoteReturn.leave();
+        leaveQuotes();
         super.onStop();
+    }
+    private void leaveQuotes() {
+        quoteReturn.leave();
+        stockChannel.close();
+        indexChannel.close();
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putBoolean("quoteReturn",quoteReturn.pending());
@@ -182,6 +191,9 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
     private void disposeWeb() {
+        stocksAllowed=false;
+        stockChannel.close();
+        indexChannel.close();
         SyncService.detach(watch);
         watch=null;
         QuoteService.detach(quoteWatch);
@@ -349,6 +361,12 @@ public final class MainActivity extends Activity {
         journal.clear();
     }
     private final class Bridge implements LocalWeb.Bridge {
+        @JavascriptInterface public boolean streamStocks(int token,String symbols) {
+            return stockChannel.subscribe(token,symbols,()->pricesAllowed && stocksAllowed && !quoteReturn.pending());
+        }
+        @JavascriptInterface public boolean streamIndices(int token,String symbols) {
+            return indexChannel.subscribe(token,symbols,()->indicesAllowed && !quoteReturn.pending());
+        }
         @JavascriptInterface public boolean takeLauncherStart() {
             return launcherStart.getAndSet(false);
         }
@@ -465,6 +483,7 @@ public final class MainActivity extends Activity {
                         case "allow":
                             stocksAllowed="stocks".equals(value);
                             pricesAllowed=stocksAllowed || "yes".equals(value);
+                            if (!stocksAllowed) stockChannel.close();
                             break;
                         case "bulletinAccess":
                         case "indexAccess":
@@ -476,7 +495,10 @@ public final class MainActivity extends Activity {
                                     throw new IOException();
                             }
                             boolean enabled=getPreferences(MODE_PRIVATE).getBoolean(setting,false);
-                            if (index) indicesAllowed=enabled;
+                            if (index) {
+                                indicesAllowed=enabled;
+                                if (!enabled) indexChannel.close();
+                            }
                             else bulletinsAllowed=enabled;
                             out=enabled?"yes":"no";
                             break;
@@ -495,6 +517,8 @@ public final class MainActivity extends Activity {
                         case "retain": releaseFolders(value); break;
                         case "clear":
                             pricesAllowed=false; stocksAllowed=false; indicesAllowed=false;
+                            stockChannel.close();
+                            indexChannel.close();
                             bulletinsAllowed=false;
                             if (!getPreferences(MODE_PRIVATE).edit().remove("indices").remove("bulletins").commit()) throw new IOException();
                             releaseFolders("");

@@ -1,4 +1,4 @@
-import {uiText,cancelQuoteLabel,locale,packs,languages,launchLabel,launchQuotesLabel,returnQuotesLabel,launchHintText,costWarning,applyLanguage,receiptText,stockText} from './language.js'
+import {uiText,cancelQuoteLabel,locale,packs,languages,launchLabel,launchQuotesLabel,returnQuotesLabel,launchHintText,costWarning,applyLanguage,receiptText,stockText,streamNotice} from './language.js'
 import {observeLogos} from './lazy-logos.js'
 import {orderView} from './order-view.js'
 import {pullToRefresh} from './pull.js'
@@ -6,6 +6,7 @@ import {portals,bulletinFeed} from './bulletins.js'
 import {benchmarks,indexFeed} from './indices.js'
 import {call} from './bridge.js'
 import {quotePlan} from './quote-update.js'
+import {stockStream,indexStream,updateStocks,updateIndices} from './stock-stream.js'
 import {buildPortfolio, chartHoldings, tokenMovements, receiptExclusions} from './portfolio.js'
 import {stockQuote,stockIssues,refreshStocks,spreadLimit,quoteAgeDays} from './equities.js'
 import {parseConfig, editConfig, upsertPortfolio, portableConfig, setHoldingCost} from './config.js'
@@ -88,8 +89,10 @@ function derive(){
   }
 }
 async function save(patch,repaint=true){
-  if(activeQuotes&&['raw','currency','stockView','equityLive','equityApproved','online'].some(k=>k in patch))
+  if(['raw','currency','stockView','equityLive','equityApproved','online'].some(k=>k in patch)){
+    stopStockStream()
     await stopQuotes()
+  }
   const preferencesOnly=Object.keys(patch).every(k=>['currency','online','stockView','equityLive','equityApproved','costExclusions'].includes(k))
   if(activeSync&&preferencesOnly){
     // Patch the latest encrypted snapshot without writing stale wallet data.
@@ -319,6 +322,7 @@ function graph(item,kind='value',home=false){
   const info=noBalance?[]:[item.partial?uiText('僅計入有報價的持倉'):'',!price&&mode?mode:'',!price&&syncing?uiText('交易尚未同步完成'):'',
     showTrade?'Yahoo Finance':'',showTrade?stockState(item):'',
     stamp?(showTrade?uiText('報價時間 '):uiText('截至 '))+dt(stamp):'',price&&item.fxTime?fxStamp(item):''].filter(Boolean)
+  if(item.equity&&price&&streamLabel())info.push(streamLabel())
   const asOf=messages=>personal()&&messages.length?`<div class="asof">${messages.map(s=>`<span>${s}</span>`).join(' · ')}</div>`:''
   const title=index?uiText('歷史點位'):price?uiText('歷史價格'):qty?uiText('持倉紀錄'):uiText('歷史市值')
   const value=v=>index?fmt(v):price?money(v,true):privateText(qty?amount(v):money(v))
@@ -540,6 +544,19 @@ function fxStamp(a){
 function stockState(a){
   return a.stockStatus==='closed'?uiText('休市'):a.stockStatus==='delayed'?uiText('延遲'):''
 }
+function streamLabel(source=stream){
+  if(!source?.status)return ''
+  if(source.status==='denied')return 'WebSocket · '+uiText('拒絕查詢')
+  if(source.status==='retry'){
+    const detail=source.error>0&&source.error<600?'HTTP '+source.error:
+      source.error>0?String(source.error):uiText('暫時無法連線')
+    return 'WebSocket · '+detail
+  }
+  if(source.status==='format')return 'WebSocket · '+uiText('回應格式錯誤')
+  if(source.status==='silent')return 'WebSocket · '+uiText('尚無報價')
+  if(source.status==='ticks')return 'WebSocket · '+source.coverage
+  return 'WebSocket · '+uiText('更新中')
+}
 function stockStamp(a){
   if(a.source!=='stock'||!personal())return ''
   const status=stockState(a)
@@ -579,7 +596,9 @@ function errorDetails(errors){
 }
 function stockReport(){
   const current=route().page==='group'?group(route().id):view().total
-  return errorDetails(quoteErrors(current.assets))||note(uiText('報價已更新，目前沒有其他提醒。'))
+  const details=errorDetails(quoteErrors(current.assets))
+  if(!details)return note(uiText('報價已更新，目前沒有其他提醒。'))
+  return (streamLabel()?note(streamLabel()):'')+details
 }
 function priceSwitch(){
   const selected=state.equityLive?'stock':'mean'
@@ -637,6 +656,7 @@ function viewNotice(assets,compact=false){
       if(first.fxDelayed)info.push(fxStamp(first))
     }
     if(unavailable.length)info.push(unavailable.length+uiText(' 項暫用代幣均價'))
+    if(streamLabel())info.push(streamLabel())
   }else if(!compact)info.push(uiText('每家發行商各計一份報價，取算術平均'))
   if(missing.length)info.push(missing.length+uiText(' 項無報價'))
   const errors=quoteErrors(stocks)
@@ -735,15 +755,17 @@ async function indexAccess(change=''){
   const allowed=await call('indexAccess',change)==='yes'
   const next=allowed?indexFeed(cache,async url=>JSON.parse(await call('indexPrice',url)),()=>feed===next&&!activeQuotes):null
   feed=next
+  if(!feed)stopIndexStream()
 }
 function indexSettings(){
-  if(!feed)return confirmBox(uiText('開啟美股指數？'),uiText('透過 Yahoo Finance 查詢七個固定指數。服務可看到 IP，不會收到錢包地址、持倉或搜尋字詞。行情頁在盤中每 30 秒更新，報價可能延遲。'),uiText('開啟行情'),async()=>{
+  if(!feed)return confirmBox(uiText('開啟美股指數？'),uiText('透過 Yahoo Finance 查詢七個固定指數。服務可看到 IP')+'。'+
+    uiText('不會傳送錢包地址、持有數量或交易紀錄。')+streamNotice()+' '+uiText('報價可能延遲'),uiText('開啟行情'),async()=>{
     await indexAccess('yes')
     close();render();updateMarkets('indices')
   })
   sheet(uiText('美股指數'),(route().page==='market'?actionRow('refreshIndices','refresh',uiText('更新指數')):'')+
     actionRow('stopIndices','offline',uiText('關閉美股指數'),uiText('停止自動查詢，保留本機快取'))+
-    note(uiText('資料來自 Yahoo Finance。列表漲跌以最近交易日的前收盤點位計算，詳情圖表則以所選區間的起點計算。時間以裝置時區顯示。僅在瀏覽時更新，盤中約每 30 秒查詢，休市時降低頻率。')))
+    note(uiText('資料來自 Yahoo Finance')+' · '+streamNotice()+' '+uiText('報價可能延遲')))
 }
 function matchingIndices(){
   const term=query.trim().toLowerCase().replace(/^\^/,'')
@@ -763,6 +785,7 @@ function indexPanel(){
   }).join('')
   return title(uiText('美股指數')+ib('indexSettings','sliders',uiText('指數行情設定')),
     query?'':btn('toggleIndices',grid?uiText('收合'):uiText('查看全部'), '', 'textbtn'))+
+    (indexSocket?.status?`<div class="indexStream">Yahoo Finance · ${esc(streamLabel(indexSocket))}</div>`:'')+
     `<div class="${grid?'indexGrid':'rail'}">${cards}</div>`+
     (feed.blocked()?note(uiText('來源暫時限制查詢，將於 ')+dt(cache.indexRetry)+uiText(' 後再試。')):'')
 }
@@ -789,7 +812,7 @@ function indexDetail(id){
   return header(item.title,true,ib('refreshIndices','refresh',uiText('更新指數')))+
     graph(q,'index')+
     `<div class="indexMeta"><span>${uiText('前收')} <b>${fmt(q.previous)}</b></span><span>${q.status} · ^${id}</span></div>`+
-    note('Yahoo Finance · '+(q.time?uiText('報價時間 ')+stampFull(q.time)+'。':'')+uiText('點位以指數單位顯示。盤中每 30 秒更新，報價可能延遲。'))
+    note('Yahoo Finance · '+(q.time?uiText('報價時間 ')+stampFull(q.time)+'。':'')+[streamLabel(indexSocket),uiText('報價可能延遲')].filter(Boolean).join(' · '))
 }
 async function refreshIndices(force=false,history=false){
   const current=feed, target=route(), single=target.page==='index'
@@ -798,7 +821,7 @@ async function refreshIndices(force=false,history=false){
   const ids=single?[target.id]:benchmarks.map(b=>b.id)
   const days=single&&history?requestedDays():0
   try{
-    const task=current.refresh(ids,days,force,visible,single?undefined:paintIndices)
+    const task=updateIndices(indexSocket,ids,cache,current,days,force,visible,single?undefined:paintIndices)
     const pending=current.loading(single?target.id:undefined)
     if(single&&pending)renderMarket()
     const changed=await task
@@ -807,14 +830,11 @@ async function refreshIndices(force=false,history=false){
     if(changed||current.blocked())await call('prices',JSON.stringify(cache))
   }catch(e){fail(e)}
 }
-function pollIndices(){
-  if($('#modal').hidden&&!document.hidden){
-    refreshIndices()
-    if(currentChain()&&notices)refreshBulletins()
-  }
+function pollBulletins(){
+  if($('#modal').hidden&&!document.hidden&&currentChain()&&notices)refreshBulletins()
 }
-setInterval(pollIndices,30000)
-document.addEventListener('visibilitychange',pollIndices)
+setInterval(pollBulletins,30000)
+document.addEventListener('visibilitychange',pollBulletins)
 
 function marketRows(){
   const items=model.assets.filter(a=>(filter==='all'||(filter==='held'?a.qty>0:(filter==='stock')===a.stock))&&matches(a))
@@ -1353,6 +1373,7 @@ function wallet(){
 function render(enter=false){
   const {page,id}=route()
   if($('#stockReport'))$('#stockReport').innerHTML=stockReport()
+  if(enter&&!indexScreen())stopIndexStream()
   if(enter&&notices&&currentChain())queueMicrotask(()=>refreshBulletins())
   const searchResults=page==='holdings'?()=>holdingsRows(true):marketRows
   if(!enter&&['market','holdings'].includes(page)&&document.activeElement===$('#search')){
@@ -2158,6 +2179,52 @@ function prices(){
     note(uiText('僅查詢公開價格，不會使用 YML 中自訂的報價網址或金鑰。')))
 }
 let activeQuotes=null
+let stockPaint,indexPaint,quoteSave,quoteDirty=false
+const indexScreen=()=>feed&&['index','market'].includes(route().page)
+const visibleIndices=()=>route().page==='index'?[route().id]:benchmarks.map(b=>b.id)
+const indexSocket=indexStream(window,()=>{
+  if(!indexScreen()||document.hidden)return
+  if(indexSocket.merge(cache))scheduleQuoteSave()
+  if(!indexPaint)indexPaint=setTimeout(()=>{
+    indexPaint=null
+    if(indexScreen()&&!document.hidden)route().page==='index'?renderMarket():paintIndices()
+  },250)
+})
+function stopIndexStream(){
+  indexSocket?.stop()
+  clearTimeout(indexPaint)
+  indexPaint=null
+  flushQuoteCache()
+}
+function scheduleQuoteSave(){
+  quoteDirty=true
+  if(!quoteSave)quoteSave=setTimeout(flushQuoteCache,5000)
+}
+const stream=stockStream(window,()=>{
+  if(!liveStocks()||document.hidden)return
+  if(stream.merge(cache))scheduleQuoteSave()
+  if(!stockPaint)stockPaint=setTimeout(()=>{
+    stockPaint=null
+    if(!liveStocks()||document.hidden)return
+    derive()
+    if(stockScreen())renderMarket()
+  },250)
+})
+// A quote worker is the sole writer while it owns the encrypted cache.
+// Reapply any newer stream ticks when adopting its saved checkpoints.
+function flushQuoteCache(){
+  clearTimeout(quoteSave)
+  quoteSave=null
+  if(!quoteDirty||activeQuotes)return
+  quoteDirty=false
+  call('prices',JSON.stringify(cache)).catch(fail)
+}
+function stopStockStream(){
+  stream?.stop()
+  clearTimeout(stockPaint)
+  stockPaint=null
+  flushQuoteCache()
+}
 const updating=()=>!!activeQuotes
 function paintQuotes(){
   const s=activeQuotes?.snapshot
@@ -2224,6 +2291,8 @@ function followQuotes(start,plan){
           if(cache.bulletins)next.bulletins=cache.bulletins
           for(const key of Object.keys(cache))delete cache[key]
           Object.assign(cache,next)
+          if(stream?.merge(cache))quoteDirty=true
+          if(indexSocket?.merge(cache))quoteDirty=true
           checkpoint=s.checkpoint
           if(!s.finished&&!document.hidden){derive();renderMarket()}
         }
@@ -2241,6 +2310,7 @@ function followQuotes(start,plan){
       $('#quoteDock').hidden=true
       document.body.classList.remove('hasQuotes')
       activeQuotes=null
+      flushQuoteCache()
       if(run.backfill&&!run.cancelled&&customWindow())queueBackfill()
       historyState=plan?.charts?.length?{key:run.key,at:Date.now(),missing:s?.charts<s?.total}:null
       derive()
@@ -2262,7 +2332,7 @@ function followQuotes(start,plan){
 }
 function updateMarkets(scope='wallet',automatic=false){
   if(activeQuotes)return window.showQuotes()
-  const indices=scope==='wallet'?[]:route().page==='index'?[route().id]:benchmarks.map(b=>b.id)
+  const indices=scope==='wallet'?[]:visibleIndices()
   const targets=scope==='indices'?null:quoteTargets(false,true)
   if(targets&&!liveStocks())targets.tickers.clear()
   // A return may land on one asset or group. Include other held stocks,
@@ -2275,20 +2345,28 @@ function updateMarkets(scope='wallet',automatic=false){
     if(!plan.ids.length&&!plan.tickers.length)return
     plan.automatic=true
   }
+  if(indices.length&&indexScreen()&&!document.hidden)indexSocket?.watch(indices)
+  if(plan.tickers?.length&&!document.hidden)stream?.watch(plan.tickers,cur)
+  // Drain coalesced screen writes before the service reads its snapshot.
+  flushQuoteCache()
   return followQuotes(call('quoteStart',JSON.stringify(plan)),plan)
 }
 function automaticQuotes(){
-  if(!activeQuotes&&personal()&&state.online)
-    updateMarkets('wallet',true)
+  if(!personal()||!state.online)return
+  if(!activeQuotes)updateMarkets('wallet',true)
+  else if(liveStocks())stream?.watch(quoteTargets(true,true).tickers,cur)
 }
 let deferredReturn=false
 function onQuoteReturn(){
   // The native event stays pending until both the Activity and the WebView
   // are visible. Let an outstanding action (e.g. a file import) finish first.
-  if(document.hidden)return
+  if(document.hidden){stopIndexStream();stopStockStream();return}
   if(busy){deferredReturn=true;return}
   // Consume a disabled return too, so it cannot run when the switch is enabled later.
-  if(window.Luma?.takeQuoteReturn?.()&&launchSettings.returnQuotes)automaticQuotes()
+  if(window.Luma?.takeQuoteReturn?.()&&launchSettings.returnQuotes){
+    automaticQuotes()
+    if(indexScreen())lazyHistory()
+  }
 }
 function finishAction(){
   busy=false
@@ -2310,6 +2388,7 @@ pullToRefresh($('#main'),$('#pull'),
 const stockScreen=()=>state?.stockView&&['home','holdings','pie','group','equity'].includes(route().page)
 function lazyHistory(){
   clearTimeout(pendingPrice)
+  if(indexScreen()&&!document.hidden&&!window.Luma?.quoteReturnPending?.())indexSocket?.watch(visibleIndices())
   const key=chartKey()
   if(customWindow()){
     queueBackfill()
@@ -2339,7 +2418,10 @@ function renderMarket(){
 // fixed, even when the app is resumed hours later.
 function rollChartClock(){
   const range=chartDetail?.viewport
-  if(!document.hidden&&range&&!range.base&&$('#modal').hidden&&
+  if(document.hidden||!$('#modal').hidden)return
+  if(indexSocket?.status&&route().page==='market')paintIndices()
+  if(stream?.status&&stockScreen())derive()
+  if(range&&!range.base&&
       Math.abs(Date.now()-range.to)>=60000)renderMarket()
 }
 setInterval(rollChartClock,60000)
@@ -2488,14 +2570,6 @@ async function fillWindow(job){
     }
   }
 }
-function refreshVisibleStocks(){
-  if(document.hidden||!stockScreen()||!liveStocks()||busy||updating()||historyState?.loading||
-     !$('#modal').hidden||window.Luma?.quoteReturnPending?.())return
-  derive()
-  renderMarket()
-  loadPrices(false,true).catch(fail)
-}
-setInterval(refreshVisibleStocks,60000)
 function quoteTargets(spotOnly,manualUpdate=false){
   const {page,id}=route()
   const focus=page==='equity'?equity(id):null
@@ -2515,12 +2589,12 @@ function quoteTargets(spotOnly,manualUpdate=false){
     .map(a=>[canonicalId(a.coingecko),a])).values()]
   return {history,tickers,candidates,stocks,basket}
 }
-async function loadPrices(force=false,spotOnly=false){
+async function loadPrices(force=false){
   if(activeQuotes)return window.showQuotes()
   const epoch=++refreshEpoch
   const unit=cur,days=requestedDays(),key=chartKey()
   const custom=customWindow()
-  const {history,tickers,candidates,stocks,basket}=quoteTargets(spotOnly||custom)
+  const {history,tickers,candidates,stocks,basket}=quoteTargets(custom)
   const screen=route(),initialZoom=screen.zoom
   const local=cache
   const valid=()=>epoch===refreshEpoch&&state.online&&unit===cur
@@ -2566,9 +2640,9 @@ async function loadPrices(force=false,spotOnly=false){
       // A slow token provider must not hold back an available stock quote.
       let waitingForTokens=true
       async function loadStocks(){
-        if(!stocks||!liveStocks()||!tickers.size)return 0
-        const count=await refreshStocks([...tickers],unit,local,get,days,force,
-          ()=>current()&&liveStocks()&&!document.hidden)
+        if(!stocks||!liveStocks()||!tickers.size||document.hidden||window.Luma?.quoteReturnPending?.())return 0
+        const count=await updateStocks(stream,[...tickers],unit,local,get,days,force,
+          ()=>current()&&liveStocks()&&!document.hidden,history.length>0)
         if(waitingForTokens&&requests&&current()){derive();renderMarket()}
         return count
       }
@@ -2738,7 +2812,7 @@ async function action(key,id){
     case 'disableStocks':return changeView({equityLive:false,equityApproved:false})
     case 'disable':await stopQuotes();++refreshEpoch;await call('allow','no');await save({online:false,equityLive:false,equityApproved:false});close();notify(uiText('公開行情已關閉'));break
     case 'clear':return confirmBox(uiText('清除本機資料？'),uiText('將永久刪除設定、持倉、交易紀錄和價格快取。已匯出的檔案不受影響。'),uiText('永久清除'),async()=>{
-      await stopQuotes();++refreshEpoch;await call('syncForget');feed=null;notices=null;await call('clear');clearDock();state=empty('');cache={};derive();navigate('home','',true)
+      stopIndexStream();stopStockStream();await stopQuotes();++refreshEpoch;await call('syncForget');feed=null;notices=null;await call('clear');clearDock();state=empty('');cache={};derive();navigate('home','',true)
     },'danger')
   }
 }
@@ -2791,7 +2865,10 @@ async function init(){
     if(returning)onQuoteReturn()
     else if(freshLaunch&&launchSettings.launchQuotes)automaticQuotes()
     if(session)return await followSync(JSON.parse(session),!!window.Luma?.openSync?.())
-    if(!freshLaunch&&!returning&&!quotes)lazyHistory()
+    if(!freshLaunch&&!returning){
+      if(!quotes)lazyHistory()
+      else if(liveStocks()&&!document.hidden)stream?.watch(quoteTargets(true,true).tickers,cur)
+    }
     if(!personal())return
     // Only a manual sync may request consent. One unapproved chain must
     // never block other chains or open a review sheet at startup.

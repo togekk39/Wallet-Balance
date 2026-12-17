@@ -239,6 +239,10 @@ async function run(){
    return native(op,value)
  })
  await p.addInitScript(()=>{window.Luma={appearance:()=>localStorage.theme||'light',
+    ...(location.protocol==='https:'&&sessionStorage.mockSocket==='yes'?{
+      streamStocks:(token,symbols)=>{(window.stockRequests??=[]).push({token,symbols});return true},
+      streamIndices:(token,symbols)=>{(window.indexRequests??=[]).push({token,symbols});return true}
+    }:{}),
     takeLaunchHint:()=>{
       if(localStorage.launchHintShown)return false
       localStorage.launchHintShown='yes'
@@ -1940,6 +1944,7 @@ solana:
    await click('equity','equity:SPCX')
    assert.match(await p.innerText('.quoteIssue'),/SPCX[\s\S]*報價已超過 5 天[\s\S]*報價時間/)
    await screen('quote-fallback')
+   await p.goto('about:blank') // retire pending chart writes before replacing the test cache
    mode='limited'
    store.profile=JSON.stringify({...profile,currency:'USD'})
    store.prices='{}'
@@ -2028,6 +2033,95 @@ solana:
    releaseQuote()
    marketReply=normal
    console.log('PASS: background SPCX update, dock, notification, screen replacement, cancellation and revocation')
+   // Substitute only the native subscription transport. The screen owns the
+   // quote cache, history merge, valuation, navigation and consent checks.
+   store.profile=JSON.stringify(profile)
+   store.prices='{}'
+   mode='closed'
+   await p.evaluate(()=>{sessionStorage.mockSocket='yes'})
+   await load()
+   await p.waitForFunction(()=>window.stockRequests?.length)
+   const subscribed=await p.evaluate(()=>window.stockRequests.at(-1))
+   assert.deepEqual(JSON.parse(subscribed.symbols),['SPCX','USDTWD=X'])
+   assert.equal(await p.evaluate(()=>window.indexRequests),undefined)
+   const tick=async(code,price)=>p.evaluate(({token,code,price})=>{
+     window.onStockEvent(token,'ticks',0,[{code,price,time:Date.now()-500}])
+   },{token:subscribed.token,code,price})
+   await tick('SPCX',135)
+   await tick('USDTWD=X',32)
+   const total=amount=>p.locator('.big').filter({hasText:'NT$'+amount+'.00'}).waitFor()
+   await total('8,640')
+   const beforePush=count('price')
+   await tick('SPCX',136)
+   await total('8,704')
+   await tick('USDTWD=X',33)
+   await total('8,976')
+   assert.match(await p.innerText('.valuationInfo'),/WebSocket/)
+   await screen('spcx-stream')
+   assert.equal(count('price'),beforePush)
+   await p.evaluate(()=>window.onStockEvent(window.stockRequests.at(-1).token,'retry',403,[]))
+   await p.locator('.valuationInfo').filter({hasText:'WebSocket · HTTP 403'}).waitFor()
+   await total('8,976')
+   const beforeResume=count('query')
+   await p.evaluate(token=>window.onStockEvent(token,'stopped',0,[]),subscribed.token)
+   await returnToApp()
+   await p.waitForFunction(()=>window.stockRequests.length===2)
+   const resumed=await p.evaluate(()=>window.stockRequests.at(-1))
+   assert.equal(resumed.symbols,subscribed.symbols)
+   assert.notEqual(resumed.token,subscribed.token)
+   for(let i=0;i<60&&quoteRun;i++)await p.waitForTimeout(40)
+   assert(!quoteRun)
+   await total('8,976')
+   assert.equal(count('query'),beforeResume)
+
+   // Navigate with stock consent still on. The separate index subscription
+   // follows the visible page and receives only fixed symbols.
+   consent.indexAccess='yes'
+   await load()
+   await p.waitForFunction(()=>window.stockRequests?.length)
+   await click('market')
+   await p.waitForFunction(()=>window.indexRequests?.length)
+   const indices=await p.evaluate(()=>window.indexRequests.at(-1))
+   const ids=['^DJI','^GSPC','^IXIC','^NDX','^RUT','^SOX','^VIX']
+   assert.deepEqual(JSON.parse(indices.symbols),ids)
+   const http=count('indexPrice')
+   await p.evaluate(({ids,token})=>{
+     const prices=[44721,6201,20530,22840,2230,5250,16.32]
+     const time=Date.now()-500
+     for(let m=16;m>=0;m--)window.onIndexEvent(token,'ticks',0,ids.map((code,i)=>{
+       const trend=i%3===2?-1:1
+       const price=prices[i]*(1+trend*(Math.sin(m*.8+i)*.001-m*.0002))
+       return {code,price:m?price:prices[i],time:time-m*60000,previous:prices[i]*(1-trend*.003)}
+     }))
+   },{ids,token:indices.token})
+   await p.waitForSelector('.indexCard strong:text("6,201")')
+   assert.match(await p.innerText('.indexStream'),/WebSocket · 7\/7/)
+   assert.equal(await p.locator('.indexCard').count(),7)
+   assert.equal(count('indexPrice'),http)
+   await p.evaluate(token=>window.onIndexEvent(token,'ticks',0,[{code:'^GSPC',price:6212.5,time:Date.now()}]),indices.token)
+   await p.waitForSelector('.indexCard strong:text("6,212.5")')
+   assert.equal(count('indexPrice'),http)
+   await click('toggleIndices')
+   await screen('indices-stream')
+   indexReply=()=>({chart:{result:[{meta:{symbol:'^GSPC',currency:'USD',instrumentType:'INDEX',
+     regularMarketPrice:6100,regularMarketTime:Math.floor(Date.now()/1000)-600}}]}})
+   await click('index','GSPC')
+   const detail=await p.evaluate(()=>window.indexRequests.at(-1))
+   assert.deepEqual(JSON.parse(detail.symbols),['^GSPC'])
+   await p.evaluate(token=>window.onIndexEvent(token,'ticks',0,[{code:'^GSPC',price:6350.25,time:Date.now()}]),detail.token)
+   await p.locator('.big').filter({hasText:'6,350.25'}).waitFor()
+   assert(await p.evaluate(()=>goBack()))
+   assert.deepEqual(JSON.parse(await p.evaluate(()=>window.indexRequests.at(-1).symbols)),ids)
+   await click('indexSettings')
+   await click('stopIndices')
+   assert.equal(await p.evaluate(()=>window.indexRequests.at(-1).symbols),'')
+   await click('home')
+   await click('quoteMenu')
+   await click('priceSource','mean')
+   assert.equal(await p.evaluate(()=>window.stockRequests.at(-1).symbols),'')
+   await p.evaluate(()=>{delete sessionStorage.mockSocket})
+   console.log('PASS: WebSocket SPCX, FX, errors, all seven indices, independent revocation and no spot polling')
+
 
  }
 

@@ -57,6 +57,10 @@ public final class QuoteService extends Service {
     private long nextNotice;
     private QuoteSession run;
     private WebView runtime;
+    private final java.util.function.Consumer<String> sendQuote=script->
+        main.post(()->{ if (runtime!=null && run!=null) runtime.evaluateJavascript(script,null); });
+    private final StockSocket.Channel stockChannel=StockSocket.INSTANCE.new Channel(false,sendQuote);
+    private final StockSocket.Channel indexChannel=StockSocket.INSTANCE.new Channel(true,sendQuote);
     private ExecutorService io;
     private NotificationManager manager;
     private AssetPacks packs;
@@ -134,6 +138,8 @@ public final class QuoteService extends Service {
     private void finish(String reason) {
         if (run==null) return;
         run.finish(reason);
+        stockChannel.close();
+        indexChannel.close();
         owner=null;
         run=null;
         main.removeCallbacksAndMessages(null);
@@ -155,6 +161,12 @@ public final class QuoteService extends Service {
         private final QuoteSession task;
         private final Vault vault=Vault.shared(QuoteService.this);
         Bridge(QuoteSession task) { this.task=task; }
+        @JavascriptInterface public boolean streamStocks(int token,String symbols) {
+            return stockChannel.subscribe(token,symbols,()->!task.finished && task.prices && task.stocks);
+        }
+        @JavascriptInterface public boolean streamIndices(int token,String symbols) {
+            return indexChannel.subscribe(token,symbols,()->!task.finished && task.indices);
+        }
         @JavascriptInterface public void progress(int hits,int charts,int done,int total) {
             main.post(()->{
                 if (task!=run) return;

@@ -18,6 +18,7 @@ final class Markets {
         }
     }
     private static final String ID = "(?!0x[0-9a-f]{20})(?![a-z0-9-]*[a-z0-9]{32})[a-z0-9][a-z0-9-]{0,79}";
+    static final String INDEX_CODES="(GSPC|DJI|IXIC|NDX|RUT|SOX|VIX)";
     private static final String EQUITY_HOST = "query1.finance.yahoo.com";
     private static boolean chartPeriod(URI u) {
         return u.getRawQuery()!=null &&
@@ -28,7 +29,7 @@ final class Markets {
     private static boolean allowedIndex(URI u) {
         return "https".equals(u.getScheme()) && EQUITY_HOST.equals(u.getRawAuthority()) &&
             u.getRawFragment()==null && chartPeriod(u) &&
-            u.getRawPath().matches("/v8/finance/chart/%5E(GSPC|DJI|IXIC|NDX|RUT|SOX|VIX)");
+            u.getRawPath().matches("/v8/finance/chart/%5E"+INDEX_CODES);
     }
     private static boolean allowed(URI u) {
         if (!"https".equals(u.getScheme()) || u.getRawFragment()!=null || u.getRawQuery()==null) return false;
