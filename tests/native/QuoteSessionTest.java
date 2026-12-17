@@ -24,6 +24,13 @@ final class QuoteSessionTest {
         assert index.indices && !index.prices && !index.stocks;
         QuoteSession token=new QuoteSession(tokens,true,true,true);
         assert !token.indices && token.prices && !token.stocks;
+        assert !token.automatic;
+        String launch=new JSONObject(stocks).put("automatic",true).toString();
+        denied(launch,false,true,false);
+        denied(launch,true,false,false);
+        QuoteSession startup=new QuoteSession(launch,true,true,false);
+        assert startup.automatic && new JSONObject(startup.snapshot()).getBoolean("automatic");
+        assert !startup.snapshot().contains("SPCX");
         QuoteSession task=new QuoteSession(stocks,true,true,false);
         assert task.stocks && task.prices && !task.indices;
         List<String> replies=new ArrayList<>();

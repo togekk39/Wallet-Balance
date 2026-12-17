@@ -4,6 +4,7 @@ import android.Manifest;
 import android.content.pm.PackageManager;
 import java.util.function.Consumer;
 import android.app.Activity;
+import android.app.KeyguardManager;
 import android.content.*;
 import android.database.Cursor;
 import android.net.Uri;
@@ -33,6 +34,18 @@ public final class MainActivity extends Activity {
     private volatile String appearance;
     private final java.util.concurrent.atomic.AtomicBoolean launcherStart =
         new java.util.concurrent.atomic.AtomicBoolean();
+    private final QuoteReturn quoteReturn=new QuoteReturn();
+    private final Consumer<String> sendQuote=script->
+        runOnUiThread(()->{if (web!=null && !isDestroyed()) web.evaluateJavascript(script,null);});
+    private final StockSocket.Channel stockChannel=StockSocket.INSTANCE.new Channel(false,sendQuote);
+    private final StockSocket.Channel indexChannel=StockSocket.INSTANCE.new Channel(true,sendQuote);
+    private boolean resumed;
+    private final BroadcastReceiver screen=new BroadcastReceiver() {
+        @Override public void onReceive(Context context,Intent intent) {
+            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) leaveQuotes();
+            else checkQuoteReturn(hasWindowFocus());
+        }
+    };
     private Vault vault;
     private AssetPacks packs;
     private final ExecutorService artwork = Executors.newFixedThreadPool(2);
@@ -46,13 +59,23 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        // Do not start a second sync on a notification tap, Activity restore,
-        // WebView reload (e.g. language change), or return from another app.
+        // Only a fresh launcher intent may start an automatic chain sync.
         launcherStart.set(state==null && Intent.ACTION_MAIN.equals(getIntent().getAction()));
+        if (state!=null && state.getBoolean("quoteReturn")) quoteReturn.leave();
+        IntentFilter filter=new IntentFilter(Intent.ACTION_SCREEN_OFF);
+        filter.addAction(Intent.ACTION_SCREEN_ON);
+        filter.addAction(Intent.ACTION_USER_PRESENT);
+        if (Build.VERSION.SDK_INT>=33) registerReceiver(screen,filter,RECEIVER_NOT_EXPORTED);
+        else registerReceiver(screen,filter);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         vault = Vault.shared(this);
         packs = new AssetPacks(this);
-        appearance = getPreferences(MODE_PRIVATE).getString("appearance", "light");
+        SharedPreferences prefs=getPreferences(MODE_PRIVATE);
+        // The previous release used launchQuotes for both events. Copy its
+        // value once, before either switch can be changed independently.
+        if (!prefs.contains("returnQuotes"))
+            prefs.edit().putBoolean("returnQuotes",prefs.getBoolean("launchQuotes",true)).apply();
+        appearance = prefs.getString("appearance", "light");
         web = LocalWeb.create(this, new Bridge(), () -> {
             pricesAllowed = false;
             indicesAllowed = false;
@@ -78,6 +101,43 @@ public final class MainActivity extends Activity {
         setContentView(frame);
         applyAppearance();
         web.loadUrl(LocalWeb.ORIGIN + "index.html");
+    }
+
+    private void checkQuoteReturn(boolean focused) {
+        boolean ready=quoteReturn.update(resumed,focused,getSystemService(PowerManager.class).isInteractive(),
+            getSystemService(KeyguardManager.class).isKeyguardLocked());
+        if (ready && web!=null) web.evaluateJavascript("window.onQuoteReturn && window.onQuoteReturn()",null);
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        resumed=true;
+        checkQuoteReturn(hasWindowFocus());
+    }
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        checkQuoteReturn(focused);
+    }
+    @Override protected void onPause() {
+        resumed=false;
+        checkQuoteReturn(false);
+        super.onPause();
+    }
+    @Override protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        leaveQuotes();
+    }
+    @Override protected void onStop() {
+        leaveQuotes();
+        super.onStop();
+    }
+    private void leaveQuotes() {
+        quoteReturn.leave();
+        stockChannel.close();
+        indexChannel.close();
+    }
+    @Override protected void onSaveInstanceState(Bundle state) {
+        state.putBoolean("quoteReturn",quoteReturn.pending());
+        super.onSaveInstanceState(state);
     }
 
     private void applyAppearance() {
@@ -120,6 +180,7 @@ public final class MainActivity extends Activity {
         });
     }
     @Override protected void onDestroy() {
+        unregisterReceiver(screen);
         pricesAllowed = false;
         indicesAllowed = false;
         bulletinsAllowed = false;
@@ -130,6 +191,9 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
     private void disposeWeb() {
+        stocksAllowed=false;
+        stockChannel.close();
+        indexChannel.close();
         SyncService.detach(watch);
         watch=null;
         QuoteService.detach(quoteWatch);
@@ -173,8 +237,9 @@ public final class MainActivity extends Activity {
         try {
             switch (op) {
                 case "quoteStart":
-                    reply(id,true,QuoteService.start(this,value,pricesAllowed,stocksAllowed,indicesAllowed));
-                    askForNotifications();
+                    QuoteSession quotes=QuoteService.start(this,value,pricesAllowed,stocksAllowed,indicesAllowed);
+                    reply(id,true,quotes.snapshot());
+                    if (!quotes.automatic) askForNotifications();
                     break;
                 case "quoteWatch":
                     quoteWatch=result -> reply(id,true,result);
@@ -296,10 +361,25 @@ public final class MainActivity extends Activity {
         journal.clear();
     }
     private final class Bridge implements LocalWeb.Bridge {
-        @JavascriptInterface public String launchSync() {
-            boolean first=launcherStart.getAndSet(false);
-            if (!getPreferences(MODE_PRIVATE).getBoolean("launchSync",true)) return "off";
-            return first ? "start" : "on";
+        @JavascriptInterface public boolean streamStocks(int token,String symbols) {
+            return stockChannel.subscribe(token,symbols,()->pricesAllowed && stocksAllowed && !quoteReturn.pending());
+        }
+        @JavascriptInterface public boolean streamIndices(int token,String symbols) {
+            return indexChannel.subscribe(token,symbols,()->indicesAllowed && !quoteReturn.pending());
+        }
+        @JavascriptInterface public boolean takeLauncherStart() {
+            return launcherStart.getAndSet(false);
+        }
+        @JavascriptInterface public boolean quoteReturnPending() { return quoteReturn.pending(); }
+        @JavascriptInterface public boolean takeQuoteReturn() { return quoteReturn.take(); }
+        @JavascriptInterface public boolean launchSync() {
+            return getPreferences(MODE_PRIVATE).getBoolean("launchSync",true);
+        }
+        @JavascriptInterface public boolean launchQuotes() {
+            return getPreferences(MODE_PRIVATE).getBoolean("launchQuotes",true);
+        }
+        @JavascriptInterface public boolean returnQuotes() {
+            return getPreferences(MODE_PRIVATE).getBoolean("returnQuotes",true);
         }
         @JavascriptInterface public boolean openSync() {
             return SyncService.SHOW_SYNC.equals(getIntent().getAction());
@@ -388,9 +468,9 @@ public final class MainActivity extends Activity {
                         return;
                     }
                     switch(op) {
-                        case "launchSync":
+                        case "launchSync": case "launchQuotes": case "returnQuotes":
                             if (!"on".equals(value) && !"off".equals(value)) throw new IOException();
-                            if (!getPreferences(MODE_PRIVATE).edit().putBoolean("launchSync","on".equals(value)).commit())
+                            if (!getPreferences(MODE_PRIVATE).edit().putBoolean(op,"on".equals(value)).commit())
                                 throw new IOException();
                             break;
                         case "appearance":
@@ -403,6 +483,7 @@ public final class MainActivity extends Activity {
                         case "allow":
                             stocksAllowed="stocks".equals(value);
                             pricesAllowed=stocksAllowed || "yes".equals(value);
+                            if (!stocksAllowed) stockChannel.close();
                             break;
                         case "bulletinAccess":
                         case "indexAccess":
@@ -414,7 +495,10 @@ public final class MainActivity extends Activity {
                                     throw new IOException();
                             }
                             boolean enabled=getPreferences(MODE_PRIVATE).getBoolean(setting,false);
-                            if (index) indicesAllowed=enabled;
+                            if (index) {
+                                indicesAllowed=enabled;
+                                if (!enabled) indexChannel.close();
+                            }
                             else bulletinsAllowed=enabled;
                             out=enabled?"yes":"no";
                             break;
@@ -433,6 +517,8 @@ public final class MainActivity extends Activity {
                         case "retain": releaseFolders(value); break;
                         case "clear":
                             pricesAllowed=false; stocksAllowed=false; indicesAllowed=false;
+                            stockChannel.close();
+                            indexChannel.close();
                             bulletinsAllowed=false;
                             if (!getPreferences(MODE_PRIVATE).edit().remove("indices").remove("bulletins").commit()) throw new IOException();
                             releaseFolders("");

@@ -1,7 +1,7 @@
 import {uiText} from './language.js'
 // The native bridge has the same fixed list. No ticker, URL or currency from
 // a wallet is accepted by this feed. Values are index points in every locale.
-import {provider, chartPeriod, barSeries, mergeBars} from './equities.js'
+import {provider, chartPeriod, barSeries, mergeBars, previousClose} from './equities.js'
 
 export const benchmarks=[
   ['GSPC','S&P 500','標普 500','標準普爾 sp500 spx'],
@@ -18,6 +18,27 @@ const codes=new Set(benchmarks.map(b=>b.id))
 const minute=60_000, day=1440*minute
 const positive=n=>Number.isFinite(n)&&n>0
 const timestamp=n=>positive(n)?n*1000:0
+
+export const indexSymbols=ids=>[...new Set(ids)].filter(id=>codes.has(id)).sort().map(id=>'^'+id)
+
+export function applyIndexTick(cache,tick,now=Date.now()){
+  const {code,time,price,previous}=tick
+  const id=code.slice(1)
+  if(code[0]!=='^'||!codes.has(id)||!positive(price)||!Number.isSafeInteger(time)||
+      time>now+minute||time<now-5*day)return false
+  const entries=cache.indices??={}
+  const old=entries[id]
+  if(old?.time>time&&old.time<=now+minute)return false
+  if(old?.streamed&&old.time===time&&old.price===price&&!cache.indexErrors?.[id+'1d'])return false
+  const same=old?.start>0&&old.start<=time&&time<=old.end
+  const next={time,price,checked:now,streamed:true,series:[[time,price]],fetched:old?.fetched,
+    previous:previousClose(old,time,previous),
+    start:same?old.start:0,end:same?old.end:0,delay:same?old.delay:null}
+  mergeBars(old,next,now)
+  entries[id]=next
+  if(cache.indexErrors)delete cache.indexErrors[id+'1d']
+  return true
+}
 
 export function parseIndex(data,id,days,now=Date.now(),singleSession=days===1){
   const row=data?.chart?.result?.[0],meta=row?.meta
@@ -43,7 +64,7 @@ export function indexStatus(q,failed=false,now=Date.now()){
   if(session&&(now<q.start||now>=q.end))return uiText('休市')
   if(q.delay>0||now-q.time>2*minute)return uiText('延遲')
   // An unknown exchange delay is common. Do not advertise a real-time feed
-  // based only on the device clock or how often we poll.
+  // based only on the device clock or the arrival of a stream frame.
   if(session&&q.time>=q.start&&q.time<=now&&q.delay===0)return uiText('即時')
   return session?uiText('盤中'):uiText('最新報價')
 }
@@ -58,7 +79,7 @@ export function indexFeed(cache,get,enabled,clock=Date.now){
   function quote(id){
     const q=value(id)
     const change=q?.previous?(q.price/q.previous-1)*100:null
-    const status=indexStatus(q,failed(id+'1d')||blocked(),clock())
+    const status=indexStatus(q,failed(id+'1d')||blocked()&&!q?.streamed,clock())
     return {...q,id,change,status,series:q?.series||[]}
   }
   async function load(id,days,range,interval,key){
@@ -71,8 +92,14 @@ export function indexFeed(cache,get,enabled,clock=Date.now){
       const old=value(id)
       // An older, slower history response may add bars, never roll back the
       // displayed level or carry yesterday's reference into a new session.
-      const useOld=old&&(old.time>next.time||range!=='1d'&&old.time===next.time)
+      const useOld=old&&(old.time>next.time||(old.streamed||range!=='1d')&&old.time===next.time)
       const latest=useOld?{...old}:next
+      if(useOld&&old.streamed&&next.start<=old.time&&old.time<=next.end){
+        latest.start=next.start
+        latest.end=next.end
+        latest.delay=next.delay
+        latest.previous??=next.previous
+      }
       if(!latest.previous&&old?.start&&old.start===next.start)latest.previous=old.previous
       mergeBars(useOld?next:old,latest,now)
       latest.fetched={...old?.fetched,[range]:now}

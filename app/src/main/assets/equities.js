@@ -102,6 +102,12 @@ export const provider='https://query1.finance.yahoo.com/v8/finance/chart/'
 export const chartPeriod=days=>days===0?['1d','1m']:days<=1?['5d','1m']:
   days<=7?['1mo','5m']:days<=30?['3mo','1h']:days<=90?['6mo','1h']:['2y','1d']
 const fxSymbol=currency=>currency==='USD'?null:'USD'+currency+'=X'
+export function streamSymbols(tickers,unit){
+  if(!/^[A-Z]{3}$/.test(unit))return []
+  const codes=[...new Set(tickers)].filter(s=>typeof s==='string'&&tickerPattern.test(s)).sort()
+  if(codes.length&&fxSymbol(unit))codes.push(fxSymbol(unit))
+  return codes
+}
 export function barSeries(row,time,price,now){
   const series=[]
   const meta=row.meta
@@ -149,6 +155,34 @@ function invalidQuote(q,now){
   if(now-q.time>quoteAgeDays*day)return {reason:'expired',time:q.time}
   return null
 }
+// Regular US trading hours fall on one UTC date. A stream-only quote
+// may not have session boundaries until its chart arrives.
+export function previousClose(old,time,previous){
+  if(positive(previous))return previous
+  const same=old?.start>0?old.start<=time&&time<=old.end:
+    old?.streamed&&Math.floor(old.time/day)===Math.floor(time/day)
+  return same?old.previous:null
+}
+// A stream frame is one trade. Keep historical bars, but never carry a
+// closed session or its previous-close reference into a new trading day.
+export function applyTick(cache,tick,now=Date.now()){
+  const {code,time,price,previous}=tick
+  if(!tickerPattern.test(code)&&!/^USD[A-Z]{3}=X$/.test(code))return false
+  if(invalidQuote(tick,now)||!Number.isSafeInteger(time))return false
+  const entries=cache.stocks??={}
+  const old=entries[code]
+  if(old?.time>time&&!invalidQuote(old,now))return false
+  if(old?.streamed&&old.time===time&&old.price===price&&!cache.stockErrors?.[code])return false
+  const same=old?.start>0&&old.start<=time&&time<=old.end
+  const next={price,time,checked:now,streamed:true,series:[[time,price]],
+    previous:previousClose(old,time,previous),
+    range:old?.range,barsAt:old?.barsAt,start:same?old.start:0,end:same?old.end:0,
+    delayed:!!(same&&old.delayed),closed:!!(same&&old.closed&&old.time===time)}
+  mergeBars(old,next,now)
+  entries[code]=next
+  if(cache.stockErrors)delete cache.stockErrors[code]
+  return true
+}
 function parseChart(data,code,now,range,fx){
   const row=data?.chart?.result?.[0], meta=row?.meta
   const error=data?.chart?.error||data?.finance?.error
@@ -170,7 +204,7 @@ function parseChart(data,code,now,range,fx){
   const end=positive(regular?.end)?regular.end*1000:0
   const prior=start&&start<=time?series.filter(([t])=>t<start).pop()?.[1]:null
   const previous=meta.previousClose??meta.regularMarketPreviousClose??(range==='1d'?meta.chartPreviousClose:prior)
-  return {price,time,checked:now,range,previous:positive(previous)?previous:null,series,start,end,
+  return {price,time,checked:now,barsAt:now,range,previous:positive(previous)?previous:null,series,start,end,
     delayed:meta.exchangeDataDelayedBy>0,closed:['CLOSED','PRE','PREPRE','POST','POSTPOST'].includes(meta.marketState)}
 }
 
@@ -189,7 +223,7 @@ export function stockIssues(cache,ticker,currency,now=Date.now()){
   }
   return issues
 }
-export async function refreshStocks(tickers,currency,cache,get,days=1,force=false,valid=()=>true,historyOnly=false){
+export async function refreshStocks(tickers,currency,cache,get,days=1,force=false,valid=()=>true,historyOnly=false,stream=null){
   if(!/^[A-Z]{3}$/.test(currency))return 0
   const [range,interval]=chartPeriod(days)
   const codes=[...new Set(tickers.filter(s=>typeof s==='string'&&tickerPattern.test(s)))]
@@ -199,8 +233,10 @@ export async function refreshStocks(tickers,currency,cache,get,days=1,force=fals
   const fx=fxSymbol(currency)
   async function fetchOne(code){
     const now=Date.now(), old=entries[code]
+    const pushed=!!stream?.live(code)&&!!old&&!invalidQuote(old,now)
+    if(pushed&&(!stream.history||old.range===range&&now-old.barsAt<15*minute))return true
     if(!force&&!errors[code]&&old?.range===range&&now-old.checked<minute&&now>=old.checked&&!invalidQuote(old,now))return true
-    if(!valid()||cache.stockRetry>now)return false
+    if(!valid()||cache.stockRetry>now)return pushed
     let quote
     try{
       const data=await get(provider+code+'?interval='+interval+'&range='+range)
@@ -216,13 +252,26 @@ export async function refreshStocks(tickers,currency,cache,get,days=1,force=fals
     }
     if(!valid())return false
     if(quote.reason){
+      if(pushed)return true
       // An unsuccessful refresh doesn't invalidate the last verified trade.
       if(entries[code]===old&&(!historyOnly||invalidQuote(old,now)))errors[code]={...quote,checked:Date.now()}
       return false
     }
     const latest=entries[code]
-    if(latest?.time>quote.time&&!invalidQuote(latest,now)){
+    if(latest&&!invalidQuote(latest,now)&&(latest.time>quote.time||
+        latest.streamed&&latest.time===quote.time)){
       const newer={...latest}
+      if(latest.streamed){
+        newer.range=range
+        newer.barsAt=now
+        if(quote.start<=latest.time&&latest.time<=quote.end){
+          newer.start=quote.start
+          newer.end=quote.end
+          newer.delayed=quote.delayed
+          newer.closed=quote.closed&&quote.time===latest.time
+          newer.previous??=quote.previous
+        }
+      }
       mergeBars(quote,newer,now)
       quote=newer
     }else mergeBars(latest,quote,now)

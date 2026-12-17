@@ -183,7 +183,7 @@ async function run(){
      assert(!value.includes(owner)&&!value.includes(mint)&&!value.includes('https://'))
      const id=String(++quoteSerial)
      quoteStarts++
-     quoteRun={id,plan:value,checkpoint:0,hits:0,charts:0,total:0,done:0,visible,finished:false}
+     quoteRun={id,plan:value,automatic:!!JSON.parse(value).automatic,checkpoint:0,hits:0,charts:0,total:0,done:0,visible,finished:false}
      publishQuotes({})
      const snapshot=JSON.stringify(quoteRun)
      await quotesPage.goto('https://appassets.androidplatform.net/quote-worker.html?task='+id+'#'+id)
@@ -239,6 +239,10 @@ async function run(){
    return native(op,value)
  })
  await p.addInitScript(()=>{window.Luma={appearance:()=>localStorage.theme||'light',
+    ...(location.protocol==='https:'&&sessionStorage.mockSocket==='yes'?{
+      streamStocks:(token,symbols)=>{(window.stockRequests??=[]).push({token,symbols});return true},
+      streamIndices:(token,symbols)=>{(window.indexRequests??=[]).push({token,symbols});return true}
+    }:{}),
     takeLaunchHint:()=>{
       if(localStorage.launchHintShown)return false
       localStorage.launchHintShown='yes'
@@ -246,12 +250,21 @@ async function run(){
     },
     openSync:()=>sessionStorage.notification==='yes',
     openQuotes:()=>sessionStorage.notification==='quotes',
-    launchSync:()=>{
+    launchSync:()=>localStorage.launchSync!=='off',
+    launchQuotes:()=>localStorage.launchQuotes!=='off',
+    returnQuotes:()=>localStorage.returnQuotes!=='off',
+    quoteReturnPending:()=>!!sessionStorage.quoteReturn,
+    takeQuoteReturn:()=>{
+      if(sessionStorage.quoteReturn!=='ready')return false
+      delete sessionStorage.quoteReturn
+      return true
+    },
+    takeLauncherStart:()=>{
       const first=sessionStorage.fresh==='yes'
       delete sessionStorage.fresh
-      return localStorage.launchSync==='off'?'off':first?'start':'on'
+      return first
     },post:async(id,op,v)=>{
-    if(op==='launchSync')localStorage.launchSync=v
+    if(['launchSync','launchQuotes','returnQuotes'].includes(op))localStorage[op]=v
     if(op==='appearance')localStorage.theme=v
     const data=await window.native(op,v)
     if(data.status)window.receive(id,false,btoa('HTTP '+data.status),data.status,data.retryAfterMs)
@@ -274,9 +287,18 @@ async function run(){
    for(let i=1;i<=5;i++)await touch('touchMove',180,y+Math.round(distance*i/5))
    if(photoName)await screen(photoName)
    await touch('touchEnd')
+   // Wait for the gesture to hand off the request even on a slow worker.
+   // Some tests keep that worker running to exercise its progress controls.
+   await p.locator('#pull').waitFor({state:'hidden'})
    await p.waitForTimeout(120)
  }
  const count=op=>records.filter(r=>r[0]===op).length
+ const returnToApp=()=>p.evaluate(()=>{
+   sessionStorage.quoteReturn='ready'
+   window.onQuoteReturn()
+   document.dispatchEvent(new Event('visibilitychange'))
+   window.onQuoteReturn()
+ })
  const background=selector=>p.locator(selector).evaluate(el=>getComputedStyle(el).backgroundColor)
  await load()
  await screen('home')
@@ -624,10 +646,10 @@ async function run(){
  assert.equal(count('query'),rpcCount)
  const beforeRefresh=count('price')
  await pull(112,'pull')
+ await p.waitForSelector('#quoteDock',{state:'hidden'})
  assert(count('price')>beforeRefresh)
  assert(records.filter(r=>r[0]==='price').slice(beforeRefresh).some(r=>r[1].includes('/simple/price')))
  assert.equal(count('query'),rpcCount)
- await p.locator('#pull').waitFor({state:'hidden'})
  const period=async days=>{
    await click('span',String(days))
    await p.waitForFunction(days=>{
@@ -720,13 +742,20 @@ arbitrum:
    await load()
  }
  // A fresh start must never manufacture wallet approvals.
+ const offlineStarts=quoteStarts
  await launch()
+ await returnToApp()
+ assert.equal(quoteStarts,offlineStarts)
  assert(!await p.isVisible('#modal'))
  assert(await p.isVisible('.launchHint'))
  assert.equal(count('query'),startCount)
  await screen('launch-hint')
  await click('launchSettings')
  assert.equal(await p.getAttribute('#modal .launchSync','aria-checked'),'true')
+ assert.equal(await p.getAttribute('#modal .launchQuotes','aria-checked'),'true')
+ assert.equal(await p.getAttribute('#modal .returnQuotes','aria-checked'),'true')
+ assert.match(await p.innerText('#modal .launchQuotes'),/啟動時更新報價[\s\S]*尚未開啟/)
+ assert.match(await p.innerText('#modal .returnQuotes'),/切回或解鎖時更新報價[\s\S]*尚未開啟/)
  await click('launchSync')
  await click('close')
  await launch()
@@ -810,6 +839,13 @@ arbitrum:
  assert.deepEqual(hits,{sol:2,eth:1,arb:2})
  assert.deepEqual(Object.keys(JSON.parse(store.profile).holdings).sort(),['arbitrum','ethereum','solana'])
  // Remembered scopes start one batch, minimized, on a fresh launch only.
+ const originalPrices=store.prices
+ store.profile=JSON.stringify({...JSON.parse(store.profile),online:true})
+ store.prices='{}'
+ let finishPrices
+ marketReply=url=>url.includes('/simple/price')?new Promise(resolve=>{
+   finishPrices=()=>resolve({solana:{usd:125},ethereum:{usd:150}})
+ }):{}
  const beforeLaunch={...hits}
  const priorBatch=batch
  let finishLaunch
@@ -817,14 +853,29 @@ arbitrum:
  batch=async(url,body)=>{await waiting;return priorBatch(url,body)}
  await launch()
  await p.waitForSelector('#syncDock')
+ await p.waitForSelector('#quoteDock')
+ assert.equal(quoteStarts,offlineStarts+1)
+ assert(quoteRun.automatic)
+ assert.deepEqual(JSON.parse(quoteRun.plan).tickers,[])
+ await screen('launch-both')
  assert(!await p.isVisible('#modal'))
  assert(JSON.parse(session.plan).automatic)
  assert(!await p.isVisible('.launchHint'))
+ const batchId=session.id
+ await returnToApp()
+ assert.equal(session.id,batchId)
+ assert.equal(quoteStarts,offlineStarts+1)
+ assert(!await p.isVisible('#modal'))
  assert.deepEqual(JSON.parse(session.plan).jobs.map(j=>j.chain),['solana','ethereum','arbitrum'])
  assert(!JSON.parse(session.plan).jobs.find(j=>j.chain==='solana').tx)
  await click('wallet')
  await click('launchSync')
  assert.equal(await p.getAttribute('#main .launchSync','aria-checked'),'false')
+ assert.equal(await p.getAttribute('#main .launchQuotes','aria-checked'),'true')
+ finishPrices()
+ await p.waitForSelector('#quoteDock',{state:'hidden'})
+ assert.equal(JSON.parse(store.prices).entries['USD:solana'].series.at(-1)[1],125)
+ assert(!await p.isVisible('#status'))
  finishLaunch()
  await p.waitForSelector('#syncDock',{state:'hidden'})
  for(const key of Object.keys(hits))assert.equal(hits[key],beforeLaunch[key]+1)
@@ -832,21 +883,207 @@ arbitrum:
  const afterLaunch=count('query')
  await launch()
  assert.equal(count('query'),afterLaunch)
- await click('refresh');await click('launchSync');await click('close')
+ // Quotes work with chain startup off. Returning to an active worker
+ // and changing the device setting must neither replace nor cancel it.
+ await p.waitForSelector('#quoteDock')
+ const priceId=quoteRun.id
+ await launch()
+ assert.equal(quoteRun.id,priceId)
+ assert.equal(quoteStarts,offlineStarts+2)
+ await click('refresh');await click('launchQuotes')
+ assert.equal(await p.getAttribute('#modal .launchSync','aria-checked'),'false')
+ assert.equal(await p.getAttribute('#modal .launchQuotes','aria-checked'),'false')
+ assert.equal(await p.getAttribute('#modal .returnQuotes','aria-checked'),'true')
+ await click('returnQuotes')
+ assert.equal(await p.getAttribute('#modal .returnQuotes','aria-checked'),'false')
+ assert.equal(quoteRun.id,priceId)
+ await click('close')
+ finishPrices()
+ await p.waitForSelector('#quoteDock',{state:'hidden'})
+ marketReply=null
+ const beforeDisabled=count('price')
+ store.prices='{}'
+ await launch()
+ await returnToApp()
+ await p.waitForTimeout(350)
+ assert.equal(count('price'),beforeDisabled)
+ assert.equal(count('query'),afterLaunch)
+ assert.equal(quoteStarts,offlineStarts+2)
+ await pull()
+ await p.waitForSelector('#quoteDock',{state:'hidden'})
+ assert.equal(quoteStarts,offlineStarts+3)
+ // The return switch alone must not start pricing on a cold launch.
+ await click('refresh');await click('launchSync');await click('returnQuotes');await click('close')
  await load()
  assert.equal(count('query'),afterLaunch)
  const verified=JSON.parse(store.profile)
  store.profile=JSON.stringify({...verified,raw:verified.raw.replace('eth.test','new.test')})
+ store.prices='{}'
+ const beforeChainsOnly=count('price')
  await launch()
  await p.waitForSelector('#syncDock',{state:'hidden'})
+ await p.waitForTimeout(300)
+ assert.equal(count('price'),beforeChainsOnly)
+ assert.equal(quoteStarts,offlineStarts+3)
+ assert.equal(JSON.parse(store.profile).online,true)
  assert(!await p.isVisible('#modal'))
  assert(!await p.isVisible('.launchHint'))
  assert.deepEqual(hits,{sol:beforeLaunch.sol+2,eth:beforeLaunch.eth+1,arb:beforeLaunch.arb+2})
  assert.deepEqual(JSON.parse(last.plan).jobs.map(j=>j.chain),['solana','arbitrum'])
  assert(!(await p.innerText('body')).includes('已同步 2 條鏈'))
- store.profile=JSON.stringify(verified)
+ await click('wallet')
+ assert.equal(await p.getAttribute('#main .launchQuotes','aria-checked'),'false')
+ assert.equal(await p.getAttribute('#main .returnQuotes','aria-checked'),'true')
+ assert.equal(await p.getAttribute('#main .launchSync','aria-checked'),'true')
+ // An unlocked return to the wallet must refresh prices even when no
+ // chart is visible. Chain approvals and the enabled sync switch stay idle.
+ const priorQueries=count('query'),priorSyncs=serial,priorQuotes=quoteStarts
+ marketReply=url=>url.includes('/simple/price')?new Promise(resolve=>{
+   finishPrices=()=>resolve({solana:{usd:141},ethereum:{usd:160}})
+ }):{}
+ await p.evaluate(()=>{
+   sessionStorage.quoteReturn='locked'
+   document.dispatchEvent(new Event('visibilitychange'))
+ })
+ assert.equal(quoteStarts,priorQuotes)
+ await returnToApp()
+ await p.waitForSelector('#quoteDock')
+ assert(quoteRun.automatic)
+ assert.equal(quoteStarts,priorQuotes+1)
+ assert(!await p.isVisible('#modal'))
+ await returnToApp()
+ assert.equal(quoteStarts,priorQuotes+1)
+ assert(!await p.isVisible('#modal'))
+ finishPrices()
+ await p.waitForSelector('#quoteDock',{state:'hidden'})
+ assert.equal(JSON.parse(store.prices).entries['USD:solana'].series.at(-1)[1],141)
+ await p.evaluate(()=>window.onQuoteReturn())
+ assert.equal(quoteStarts,priorQuotes+1)
+ marketReply=null
+ // If Android destroyed the screen while we were away, its pending
+ // event must survive initialization without becoming a launcher start.
+ await p.evaluate(()=>{sessionStorage.quoteReturn='ready'})
+ await load()
+ await p.waitForSelector('#quoteDock',{state:'hidden'})
+ assert.equal(quoteStarts,priorQuotes+2)
+ assert.equal(count('query'),priorQueries)
+ assert.equal(serial,priorSyncs)
+ // The opposite combination persists across a fresh launch. A skipped
+ // return must not be replayed when the user later enables that switch.
+ await click('wallet');await click('launchSync');await click('launchQuotes');await click('returnQuotes')
+ assert.equal(await p.getAttribute('#main .launchQuotes','aria-checked'),'true')
+ assert.equal(await p.getAttribute('#main .returnQuotes','aria-checked'),'false')
+ await launch()
+ await p.waitForSelector('#quoteDock',{state:'hidden'})
+ assert.equal(quoteStarts,priorQuotes+3)
+ const beforeSkipped=count('price')
+ await returnToApp()
+ assert.equal(await p.evaluate(()=>window.Luma.quoteReturnPending()),false)
+ await click('refresh')
+ assert.equal(await p.getAttribute('#modal .launchQuotes','aria-checked'),'true')
+ assert.equal(await p.getAttribute('#modal .returnQuotes','aria-checked'),'false')
+ assert.equal(await p.getAttribute('#modal .launchSync','aria-checked'),'false')
+ await click('returnQuotes');await click('launchSync');await click('close')
+ await p.evaluate(()=>window.onQuoteReturn())
+ assert.equal(count('price'),beforeSkipped)
+ assert.equal(quoteStarts,priorQuotes+3)
+ assert.equal(serial,priorSyncs)
+ console.log('PASS: independent launch and return quote switches, both settings surfaces and no replay')
+ console.log('PASS: foreground quotes, duplicate callbacks, active worker and restored screen without new chain sync')
+ // A zero-balance stock can become eligible after the startup snapshot.
+ {
+   const original={batch,marketReply,last}
+   const existing='N'.repeat(44)
+   const endpoint='https://node.test/'
+   const scope=JSON.stringify(['solana',endpoint,[owner],[mint,existing],true,false,'spl-balance-v1',false])
+   const profile={
+     raw:'fiat: [USD]\ninclude_spl: true\ninclude_sol_stake: false\nsolana:\n  addresses: ['+owner+']\n  endpoint: '+endpoint+
+       '\n  tokens:\n    '+mint+': {symbol: SPCXx, coingecko: spcxx}\n    '+existing+': {symbol: NVDAx, coingecko: nvdax}\n',
+     approvals:{solana:{scope,tx:false}},online:true,stockView:true,equityApproved:true,equityLive:true,
+     holdings:{solana:{'@native':0,[mint]:0,[existing]:1}},rows:[],sync:{},dates:{},costs:{},nativeDetails:{}
+   }
+   await p.evaluate(()=>{sessionStorage.mockSocket='yes'})
+   for(const mode of ['quotes first','sync first','unchanged','disabled','turned off','cancelled']){
+     const before=quoteStarts,urls=[]
+     let releaseChain,releasePrices
+     const delayChain=new Promise(resolve=>{releaseChain=resolve})
+     const delayPrices=new Promise(resolve=>{releasePrices=resolve})
+     const held=mode==='unchanged'?1:0
+     store.profile=JSON.stringify({...profile,holdings:{solana:{...profile.holdings.solana,[mint]:held}}})
+     store.prices='{}'
+     batch=async(url,body)=>{
+       await delayChain
+       const {method,params}=JSON.parse(body)
+       if(method==='getBalance')return JSON.stringify({result:{value:0}})
+       assert.equal(method,'getTokenAccountsByOwner')
+       const value=params[1].programId.startsWith('Tokenkeg')?[mint,existing].map((token,i)=>({
+         pubkey:(i?'Z':'Y').repeat(44),account:{data:{parsed:{info:{owner,mint:token,tokenAmount:{amount:'1000000',decimals:6}}}}}
+       })):[]
+       return JSON.stringify({result:{value}})
+     }
+     marketReply=async url=>{
+       urls.push(url)
+       if(url.includes('/simple/price')){
+         await delayPrices
+         return {solana:{usd:80},'spacex-xstocks':{usd:10},'nvidia-xstock':{usd:20}}
+       }
+       const symbol=new URL(url).pathname.split('/').at(-1)
+       assert(['SPCX','NVDA'].includes(symbol),url)
+       const t=Math.floor(Date.now()/1000)-10
+       return {chart:{result:[{meta:{symbol,currency:'USD',instrumentType:'EQUITY',regularMarketTime:t,
+         regularMarketPrice:symbol==='SPCX'?125:75,dataGranularity:'1h'},timestamp:[t-86400,t],indicators:{quote:[{close:[60,70]}]}}]}}
+     }
+     await p.evaluate(disabled=>{localStorage.launchQuotes=disabled?'off':'on'},mode==='disabled')
+     await launch()
+     assert(session&&JSON.parse(session.plan).automatic)
+     if(mode!=='disabled'){
+       assert(quoteRun?.automatic)
+       const plan=JSON.parse(quoteRun.plan)
+       assert.equal(plan.tickers.includes('SPCX'),!!held)
+       assert.equal(plan.charts.some(([,ticker])=>ticker==='SPCX'),!!held)
+     }
+     if(mode==='cancelled'){await click('quoteShow');await click('quoteCancel')}
+     if(mode!=='sync first'){
+       releasePrices()
+       await p.waitForSelector('#quoteDock',{state:'hidden'})
+     }
+     if(mode==='turned off'){await click('wallet');await click('launchQuotes')}
+     if(mode==='quotes first')await click('wallet')
+     releaseChain()
+     await p.waitForSelector('#syncDock',{state:'hidden'})
+     assert.equal(JSON.parse(store.profile).holdings.solana[mint],1)
+     if(mode==='sync first'){
+       assert.equal(quoteStarts,before+1)
+       releasePrices()
+     }
+     if(mode==='quotes first'||mode==='sync first'){
+       for(let n=0;n<80&&!JSON.parse(store.prices).stocks?.SPCX;n++)await p.waitForTimeout(50)
+       const spcx=JSON.parse(store.prices).stocks?.SPCX
+       assert.equal(spcx?.price,125,mode)
+       assert(spcx.series.length>1)
+       assert.deepEqual(await p.evaluate(()=>JSON.parse(stockRequests.at(-1).symbols)),['NVDA','SPCX'])
+       assert.equal(urls.filter(url=>url.includes('/SPCX?')).length,1)
+       assert.equal(urls.filter(url=>url.includes('/NVDA?')).length,1)
+       assert.equal(urls.filter(url=>url.includes('/simple/price')).length,1)
+       if(mode==='quotes first')await click('home')
+       await p.locator('.big').filter({hasText:'$200.00'}).waitFor()
+     }else{
+       await p.waitForTimeout(350)
+       assert.equal(quoteStarts,before+(mode==='disabled'?0:1))
+       if(mode==='disabled')assert.equal(urls.length,0)
+       if(mode==='cancelled'||mode==='turned off')assert(!urls.some(url=>url.includes('/SPCX?')))
+     }
+     await p.waitForSelector('#quoteDock',{state:'hidden'})
+   }
+   await p.evaluate(()=>{delete sessionStorage.mockSocket})
+   ;({batch,marketReply,last}=original)
+   console.log('PASS: newly held stocks and history after startup sync in either order, no repeat or disabled/cancelled work')
+ }
+ store.profile=JSON.stringify({...verified,online:false})
+ store.prices=originalPrices
  Object.assign(hits,beforeLaunch)
  await load()
+ console.log('PASS: four independent startup settings, minimized parallel jobs, cache, single worker and manual override')
  console.log('PASS: fresh launch consent, settings persistence, minimized all-chain sync, service reattachment, disable during sync, changed endpoints')
  await p.setViewportSize({width:320,height:680})
  await screen('bulk-narrow')
@@ -1744,14 +1981,19 @@ solana:
      if(mode==='fx'&&fx)return {chart:{error:{code:'Not Found',description:'private details'}}}
      const time=fx?marketTime:mode==='old'?marketTime-6*86400:close
      return {chart:{result:[{meta:{symbol:fx?'TWD=X':code,currency:fx?'TWD':'USD',
-       instrumentType:fx?'CURRENCY':'EQUITY',regularMarketPrice:fx?32:125,regularMarketTime:time,
+       instrumentType:fx?'CURRENCY':'EQUITY',regularMarketPrice:fx?32:mode==='return'?126:125,regularMarketTime:time,
        currentTradingPeriod:{regular:{start:time-23400,end:time}}},
        timestamp:[time-86400,time],indicators:{quote:[{close:fx?[31,32]:[120,125]}]}}]}}
    }
    store.profile=JSON.stringify(profile)
    store.prices='{}'
-   await load()
+   const beforeStockStart=quoteStarts,beforeRequests=count('price')
+   await launch()
    await p.locator('[data-action=stockErrors]').waitFor()
+   assert.equal(quoteStarts,beforeStockStart+1)
+   const requestedCodes=records.filter(([op])=>op==='price').slice(beforeRequests)
+     .map(([,url])=>new URL(url).pathname.split('/').at(-1))
+   for(const code of ['SPCX','USDTWD=X'])assert.equal(requestedCodes.filter(c=>c===code).length,1)
    assert.match(await p.innerText('.valuationInfo'),/暫用代幣均價/)
    assert.match(await p.innerText('.big'),/NT\$9,600.00/)
    await click('stockErrors')
@@ -1773,6 +2015,15 @@ solana:
    assert.match(await p.innerText('.big'),/NT\$4,000.00/)
    assert((await p.innerText('.asof')).includes('休市 · 報價時間 '+date+' · 匯率'))
    await screen('spcx-closed-detail')
+   const beforeReturn=count('price'),beforeReturnJobs=quoteStarts
+   mode='return'
+   await returnToApp()
+   await p.locator('.big').filter({hasText:'NT$4,032.00'}).waitFor()
+   await p.waitForSelector('#quoteDock',{state:'hidden'})
+   assert.equal(quoteStarts,beforeReturnJobs+1)
+   const resumedCodes=records.filter(([op])=>op==='price').slice(beforeReturn)
+     .map(([,url])=>new URL(url).pathname.split('/').at(-1))
+   for(const code of ['SPCX','USDTWD=X'])assert.equal(resumedCodes.filter(c=>c===code).length,1)
    mode='old'
    store.prices='{}'
    await load()
@@ -1782,6 +2033,7 @@ solana:
    await click('equity','equity:SPCX')
    assert.match(await p.innerText('.quoteIssue'),/SPCX[\s\S]*報價已超過 5 天[\s\S]*報價時間/)
    await screen('quote-fallback')
+   await p.goto('about:blank') // retire pending chart writes before replacing the test cache
    mode='limited'
    store.profile=JSON.stringify({...profile,currency:'USD'})
    store.prices='{}'
@@ -1870,6 +2122,98 @@ solana:
    releaseQuote()
    marketReply=normal
    console.log('PASS: background SPCX update, dock, notification, screen replacement, cancellation and revocation')
+   // Substitute only the native subscription transport. The screen owns the
+   // quote cache, history merge, valuation, navigation and consent checks.
+   store.profile=JSON.stringify(profile)
+   store.prices='{}'
+   mode='closed'
+   await p.evaluate(()=>{sessionStorage.mockSocket='yes'})
+   await load()
+   await p.waitForFunction(()=>window.stockRequests?.length)
+   const subscribed=await p.evaluate(()=>window.stockRequests.at(-1))
+   assert.deepEqual(JSON.parse(subscribed.symbols),['SPCX','USDTWD=X'])
+   assert.equal(await p.evaluate(()=>window.indexRequests),undefined)
+   const tick=async(code,price)=>p.evaluate(({token,code,price})=>{
+     window.onStockEvent(token,'ticks',0,[{code,price,time:Date.now()-500}])
+   },{token:subscribed.token,code,price})
+   await tick('SPCX',135)
+   await tick('USDTWD=X',32)
+   const total=amount=>p.locator('.big').filter({hasText:'NT$'+amount+'.00'}).waitFor()
+   await total('8,640')
+   const beforePush=count('price')
+   await tick('SPCX',136)
+   await total('8,704')
+   await tick('USDTWD=X',33)
+   await total('8,976')
+   assert.match(await p.innerText('.valuationInfo'),/WebSocket/)
+   await screen('spcx-stream')
+   assert.equal(count('price'),beforePush)
+   await p.evaluate(()=>window.onStockEvent(window.stockRequests.at(-1).token,'retry',403,[]))
+   await p.locator('.valuationInfo').filter({hasText:'WebSocket · HTTP 403'}).waitFor()
+   await total('8,976')
+   const beforeResume=count('query')
+   await p.evaluate(token=>window.onStockEvent(token,'stopped',0,[]),subscribed.token)
+   await returnToApp()
+   await p.waitForFunction(()=>window.stockRequests.length===2)
+   const resumed=await p.evaluate(()=>window.stockRequests.at(-1))
+   assert.equal(resumed.symbols,subscribed.symbols)
+   assert.notEqual(resumed.token,subscribed.token)
+   for(let i=0;i<60&&quoteRun;i++)await p.waitForTimeout(40)
+   assert(!quoteRun)
+   await total('8,976')
+   assert.equal(count('query'),beforeResume)
+
+   // Navigate with stock consent still on. The separate index subscription
+   // follows the visible page and receives only fixed symbols.
+   consent.indexAccess='yes'
+   await load()
+   await p.waitForFunction(()=>window.stockRequests?.length)
+   await click('market')
+   await p.waitForFunction(()=>window.indexRequests?.length)
+   const indices=await p.evaluate(()=>window.indexRequests.at(-1))
+   const ids=['^DJI','^GSPC','^IXIC','^NDX','^RUT','^SOX','^VIX']
+   assert.deepEqual(JSON.parse(indices.symbols),ids)
+   const http=count('indexPrice')
+   await p.evaluate(({ids,token})=>{
+     const prices=[44721,6201,20530,22840,2230,5250,16.32]
+     const time=Date.now()-500
+     for(let m=16;m>=0;m--)window.onIndexEvent(token,'ticks',0,ids.map((code,i)=>{
+       const trend=i%3===2?-1:1
+       const price=prices[i]*(1+trend*(Math.sin(m*.8+i)*.001-m*.0002))
+       return {code,price:m?price:prices[i],time:time-m*60000,previous:prices[i]*(1-trend*.003)}
+     }))
+   },{ids,token:indices.token})
+   await p.waitForSelector('.indexCard strong:text("6,201")')
+   assert.match(await p.innerText('.indexStream'),/WebSocket · 7\/7/)
+   assert.equal(await p.locator('.indexCard').count(),7)
+   assert.equal(count('indexPrice'),http)
+   await p.evaluate(token=>window.onIndexEvent(token,'ticks',0,[{code:'^GSPC',price:6212.5,time:Date.now()}]),indices.token)
+   await p.waitForSelector('.indexCard strong:text("6,212.5")')
+   assert.equal(count('indexPrice'),http)
+   await click('toggleIndices')
+   await screen('indices-stream')
+   indexReply=()=>({chart:{result:[{meta:{symbol:'^GSPC',currency:'USD',instrumentType:'INDEX',
+     regularMarketPrice:6100,regularMarketTime:Math.floor(Date.now()/1000)-600}}]}})
+   await click('index','GSPC')
+   const detail=await p.evaluate(()=>window.indexRequests.at(-1))
+   assert.deepEqual(JSON.parse(detail.symbols),['^GSPC'])
+   await p.evaluate(token=>window.onIndexEvent(token,'ticks',0,[{code:'^GSPC',price:6350.25,time:Date.now()}]),detail.token)
+   await p.locator('.big').filter({hasText:'6,350.25'}).waitFor()
+   // Only opening a detail chart needs history, not the live board.
+   assert.equal(count('indexPrice'),http+1)
+   assert.match(records.filter(([op])=>op==='indexPrice').at(-1)[1],/%5EGSPC\?interval=1m&range=5d$/)
+   assert(await p.evaluate(()=>goBack()))
+   assert.deepEqual(JSON.parse(await p.evaluate(()=>window.indexRequests.at(-1).symbols)),ids)
+   await click('indexSettings')
+   await click('stopIndices')
+   assert.equal(await p.evaluate(()=>window.indexRequests.at(-1).symbols),'')
+   await click('home')
+   await click('quoteMenu')
+   await click('priceSource','mean')
+   assert.equal(await p.evaluate(()=>window.stockRequests.at(-1).symbols),'')
+   await p.evaluate(()=>{delete sessionStorage.mockSocket})
+   console.log('PASS: WebSocket SPCX, FX, errors, all seven indices, independent revocation and no spot polling')
+
 
  }
 
@@ -2185,7 +2529,7 @@ solana:
  }
 
  // Public indices and bulletin feeds have independent consent and never use wallet queries.
- const baseRequests=count('query'),basePrices=count('price')
+ const baseRequests=count('query'),basePrices=count('price'),baseIndices=count('indexPrice')
  const profile={raw:`fiat: [TWD]\ninclude_sol_stake: true\nsolana:\n  addresses: [${owner}]\ntia:\n  addresses: [celestia1${'x'.repeat(38)}]\nethereum:\n  addresses: [0x${'a'.repeat(40)}]\n`,
     rows:[],dates:{},holdings:{tia:{'@native':142.37},solana:{'@native':2.8},ethereum:{'@native':1.1}},
     nativeDetails:{tia:{liquid:30,staked:100,unbonding:10,rewards:2.37,time:Date.now(),unlockAt:Date.now()+7*86400000},
@@ -2216,10 +2560,11 @@ solana:
  await p.setViewportSize({width:320,height:740})
  await load()
  await click('market')
- assert.equal(count('indexPrice')+count('bulletin'),0)
+ assert.equal(count('indexPrice'),baseIndices)
+ assert.equal(count('bulletin'),0)
  await click('indexSettings');await click('ok')
  await p.waitForSelector('.indexCard strong:text("6,280.42")')
- assert.equal(count('indexPrice'),7)
+ assert.equal(count('indexPrice'),baseIndices+7)
  await click('toggleIndices')
  await screen('indices-oled')
  await p.fill('#search','費半')
@@ -2253,6 +2598,7 @@ solana:
  await p.evaluate(()=>scrollTo(0,0))
  const beforeIndexPull=count('indexPrice')
  await pull(112,'',175)
+ await p.waitForSelector('#quoteDock',{state:'hidden'})
  assert.equal(count('indexPrice'),beforeIndexPull+7)
  await click('indexSettings');await click('stopIndices')
  assert.equal(consent.indexAccess,'no')
