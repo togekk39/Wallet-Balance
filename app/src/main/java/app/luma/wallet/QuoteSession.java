@@ -7,14 +7,14 @@ import java.util.List;
 import java.util.function.Consumer;
 import org.json.*;
 
-/** One user-initiated public market refresh. No owner addresses or wallet access.
+/** One manual or automatic public market refresh. No owner addresses or wallet access.
  * The plan stays in memory, only an opaque ID is sent through Android IPC. */
 final class QuoteSession {
     private static final List<String> PLAN_FIELDS=Arrays.asList(
-        "unit","ids","assets","charts","tickers","basket","days","indices","window");
+        "unit","ids","assets","charts","tickers","basket","days","indices","window","automatic");
     final String id=UUID.randomUUID().toString();
     final String plan;
-    final boolean prices, stocks, indices;
+    final boolean prices, stocks, indices, automatic;
     final Markets.Grant grant;
     private Consumer<String> listener;
     private int revision;
@@ -31,6 +31,9 @@ final class QuoteSession {
         JSONObject request=new JSONObject(plan);
         for(Iterator<String> fields=request.keys();fields.hasNext();)
             if(!PLAN_FIELDS.contains(fields.next()))throw new JSONException("Unexpected plan field");
+        if(request.has("automatic") && !(request.opt("automatic") instanceof Boolean))
+            throw new JSONException("Invalid automatic flag");
+        automatic=request.optBoolean("automatic");
         prices=request.has("unit");
         stocks=request.has("tickers") && request.getJSONArray("tickers").length()>0;
         indices=request.getJSONArray("indices").length()>0;
@@ -47,7 +50,7 @@ final class QuoteSession {
         try {
             return new JSONObject().put("id",id).put("token",token())
                 .put("hits",hits).put("charts",charts).put("done",done).put("total",total)
-                .put("checkpoint",checkpoint).put("visible",visible)
+                .put("checkpoint",checkpoint).put("visible",visible).put("automatic",automatic)
                 .put("finished",finished).put("reason",reason).toString();
         } catch (JSONException impossible) { throw new AssertionError(impossible); }
     }

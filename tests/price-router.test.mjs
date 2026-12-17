@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {providerId,wrapped,cosmosDenoms,usdcDenoms,spotKey} from '../app/src/main/assets/price-assets.js'
 import {PriceRouter,priceTargets,refreshTokens} from '../app/src/main/assets/price-router.js'
-import {quotePlan,runQuoteUpdate} from '../app/src/main/assets/quote-update.js'
+import {quotePlan,addedQuotes,runQuoteUpdate} from '../app/src/main/assets/quote-update.js'
 import {getQuote,mergePriceFile} from '../app/src/main/assets/quotes.js'
 import {buildPortfolio} from '../app/src/main/assets/portfolio.js'
 
@@ -33,6 +33,28 @@ const value=(cache,a,unit='USD')=>cache.spots[spotKey(a,unit)]
 const fx=(when,code='twd')=>({'usd-coin':{usd:0.98,[code]:31.36,last_updated_at:Math.floor(when/1000),
   usd_24h_change:0,[code+'_24h_change']:1}})
 const plan=(assets,enabled=true)=>quotePlan(assets,'USD',{history:[],basket:true,tickers:new Set()},30,[],null,enabled)
+
+test('startup reconciliation includes new routed assets even without a new CoinGecko ID',()=>{
+  const tia=token('tia','@native','celestia')
+  const ibc=token('osmosis',cosmosDenoms.tia,'celestia')
+  const before=plan([sol,tia,native('ethereum')])
+  const after=plan([sol,tia,native('ethereum'),ibc,native('arbitrum')])
+  const extra=addedQuotes(before,after)
+  assert.deepEqual(extra,{...plan([ibc,native('arbitrum')]),automatic:true})
+  assert.deepEqual(extra.ids,[])
+  assert.equal(addedQuotes(after,after),null)
+  assert.equal(addedQuotes(after,before),null)
+})
+test('a new stock subscription after sync does not repeat routed spot prices',()=>{
+  const before=plan([sol,stock])
+  const after={...before,tickers:['NVDA'],charts:[['nvidia-xstock','NVDA']]}
+  const extra=addedQuotes(before,after)
+  assert(!('assets' in extra))
+  assert.deepEqual(extra.ids,[])
+  assert.deepEqual(extra.tickers,after.tickers)
+  assert.deepEqual(extra.charts,after.charts)
+  assert(extra.automatic)
+})
 
 test('only explicitly authorized identifiers reach a plan, never an owner or discovered mint',()=>{
   const owner=mint(12),unknown=mint(13)

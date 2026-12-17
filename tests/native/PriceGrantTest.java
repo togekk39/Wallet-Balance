@@ -76,6 +76,15 @@ final class PriceGrantTest {
         assert session.grant.permits(new URI(jup+usdc));
         assert !session.grant.permits(new URI(jup+sol));
         assert !session.snapshot().contains(usdc);
+        String automatic=new JSONObject(plan).put("automatic",true)
+            .put("tickers",new JSONArray().put("SPCX")).toString();
+        rejected(()->new QuoteSession(new JSONObject(plan).put("automatic",usdc).toString(),true,true,false,grant));
+        rejected(()->new QuoteSession(automatic,true,true,false));
+        rejected(()->new QuoteSession(automatic,true,false,false,grant));
+        QuoteSession startup=new QuoteSession(automatic,true,true,false,grant);
+        assert startup.automatic && startup.stocks && !startup.indices;
+        assert startup.grant.permits(new URI(jup+usdc));
+        assert !startup.grant.permits(new URI(jup+sol));
         rejected(()->Markets.download(jup+sol,false,grant,()->false,()->{throw new AssertionError();}));
         assert Markets.validKey("abc-def0123");
         assert !Markets.validKey("abc-def0123\r\nHeader:x");

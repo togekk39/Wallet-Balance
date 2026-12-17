@@ -464,6 +464,7 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 /* US benchmarks are quoted in points, independently of the portfolio currency. */
 #indices h2{display:flex;align-items:center;gap:2px}
 #indices .heading{margin-top:10px}
+.indexStream{font-size:12px;color:var(--secondary);margin:0 0 12px}
 .indexGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(45%,156px),1fr));gap:10px}
 .indexCard{flex:0 0 clamp(152px,41vw,188px);scroll-snap-align:start;display:grid;grid-template-columns:minmax(0,1fr);gap:5px;border:1px solid var(--line);background:var(--panel);text-align:left;padding:13px;border-radius:18px;align-content:start}
 .indexCard>span,.indexMeta{display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:13px;font-weight:600}
@@ -543,11 +544,11 @@ html:not(:lang(zh)) .walletStatus{flex-wrap:wrap}
 [dir=rtl] :is(#chart,.periods,.spark,.big,.right,.gain,.instrumentName,.brand,input,textarea,.mark){direction:ltr;unicode-bidi:isolate}
 [dir=rtl] :is(.actionrow,.asset,.trade)>.uiIcon:last-child,[dir=rtl] button[data-action=back] svg{transform:scaleX(-1)}
 
-.launchSync{text-align:start}
-.launchSync .track{flex:none;width:44px;height:26px;padding:3px;background:var(--muted);border-radius:14px}
-.launchSync .track:before{display:block;content:"";width:20px;height:20px;border-radius:50%;background:var(--bg)}
-.launchSync[aria-checked=true] .track{background:var(--blue)}
-.launchSync[aria-checked=true] .track:before{margin-inline-start:auto}
+.launchSetting{text-align:start}
+.launchSetting .track{flex:none;width:44px;height:26px;padding:3px;background:var(--muted);border-radius:14px}
+.launchSetting .track:before{display:block;content:"";width:20px;height:20px;border-radius:50%;background:var(--bg)}
+.launchSetting[aria-checked=true] .track{background:var(--blue)}
+.launchSetting[aria-checked=true] .track:before{margin-inline-start:auto}
 .launchHint{display:flex;align-items:center;gap:4px;border-radius:16px;padding:6px 3px 6px 14px;padding-inline:14px 3px;background:var(--panel);margin-bottom:12px;font-size:13px;line-height:1.5;color:var(--secondary);overflow-wrap:anywhere}
 .launchHint .textbtn{padding:0 4px;max-width:35%;white-space:normal}
 .launchHint .iconbtn{color:var(--muted)}
