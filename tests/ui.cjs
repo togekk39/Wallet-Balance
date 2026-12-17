@@ -277,6 +277,13 @@ async function run(){
    await p.waitForTimeout(120)
  }
  const count=op=>records.filter(r=>r[0]===op).length
+ // The gesture can end before the separate quote WebView is ready. Check
+ // actual bridge calls, including for the test that deliberately blocks one.
+ const waitForRequests=async(op,expected,finished=true)=>{
+   for(let i=0;i<80&&(count(op)<expected||finished&&quoteRun);i++)await p.waitForTimeout(50)
+   assert(count(op)>=expected,op+' did not reach the worker')
+   if(finished)assert(!quoteRun,'quote worker did not finish')
+ }
  const background=selector=>p.locator(selector).evaluate(el=>getComputedStyle(el).backgroundColor)
  await load()
  await screen('home')
@@ -624,6 +631,7 @@ async function run(){
  assert.equal(count('query'),rpcCount)
  const beforeRefresh=count('price')
  await pull(112,'pull')
+ await waitForRequests('price',beforeRefresh+1)
  assert(count('price')>beforeRefresh)
  assert(records.filter(r=>r[0]==='price').slice(beforeRefresh).some(r=>r[1].includes('/simple/price')))
  assert.equal(count('query'),rpcCount)
@@ -1078,6 +1086,7 @@ arbitrum:
  let resumePrices
  marketReply=url=>url.includes('/simple/price')?new Promise(resolve=>{resumePrices=()=>resolve({})}):{}
  await pull()
+ await waitForRequests('price',beforePull+1,false)
  assert(count('price')>beforePull)
  assert.equal(await p.innerText('.periods .on'),'1年')
  await p.locator('#quoteDock').waitFor()
@@ -2325,9 +2334,7 @@ solana:
  await p.evaluate(()=>scrollTo(0,0))
  const beforeIndexPull=count('indexPrice')
  await pull(112,'',175)
- // Wait for the separate quote worker to start and finish the pull. Its
- // WebView may still be loading when the gesture animation has completed.
- for(let i=0;i<80&&(count('indexPrice')<beforeIndexPull+7||quoteRun);i++)await p.waitForTimeout(50)
+ await waitForRequests('indexPrice',beforeIndexPull+7)
  assert.equal(count('indexPrice'),beforeIndexPull+7)
  await click('indexSettings');await click('stopIndices')
  assert.equal(consent.indexAccess,'no')
