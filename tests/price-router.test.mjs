@@ -374,3 +374,46 @@ test('EUR and GBP use currency-specific rates and leave unknown changes unset',a
   assert.equal(quote(cache,sol,'EUR').price,93)
   assert.equal(quote(cache,sol).price,100)
 })
+
+test('two concurrent asset lists and currencies on the same cache receive independent results',async()=>{
+  const cache={},time=clock(),requests=[]
+  const router=new PriceRouter(cache,async url=>{
+    requests.push(url)
+    if(url.includes('coingecko'))return fx(time.now())
+    return Object.fromEntries(query(url,'ids').map(id=>[id,tick(id===wrapped.solana?50:30)]))
+  },time)
+  const a=router.refresh(targets([sol]),'USD')
+  const b=router.refresh(targets([stock]),'USD')
+  const c=router.refresh(targets([stock]),'TWD')
+  assert.equal(c,router.refresh(targets([stock]),'TWD'))
+  assert.deepEqual(await Promise.all([a,b,c]),[1,1,1])
+  assert.equal(requests.length,4)
+  assert.equal(quote(cache,sol).price,50)
+  assert.equal(quote(cache,stock).price,30)
+  assert.equal(quote(cache,stock,'TWD').price,960)
+})
+test('an identical USDC request supplies both FX and a missing mint in the same round',async()=>{
+  const time=clock(),cache={},coin=token('solana',usdc,'usd-coin'),urls=[]
+  await refreshTokens(targets([sol,coin]),'TWD',cache,async url=>{
+    urls.push(url)
+    return url.includes('jup.ag')?{[wrapped.solana]:tick(20)}:fx(time.now())
+  },true,time)
+  assert.equal(urls.length,2)
+  assert.equal(quote(cache,sol,'TWD').price,640)
+  assert.equal(quote(cache,coin,'TWD').price,31.36)
+  assert(value(cache,coin,'TWD').fallback)
+})
+test('normalized observations support delayed, out-of-order and cancelled ticks without starting HTTP',()=>{
+  const cache={},time=clock(),d=targets([stock]).assets[0]
+  let active=true
+  const router=new PriceRouter(cache,()=>assert.fail('unexpected request'),{...time,valid:()=>active})
+  const apply=(price,seconds)=>router.applyObservation(d,'USD',{price,observedAt:time.now()-seconds*1000})
+  assert.equal(apply(80,960),'older')
+  assert.equal(apply(60,10),null)
+  assert.equal(apply(65,15),'older')
+  assert.equal(value(cache,stock).change24h,null)
+  assert.equal(value(cache,stock).liquidity,null)
+  active=false
+  apply(70,1)
+  assert.equal(quote(cache,stock).price,60)
+})

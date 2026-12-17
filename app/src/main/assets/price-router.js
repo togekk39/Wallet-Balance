@@ -44,8 +44,9 @@ function newer(old,next){
 }
 function record(cache,d,unit,q,now,source,fallback=false,fx=null){
   const key=spotKey(d,unit)
-  const row={...d,price:q.price,currency:unit,change24h:q.change24h,source,
-    observedAt:q.observedAt,fetchedAt:now,liquidity:q.liquidity,stale:false,fallback}
+  const row={...identity(d),price:q.price,currency:unit,change24h:q.change24h??null,source,
+    observedAt:q.observedAt??null,fetchedAt:now,liquidity:q.liquidity??null,stale:false,fallback}
+  if(d.coingecko)row.coingecko=d.coingecko
   if(q.blockId!=null)row.blockId=q.blockId
   if(q.quoteDenom)row.quoteDenom=q.quoteDenom
   if(fx)row.fx=fx
@@ -82,13 +83,37 @@ export class PriceRouter {
   refresh(targets,unit,force=false){
     if(!this.valid()||!/^[A-Z]{3,5}$/.test(unit))return Promise.resolve(0)
     const {cache}=this
-    const prior=inflight.get(cache)
+    const pending=inflight.get(cache)||new Map()
+    const key=JSON.stringify([unit,force,targets.assets,targets.ids])
+    const prior=pending.get(key)
     if(prior&&prior.valid())return prior.task
     const task=this.run(targets,unit,force).finally(()=>{
-      if(inflight.get(cache)?.task===task)inflight.delete(cache)
+      if(pending.get(key)?.task===task)pending.delete(key)
     })
-    inflight.set(cache,{task,valid:this.valid})
+    pending.set(key,{task,valid:this.valid})
+    inflight.set(cache,pending)
     return task
+  }
+
+  // Single observation entry point for a batch or a future subscription.
+  // The caller pairs a normalized tick with its authorized descriptor.
+  // Applying a tick has no network side effects, including for missing FX.
+  applyObservation(d,unit,q,fx=null,fetchedAt=this.now()){
+    if(!this.valid()||!providerId(d)||!/^[A-Z]{3,5}$/.test(unit)||!positive(q?.price))return 'missing'
+    const {cache}=this
+    const provider=providers[d.chain]||sqs
+    if(provider===sqs&&!q.quoteDenom)return 'missing'
+    if(q.observedAt!=null&&(!positive(q.observedAt)||q.observedAt<fetchedAt-15*minute||
+        q.observedAt>fetchedAt+minute))return 'older'
+    cache.spots??={}
+    cache.spotErrors??={}
+    const dollar=convert(q,fx,'USD')
+    if(unit!=='USD'&&dollar)record(cache,d,'USD',dollar,fetchedAt,provider.name,false,q.quoteDenom?fx:null)
+    const local=unit==='USD'?dollar:convert(q,fx,unit)
+    if(!local)return 'fx'
+    if(!record(cache,d,unit,local,fetchedAt,provider.name,false,fx))return 'older'
+    if(cache.spotAttempts)delete cache.spotAttempts[spotKey(d,unit)]
+    return null
   }
 
   // No synchronous sleeps on the UI thread. The native transport also
@@ -133,7 +158,13 @@ export class PriceRouter {
       if(!group.has(id))group.set(id,[])
       group.get(id).push(d)
     }
-    const gecko=url=>this.request(url.startsWith('https://api.coingecko.com/')?'gecko':'compare',url)
+    // An FX lookup may already have returned a missing stablecoin's price.
+    const lookups=new Map()
+    const gecko=url=>{
+      const bucket=url.startsWith('https://api.coingecko.com/')?'gecko':'compare'
+      if(!lookups.has(url))lookups.set(url,this.request(bucket,url))
+      return lookups.get(url)
+    }
     let reference
     const rates=()=>reference??=referenceRate(unit,cache,gecko,now)
     const fail=(d,provider,issue)=>{
@@ -157,14 +188,16 @@ export class PriceRouter {
     const primary=async([provider,items])=>{
       const list=[...items.keys()]
       if(list.length>provider.limit)list.sort()
+      const limit=cache.priceLimits[provider.name]??={}
+      const scope=unit+':'+[...list].sort().join(',')
+      if(!force&&limit.scope===scope&&now()-limit.last<4800)return
+      limit.scope=scope
       const cursor=cache.priceCursor[provider.name]||0
       const batches=Math.ceil(list.length/provider.limit)
       for(let i=0;i<(force?batches:1)&&valid();i++){
         const pos=(force?i:cursor%batches)*provider.limit
         const batch=list.slice(pos,pos+provider.limit)
         cache.priceCursor[provider.name]=(pos/provider.limit+1)%batches
-        if(!force&&now()-cache.priceLimits[provider.name]?.last<4800)continue
-        const limit=cache.priceLimits[provider.name]??={}
         limit.last=now()
         let result
         try{result=await provider.fetch(batch,url=>this.request(provider.bucket,url))}
@@ -181,14 +214,11 @@ export class PriceRouter {
               fail(d,provider,cache.priceLimits[provider.bucket]?.issue)
               continue
             }
-            const dollar=convert(q,fx,'USD')
-            if(unit!=='USD'&&dollar)record(cache,d,'USD',dollar,fetchedAt,provider.name,false,q.quoteDenom?fx:null)
-            const local=unit==='USD'?dollar:convert(q,fx,unit)
-            if(local&&record(cache,d,unit,local,fetchedAt,provider.name,false,fx||null)){
+            const reason=this.applyObservation(d,unit,q,fx,fetchedAt)
+            if(!reason){
               hits++
               changed=true
-              delete cache.spotAttempts[spotKey(d,unit)]
-            }else fail(d,provider,{reason:local?'older':'fx'})
+            }else fail(d,provider,{reason})
           }
         }
         // A quick network can publish a checkpoint before a slow one finishes.

@@ -20,8 +20,9 @@ export function quotePlan(assets,unit,targets,days,indices=[],range=null,approve
 
 // The native service can destroy the worker at any point. Serialize writes
 // and publish progress only after a checkpoint is on disk.
-export async function runQuoteUpdate(plan,cache,{get,save,report,valid=()=>true}){
+export async function runQuoteUpdate(plan,cache,{get:request,save,report,valid=()=>true}){
   const {unit,ids=[],tickers=[],charts=[],days,indices,window,basket}=plan
+  const get=(...args)=>valid()?request(...args):Promise.reject(Error('cancel'))
   let hits=0,loaded=0,done=0,total=0
   let saved=Promise.resolve()
   const checkpoint=()=>{
@@ -32,7 +33,7 @@ export async function runQuoteUpdate(plan,cache,{get,save,report,valid=()=>true}
   async function stocks(){
     if(!tickers.length)return
     // Do not hold back an available stock quote for a slow token provider.
-    const n=await refreshStocks(tickers,unit,cache,get,days,true)
+    const n=await refreshStocks(tickers,unit,cache,get,days,true,valid)
     hits+=n
     await checkpoint()
   }
@@ -48,8 +49,8 @@ export async function runQuoteUpdate(plan,cache,{get,save,report,valid=()=>true}
   }
   async function benchmarks(){
     if(!indices.length)return
-    const feed=indexFeed(cache,url=>get(url,true),()=>true)
-    await feed.refresh(indices,indices.length===1?days:0,true,()=>true,()=>hits++)
+    const feed=indexFeed(cache,url=>get(url,true),valid)
+    await feed.refresh(indices,indices.length===1?days:0,true,valid,()=>hits++)
   }
   if(!valid())return
   await Promise.all([tokens(),stocks(),benchmarks()])

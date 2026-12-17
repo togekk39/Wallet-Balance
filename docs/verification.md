@@ -4,7 +4,7 @@
 
 ### 可重現測試
 
-- `TZ=UTC node --test tests/*.test.mjs` 和 `TZ=Asia/Taipei node --test tests/*.test.mjs` 各通過 264 項。新增的 [18 項分鏈測試](../tests/price-router.test.mjs)使用固定回應與可控制的時鐘，涵蓋跨鏈同址、流動池選擇、缺價合批、限流與恢復、過期保護、幣別、股票倍率、取消與背景快取。原有圖表、損益與股票模式仍納入測試。
+- `TZ=UTC node --test tests/*.test.mjs` 和 `TZ=Asia/Taipei node --test tests/*.test.mjs` 各通過 267 項。新增的 [21 項分鏈測試](../tests/price-router.test.mjs)使用固定回應與可控制的時鐘，涵蓋跨鏈同址、流動池選擇、缺價合批、不同幣別與資產清單並行、重複匯率請求合併、單筆報價寫入順序、限流與恢復、過期保護、股票倍率、取消與背景快取。原有圖表、損益與股票模式仍納入測試。
 - Chromium 執行 `tests/ui.cjs` 與 `tests/languages.cjs`。模擬 Android 橋接及獨立工作頁，檢查原有授權、拒絕與撤回、未知 mint 排除、選填金鑰、來源詳情、前景輪詢、背景工作與語言切換。新授權文案提供繁中、簡中及英文，其他語言先用英文。
 - Android API 35 類別編譯與 `tests/native/run.sh`。新增 [PriceGrantTest](../tests/native/PriceGrantTest.java) 檢查授權子集、進度資料、金鑰格式、跨鏈誤用、50／30／18 批次邊界、越權網址、額外欄位及取消。CI 的 Android Preview 執行 Node 測試、`assembleRelease` 和 `lintRelease`，測試不依賴線上行情。
 
@@ -20,7 +20,7 @@
 | CoinGecko | `GET /api/v3/simple/price` 以 `usd-coin` 及 `twd,usd` 回 HTTP 200。取樣包含 `twd: 33.1037654283976`、`usd: 0.9995943325038833`、`last_updated_at: 1797529014` 及兩種 24 小時變動。另查三個股票代幣 ID 均有美元報價。 |
 | DEX Screener | 使用兩條鏈各自的正式 WETH，分別呼叫 `/tokens/v1/ethereum/{address}`、`/tokens/v1/arbitrum/{address}`。開發環境的 CONNECT 通道均回 HTTP 403，未接觸來源伺服器。兩條鏈的格式、流動池過濾和備援只通過模擬測試，仍需在可直連的網路核對正式回應。 |
 
-另讓實際 `PriceRouter` 透過 curl 直接讀取 Jupiter、SQS 及 CoinGecko 正式回應。八個公開資產中有七個取得 TWD 價格，當輪 USD/TWD 為 33.1185。UX 回傳空物件，該次刻意未傳備援 ID，確認沒有產生零價。缺價轉 CoinGecko 與錯誤恢復另以固定資料驗證。
+另讓實際 `PriceRouter` 透過 curl 直接讀取 Jupiter、SQS 及 CoinGecko 正式回應。八個公開資產中有七個取得 TWD 價格，當輪 USD/TWD 為 33.1185。UX 回傳空物件，該次刻意未傳備援 ID，確認沒有產生零價。再以舊版 UX 的 CoinGecko ID `ux-chain` 重跑，除了匯率，只補查這個缺價 ID，HTTP 200 仍無有效價格。另查 `umee` 只收到過期資料，沒有改用相近代號補價。服務錯誤、冷卻與恢復另以固定資料驗證。
 
 ### 尚待驗證
 
@@ -34,7 +34,7 @@
 node --test tests/*.test.mjs
 ```
 
-本次 264 項通過。包含原 CLI 範本的重複投資組合、註解和擴充欄位、二次匯入、資產配置回推、報價快取、成本優先順序、失敗續讀、去重與七條鏈的模擬節點回應。另以模擬節點測試連續 9 次限流、155 秒等待、213 筆明細分批完成、暫停與重複分頁防護。另測同一筆明細連續收到 15 次 HTTP 或 JSON 限流，確認依序輪過主節點與兩個核准的備援共五圈後成功，整個過程只計入一筆明細。已檢查只查餘額時也會持續輪替、所有節點限流時自動回到主節點、手動暫停可中止倒數，以及已核對與待查的交易筆數。另用 Solana 公開系統程式地址呼叫主網 getBalance、getSignaturesForAddress 和 getTransaction，三項均收到有效回覆。沒有使用任何個人錢包進行實測。
+本次 267 項通過。包含原 CLI 範本的重複投資組合、註解和擴充欄位、二次匯入、資產配置回推、報價快取、成本優先順序、失敗續讀、去重與七條鏈的模擬節點回應。另以模擬節點測試連續 9 次限流、155 秒等待、213 筆明細分批完成、暫停與重複分頁防護。另測同一筆明細連續收到 15 次 HTTP 或 JSON 限流，確認依序輪過主節點與兩個核准的備援共五圈後成功，整個過程只計入一筆明細。已檢查只查餘額時也會持續輪替、所有節點限流時自動回到主節點、手動暫停可中止倒數，以及已核對與待查的交易筆數。另用 Solana 公開系統程式地址呼叫主網 getBalance、getSignaturesForAddress 和 getTransaction，三項均收到有效回覆。沒有使用任何個人錢包進行實測。
 
 用模擬 SPCXx 驗證 3,000 筆小額交易、不同穩定幣買入、部分賣出、清倉、原始及顯示數量不同、缺少部分付款和匯率。在 Chromium 驗證手動總成本的儲存與移除、補回付款前的確認、隱藏金額、切換 USD／TWD 和單筆交易仍在等待時，已下載交易的成本可先顯示。
 
