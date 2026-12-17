@@ -68,7 +68,7 @@ async function run(){
     }
     assert.equal(await page.locator('.launchSetting[role=switch]').count(),2)
     assert.equal(await page.getAttribute('.launchQuotes','aria-checked'),'true')
-    if(code==='en')assert.match(await page.innerText('.launchQuotes'),/Refresh prices at startup/)
+    if(code==='en')assert.match(await page.innerText('.launchQuotes'),/Refresh prices on launch or return/)
     await click('languages')
     assert.equal(await page.locator('.localeRow.chosen').count(),1)
     console.log('PASS',code)

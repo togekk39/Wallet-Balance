@@ -56,17 +56,17 @@ const launchLabels={
 export const launchLabel=()=>launchLabels[locale]||launchLabels.en
 
 const launchQuotesLabels={
-  'zh-TW':'啟動時更新報價','zh-CN':'启动时更新报价',en:'Refresh prices at startup',
-  es:'Actualizar precios al iniciar','es-419':'Actualizar precios al abrir la app',
-  fr:'Actualiser les cours au démarrage',de:'Kurse beim Start aktualisieren',
-  it:'Aggiorna i prezzi all’avvio',pt:'Atualizar preços ao iniciar',
-  nl:'Koersen bijwerken bij het opstarten',pl:'Aktualizuj ceny przy uruchomieniu',
-  ru:'Обновлять котировки при запуске',tr:'Başlangıçta fiyatları güncelle',
-  ja:'起動時に価格を更新',ko:'앱 시작 시 가격 업데이트',
-  hi:'ऐप खोलते ही कीमतें अपडेट करें',id:'Perbarui harga saat aplikasi dibuka',
-  vi:'Cập nhật giá khi mở ứng dụng',th:'อัปเดตราคาเมื่อเปิดแอป',
-  ar:'تحديث الأسعار عند بدء التشغيل',sw:'Sasisha bei wakati wa kuanza',
-  af:'Werk pryse by wanneer die toepassing begin',yo:'Ṣe ìmúdójúìwọ̀n iye owó nígbà ìbẹ̀rẹ̀'
+  'zh-TW':'啟動或切回時更新報價','zh-CN':'启动或切回时更新报价',en:'Refresh prices on launch or return',
+  es:'Actualizar precios al abrir o volver a la app','es-419':'Actualizar precios al abrir o volver a la app',
+  fr:'Actualiser les cours à l’ouverture ou au retour',de:'Kurse beim Start und bei Rückkehr aktualisieren',
+  it:'Aggiorna i prezzi all’avvio o al rientro',pt:'Atualizar preços ao abrir ou voltar ao app',
+  nl:'Koersen bijwerken bij starten of terugkeren',pl:'Aktualizuj ceny po otwarciu aplikacji lub powrocie',
+  ru:'Обновлять котировки при запуске или возврате',tr:'Açılışta veya uygulamaya dönünce fiyatları güncelle',
+  ja:'起動時とアプリに戻ったときに価格を更新',ko:'앱 시작 또는 복귀 시 가격 업데이트',
+  hi:'ऐप खोलने या उसमें लौटने पर कीमतें अपडेट करें',id:'Perbarui harga saat membuka atau kembali ke aplikasi',
+  vi:'Cập nhật giá khi mở hoặc quay lại ứng dụng',th:'อัปเดตราคาเมื่อเปิดหรือกลับเข้าแอป',
+  ar:'تحديث الأسعار عند فتح التطبيق أو العودة إليه',sw:'Sasisha bei unapofungua au kurudi kwenye programu',
+  af:'Werk pryse by wanneer jy die toepassing oopmaak of terugkeer',yo:'Ṣe ìmúdójúìwọ̀n iye owó nígbà tí o bá ṣí àṣàfilọ́lẹ̀ tàbí padà sí i'
 }
 export const launchQuotesLabel=()=>launchQuotesLabels[locale]||launchQuotesLabels.en
 

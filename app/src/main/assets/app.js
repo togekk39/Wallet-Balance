@@ -1580,7 +1580,7 @@ function chooseChain(){
   sheet(uiText('單鏈同步'),note(uiText('選擇本次要更新的鏈。只會查詢此鏈已確認的節點。'))+
     (list||actionRow('wallet','pen',uiText('設定公開地址與 HTTPS 節點'),uiText('請確認網址與每一個地址格式正確'))))
 }
-// Consume the launcher event once for both independent device preferences.
+// The launcher event is separate from returning to an existing Activity.
 // Neither switch grants access or changes an in-flight service.
 const freshLaunch=window.Luma?.takeLauncherStart?.()??false
 const launchSettings={
@@ -2262,12 +2262,33 @@ function updateMarkets(scope='wallet',automatic=false){
   const indices=scope==='wallet'?[]:route().page==='index'?[route().id]:benchmarks.map(b=>b.id)
   const targets=scope==='indices'?null:quoteTargets(false,true)
   if(targets&&!liveStocks())targets.tickers.clear()
+  // A return may land on one asset or group. Include other held stocks,
+  // while keeping chart requests scoped to the current view.
+  if(automatic&&liveStocks())for(const a of model.assets){
+    if(a.instrument?.ticker&&(a.qty!==0||a.hasMovements))targets.tickers.add(a.instrument.ticker)
+  }
   const plan=quotePlan(model.assets,cur,targets,requestedDays(),indices,customWindow()?chartDetail.viewport:null)
   if(automatic){
     if(!plan.ids.length&&!plan.tickers.length)return
     plan.automatic=true
   }
   return followQuotes(call('quoteStart',JSON.stringify(plan)),plan)
+}
+function automaticQuotes(){
+  if(!activeQuotes&&launchSettings.launchQuotes&&personal()&&state.online)
+    updateMarkets('wallet',true)
+}
+let deferredReturn=false
+function onQuoteReturn(){
+  // The native event stays pending until both the Activity and the WebView
+  // are visible. Let an outstanding action (e.g. a file import) finish first.
+  if(document.hidden)return
+  if(busy){deferredReturn=true;return}
+  if(window.Luma?.takeQuoteReturn?.())automaticQuotes()
+}
+function finishAction(){
+  busy=false
+  if(deferredReturn){deferredReturn=false;onQuoteReturn()}
 }
 pullToRefresh($('#main'),$('#pull'),
   ()=>state&&!busy&&!updating()&&$('#modal').hidden&&route().page!=='wallet',
@@ -2464,13 +2485,13 @@ async function fillWindow(job){
   }
 }
 function refreshVisibleStocks(){
-  if(document.hidden||!stockScreen()||!liveStocks()||busy||updating()||historyState?.loading||!$('#modal').hidden)return
+  if(document.hidden||!stockScreen()||!liveStocks()||busy||updating()||historyState?.loading||
+     !$('#modal').hidden||window.Luma?.quoteReturnPending?.())return
   derive()
   renderMarket()
   loadPrices(false,true).catch(fail)
 }
 setInterval(refreshVisibleStocks,60000)
-document.addEventListener('visibilitychange',refreshVisibleStocks)
 function quoteTargets(spotOnly,manualUpdate=false){
   const {page,id}=route()
   const focus=page==='equity'?equity(id):null
@@ -2743,7 +2764,7 @@ document.addEventListener('click',async e=>{
   if(outer)busy=true
   try {await action(key,button.dataset.id)}
   catch(e){fail(e)}
-  finally{if(outer)busy=false}
+  finally{if(outer)finishAction()}
 })
 async function init(){
   $('nav').setAttribute('aria-label',uiText('主要導覽'))
@@ -2760,9 +2781,13 @@ async function init(){
     showLaunchHint=startChains&&window.Luma?.takeLaunchHint?.()
     render()
     if(quotes)followQuotes(Promise.resolve(quotes))
-    else if(freshLaunch&&launchSettings.launchQuotes&&personal()&&state.online)updateMarkets('wallet',true)
+    window.onQuoteReturn=onQuoteReturn
+    document.addEventListener('visibilitychange',onQuoteReturn)
+    const returning=window.Luma?.quoteReturnPending?.()
+    if(returning)onQuoteReturn()
+    else if(freshLaunch)automaticQuotes()
     if(session)return await followSync(JSON.parse(session),!!window.Luma?.openSync?.())
-    if(!freshLaunch&&!quotes)lazyHistory()
+    if(!freshLaunch&&!returning&&!quotes)lazyHistory()
     if(!personal())return
     // Only a manual sync may request consent. One unapproved chain must
     // never block other chains or open a review sheet at startup.
@@ -2771,7 +2796,7 @@ async function init(){
     busy=true
     try{await sync(jobs,[],true,true)}
     catch(e){fail(e)}
-    finally{busy=false}
+    finally{finishAction()}
   }catch(e){
     $('#main').innerHTML=emptyView(uiText('暫時無法開啟本機資料，請重新啟動 App。')+esc(uiText(e.message)))
   }

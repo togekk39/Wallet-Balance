@@ -248,6 +248,12 @@ async function run(){
     openQuotes:()=>sessionStorage.notification==='quotes',
     launchSync:()=>localStorage.launchSync!=='off',
     launchQuotes:()=>localStorage.launchQuotes!=='off',
+    quoteReturnPending:()=>!!sessionStorage.quoteReturn,
+    takeQuoteReturn:()=>{
+      if(sessionStorage.quoteReturn!=='ready')return false
+      delete sessionStorage.quoteReturn
+      return true
+    },
     takeLauncherStart:()=>{
       const first=sessionStorage.fresh==='yes'
       delete sessionStorage.fresh
@@ -282,6 +288,12 @@ async function run(){
    await p.waitForTimeout(120)
  }
  const count=op=>records.filter(r=>r[0]===op).length
+ const returnToApp=()=>p.evaluate(()=>{
+   sessionStorage.quoteReturn='ready'
+   window.onQuoteReturn()
+   document.dispatchEvent(new Event('visibilitychange'))
+   window.onQuoteReturn()
+ })
  const background=selector=>p.locator(selector).evaluate(el=>getComputedStyle(el).backgroundColor)
  await load()
  await screen('home')
@@ -727,6 +739,7 @@ arbitrum:
  // A fresh start must never manufacture wallet approvals.
  const offlineStarts=quoteStarts
  await launch()
+ await returnToApp()
  assert.equal(quoteStarts,offlineStarts)
  assert(!await p.isVisible('#modal'))
  assert(await p.isVisible('.launchHint'))
@@ -735,7 +748,7 @@ arbitrum:
  await click('launchSettings')
  assert.equal(await p.getAttribute('#modal .launchSync','aria-checked'),'true')
  assert.equal(await p.getAttribute('#modal .launchQuotes','aria-checked'),'true')
- assert.match(await p.innerText('#modal .launchQuotes'),/啟動時更新報價[\s\S]*尚未開啟/)
+ assert.match(await p.innerText('#modal .launchQuotes'),/啟動或切回時更新報價[\s\S]*尚未開啟/)
  await click('launchSync')
  await click('close')
  await launch()
@@ -841,6 +854,11 @@ arbitrum:
  assert(!await p.isVisible('#modal'))
  assert(JSON.parse(session.plan).automatic)
  assert(!await p.isVisible('.launchHint'))
+ const batchId=session.id
+ await returnToApp()
+ assert.equal(session.id,batchId)
+ assert.equal(quoteStarts,offlineStarts+1)
+ assert(!await p.isVisible('#modal'))
  assert.deepEqual(JSON.parse(session.plan).jobs.map(j=>j.chain),['solana','ethereum','arbitrum'])
  assert(!JSON.parse(session.plan).jobs.find(j=>j.chain==='solana').tx)
  await click('wallet')
@@ -876,6 +894,7 @@ arbitrum:
  const beforeDisabled=count('price')
  store.prices='{}'
  await launch()
+ await returnToApp()
  await p.waitForTimeout(350)
  assert.equal(count('price'),beforeDisabled)
  assert.equal(count('query'),afterLaunch)
@@ -905,6 +924,40 @@ arbitrum:
  assert.equal(await p.getAttribute('#main .launchQuotes','aria-checked'),'false')
  assert.equal(await p.getAttribute('#main .launchSync','aria-checked'),'true')
  await click('launchQuotes')
+ // An unlocked return to the wallet must refresh prices even when no
+ // chart is visible. Chain approvals and the enabled sync switch stay idle.
+ const priorQueries=count('query'),priorSyncs=serial,priorQuotes=quoteStarts
+ marketReply=url=>url.includes('/simple/price')?new Promise(resolve=>{
+   finishPrices=()=>resolve({solana:{usd:141},ethereum:{usd:160}})
+ }):{}
+ await p.evaluate(()=>{
+   sessionStorage.quoteReturn='locked'
+   document.dispatchEvent(new Event('visibilitychange'))
+ })
+ assert.equal(quoteStarts,priorQuotes)
+ await returnToApp()
+ await p.waitForSelector('#quoteDock')
+ assert(quoteRun.automatic)
+ assert.equal(quoteStarts,priorQuotes+1)
+ assert(!await p.isVisible('#modal'))
+ await returnToApp()
+ assert.equal(quoteStarts,priorQuotes+1)
+ assert(!await p.isVisible('#modal'))
+ finishPrices()
+ await p.waitForSelector('#quoteDock',{state:'hidden'})
+ assert.equal(JSON.parse(store.prices).entries['USD:solana'].series.at(-1)[1],141)
+ await p.evaluate(()=>window.onQuoteReturn())
+ assert.equal(quoteStarts,priorQuotes+1)
+ marketReply=null
+ // If Android destroyed the screen while we were away, its pending
+ // event must survive initialization without becoming a launcher start.
+ await p.evaluate(()=>{sessionStorage.quoteReturn='ready'})
+ await load()
+ await p.waitForSelector('#quoteDock',{state:'hidden'})
+ assert.equal(quoteStarts,priorQuotes+2)
+ assert.equal(count('query'),priorQueries)
+ assert.equal(serial,priorSyncs)
+ console.log('PASS: foreground quotes, duplicate callbacks, active worker and restored screen without new chain sync')
  store.profile=JSON.stringify({...verified,online:false})
  store.prices=originalPrices
  Object.assign(hits,beforeLaunch)
@@ -1807,7 +1860,7 @@ solana:
      if(mode==='fx'&&fx)return {chart:{error:{code:'Not Found',description:'private details'}}}
      const time=fx?marketTime:mode==='old'?marketTime-6*86400:close
      return {chart:{result:[{meta:{symbol:fx?'TWD=X':code,currency:fx?'TWD':'USD',
-       instrumentType:fx?'CURRENCY':'EQUITY',regularMarketPrice:fx?32:125,regularMarketTime:time,
+       instrumentType:fx?'CURRENCY':'EQUITY',regularMarketPrice:fx?32:mode==='return'?126:125,regularMarketTime:time,
        currentTradingPeriod:{regular:{start:time-23400,end:time}}},
        timestamp:[time-86400,time],indicators:{quote:[{close:fx?[31,32]:[120,125]}]}}]}}
    }
@@ -1841,6 +1894,15 @@ solana:
    assert.match(await p.innerText('.big'),/NT\$4,000.00/)
    assert((await p.innerText('.asof')).includes('休市 · 報價時間 '+date+' · 匯率'))
    await screen('spcx-closed-detail')
+   const beforeReturn=count('price'),beforeReturnJobs=quoteStarts
+   mode='return'
+   await returnToApp()
+   await p.locator('.big').filter({hasText:'NT$4,032.00'}).waitFor()
+   await p.waitForSelector('#quoteDock',{state:'hidden'})
+   assert.equal(quoteStarts,beforeReturnJobs+1)
+   const resumedCodes=records.filter(([op])=>op==='price').slice(beforeReturn)
+     .map(([,url])=>new URL(url).pathname.split('/').at(-1))
+   for(const code of ['SPCX','USDTWD=X'])assert.equal(resumedCodes.filter(c=>c===code).length,1)
    mode='old'
    store.prices='{}'
    await load()

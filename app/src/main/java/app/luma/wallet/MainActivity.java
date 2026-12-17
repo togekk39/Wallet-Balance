@@ -4,6 +4,7 @@ import android.Manifest;
 import android.content.pm.PackageManager;
 import java.util.function.Consumer;
 import android.app.Activity;
+import android.app.KeyguardManager;
 import android.content.*;
 import android.database.Cursor;
 import android.net.Uri;
@@ -33,6 +34,14 @@ public final class MainActivity extends Activity {
     private volatile String appearance;
     private final java.util.concurrent.atomic.AtomicBoolean launcherStart =
         new java.util.concurrent.atomic.AtomicBoolean();
+    private final QuoteReturn quoteReturn=new QuoteReturn();
+    private boolean resumed;
+    private final BroadcastReceiver screen=new BroadcastReceiver() {
+        @Override public void onReceive(Context context,Intent intent) {
+            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) quoteReturn.leave();
+            else checkQuoteReturn(hasWindowFocus());
+        }
+    };
     private Vault vault;
     private AssetPacks packs;
     private final ExecutorService artwork = Executors.newFixedThreadPool(2);
@@ -46,9 +55,14 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        // Do not start new work on a notification tap, Activity restore,
-        // WebView reload (e.g. language change), or return from another app.
+        // Only a fresh launcher intent may start an automatic chain sync.
         launcherStart.set(state==null && Intent.ACTION_MAIN.equals(getIntent().getAction()));
+        if (state!=null && state.getBoolean("quoteReturn")) quoteReturn.leave();
+        IntentFilter filter=new IntentFilter(Intent.ACTION_SCREEN_OFF);
+        filter.addAction(Intent.ACTION_SCREEN_ON);
+        filter.addAction(Intent.ACTION_USER_PRESENT);
+        if (Build.VERSION.SDK_INT>=33) registerReceiver(screen,filter,RECEIVER_NOT_EXPORTED);
+        else registerReceiver(screen,filter);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         vault = Vault.shared(this);
         packs = new AssetPacks(this);
@@ -78,6 +92,38 @@ public final class MainActivity extends Activity {
         setContentView(frame);
         applyAppearance();
         web.loadUrl(LocalWeb.ORIGIN + "index.html");
+    }
+
+    private void checkQuoteReturn(boolean focused) {
+        boolean ready=quoteReturn.update(resumed,focused,getSystemService(PowerManager.class).isInteractive(),
+            getSystemService(KeyguardManager.class).isKeyguardLocked());
+        if (ready && web!=null) web.evaluateJavascript("window.onQuoteReturn && window.onQuoteReturn()",null);
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        resumed=true;
+        checkQuoteReturn(hasWindowFocus());
+    }
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        checkQuoteReturn(focused);
+    }
+    @Override protected void onPause() {
+        resumed=false;
+        checkQuoteReturn(false);
+        super.onPause();
+    }
+    @Override protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        quoteReturn.leave();
+    }
+    @Override protected void onStop() {
+        quoteReturn.leave();
+        super.onStop();
+    }
+    @Override protected void onSaveInstanceState(Bundle state) {
+        state.putBoolean("quoteReturn",quoteReturn.pending());
+        super.onSaveInstanceState(state);
     }
 
     private void applyAppearance() {
@@ -120,6 +166,7 @@ public final class MainActivity extends Activity {
         });
     }
     @Override protected void onDestroy() {
+        unregisterReceiver(screen);
         pricesAllowed = false;
         indicesAllowed = false;
         bulletinsAllowed = false;
@@ -300,6 +347,8 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public boolean takeLauncherStart() {
             return launcherStart.getAndSet(false);
         }
+        @JavascriptInterface public boolean quoteReturnPending() { return quoteReturn.pending(); }
+        @JavascriptInterface public boolean takeQuoteReturn() { return quoteReturn.take(); }
         @JavascriptInterface public boolean launchSync() {
             return getPreferences(MODE_PRIVATE).getBoolean("launchSync",true);
         }
