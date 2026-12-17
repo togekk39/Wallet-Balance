@@ -15,14 +15,16 @@ Luma 沿用 wallet-balance 0.9.0 的 YML 結構。用公開地址即可查詢餘
 交易不再使用 Reown 或 WalletConnect。一般使用者與維護者都不用設定 Project ID。Luma 不要求助記詞、私鑰或錢包密碼。
 
 - **Android APK** 的「連結錢包」只檢查已驗證的 OneKey 和 Gem Wallet。已核對的版本都沒有提供 Solana Mobile Wallet Adapter（MWA）或外部 App 可用的 Cosmos Direct 介面。這些版本可查行情、追蹤及試算，無法在 APK 中直連簽署。
-- **OneKey 內建瀏覽器** 另有一份 [Luma 靜態交易頁](BUILD.md#onekey-靜態交易頁)。部署到 HTTPS 後，在 OneKey 開啟該頁，即可請求 Solana Wallet Standard 或 Osmosis Direct 授權。網頁與 APK 的授權分開，沒有自動傳回。已通過模擬測試，尚未實機驗收。
+- **OneKey 內建瀏覽器** 開啟 [Luma 交易頁](https://togekk39.github.io/Wallet-Balance/)，選擇主網，再按「連結錢包 → OneKey」。也可從 APK 複製網址。網頁使用 Solana Wallet Standard 或 Osmosis Direct，授權留在網頁。請先用空帳戶測試。已通過模擬測試，尚未實機驗收。
 - **Gem Wallet** 目前沒有可驗證的免中繼外部簽署入口。開啟錢包或輸入追蹤地址都不會顯示已連線。詳見[官方資料與相容性測試](docs/wallet-compatibility.md)。
 
 <p>
-  <img src="docs/screens/wallet-sheet.png" width="30%" alt="Android 原生連線能力">
+  <img src="docs/screens/onekey-link.png" width="30%" alt="Android 複製 OneKey 交易網址">
   <img src="docs/screens/onekey-web.png" width="30%" alt="OneKey 瀏覽器交易網頁">
   <img src="docs/screens/onekey-osmo.png" width="30%" alt="模擬 OneKey 在 Osmosis 授權">
 </p>
+
+[GitHub Pages 自動部署](BUILD.md#onekey-靜態交易頁)使用通過測試的交易頁。請確認網址是 `https://togekk39.github.io/Wallet-Balance/`，並逐筆核對錢包要求的權限和簽署內容。
 
 同一張委託單可以切換 Solana 和 Osmosis。先選交易對及買賣方向，再輸入支付金額。市價可以先試算。預覽會顯示實際簽署帳戶、金額、費用和有效時間。從「委託」查單、撤單和確認交易回報。
 

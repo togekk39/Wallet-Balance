@@ -3,7 +3,7 @@ const {chromium}=require('playwright')
 const path=require('node:path'),assert=require('node:assert/strict')
 const dir=path.join(__dirname,'../app/src/main/assets')
 const origin='https://appassets.androidplatform.net'
-const web='https://trade.example'
+const web='https://togekk39.github.io',site=web+'/Wallet-Balance/'
 async function run(){
   const {base58,base64,ed25519,hex,sha256,bech32,ripemd160,secp256k1,SignDoc,getTransactionDecoder}=await import('../app/src/main/assets/vendor/protocol.js')
   const {mints,coins}=await import('../app/src/main/assets/trade-core.js')
@@ -19,7 +19,11 @@ async function run(){
     await p.route('**/*',async route=>{
       const req=route.request(),url=new URL(req.url())
       if(url.origin===origin)return route.fulfill({path:path.join(dir,url.pathname)})
-      if(url.origin===web)return route.fulfill({path:path.join(__dirname,'../build/onekey',url.pathname)})
+      if(url.href.startsWith(site)){
+        const file=url.pathname.slice('/Wallet-Balance/'.length)||'index.html'
+        assert.ok(['index.html','desk.js','desk.css'].includes(file))
+        return route.fulfill({path:path.join(__dirname,'../build/onekey',file)})
+      }
       const service={'api.jup.ag':'jup','api.mainnet-beta.solana.com':'solana','sqs.osmosis.zone':'sqs',
         'osmosis-rest.publicnode.com':'osmosis-1'}[url.hostname]
       if(!service){errors.push(url.hostname);return route.abort()}
@@ -137,7 +141,17 @@ async function run(){
     await p.getByRole('dialog').waitFor()
     await shot('wallet-sheet')
     assert.deepEqual(await p.locator('.deskSheet .deskChoice b').allTextContents(),['OneKey','Gem Wallet'])
-    await click('wallet:onekey');await click('open')
+    await click('wallet:onekey')
+    assert.equal(await p.locator('.deskSheet .deskId div').textContent(),site)
+    await shot('onekey-link')
+    await p.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}}))
+    await click('site')
+    assert.equal(await p.evaluate(()=>window.copied),site)
+    assert.deepEqual(launches,[])
+    await p.evaluate(()=>{navigator.clipboard.writeText=async()=>{throw Error('unavailable')}})
+    await click('site')
+    await p.locator('.deskSheet .deskError').waitFor()
+    await click('open')
     assert.deepEqual(launches,['onekeyBrowser'])
     assert.equal(await desk('accounts').count(),0)
     await click('return');await click('return')
@@ -146,6 +160,7 @@ async function run(){
     await shot('osmosis-sheet')
     await click('wallet:gem')
     assert.equal(await desk('open').count(),0)
+    assert.equal(await desk('site').count(),0)
     await click('return');await click('return')
     await click('chain:solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp')
     for(const kind of ['onekey','gem']){
@@ -155,6 +170,7 @@ async function run(){
       options[kind]='unverified'
       await click('connect');await click('wallet:'+kind)
       assert.equal(await desk('open').count(),0)
+      assert.equal(await desk('site').count(),0)
       await click('return');await click('return')
       options[kind]='installed'
     }
@@ -177,7 +193,8 @@ async function run(){
     await click('settings');await click('custom');await click('save')
     options.gem='installed'
     assert.deepEqual(launches,['onekeyBrowser','mwa','mwa'])
-    await p.goto(web+'/index.html')
+    await p.goto(site)
+    assert.equal(await p.locator('head [integrity^="sha384-"]').count(),2)
     await click('connect');await click('wallet:onekey')
     assert.equal(await desk('accounts').count(),0)
     const secret=new Uint8Array(32).fill(7),key=secp256k1.getPublicKey(secret)
@@ -192,8 +209,8 @@ async function run(){
       if(type==='transaction')bytes.set(ed25519.sign(getTransactionDecoder().decode(bytes).messageBytes,secret),1)
       return Array.from(type==='message'?ed25519.sign(bytes,secret):bytes)
     })
-    await p.addInitScript(({owner,pubkey,osmo,key})=>{
-      if(location.host!=='trade.example')return
+    await p.addInitScript(({owner,pubkey,osmo,key,site})=>{
+      if(location.href!==site)return
       const account={address:owner,publicKey:new Uint8Array(pubkey),chains:['solana:mainnet'],features:['solana:signTransaction','solana:signMessage']}
       const wallet={name:'OneKey',accounts:[account],chains:account.chains,features:{
         'standard:connect':{connect:async()=>({accounts:[account]})},'standard:events':{on:()=>()=>{}},
@@ -206,7 +223,7 @@ async function run(){
         signDirect:async(chain,signer,doc)=>({signed:doc,signature:await window.webSign('cosmos',
           {...doc,bodyBytes:[...doc.bodyBytes],authInfoBytes:[...doc.authInfoBytes]})})
       }}
-    },{owner,pubkey:[...base58.decode(owner)],osmo,key:[...key]})
+    },{owner,pubkey:[...base58.decode(owner)],osmo,key:[...key],site})
     await p.reload()
     assert.equal(await p.evaluate(()=>Boolean(window.Luma)),false)
     await desk('pick:base').waitFor()

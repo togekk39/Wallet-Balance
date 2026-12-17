@@ -1,4 +1,4 @@
-# Luma 1.7.3 直連與測試報告
+# Luma 1.7.4 直連與測試報告
 
 **本版已移除 Reown 和 WalletConnect。** 無須設定 Project ID。APK 與 OneKey 瀏覽器網頁是獨立的執行環境，不傳送配對碼、不互相轉交簽署權限。
 
@@ -10,7 +10,7 @@
 | OneKey 內建瀏覽器 → Luma 靜態交易頁 | 使用 OneKey 註冊的 Wallet Standard，要求主網帳戶與純交易簽署。需要登入才另查訊息簽署。 | 使用 OneKey 的 `$onekey.cosmos`。每個主網分別授權，僅接受經驗證的 secp256k1 Direct。 |
 | Gem Wallet Android | 未查到可供 Luma 直接呼叫的交易簽署入口。 | 未確認支援。 |
 
-靜態交易頁需透過獨立且可信的 HTTPS 網址在 OneKey 開啟。建置會產出[靜態檔案](../BUILD.md#onekey-靜態交易頁)，不會自動部署至公開網站。請在該頁選擇主網、連結 OneKey 並選擇熱錢包帳戶。簽署前核對帳戶、操作、金額、費用及權限。Android 的「開啟 OneKey 首頁」只切換 App，不會取得授權。請參閱[交易風險](trading.md)。
+在 OneKey 內建瀏覽器開啟 [GitHub Pages 交易頁](https://togekk39.github.io/Wallet-Balance/)。從 APK 點「複製交易頁網址」只會複製固定網址。請在該頁選擇主網、連結 OneKey 並選擇熱錢包帳戶。簽署前核對帳戶、操作、金額、費用及權限。Android 的「開啟 OneKey 首頁」只切換 App，不會取得授權。請參閱[交易風險](trading.md)。
 
 ## 官方實作與限制
 
@@ -28,9 +28,19 @@
 | 介面與模擬 | `tests/trading-ui.cjs` 在攔截網路的 Chromium 測試中英文版、兩款錢包偵測、原生 MWA 模擬和 OneKey 網頁。模擬 Solana 市價、驗證訊息、改單、Osmosis 限價、撤單防護、部分成交與存提款。`tests/ui.cjs`、`tests/languages.cjs` 及原生測試通過。 |
 | 公開唯讀查詢 | Jupiter SOL/USDC、SQS OSMO/USDC.n 與 Osmosis 節點資訊回應成功。檢查 Solana RPC、Jupiter execute 和 Osmosis simulate 的 CORS 預檢回應。未向這些端點送出已簽署交易。實際網站來源和額度仍可能受限。 |
 | 打包 | Debug、未簽署 Release 與網頁打包成功。`lintRelease` 0 錯誤，2 項可升級提示涉及 Android Gradle 外掛及 MWA。Debug 簽章、簽署回歸、Beta 版號及無中繼檢查通過。npm 正式依賴稽核未報漏洞。 |
+| 網頁發布 | 以專案子路徑模擬 HTTPS 載入，測試網址複製、剪貼簿拒絕、載入完整性及錢包授權。`tests/pages.py` 使用本機 Git 和模擬的 Pages API 驗證順序、重跑、拒收多餘檔案和偵測舊頁面。實際部署由 [CI](../.github/workflows/android-preview.yml) 比對公開檔案。 |
 | 未驗收 | Galaxy A55 / Android 17 覆蓋安裝、真實 OneKey 瀏覽器授權、錢包拒簽和交易模擬、各股票代幣與 Cosmos 來源鏈。未用真實資金，未執行主網成交或轉帳。 |
 
-## 本次檔案清單
+## 1.7.4 交易頁與自動部署
+
+相對於 [Beta 1073](https://github.com/togekk39/Wallet-Balance/commit/649176f234054cd55b3216818c78ea92b1142ee9)，[GitHub 比較頁](https://github.com/togekk39/Wallet-Balance/compare/649176f234054cd55b3216818c78ea92b1142ee9...codex/walletconnect-trading) 列出完整檔案差異。
+
+- 自動發布與測試使用 `.github/workflows/android-preview.yml`、`.github/publish-pages.py`、`.github/publish-beta.sh`、`tests/pages.py`、`tests/trading-ui.cjs`。
+- 網頁打包與測試依賴在 `trading/web/build.mjs`、`trading/package.json`、`trading/package-lock.json`。
+- Android 更新 `build.gradle` 與 `app/src/main/assets/` 下的 `app.js`、`trade-view.js`、`trading.js`、`trading.css`。
+- 同步更新 `README.md`、`BUILD.md`、`docs/trading.md`、本報告及 `docs/screens/onekey-link.png`。
+
+## 1.7.3 移除中繼服務的檔案清單
 
 相對於 [Beta 1071](https://github.com/togekk39/Wallet-Balance/commit/c86311e61f86346c23abe59c6edea5f57cf81f1b) 共 41 個檔案。A 為新增，M 為修改，D 為移除。
 

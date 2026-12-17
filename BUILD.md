@@ -38,13 +38,16 @@ cd ..
 git diff -- app/src/main/assets/vendor
 ```
 
-`trading/package-lock.json` 鎖定依賴版本。更新 `protocol.js` 時請一起提交 `LICENSE-trading.txt`。模擬網頁測試需先建置靜態交易頁，再從根目錄執行 `node tests/trading-ui.cjs`。詳見[驗證範圍](docs/verification.md)。
+`trading/package-lock.json` 鎖定依賴版本。更新 `protocol.js` 時請一起提交 `LICENSE-trading.txt`。模擬網頁測試需先建置靜態交易頁，再從根目錄執行 `NODE_PATH="$PWD/trading/node_modules" CHROMIUM="$(command -v google-chrome)" node tests/trading-ui.cjs`，或將 `CHROMIUM` 指向本機 Chromium。詳見[驗證範圍](docs/verification.md)。
 
 ### OneKey 靜態交易頁
 
-上方 `npm run web` 會將共用交易 UI、瀏覽器版 API、OneKey 授權介面及授權條款打包至 `build/onekey/`。Android Preview 也會產出 `Luma-OneKey-<commit>` 的 GitHub Actions 成品。下載並解壓縮即可取得同一組四個檔案。CI 不會自動部署網站。
+公開入口為 [https://togekk39.github.io/Wallet-Balance/](https://togekk39.github.io/Wallet-Balance/)。在此儲存庫的 **Settings → Pages** 保留「Deploy from a branch」、`gh-pages`、`/ (root)` 和 HTTPS。部署沿用 GitHub Actions 短期權杖，不用新增 Secret、PAT、Project ID 或自建伺服器。
 
-在獨立、可信的 HTTPS 來源提供 `index.html`、`desk.js`、`desk.css` 和 `LICENSES.txt`，保持相對路徑，設定正確的 JavaScript 及 CSS MIME 類型。請勿插入第三方腳本、分析碼或轉址，建議加上 `Content-Security-Policy: frame-ancestors 'none'` 和 `X-Content-Type-Options: nosniff`。只提供靜態檔案，不需要 API 代理、金鑰或配對伺服器。
+1. [Android Preview](.github/workflows/android-preview.yml) 的 `web` 工作依提交分別執行邏輯測試、`npm run web` 及攔截網路的交易介面測試。共用 UI、錢包介面及授權條款打包在 `build/onekey/`。通過後保留 `Luma-OneKey-<commit>` 成品 30 天。重建相同的版本標記可在 `trading/` 執行 `LUMA_WEB_REVISION=$(git rev-parse HEAD) npm run web`。
+2. 只有原始儲存庫的 `codex/walletconnect-trading` 與包含此工作流程的 `main` 可發布。一般推送的多筆提交按第一父系順序逐一部署。手動執行只建置當次選定的分支頂端，PR 事件與分支副本無權部署。限制發布分支的寫入權限，勿把 API 金鑰或測試帳戶加入網頁。
+3. `pages` 工作與 Android 簽署分開，僅要求 `contents: write` 與 `pages: write`。[發布腳本](.github/publish-pages.py) 核對來源提交後，只將 `index.html`、`desk.js`、`desk.css`、`LICENSES.txt` 和空白 `.nojekyll` 推到 `gh-pages`，再呼叫 GitHub Pages 建置 API。請勿直接修改發布分支。
+4. HTML 以 SHA-384 鎖定腳本和樣式。每次部署後，CI 核對 Pages 建置的提交，再比對公開網址的四個檔案。若比對逾時或失敗，請先查看 Pages 的部署紀錄，再重跑失敗工作。重跑舊提交會略過已有較新後代的版本。可執行 `python3 -B tests/pages.py` 驗證發布順序、重跑、檔案白名單與遠端內容比對。
 
 使用者在 OneKey 內建瀏覽器核對網址後直接授權。頁面拒絕 HTTP、檔案網址與內嵌框架。瀏覽器的授權和本機 App 各自獨立。網站不讀取 Android 金庫、YML 或自訂 API key。公開 API 的 CORS、地區或流量限制仍適用。
 

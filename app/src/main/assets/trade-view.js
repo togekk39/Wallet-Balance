@@ -2,6 +2,7 @@ import {esc as e,icon,mark} from './icons.js'
 import {hotWallets,walletRoute} from './wallet-session.js'
 import {SOL,OSMO,t,qr,short,units,coins,osmoAssets} from './trade-core.js'
 
+export const oneKeySite='https://togekk39.github.io/Wallet-Balance/'
 const button=(id,html,cls='',label='',extra='')=>`<button type="button" data-desk="${e(id)}" class="${cls}" ${label?'aria-label="'+e(label)+'"':''} ${extra}>${html}</button>`
 const note=msg=>`<p class="note">${e(msg)}</p>`
 const section=(label,right='')=>`<div class="heading"><h2>${e(label)}</h2>${right}</div>`
@@ -203,11 +204,12 @@ function panel(s){
     const kind=s.pairKind
     if(s.webWallet)return note(t('本頁需要 OneKey 在內建瀏覽器提供的簽署介面。若錢包未提供此網路的授權，仍可使用試算。','Open this page in OneKey’s browser. If signing is unavailable for this network, you can still request quotes.'))
     if(o[kind]==='unverified')return note(t('無法驗證錢包來源，已停止連線。','Wallet identity could not be verified. Connection stopped.'))
-    const reason=kind==='onekey'?
-      t('此版本只能開啟 OneKey 首頁。直連需要先將 Luma 交易網頁部署到 HTTPS 網址，再用 OneKey 內建瀏覽器開啟。授權只在該網頁有效。','This app can open OneKey’s home screen. Direct approval requires the Luma trading page hosted on HTTPS and opened in OneKey’s browser. Approval stays in that page.'):
-      t('Gem Wallet 目前未提供此主網的 App 直連介面。你仍可在 Luma 追蹤公開地址及試算。','Gem Wallet does not offer a direct app connection to this network. You can track a public address and get quotes.')
-    return note(reason)+(o[kind]==='missing'?button('download',kind==='gem'?t('前往 Google Play','Get it on Google Play'):t('前往 OneKey 官網','Visit OneKey'),'soft'):
-      kind==='onekey'?button('open',t('開啟 OneKey 首頁','Open OneKey home'),'soft'):'')
+    if(kind==='onekey')return note(t('複製網址，貼到 OneKey 內建瀏覽器。核對網址後，在網頁選擇主網並連結錢包。授權不會傳回 Luma App。','Paste this URL into OneKey’s browser. Check the URL, select the mainnet and connect there. Approval stays on the page.'))+
+      idCard(t('Luma 交易頁','Luma trading page'),oneKeySite)+
+      main('site',t('複製交易頁網址','Copy trading URL'))+
+      (o[kind]==='missing'?button('download',t('前往 OneKey 官網','Visit OneKey'),'soft'):button('open',t('開啟 OneKey 首頁','Open OneKey home'),'soft'))
+    return note(t('Gem Wallet 目前未提供此主網的 App 直連介面。你仍可在 Luma 追蹤公開地址及試算。','Gem Wallet does not offer a direct app connection to this network. You can track a public address and get quotes.'))+
+      (o[kind]==='missing'?button('download',t('前往 Google Play','Get it on Google Play'),'soft'):'')
   }
   if(screen==='pair')return `<div class="deskWait" role="status">${e(s.pairStatus)}</div>`+
     note(t('請在錢包中核對主網及帳戶，再核准連線。','Check the mainnet and account in your wallet before approving.'))

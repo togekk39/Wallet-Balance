@@ -2,7 +2,7 @@ import {call} from './bridge.js'
 import {Wallets,SolanaMobileWalletAdapter,hotWallets,walletRoute,walletError} from './wallet-session.js'
 import {Jupiter,quoteSwap,solBalance,mintInfo,searchTokens,triggerTerms,solStatus} from './jupiter.js'
 import {marketRoute,osmoOrder,osmoOrders,manageBook,transfer,prepareCosmos,spendable,cosmosStatus} from './osmosis-trade.js'
-import {modes,pickerRows,tradeView} from './trade-view.js'
+import {modes,oneKeySite,pickerRows,tradeView} from './trade-view.js'
 import {SOL,OSMO,t,check,ticket,apiBridge,jupiterLimits,coins,mints,osmoAssets,solKey,raw,units,power} from './trade-core.js'
 
 const defaults=chain=>({
@@ -391,6 +391,12 @@ export class TradingDesk {
       case 'download':
         try{if(Object.hasOwn(hotWallets,this.pairKind))await call(this.pairKind+'Download')}
         catch(e){this.error=walletError(e)}
+        break
+      case 'site':
+        try{
+          await navigator.clipboard.writeText(oneKeySite)
+          this.notice=t('已複製網址，請貼到 OneKey 內建瀏覽器。','URL copied. Paste it into OneKey’s browser.')
+        }catch{this.error=t('請長按網址複製。','Touch and hold the URL to copy it.')}
         break
       case 'open':
         try{if(!this.webWallet&&this.pairKind==='onekey')await call('onekeyBrowser')}
