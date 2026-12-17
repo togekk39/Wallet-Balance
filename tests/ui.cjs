@@ -1525,7 +1525,7 @@ solana:
    ['USD:'+id,{time:marketTime*1000,series:historyFor(price)}]))})
  last=null
  const stockCalls=[]
- let expired=false
+ let delayed=false
  marketReply=url=>{
    stockCalls.push(url)
    assert(!url.includes(secondaryMint))
@@ -1533,7 +1533,7 @@ solana:
    if(request.hostname==='query1.finance.yahoo.com'){
      assert.equal(request.pathname,'/v8/finance/chart/NVDA')
      return {chart:{error:null,result:[{meta:{symbol:'NVDA',currency:'USD',instrumentType:'EQUITY',
-       regularMarketTime:marketTime-(expired?900:0),regularMarketPrice:99,previousClose:98},
+       regularMarketTime:marketTime,regularMarketPrice:99,previousClose:98,exchangeDataDelayedBy:delayed?15:0},
        timestamp:points,indicators:{quote:[{close:historyFor(99).map(p=>p[1])}]}}]}}
    }
    if(url.includes('market_chart')){
@@ -1598,12 +1598,13 @@ solana:
  assert.equal(await p.locator('[data-action="asset"]').count(),2)
  await click('viewMode','stock');await click('priceSource','stock')
  await p.waitForTimeout(410)
- expired=true
+ delayed=true
  await p.evaluate(()=>scrollTo(0,0))
  await pull()
- await p.locator('.sourceText').filter({hasText:'暫用代幣均價'}).waitFor()
- assert.match(await p.innerText('.big'),/\$1,050.00/)
- await screen('quote-fallback')
+ await p.locator('.sourceText').filter({hasText:/延遲 · .*\d+:\d+/}).waitFor()
+ assert.match(await p.innerText('.big'),/\$990.00/)
+ assert(!/暫用代幣均價/.test(await p.innerText('#main')))
+ await screen('quote-delayed')
  await click('priceSource','mean')
  await load()
  assert.equal(await p.locator('.stockMenu').getAttribute('aria-pressed'),'true')
@@ -1635,6 +1636,93 @@ solana:
  await p.setViewportSize({width:320,height:740})
  await screen('stock-oled')
  assert.deepEqual(JSON.parse(store.profile).holdings,eqProfile.holdings)
+
+ // Stock and currency responses can fail independently. Start each failure
+ // without a valid cached trade, then recover with a real last-trade timestamp.
+ {
+   const profile={...eqProfile,stockView:true,equityLive:true,equityApproved:true,online:true,
+     currency:'TWD',raw:eqConfig.replace('NVDAx','SPCXx').replace('nvidia-xstock','spcxx')
+       .replace(/.*NVDAon.*\n/,''),
+     holdings:{solana:{'@native':0,[mint]:2}}}
+   const close=marketTime-2*86400
+   let mode='fx',releaseTokens
+   marketReply=url=>{
+     if(!url.includes('yahoo.com')){
+       if(mode==='slow')return new Promise(resolve=>{releaseTokens=()=>resolve({})})
+       if(mode==='limited')return {}
+       if(url.includes('market_chart'))return {prices:historyFor(4800)}
+       return {'spacex-xstocks':{usd:150,twd:4800,last_updated_at:marketTime}}
+     }
+     const code=new URL(url).pathname.split('/').at(-1)
+     const fx=code==='USDTWD=X'
+     assert(fx||code==='SPCX')
+     if(mode==='limited')return {status:429,retryAfterMs:120000}
+     if(mode==='fx'&&fx)return {chart:{error:{code:'Not Found',description:'private details'}}}
+     const time=fx?marketTime:mode==='old'?marketTime-6*86400:close
+     return {chart:{result:[{meta:{symbol:fx?'TWD=X':code,currency:fx?'TWD':'USD',
+       instrumentType:fx?'CURRENCY':'EQUITY',regularMarketPrice:fx?32:125,regularMarketTime:time,
+       currentTradingPeriod:{regular:{start:time-23400,end:time}}},
+       timestamp:[time-86400,time],indicators:{quote:[{close:fx?[31,32]:[120,125]}]}}]}}
+   }
+   store.profile=JSON.stringify(profile)
+   store.prices='{}'
+   await load()
+   await p.locator('[data-action=stockErrors]').waitFor()
+   assert.match(await p.innerText('.valuationInfo'),/暫用代幣均價/)
+   assert.match(await p.innerText('.big'),/NT\$9,600.00/)
+   await click('stockErrors')
+   assert.match(await p.innerText('#stockReport'),/USD\/TWD · 匯率[\s\S]*尚無報價 \(Not Found\)/)
+   assert(!/private details/.test(await p.innerText('#modal')))
+   await screen('stock-fx-error')
+   await click('close')
+   mode='closed'
+   await p.evaluate(()=>scrollTo(0,0))
+   await pull()
+   await p.locator('#topHoldings .sourceText').filter({hasText:'休市'}).waitFor()
+   assert.match(await p.innerText('.big'),/NT\$8,000.00/)
+   assert.equal(await p.locator('[data-action=stockErrors]').count(),0)
+   const date=await p.evaluate(t=>new Date(t*1000).toLocaleString('zh-TW',
+     {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}),close)
+   assert((await p.innerText('#topHoldings')).includes(date))
+   await screen('spcx-closed')
+   await click('equity','equity:SPCX')
+   assert.match(await p.innerText('.big'),/NT\$4,000.00/)
+   assert((await p.innerText('.asof')).includes('休市 · 報價時間 '+date+' · 匯率'))
+   await screen('spcx-closed-detail')
+   mode='old'
+   store.prices='{}'
+   await load()
+   await p.locator('[data-action=stockErrors]').waitFor()
+   await click('holdings')
+   await p.locator('.sourceText').filter({hasText:'暫用代幣均價'}).waitFor()
+   await click('equity','equity:SPCX')
+   assert.match(await p.innerText('.quoteIssue'),/SPCX[\s\S]*報價已超過 5 天[\s\S]*報價時間/)
+   await screen('quote-fallback')
+   mode='limited'
+   store.profile=JSON.stringify({...profile,currency:'USD'})
+   store.prices='{}'
+   await load()
+   await p.locator('[data-action=stockErrors]').waitFor()
+   assert.match(await p.innerText('.valuationInfo'),/項無報價/)
+   await click('stockErrors')
+   assert.match(await p.innerText('#stockReport'),/SPCX[\s\S]*HTTP 429[\s\S]*後可重試/)
+   await screen('stock-limit')
+   await click('close')
+   await click('quoteMenu')
+   await click('priceSource','mean')
+   assert.equal(await p.locator('[data-action=stockErrors]').count(),0)
+   mode='slow'
+   store.profile=JSON.stringify({...profile,currency:'USD'})
+   store.prices='{}'
+   await load()
+   try{
+     await p.locator('.big').filter({hasText:'$250.00'}).waitFor()
+     assert.match(await p.innerText('.valuationInfo'),/休市 · 報價時間/)
+     assert(releaseTokens)
+   }finally{mode='closed';releaseTokens?.()}
+   await p.waitForFunction(()=>!document.querySelector('.quoteBadge.loading'))
+   console.log('PASS: SPCX close, stock and FX timestamps, fallback, no quote, HTTP error details and recovery')
+ }
 
  // A month shared by all positions hides older prices in a longer holding.
  // Reproduce the 1.5.2 failure on the home and group charts while throttled.

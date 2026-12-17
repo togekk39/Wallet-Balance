@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {instrument,compareIssuers,refreshStocks,stockQuote} from '../app/src/main/assets/equities.js'
+import {instrument,compareIssuers,refreshStocks,stockQuote,stockIssues} from '../app/src/main/assets/equities.js'
 import {buildPortfolio} from '../app/src/main/assets/portfolio.js'
 import {parseConfig} from '../app/src/main/assets/config.js'
 
@@ -125,7 +125,8 @@ test('USD quotes use a single request per ticker with distinct chart ranges, no 
   assert.equal(price.price,101)
   assert(Math.abs(price.change-1)<1e-8)
   assert.equal(price.series.at(-1)[1],101)
-  assert.equal(stockQuote(cache,'NVDA','USD',now+6*60000),null)
+  assert.equal(stockQuote(cache,'NVDA','USD',now+6*60000).stockStatus,'delayed')
+  assert.equal(stockQuote(cache,'NVDA','USD',now+5*86400000),null)
   assert.equal(stockQuote(cache,'NVDA','TWD'),null)
 })
 test('stock and FX histories retain the intraday details and earlier bars after changing periods',async()=>{
@@ -160,23 +161,119 @@ test('non-USD stocks use explicit, timely exchange rates and align historical ob
   assert.equal(stockQuote(cache,'NVDA','USD').price,101)
 })
 
-test('stale, delayed, unrelated or unavailable feeds select the issuer average and do not reuse earlier live prices',async()=>{
-  for(const data of [{symbol:'QQQ'},{currency:'JPY'},{regularMarketTime:tick-301},{regularMarketPrice:0},
-    {exchangeDataDelayedBy:15},{instrumentType:'CRYPTOCURRENCY'}]){
+test('SPCX retains its last trade across a long weekend and keeps the stock and FX clocks distinct',async()=>{
+  const asset={symbol:'SPCXx',coingecko:'spcxx'}
+  const {ticker}=instrument(asset)
+  assert.equal(ticker,'SPCX')
+  const close=tick-3*86400,cache={},calls=[]
+  const get=async url=>{
+    const code=new URL(url).pathname.split('/').at(-1)
+    calls.push(code)
+    return code===ticker?chart(ticker,{regularMarketTime:close,
+      currentTradingPeriod:{regular:{start:close-23400,end:close}}}):
+      chart(code,{symbol:'TWD=X',regularMarketTime:tick-7200})
+  }
+  for(let i=0;i<2;i++)assert.equal(await refreshStocks([ticker],'TWD',cache,get),1)
+  assert.deepEqual(calls,['USDTWD=X','SPCX'])
+  const q=stockQuote(JSON.parse(JSON.stringify(cache)),ticker,'TWD')
+  assert.equal(q.price,101*32)
+  assert.equal(q.sourceTime,close*1000)
+  assert.equal(q.fxTime,(tick-7200)*1000)
+  assert.equal(q.stockStatus,'closed')
+  assert(q.fxDelayed)
+  assert.deepEqual(stockIssues(cache,ticker,'TWD'),[])
+  const stock=buildPortfolio({solana:{tokens:{X:asset}}},{solana:{X:2}},[],
+    a=>a.coingecko==='spcxx'?usd(4800):null,'TWD',now,{},{requested:true,get:()=>q}).stockView
+  assert.equal(bySymbol(stock,ticker).source,'stock')
+  assert.equal(bySymbol(stock,ticker).stockStatus,'closed')
+  assert.equal(stock.total.value,2*101*32)
+  assert.equal(stockQuote(cache,ticker,'USD',(close+5*86400+1)*1000),null)
+  assert.equal(stockIssues(cache,ticker,'USD',(close+5*86400+1)*1000)[0].reason,'expired')
+})
+test('reported delays and delayed trades keep their timestamp, and a new trade restores normal status',async()=>{
+  const cache={}
+  for(const data of [{regularMarketTime:tick-900},{exchangeDataDelayedBy:15},{}]){
+    assert.equal(await refreshStocks(['SPCX'],'USD',cache,async()=>chart('SPCX',data),1,true),1)
+    const q=stockQuote(cache,'SPCX','USD')
+    assert.equal(q.stockStatus,Object.keys(data).length?'delayed':null)
+    assert.equal(q.sourceTime,(data.regularMarketTime??tick)*1000)
+    assert.equal(q.price,101)
+  }
+})
+test('unusable replies give a specific reason and never supply a previous close or history bar as a price',async()=>{
+  for(const [data,reason] of [[{symbol:'QQQ'},'symbol'],[{currency:'JPY'},'currency'],
+    [{regularMarketTime:tick-6*86400},'expired'],[{regularMarketTime:tick+600},'future'],
+    [{regularMarketTime:null},'time'],[{regularMarketPrice:0},'price'],[{instrumentType:'CRYPTOCURRENCY'},'type']]){
     const cache={}
-    await refreshStocks(['NVDA'],'USD',cache,async()=>chart())
     assert.equal(await refreshStocks(['NVDA'],'USD',cache,async()=>chart('NVDA',data),1,true),0)
     assert.equal(stockQuote(cache,'NVDA','USD'),null)
+    assert.equal(stockIssues(cache,'NVDA','USD')[0].reason,reason)
     const a=bySymbol(value({requested:true,get:s=>stockQuote(cache,s,'USD')}).stockView)
     assert.equal(a.source,'fallback')
     assert.equal(a.price,105)
   }
+})
+test('a failed currency lookup does not suppress USD trades or contaminate a different currency',async()=>{
+  const cache={}
+  for(const data of [{symbol:'JPY=X'},{currency:'EUR'},{instrumentType:'EQUITY'}]){
+    const get=async url=>url.includes('USDTWD=X')?chart('USDTWD=X',data):chart('SPCX')
+    assert.equal(await refreshStocks(['SPCX'],'TWD',cache,get,1,true),0)
+    assert.equal(stockQuote(cache,'SPCX','TWD'),null)
+    assert.equal(stockQuote(cache,'SPCX','USD').price,101)
+    assert.deepEqual(stockIssues(cache,'SPCX','TWD').map(e=>e.code),['USDTWD=X'])
+    assert.deepEqual(stockIssues(cache,'SPCX','USD'),[])
+  }
+  await refreshStocks(['SPCX'],'TWD',cache,async()=>chart('USDTWD=X'))
+  assert.equal(stockQuote(cache,'SPCX','TWD').price,101*32)
+  assert.deepEqual(stockIssues(cache,'SPCX','TWD'),[])
+})
+test('a refresh failure keeps the last good price, records only safe details and clears on recovery',async()=>{
+  const cache={}
+  await refreshStocks(['NVDA'],'USD',cache,async()=>chart())
+  const get=async url=>{
+    if(url.includes('NVDA'))throw Object.assign(Error('sensitive text'),{status:503})
+    return {chart:{error:{code:'Not Found',description:'sensitive text'}}}
+  }
+  await refreshStocks(['NVDA','SPCX'],'USD',cache,get,1,true)
+  assert.equal(stockQuote(cache,'NVDA','USD').price,101)
+  const [error]=stockIssues(cache,'NVDA','USD')
+  assert.equal(error.status,503)
+  assert(error.cached)
+  assert.equal(stockIssues(cache,'SPCX','USD')[0].reason,'missing')
+  assert(!JSON.stringify(cache).includes('sensitive text'))
+  await refreshStocks(['NVDA'],'USD',cache,async()=>chart())
+  assert.deepEqual(stockIssues(cache,'NVDA','USD'),[])
+})
+test('network, invalid JSON and expired FX are distinct and cancellation is silent',async()=>{
+  const cache={}
+  const get=async url=>{
+    if(url.includes('SPCX'))throw Error('offline')
+    if(url.includes('NVDA'))throw SyntaxError('invalid JSON')
+    return chart('USDTWD=X',{regularMarketTime:tick-6*86400})
+  }
+  await refreshStocks(['SPCX','NVDA'],'TWD',cache,get)
+  assert.deepEqual(stockIssues(cache,'SPCX','TWD').map(e=>e.reason),['network','expired'])
+  assert.deepEqual(stockIssues(cache,'NVDA','USD').map(e=>e.reason),['format'])
+  let valid=true
+  await refreshStocks(['AAPL'],'USD',cache,async()=>{
+    valid=false
+    throw Object.assign(Error('cancel'),{status:403})
+  },1,true,()=>valid)
+  assert.deepEqual(stockIssues(cache,'AAPL','USD'),[])
+  assert(!cache.stockRetry)
+})
+test('throttling displays the HTTP status and retry deadline for affected tickers',async()=>{
   const cache={}
   let calls=0
   const get=async()=>{calls++;throw Object.assign(Error('busy'),{status:429})}
   assert.equal(await refreshStocks(['NVDA'],'USD',cache,get),0)
   assert.equal(await refreshStocks(['NVDA'],'USD',cache,get),0)
   assert.equal(calls,1)
+  for(const ticker of ['NVDA','SPCX']){
+    const [error]=stockIssues(cache,ticker,'USD')
+    assert.equal(error.status,429)
+    assert(error.retry>Date.now())
+  }
 })
 test('a stock history request retains the live quote on error and merges older closes without rolling it back',async()=>{
   const cache={}
