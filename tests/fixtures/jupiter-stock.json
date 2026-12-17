@@ -1,0 +1,53 @@
+{
+  "Xs3oZwbHvqis4NYcf4YKWmEia2eC84wSiVrcYcTqpH8": {
+    "createdAt": "2026-06-01T13:57:48Z",
+    "liquidity": 2356929.2124875025,
+    "usdPrice": 150.57613418929287,
+    "blockId": 482697580,
+    "decimals": 8,
+    "priceChange24h": 2.6772598585816305,
+    "stockData": {
+      "id": "xstocks",
+      "price": 150.74,
+      "updatedAt": "2026-12-17T17:57:21.205Z"
+    }
+  },
+  "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh": {
+    "createdAt": "2025-06-11T09:39:59Z",
+    "liquidity": 2670602.2690611915,
+    "usdPrice": 136.45185295634633,
+    "blockId": 482697693,
+    "decimals": 8,
+    "priceChange24h": 13.672374457445796,
+    "stockData": {
+      "id": "xstocks",
+      "price": 135.93,
+      "updatedAt": "2026-12-17T17:57:21.205Z"
+    },
+    "scaledUiConfig": {
+      "multiplier": 1.001701196801074,
+      "newMultiplier": 1.0028200945446666,
+      "newMultiplierEffectiveAt": "2026-12-02T01:30:00Z",
+      "usdPricePrescaled": 136.83666008247818
+    }
+  },
+  "gEGtLTPNQ7jcg25zTetkbmF7teoDLcrfTnQfmn2ondo": {
+    "createdAt": "2025-12-31T17:30:27Z",
+    "liquidity": 2443.1618630378794,
+    "usdPrice": 136.44441174281744,
+    "blockId": 482697271,
+    "decimals": 9,
+    "priceChange24h": 13.564287638757195,
+    "stockData": {
+      "id": "ondo",
+      "price": 135.93,
+      "updatedAt": "2026-12-17T17:57:21.205Z"
+    },
+    "scaledUiConfig": {
+      "multiplier": 1.0028331738274692,
+      "newMultiplier": 1.0028331738274692,
+      "newMultiplierEffectiveAt": "2026-12-02T01:04:04Z",
+      "usdPricePrescaled": 136.83098247907162
+    }
+  }
+}

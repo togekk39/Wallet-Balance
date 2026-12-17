@@ -41,7 +41,7 @@ final class Vault {
         return gen.generateKey();
     }
     private AtomicFile slot(String name) throws IOException {
-        if (!name.equals("profile") && !name.equals("prices") && !name.equals("sync")) throw new IOException();
+        if (!name.equals("profile") && !name.equals("prices") && !name.equals("sync") && !name.equals("jupiter")) throw new IOException();
         return new AtomicFile(new File(directory, name + ".bin"));
     }
     synchronized String read(String name) throws Exception {
@@ -78,7 +78,7 @@ final class Vault {
         JSONObject profile = new JSONObject(read("profile"));
         JSONObject patch = new JSONObject(value);
         int accepted=0;
-        String[] settings={"online","stockView","equityLive","equityApproved"};
+        String[] settings={"online","stockView","equityLive","equityApproved","chainQuotes"};
         for (String key:settings) if (patch.opt(key) instanceof Boolean) {
             profile.put(key,patch.getBoolean(key));
             accepted++;
@@ -134,6 +134,7 @@ final class Vault {
         ks.deleteEntry(ALIAS);
         slot("profile").delete();
         slot("prices").delete();
+        slot("jupiter").delete();
         forgetSync();
     }
 }

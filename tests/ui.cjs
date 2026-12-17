@@ -2184,6 +2184,78 @@ solana:
    console.log('PASS: consistent pan direction, live right drag and pinch, missing interior prices, latest viewport and stale replies')
  }
 
+ // Provider opt-in is separate from the existing public price permission.
+ {
+   const wrapped='So11111111111111111111111111111111111111112'
+   const configured='EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
+   const other='Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'
+   store.profile=JSON.stringify({raw:'fiat: [USD]\nsolana:\n  addresses: ['+owner+']\n  tokens:\n    '+configured+': {symbol: USDC, coingecko: usd-coin}\n',
+     currency:'USD',online:true,rows:[],dates:{},holdings:{solana:{'@native':2,[configured]:3,[other]:1}},
+     nativeDetails:{},costs:{},receipts:{},sync:{},approvals:{}})
+   store.prices='{}'
+   const sent=[]
+   marketReply=url=>{
+     sent.push(url)
+     assert(!url.includes(other)&&!url.includes(owner))
+     if(url.includes('/price/v3?'))return {
+       [wrapped]:{usdPrice:80,liquidity:50000,blockId:1},
+       [configured]:{usdPrice:1,liquidity:25000,priceChange24h:.02,blockId:2}}
+     if(url.includes('market_chart'))return {prices:[[Date.now()-86400000,1],[Date.now()-10000,1]]}
+     return {solana:{usd:70},'usd-coin':{usd:1}}
+   }
+   await load()
+   await click('wallet');await click('prices')
+   await p.locator('[data-action=routePrices]').waitFor()
+   assert(!sent.some(url=>url.includes(configured)||url.includes('jup.ag')))
+   await click('routePrices')
+   assert.match(await p.innerText('#modal'),/Jupiter[\s\S]*DEX Screener[\s\S]*Osmosis SQS/)
+   await screen('chain-consent')
+   await click('close')
+   assert(!JSON.parse(store.profile).chainQuotes)
+   await click('prices');await click('routePrices');await click('ok')
+   for(let i=0;i<80&&(!sent.some(u=>u.includes('jup.ag'))||quoteRun);i++)await p.waitForTimeout(50)
+   assert(JSON.parse(store.profile).chainQuotes)
+   const requested=sent.filter(url=>url.includes('jup.ag'))
+   assert.equal(requested.length,1)
+   assert.deepEqual(new URL(requested[0]).searchParams.get('ids').split(',').sort(),[configured,wrapped])
+   assert.equal(JSON.parse(store.prices).spots['USD:solana:@native'].price,80)
+   await click('prices');await screen('chain-settings')
+   await click('sourceReport')
+   assert.match(await p.innerText('#modal'),/Jupiter[\s\S]*取得時間/)
+   await screen('chain-sources')
+   await click('close');await click('prices');await click('jupiterKey')
+   await p.locator('#jupiterSecret').fill('test-public-fixture')
+   await click('ok')
+   await p.locator('[data-action=legacyPrices]').waitFor()
+   assert(records.some(([op,key])=>op==='jupiterKey'&&key==='test-public-fixture'))
+   assert(!JSON.stringify(store).includes('test-public-fixture'))
+   await click('close');await click('home')
+   await p.locator('.big').filter({hasText:'$163.00'}).waitFor()
+   await p.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))
+   await p.waitForTimeout(200)
+   assert.equal(sent.filter(u=>u.includes('jup.ag')).length,1)
+   for(let i=0;i<115&&sent.filter(u=>u.includes('jup.ag')).length<2;i++)await p.waitForTimeout(100)
+   const visible=sent.filter(u=>u.includes('jup.ag')).length
+   assert.equal(visible,2)
+   assert(!sent.some(u=>u.includes('test-public-fixture')))
+   await click('wallet');await click('prices')
+   await click('legacyPrices')
+   for(let i=0;i<80&&quoteRun;i++)await p.waitForTimeout(50)
+   assert.equal(JSON.parse(store.profile).chainQuotes,false)
+   assert.equal(sent.filter(u=>u.includes('jup.ag')).length,visible)
+   await click('prices');await click('disable')
+   const disabled=sent.length
+   await click('home')
+   await p.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))
+   await p.waitForTimeout(400)
+   assert.equal(sent.length,disabled)
+   assert(!JSON.parse(store.profile).online)
+   assert.deepEqual(errors,[])
+   marketReply=null
+   console.log('PASS: routing opt-in, scoped worker, unknown mint exclusion, sources and revocation')
+ }
+
+
  // Public indices and bulletin feeds have independent consent and never use wallet queries.
  const baseRequests=count('query'),basePrices=count('price')
  const profile={raw:`fiat: [TWD]\ninclude_sol_stake: true\nsolana:\n  addresses: [${owner}]\ntia:\n  addresses: [celestia1${'x'.repeat(38)}]\nethereum:\n  addresses: [0x${'a'.repeat(40)}]\n`,
@@ -2253,6 +2325,9 @@ solana:
  await p.evaluate(()=>scrollTo(0,0))
  const beforeIndexPull=count('indexPrice')
  await pull(112,'',175)
+ // Wait for the separate quote worker to start and finish the pull. Its
+ // WebView may still be loading when the gesture animation has completed.
+ for(let i=0;i<80&&(count('indexPrice')<beforeIndexPull+7||quoteRun);i++)await p.waitForTimeout(50)
  assert.equal(count('indexPrice'),beforeIndexPull+7)
  await click('indexSettings');await click('stopIndices')
  assert.equal(consent.indexAccess,'no')

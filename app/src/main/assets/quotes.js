@@ -1,3 +1,4 @@
+import {spotKey} from './price-assets.js'
 import {uiText} from './language.js'
 // Read-only public prices. This module has no access to the wallet or RPC client.
 // Only the public CoinGecko ID and display currency enter the URL builder.
@@ -111,14 +112,38 @@ function dailyChange(series, time, price) {
   return Number.isFinite(pct) ? pct : null
 }
 
-export function getQuote(asset, currency, cache = {}) {
-  const item = entry(cache, canonicalId(asset?.coingecko), fiat(currency))
-  const series = item.series || []
-  const last = series[series.length - 1]
-  if (!last) return {price:null, change:null, time:null, series}
-  const [time, price] = last
-  const useSpotChange = Number.isFinite(item.change) && Math.abs(time - item.time) < 5 * MIN
-  return {price, change:useSpotChange ? item.change : dailyChange(series, time, price), time, series}
+export function getQuote(asset, currency, cache = {}, useChain=true) {
+  const code=fiat(currency)
+  const item=entry(cache,canonicalId(asset?.coingecko),code)
+  const series=item.series||[]
+  const key=asset?.chain&&useChain?spotKey(asset,code):null
+  const spot=key&&cache.spots?.[key]
+  const issue=key&&cache.spotErrors?.[key]
+  const last=series[series.length-1]
+  const newerLegacy=useChain==='offline'&&item.spotChecked&&(item.observedAt??item.spotChecked)>(spot?.observedAt??spot?.fetchedAt)
+  if(positive(spot?.price)&&!newerLegacy){
+    // Keep chain observations separate from the shared ID-based chart.
+    const price=spot.price
+    const time=spot.observedAt??spot.fetchedAt
+    const stale=spot.stale||Date.now()-time>5*MIN||spot.fetchedAt>Date.now()+MIN
+    const history=series.filter(([t])=>t<time)
+    history.push([time,price])
+    return {price,time,change:spot.change24h,series:history,
+      quoteInfo:{...spot,price,stale,error:issue||spot.error}}
+  }
+  const result={price:null,change:null,time:null,series}
+  if(last){
+    const [time,price]=last
+    const useSpotChange=Number.isFinite(item.change)&&Math.abs(time-item.time)<5*MIN
+    Object.assign(result,{price,time,change:useSpotChange?item.change:dailyChange(series,time,price)})
+  }
+  if(asset?.chain&&(last||issue)){
+    const recent=last&&item.spotChecked&&result.time===item.time
+    result.quoteInfo={source:recent?item.spotSource:null,observedAt:recent?item.observedAt:result.time,
+      fetchedAt:recent?item.spotChecked:null,stale:!!issue&&!newerLegacy||!!last&&Date.now()-result.time>5*MIN,
+      fallback:!!recent&&item.spotSource==='CryptoCompare',error:newerLegacy?null:issue||null}
+  }
+  return result
 }
 
 // A provider's rate limit applies to the whole batch, not just a single asset.
@@ -145,7 +170,7 @@ async function request(provider, path, cache, get) {
   }
 }
 
-function saveSpot(cache, id, currency, price, change, stamp) {
+export function saveSpot(cache, id, currency, price, change, stamp, source) {
   const now = Date.now()
   const time = positive(stamp) ? stamp * 1000 : now
   const previous = entry(cache, id, currency)
@@ -153,7 +178,7 @@ function saveSpot(cache, id, currency, price, change, stamp) {
       time < previous.time) return false
   const series = mergeSeries(previous.series, [[time, price]], now, previous.focus)
   store(cache, id, currency, {
-    ...previous, checked:now, spotChecked:now, time, series,
+    ...previous, checked:now, spotChecked:now, time, series, spotSource:source, observedAt:positive(stamp)?time:null,
     change:Number.isFinite(change) ? change : null
   })
   return true
@@ -161,7 +186,7 @@ function saveSpot(cache, id, currency, price, change, stamp) {
 
 // Return the number of unique prices found (including fresh local hits).
 // The caller owns cache persistence and can distinguish no data from a price of 0.
-export async function refreshPrices(assets, currency, cache, get, force = false) {
+export async function refreshPrices(assets, currency, cache, get, force = false, receive = null, compare = true) {
   const code = fiat(currency)
   if (!code) return 0
   const vs = code.toLowerCase()
@@ -170,6 +195,7 @@ export async function refreshPrices(assets, currency, cache, get, force = false)
     const age = Date.now() - entry(cache, id, code).spotChecked
     return !(age >= 0 && age < MIN)
   })
+  const accept=receive||((...args)=>saveSpot(cache,...args))
   let count = ids.length - due.length
   for (let start = 0; start < due.length; start += 24) {
     const group = due.slice(start, start + 24)
@@ -180,15 +206,15 @@ export async function refreshPrices(assets, currency, cache, get, force = false)
       const item = data?.[id]
       // Cost and market value need the same timestamp. A second USD
       // batch used to be dropped when the first batch exhausted quota.
-      if (code !== 'USD') saveSpot(cache, id, 'USD', item?.usd, item?.usd_24h_change, item?.last_updated_at)
-      if (saveSpot(cache, id, code, item?.[vs], item?.[vs + '_24h_change'], item?.last_updated_at)) count++
-      else if (own(ccSymbols, id)) missing.push(id)
+      if (code !== 'USD') accept(id,'USD',item?.usd,item?.usd_24h_change,item?.last_updated_at,'CoinGecko')
+      if (accept(id,code,item?.[vs],item?.[vs+'_24h_change'],item?.last_updated_at,'CoinGecko')) count++
+      else if (compare && own(ccSymbols, id)) missing.push(id)
     }
     if (!missing.length) continue
     const symbols = missing.map(id => ccSymbols[id])
     const fallback = await request(CC, '/pricemulti?fsyms=' + symbols.join(',') + '&tsyms=' + code, cache, get)
     for (const id of missing) {
-      if (saveSpot(cache, id, code, fallback?.[ccSymbols[id]]?.[code], null, null)) count++
+      if (accept(id,code,fallback?.[ccSymbols[id]]?.[code],null,null,'CryptoCompare')) count++
     }
   }
   return count
@@ -410,6 +436,14 @@ export function mergePriceFile(rawText, cache) {
     }
     staged.set(id, update)
   }
-  for (const [id, item] of staged) store(cache, id, code, item)
+  for (const [id, item] of staged) {
+    store(cache,id,code,item)
+    for(const [key,spot] of Object.entries(cache.spots||{})){
+      if(spot.coingecko===id&&spot.currency===code&&item.series.at(-1)?.[0]>=(spot.observedAt??spot.fetchedAt)){
+        delete cache.spots[key]
+        if(cache.spotErrors)delete cache.spotErrors[key]
+      }
+    }
+  }
   return staged.size
 }

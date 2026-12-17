@@ -6,7 +6,10 @@ import {runQuoteUpdate} from './quote-update.js'
 async function start(){
   const plan=JSON.parse(await call('plan'))
   const cache=JSON.parse(await call('cache')||'{}')
+  // Only the native transport can attach an optional Jupiter key. The plan
+  // contains a scoped list of public descriptors, never a configuration.
   await runQuoteUpdate(plan,cache,{
+    valid:()=>navigator.onLine!==false,
     get:async(url,index)=>JSON.parse(await call(index?'indexPrice':'price',url)),
     save:()=>call('save',JSON.stringify(cache)),
     report:(hits,charts,done,total)=>window.Luma.progress(hits,charts,done,total)

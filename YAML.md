@@ -10,6 +10,18 @@ App 使用本機的 [yaml 2.9.1](https://www.npmjs.com/package/yaml/v/2.9.1) 瀏
 
 `portableConfig(raw)` 在匯出副本時合併重複的 `portfolio` 鍵或同一區塊內重複的 `name`，並保留原組合順序。輸出的 `solana.portfolio` 為單一清單，可供嚴格檢查重複欄位的 YAML 工具使用。若組合使用共用錨點，請在 YML 原文中修改，或直接匯出原文。
 
+## 分鏈報價與舊檔相容性
+
+舊設定可直接使用。公開行情、分鏈授權和個人 Jupiter 金鑰都由 App 管理，匯入 YML 不會授權查價。請勿在設定檔中加入 Jupiter 金鑰。行情服務不使用 YML 內自訂的網址或金鑰。
+
+- Solana 使用 `tokens` 或組合中設定的完整 mint。xStocks 與 Ondo 分別設定自己的 mint 和 `coingecko` ID。Ethereum 與 Arbitrum 以各鏈的 ERC-20 合約地址為鍵，地址相同也會分開查價。請先向發行商核對，勿填入持有人地址。同步時發現的陌生代幣不會自動提交給新服務。
+- 原生幣無需新增設定。內部以 `@native` 表示原生資產，查價時用 WSOL、各鏈 WETH 或正式 Osmosis denom。Osmosis 的 IBC 與 Token Factory 資產使用完整的 `ibc/…` 或 `factory/…` 識別碼。原生 TIA 的 `utia` 對應由 App 處理，不依代號猜測 IBC 路線。
+- 保留 `coingecko` 欄位供備援、歷史與本機匯入使用。未設定時，若無已知對應 ID，這些功能可能無法補價。原有 `peg` 計算仍適用。`shares_per_token` 表示每個顯示單位代表的股數，請勿再次乘入 Token-2022 已反映的顯示倍率。
+
+詳見[公開行情與隱私範圍](PRICES.md#啟用公開行情時)。
+
+## 驗證與重建
+
 測試使用 CLI 0.9.0 隨附的範本，不含真實錢包資料。請在專案根目錄使用 Node.js 22.12 或更新版本執行測試。
 
 ```sh
