@@ -5,6 +5,7 @@ import {pullToRefresh} from './pull.js'
 import {portals,bulletinFeed} from './bulletins.js'
 import {benchmarks,indexFeed} from './indices.js'
 import {companies,customQuote,newList,watchlist,watchQuote,watchSettings,watchTargets} from './watchlist.js'
+import {bindWatchTabs} from './watch-tabs.js'
 import {call} from './bridge.js'
 import {quotePlan,addedQuotes} from './quote-update.js'
 import {stockStream,indexStream,updateStocks,updateIndices} from './stock-stream.js'
@@ -903,16 +904,32 @@ function marketRows(){
 }
 const listName=list=>list.name||watchText().title
 const listCounts=list=>uiText('代幣')+' '+list.token.length+' · '+uiText('股票')+' '+list.stock.length
+function watchHeader(copy){
+  const tabs=watch.lists.map(list=>{
+    const selected=list===watch.current,name=esc(listName(list))
+    return `<button type="button" role="tab" ${attr('watchTab',list.id)} id="watchTab-${esc(list.id)}"
+      aria-controls="results" aria-selected="${selected}" tabindex="${selected?0:-1}" title="${name}">
+      <b dir="auto">${name}</b><span aria-hidden="true">${list[watch.mode].length}</span></button>`
+  }).join('')
+  return `<div class="watchHead">
+    <div class="watchBar">
+      <div class="watchTabs" role="tablist" aria-label="${esc(copy.title)}">${tabs}</div>
+      ${ib('watchNewTab','plus',copy.create)}
+    </div>
+    <div class="watchTools">
+      <button type="button" ${attr('watchLists')} aria-haspopup="dialog" class="quiet">${icon('list',18)}${copy.manage}</button>
+      ${watch.current[watch.mode].length?btn('watchEdit',icon('pen',16)+uiText('編輯'),'','quiet'):''}
+      ${btn('watchAdd',icon('plus',17)+copy.add,'','pill')}
+    </div>
+  </div>`
+}
 function market(){
-  const copy=watchText(),current=watch.current,total=current?.[watch.mode].length
-  const picker=current?`<h2><button type="button" ${attr('watchLists')} aria-haspopup="dialog" aria-label="${esc(copy.manage+' · '+listName(current))}">
-    <b>${esc(listName(current))}</b><span>${total}</span>${icon('down',18)}</button></h2>`:''
-  const actions=(total?btn('watchEdit',icon('pen',16)+uiText('編輯'),'','quiet'):'')+
-    btn('watchAdd',icon('plus',17)+copy.add,'','pill')
+  const copy=watchText(),current=watch.current
+  const panel=current?`role="tabpanel" aria-labelledby="watchTab-${esc(current.id)}"`:''
   return header(uiText('行情'),false,btn('chains',icon('layers',17)+uiText('區塊鏈'),'','pill')+ib('refresh','sliders',uiText('更新資料與設定')))+
     searchField(watchStock()?copy.ticker:uiText('搜尋代號、公司或區塊鏈'))+
     `<section id="indices">${indexPanel()}</section>`+viewSwitch()+
-    (current?`<div class="watchHead">${picker}${actions}</div>`:'')+`<div id="results">${marketRows()}</div>`
+    (current?watchHeader(copy):'')+`<div id="results" ${panel}>${marketRows()}</div>`
 }
 function watchDetail(a){
   const subtitle=a.equity?company(a)||uiText('股票'):a.coingecko
@@ -950,6 +967,12 @@ function watchLists(){
         <span class="stretch"><strong>${esc(listName(l))}</strong><small>${listCounts(l)}</small></span>
       </button>${ib('watchRename','pen',copy.rename+' · '+listName(l),l.id)}
       ${ib('watchDelete','delete',copy.deleteList+' · '+listName(l),l.id)}</div>`).join(''))
+}
+function moveWatchTab(from,to){
+  if(busy)return
+  const lists=[...watch.lists]
+  lists.splice(to,0,...lists.splice(from,1))
+  return runAction(()=>saveWatch({lists}))
 }
 function nameList(id){
   const copy=watchText(),current=watch.lists.find(l=>l.id===id)
@@ -1616,9 +1639,11 @@ function render(enter=false){
   else if(page==='group'&&group(id))html=overview(group(id))
   else html=({market,pie:pies,wallet,holdings})[page]?.()??home()
   const rail=enter?route().rail:$('.rail')?.scrollLeft
+  const tabs=$('.watchTabs'),tabLeft=tabs?.scrollLeft,tabFocus=tabs?.contains(document.activeElement)
   $('#main').dataset.page=page
   $('#main').innerHTML=`<div class="${enter?'enter':''}">${html}</div>`
   if(rail&&$('.rail'))$('.rail').scrollLeft=rail
+  if(page==='market'&&watch.current)bindWatchTabs($('.watchTabs'),moveWatchTab,tabLeft,tabFocus)
   const current=stack[0].page
   if($('nav').dataset.tab!==current){
     $('nav').dataset.tab=current
@@ -3100,7 +3125,9 @@ async function action(key,id){
     case 'watchAdd':return watchEditor(true)
     case 'watchEdit':return watchEditor(false)
     case 'watchLists':return watchLists()
+    case 'watchTab':
     case 'watchSelect':return id===watch.current?.id?close():saveWatch({active:id})
+    case 'watchNewTab':
     case 'watchNew':return nameList()
     case 'watchRename':return nameList(id)
     case 'watchDelete':return deleteList(id)
@@ -3245,12 +3272,15 @@ document.addEventListener('click',async e=>{
   if(busy&&!['back','home','pie','wallet','market','asset','group','watch','eye','span','metric','more','close'].includes(key)){
     notify(uiText('正在處理，請稍候'));return
   }
+  await runAction(()=>action(key,button.dataset.id))
+})
+async function runAction(run){
   const outer=!busy
   if(outer)busy=true
-  try {await action(key,button.dataset.id)}
+  try {await run()}
   catch(e){fail(e)}
   finally{if(outer)finishAction()}
-})
+}
 async function init(){
   $('nav').setAttribute('aria-label',uiText('主要導覽'))
   try{
