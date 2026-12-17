@@ -1,6 +1,28 @@
 # 驗證範圍
 
-## 邏輯與資料相容性
+## 1.7.3 錢包直連
+
+[本次相容性、測試與檔案清單](wallet-compatibility.md) 區分 Android 原生直連、OneKey 瀏覽器內授權與實機限制。執行 `node tests/trading-ui.cjs` 前請依 [BUILD.md](../BUILD.md#onekey-靜態交易頁) 先產出 `build/onekey`。
+
+[1.7.2 舊版](https://github.com/togekk39/Wallet-Balance/blob/c86311e61f86346c23abe59c6edea5f57cf81f1b/docs/wallet-compatibility.md)、[1.7.1 舊版](https://github.com/togekk39/Wallet-Balance/blob/4f3cdce9267edf10e3a4cefa640cae570c3913bd/docs/wallet-compatibility.md) 及以下歷史紀錄僅描述當時的驗收方式。新版已移除中繼連線。
+
+## 1.7.0 交易模組
+
+`node --test tests/*.test.mjs` 共 256 項通過，其中 21 項為新交易測試。測試涵蓋主網和帳戶授權、拒絕變更後的訊息、代幣精度、交易對報價、限價取整、條件單、DCA、修改和取消委託、訂單簿、部分成交、IBC 與交易回報。`tests/native/run.sh` 加入固定服務路徑、方法與配對 URI 的檢查。
+
+在下方 Playwright 環境執行 `node tests/trading-ui.cjs`。測試關閉瀏覽器 DOM 儲存，攔截 WebSocket，以實際打包的 WalletConnect SDK 產生連線提案及 QR Code。接著以模擬錢包和橋接測試兩條鏈的預覽、拒絕送單、簽署回報、條件單修改、撤單前返回、領款預覽、跨鏈存款入口與中斷連線。測試不連外。另執行 `node tests/ui.cjs` 和 `node tests/languages.cjs` 做既有功能回歸測試。
+
+本次另以公開服務查驗 Jupiter 和 SQS 報價、Token-2022 mint、Osmosis 訂單簿與指定通道，向 Jupiter 取得買賣兩方向的未簽署 V1 訂單並從 Solana RPC 讀取訊息費用。使用一次性空帳戶簽署 Jupiter 登入訊息，查詢空的委託清單後登出。沒有註冊金庫、簽署真實鏈上交易或廣播。開發版及未簽署發行版均建置成功，`lintRelease` 無問題且開發版 APK 通過 `apksigner verify`。
+
+IBC 實測時，Osmosis 的 `channel-0`、`channel-6994`、`channel-750` 和 Celestia 的 `channel-2` 均為開放狀態，對端通道與表列資料一致。測試環境的連線代理對 Cosmos Hub 和 Noble 來源節點回覆 HTTP 403，未能從這兩條來源鏈確認可用餘額和通道。這不代表手機端也會遭拒。發行前須補驗兩條存入路徑。
+
+### 發行前實機驗收
+
+1. 用已設定來源的 Reown 專案驗證 Android 同機開啟、另一台裝置掃碼、拒絕配對、錢包切換及斷線。檢查重新啟動後需要重新授權。
+2. 在支援的測試錢包核對 Solana 版本化交易、SPL 與 Token-2022、Jupiter 金庫及 Cosmos Direct 的實際簽署畫面。核對地區、發行商限制及服務條款。任何費用、權限或收款地址不符都應拒簽。
+3. 僅在帳戶持有人明確授權的範圍內驗收主網成交、手續費、部分成交領取、訂單取消與退款、跨鏈到帳及逾時處理。這些項目不包含在自動測試中。
+
+## 先前版本的邏輯與資料相容性
 
 使用 Node.js 22.12 以上，在專案根目錄執行以下指令。
 

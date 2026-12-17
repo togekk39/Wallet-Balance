@@ -1,6 +1,6 @@
-# Luma ｜ Android 錢包與投資組合
+# Luma ｜ Android 錢包、交易與投資組合
 
-這個多語言 Android App 沿用 wallet-balance 0.9.0 的 YML 結構，提供唯讀的餘額查詢、股票代幣交易歷史、代幣價格和投資組合估值。App 不建立私鑰、不要求簽名，也沒有下單或轉帳功能。
+Luma 沿用 wallet-balance 0.9.0 的 YML 結構。用公開地址即可查詢餘額、股票代幣交易歷史、行情和投資組合。另可從「交易」連結外部錢包，操作 Solana 和 Osmosis 主網。Luma 不保管你的錢包私鑰。
 
 <p>
   <img src="docs/screens/home.png" width="30%" alt="示範帳戶的總覽">
@@ -10,9 +10,36 @@
 
 以上是以 Chromium 手機視窗擷取的實際前端，使用模擬帳戶和測試報價。畫面中的價格只供展示，測試資料不會寫入你的錢包。
 
+## 交易
+
+交易不再使用 Reown 或 WalletConnect。一般使用者與維護者都不用設定 Project ID。Luma 不要求助記詞、私鑰或錢包密碼。
+
+- **Android APK** 的「連結錢包」只檢查已驗證的 OneKey 和 Gem Wallet。已核對的版本都沒有提供 Solana Mobile Wallet Adapter（MWA）或外部 App 可用的 Cosmos Direct 介面。這些版本可查行情、追蹤及試算，無法在 APK 中直連簽署。
+- **快速切回 OneKey** 在 OneKey 內建瀏覽器開啟 [Luma 交易頁](https://togekk39.github.io/Wallet-Balance/)，點右下角「⋯」加入書籤或釘選分頁。下次在 Luma 點「交易 → OneKey ↗」。OneKey Android 6.8.0 只允許切回錢包，若未恢復原分頁，從書籤開啟即可。首次可用「連結錢包 → OneKey → 複製網址並開啟 OneKey」。
+- **OneKey 內建瀏覽器** 在交易頁選擇主網，再按「連結錢包 → OneKey」。若舊版在 Solana 顯示無法簽署，請[重新載入更新版](https://togekk39.github.io/Wallet-Balance/?v=1.7.6)。網頁使用 Solana Wallet Standard 或 Osmosis Direct，授權留在網頁。請先用空帳戶測試。已通過模擬測試，尚未實機驗收。
+- **Gem Wallet** 目前沒有可驗證的免中繼外部簽署入口。開啟錢包或輸入追蹤地址都不會顯示已連線。詳見[官方資料與相容性測試](docs/wallet-compatibility.md)。
+
+<p>
+  <img src="docs/screens/onekey-shortcut.png" width="30%" alt="交易頁右上方的 OneKey 快捷鍵">
+  <img src="docs/screens/onekey-link.png" width="30%" alt="首次開啟及加入書籤的說明">
+  <img src="docs/screens/onekey-solana.png" width="30%" alt="OneKey 瀏覽器偵測到 Solana 主網簽署介面">
+</p>
+
+[GitHub Pages 自動部署](BUILD.md#onekey-靜態交易頁)使用通過測試的交易頁。請確認網址是 `https://togekk39.github.io/Wallet-Balance/`，並逐筆核對錢包要求的權限和簽署內容。
+
+同一張委託單可以切換 Solana 和 Osmosis。先選交易對及買賣方向，再輸入支付金額。市價可以先試算。預覽會顯示實際簽署帳戶、金額、費用和有效時間。從「委託」查單、撤單和確認交易回報。
+
+<p>
+  <img src="docs/screens/trade-market.png" width="30%" alt="Solana 股票代幣市價買入">
+  <img src="docs/screens/trade-limit.png" width="30%" alt="Osmosis 深色限價委託">
+  <img src="docs/screens/trade-orders.png" width="30%" alt="Osmosis 部分成交與領取">
+</p>
+
+畫面使用模擬錢包與報價。使用本分支前請閱讀[連線與主網交易說明](docs/trading.md)。Jupiter V2 美元觸發和定期定額會把全額預算存進 Privy 託管金庫。Osmosis 的同鏈提領及 ATOM、TIA 和 USDC.n 的 IBC 轉帳需要相應主網的簽署權限。
+
 ## 在手機下載測試版
 
-開啟 [GitHub Releases](https://github.com/togekk39/Wallet-Balance/releases)，選擇需要的 Luma Beta 版本，點「下載 Luma Beta APK」。Android 8.0 以上可以直接安裝，請先更新 Android System WebView。測試版使用獨立的應用程式 ID，與 Luma 的本機資料分開。請先用示範資料測試。
+開啟 [GitHub Releases](https://github.com/togekk39/Wallet-Balance/releases)，選擇需要的 Luma Beta 版本，點「下載 Luma Beta APK」。Android 8.0 以上可以直接安裝，請先更新 Android System WebView。交易分支的自動建置沿用原本的 Luma Beta。已有 Beta 時，請直接安裝較新版的 `Luma-beta.apk`，不要先解除安裝。獨立的 `Luma-dev.apk` 使用不同的套件與簽章，無法沿用 Beta 的資料。請先用示範資料測試。
 
 **升級**：已有 Luma Beta 時，直接安裝版本代碼更高的 Beta 即可。若使用舊的 Luma Preview，請保留舊版，匯出 YML 後在 Beta 匯入。兩個 App 可並存，本機快取不共用。請重新同步或匯入交易來源檔。首次發布請參閱 [手機設定簽章](BUILD.md#github-actions)。
 
@@ -68,7 +95,7 @@
 
 - **代幣模式**逐一顯示各發行商的代幣、數量和價格。
 - **股票模式**將同一標的合併為等值股數。總覽選「股票」後，再點「股票 · 均價」或「股票 · 股價」可[切換估值依據](docs/screens/home-pricing.png)。其他頁面仍可直接點「股票報價」或「代幣均價」。點股票可以對照各家報價、換股比例和原有代幣明細。預設「代幣均價」會取每家有效報價的算術平均，同一發行商跨鏈只算一次。
-- **股票報價**需另行開啟。可取得近期美股或 ETF 報價時按該價格估值，缺少近期股價或匯率時會標示「暫用代幣均價」。發行商價差或相對股價的偏離達 3% 時會[顯示警示](docs/screens/holdings.png)。[查看股價與持倉](docs/screens/stock-reference.png)。詳見[報價條件](PRICES.md#股票模式的報價)與[等值股數](docs/portfolio.md#股票模式)。
+- **股票報價**需另行開啟。休市或行情延遲時沿用最近有效股價，顯示狀態與報價時間。缺少有效股價或匯率時會標示「暫用代幣均價」，點「錯誤詳情」可查看原因。發行商價差或相對股價的偏離達 3% 時會[顯示警示](docs/screens/holdings.png)。[查看股價與持倉](docs/screens/stock-reference.png)。詳見[報價條件](PRICES.md#股票模式的報價)與[等值股數](docs/portfolio.md#股票模式)。
 
 ## 有市值，成本或未實現損益卻是「—」
 
@@ -87,7 +114,7 @@
 在「錢包 → Osmosis 掛單」點「同步掛單」，或從「行情 → 區塊鏈 → Osmosis」開啟。單鏈與全部鏈同步也有「查詢 Osmosis 限價單」選項。第一次使用請確認新增的查詢來源。
 
 - 依幣別查看尚未成交而鎖定的數量，以及已成交但還沒領取的淨額。兩者只計入持倉一次。有報價時另列估值。
-- 可篩選「未成交完」或「有待領」。點單筆可查交易對、方向、限價、成交進度、已領部分、費用、時間與合約。App 只讀取資料，不下單、撤單或代為領取。
+- 可篩選「未成交完」或「有待領」。點單筆可查交易對、方向、限價、成交進度、已領部分、費用、時間與合約。這裡顯示追蹤地址的資料。領取或撤單需由訂單所屬帳戶簽署。APK 目前無法取得這兩款錢包的 Osmosis 授權。OneKey 的交易網頁另行取得主網授權。
 - 選擇查詢掛單時，`sqs.osmosis.zone` 會收到 Osmosis 公開地址。`osmosis-rest.publicnode.com` 只收到需要查詢費率的訂單簿合約地址。詳情保存在本機。取消勾選時，該次更新的餘額不含掛單與成交待領額。
 
 <p>
@@ -108,7 +135,7 @@
 
 - **行情 → 美股指數**。開啟後可左右滑動或展開七項指數，點進去查看走勢、前收與報價時間。盤中每 30 秒更新可見頁面，也可下拉重查。供應商報價可能延遲。
 - **行情 → 區塊鏈** 或 **錢包 → 區塊鏈詳情**。可直接選擇網路，也可以在原生幣頁往下滑。同步後會顯示錢包餘額、質押、獎勵、解綁及可取得的解綁時間。舊版只有合計的快取需要重新同步。SOL 需先在「錢包 → Solana」開啟「計入 SOL 質押」。ETH 相關限制見[原生幣明細](docs/rpc.md#原生幣明細)。
-- **治理投票**。投票入口和藍色連結會先顯示目的網站，確認後交由外部程式開啟。請在目的網站核對資格、期限及簽署內容。Luma 不連接你的簽名錢包，也不代投。
+- **治理投票**。投票入口和藍色連結會先顯示目的網站，確認後交由外部程式開啟。請在目的網站核對資格、期限及簽署內容。治理頁不使用交易錢包，也不代投。
 - **新聞與治理公告**。在鏈詳情開啟後即可看到最新消息、公開討論或提案。有可靠期限的公告會標示截止時間。來源失敗時會提示並保留上次取得的內容。可在「錢包」分別關閉指數與公告。
 
 | 網路 | 提案與投票入口 |
@@ -124,7 +151,8 @@
 - **查詢節點**會看到 IP、公開地址、相關代幣帳戶、需要核對的代幣 mint、查詢中的交易簽章或合約。節點可從公開鏈推知餘額及歷史。同一批地址也可能被關聯。App 不傳送設定檔、組合名稱、成本、完整持倉表或交易資料庫。請信任節點後才確認。使用預設 Solana 節點時，每次同步前會從 GitHub 下載公開 HTTPS 備援清單，下載時不會送出錢包資料。清單或備援使用範圍變更時會再次詢問授權。可在「錢包 → Solana」關閉自動更新或手動加入備援。遇到限流、連線失敗或缺少交易資料時，按順序換到下一個已核准的節點，成功後沿用該節點。備援清單不寫入 YML。
 - **公開行情**可單獨開關。啟用後，更新價格及開啟走勢畫面時，CoinGecko 或 CryptoCompare 可看到來源 IP、查詢的標的與幣別。選用「股票報價」後會向 Yahoo Finance 查詢股票代號和必要匯率。行情服務不接收錢包地址。關閉時可使用既有快取和手動匯入的歷史資料。
 - **指數與公告**各自預設關閉，開啟後僅查固定指數代號或公開鏈名。Google 新聞、GitHub、社群論壇、Snapshot 或預設的 Cosmos REST 來源可能看到 IP 與所查鏈別，不會收到地址或持倉。新聞無法取得時嘗試顯示 GitHub 專案發布消息。點開外部連結後，瀏覽器與網站有各自的隱私設定。
-- **本機匯出**產生明文 YML，可能包含節點的 API 金鑰。請避免雲端同步資料夾，先確認系統檔案選擇器的目的地。
+- **交易連線**獨立於公開行情與追蹤地址同步。試算、搜尋、配對和提交會連線至相應服務。請參閱[資料流向與驗證範圍](docs/trading.md)。中斷連線、清除本機資料或解除安裝都不會取消已送出的委託。
+- **本機匯出**產生明文 YML，可能包含節點的 API 金鑰。交易頁的 Jupiter API key 和錢包連線資料不會寫入 YML。請避免雲端同步資料夾，先確認系統檔案選擇器的目的地。
 - 目前同時保留一份設定。取代整份設定前會提示清除舊餘額與交易。單獨調整地址時會清除受影響鏈的合計餘額，保留其他地址的 Solana 交易進度。解除安裝會清除所有 App 私有資料。
 - 支援 Solana、Ethereum、Arbitrum、Celestia、Sei、Osmosis、UX。舊檔中的 Namada 與 Secret 欄位可保留供匯出，不進行查詢、估值或顯示。
 

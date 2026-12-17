@@ -2,7 +2,7 @@ name: Android Preview
 
 on:
   push:
-    branches: [main, codex/luma-android]
+    branches: [main, codex/luma-android, codex/walletconnect-trading]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -10,19 +10,118 @@ on:
 permissions:
   contents: read
 
+# Allocate version codes against the last published APK, one push at a time.
+# PR-only checks do not compete for the release queue.
 concurrency:
-  group: android-preview-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: android-preview-${{ github.event_name == 'pull_request' && github.ref || 'beta' }}
+  queue: max
 
 jobs:
+  plan:
+    if: >-
+      !github.event.deleted &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name != github.repository ||
+       (github.head_ref != 'codex/luma-android' && github.head_ref != 'codex/walletconnect-trading'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      targets: ${{ steps.plan.outputs.targets }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test commit ordering and version allocation
+        run: |
+          python3 tests/beta-plan.py
+          python3 tests/pages.py
+      - name: Plan a version for every pushed commit
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=''
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            previous=$(.github/previous-beta.sh "$RUNNER_TEMP/previous-beta")
+          fi
+          code=${previous##* }
+          PREVIOUS_CODE="${code:-0}" python3 .github/beta-plan.py
+
+  web:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.targets) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Test wallet logic and build the OneKey page
+        env:
+          LUMA_WEB_REVISION: ${{ matrix.sha }}
+        run: |
+          node --test tests/*.test.mjs
+          npm ci --prefix trading --ignore-scripts --no-audit
+          npm run web --prefix trading
+      - name: Test the project URL with OneKey's WebView script and mock native replies
+        run: |
+          export NODE_PATH="$PWD/trading/node_modules"
+          export CHROMIUM="$(command -v google-chrome)"
+          npm pack --ignore-scripts --silent --pack-destination "$RUNNER_TEMP" @onekeyfe/cross-inpage-provider-injected@2.2.79
+          ONEKEY_TEST_ARCHIVE="$RUNNER_TEMP/onekeyfe-cross-inpage-provider-injected-2.2.79.tgz" node tests/trading-ui.cjs
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Luma-OneKey-${{ matrix.sha }}
+          path: build/onekey/
+          if-no-files-found: error
+          retention-days: 30
+
+  pages:
+    needs: [plan, web]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      github.repository == 'togekk39/Wallet-Balance' &&
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/codex/walletconnect-trading' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      pages: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: Luma-OneKey-*
+          path: pages-input
+      - name: Publish tested commits in order and verify their public files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGETS: ${{ needs.plan.outputs.targets }}
+        run: python3 -u .github/publish-pages.py
+
   build:
-    # The in-repository Android PR already builds on push.
-    if: github.event_name != 'pull_request' || github.head_ref != 'codex/luma-android' || github.event.pull_request.head.repo.full_name != github.repository
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.targets) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ matrix.sha }}
           persist-credentials: false
       - uses: actions/setup-java@v5
         with:
@@ -44,6 +143,8 @@ jobs:
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
           fi
       - name: Build and lint unsigned beta
+        env:
+          BETA_CODE: ${{ matrix.code }}
         shell: bash
         run: |
           # Shared runners sometimes receive HTTP 429 from Maven Central.
@@ -52,7 +153,7 @@ jobs:
             export LUMA_CENTRAL_MIRROR=google
           fi
           build_apk() {
-            ./gradlew assembleRelease lintRelease -PlumaBetaCode="$((1000 + GITHUB_RUN_NUMBER))" --no-daemon
+            ./gradlew assembleRelease lintRelease -PlumaBetaCode="$BETA_CODE" --no-daemon
           }
           set -o pipefail
           if ! build_apk 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then
@@ -61,18 +162,28 @@ jobs:
             unset LUMA_CENTRAL_MIRROR
             build_apk
           fi
+          # The download action flattens a single matching artifact. Bind the
+          # revision to the file itself, including when just one build passed.
+          cp build/outputs/apk/release/Luma-release-unsigned.apk "build/${{ matrix.sha }}.apk"
+          python3 .github/check-direct.py "build/${{ matrix.sha }}.apk"
       - uses: actions/upload-artifact@v6
         with:
-          name: unsigned-beta
-          path: build/outputs/apk/release/Luma-release-unsigned.apk
+          name: unsigned-beta-${{ matrix.sha }}
+          path: build/${{ matrix.sha }}.apk
           if-no-files-found: error
           retention-days: 1
 
   sign:
-    needs: build
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/luma-android')
+    needs: [plan, build]
+    # Only trusted branch pushes and manual runs can sign. A failed matrix job
+    # does not prevent independently tested commits from being released.
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/luma-android' ||
+       github.ref == 'refs/heads/codex/walletconnect-trading')
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     outputs:
       signed: ${{ steps.sign.outputs.signed }}
     steps:
@@ -81,8 +192,9 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v7
         with:
-          name: unsigned-beta
-          path: build/outputs/apk/release
+          pattern: unsigned-beta-*
+          merge-multiple: true
+          path: build/unsigned
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -93,6 +205,8 @@ jobs:
       - name: Sign only with the persistent beta identity
         id: sign
         env:
+          BUILD_RESULT: ${{ needs.build.result }}
+          TARGETS: ${{ needs.plan.outputs.targets }}
           LUMA_BETA_SIGNING_SEED: ${{ secrets.LUMA_BETA_SIGNING_SEED }}
         run: |
           if [[ -z "$LUMA_BETA_SIGNING_SEED" ]]; then
@@ -100,22 +214,39 @@ jobs:
             echo "尚未設定固定簽章，已停止發布。請依 BUILD.md 操作後重新執行所有工作。" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          .github/sign-beta.sh
+          mkdir -p build/outputs/apk/release build/signed
+          while read -r sha; do
+            input="build/unsigned/$sha.apk"
+            if [[ ! -f "$input" ]]; then
+              if [[ "$BUILD_RESULT" == success ]]; then
+                echo "::error::Missing APK for successful build $sha"
+                exit 1
+              fi
+              echo "::warning::No successful build for $sha"
+              continue
+            fi
+            cp "$input" build/outputs/apk/release/Luma-release-unsigned.apk
+            .github/sign-beta.sh
+            mv build/beta "build/signed/$sha"
+          done < <(jq -r '.[].sha' <<< "$TARGETS")
+          compgen -G 'build/signed/*/Luma-beta.apk' > /dev/null || exit 1
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v6
         if: steps.sign.outputs.signed == 'true'
         with:
           name: signed-beta
-          path: build/beta/Luma-beta.apk*
+          path: build/signed/
           if-no-files-found: error
           retention-days: 14
 
   publish:
-    needs: sign
-    if: needs.sign.outputs.signed == 'true'
+    needs: [plan, sign]
+    if: >-
+      !cancelled() && needs.sign.result == 'success' &&
+      needs.sign.outputs.signed == 'true' && github.event_name != 'pull_request'
     concurrency: luma-beta-publish
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
@@ -126,33 +257,8 @@ jobs:
         with:
           name: signed-beta
           path: apk
-      - name: Verify update compatibility and publish phone download
+      - name: Verify update compatibility and publish in commit order
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          cd apk
-          sha256sum -c Luma-beta.apk.sha256
-          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq '.[] | select(.draft == false and (.tag_name | startswith("android-beta-"))) | .tag_name')
-          previous=$(sed -n '1p' <<< "$tags")
-          args=()
-          if [[ -n "$previous" ]]; then
-            gh release download "$previous" --repo "$GITHUB_REPOSITORY" --pattern Luma-beta.apk --dir previous
-            args+=(previous/Luma-beta.apk)
-          fi
-          identity=$(../.github/check-update.sh Luma-beta.apk "${args[@]}")
-          tag="android-beta-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag/Luma-beta.apk"
-          cat > "$RUNNER_TEMP/notes.md" <<NOTES
-          [下載 Luma Beta APK]($url)
-
-          Android 8.0 以上。已有 Luma Beta 請直接更新，保留本機資料。
-          初次從 Luma Preview 轉移可保留兩個 App。請先從舊版匯出 YML，再到 Beta 匯入。交易與行情快取不會自動轉移。
-
-          版本代碼 ${identity##* } · 簽署憑證 SHA-256 ${identity% *}
-          來源分支 $GITHUB_REF_NAME · 提交 $GITHUB_SHA
-          NOTES
-          gh release create "$tag" Luma-beta.apk Luma-beta.apk.sha256 \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "Luma Beta · ${identity##* }" --notes-file "$RUNNER_TEMP/notes.md"
-          cat "$RUNNER_TEMP/notes.md" >> "$GITHUB_STEP_SUMMARY"
+          TARGETS: ${{ needs.plan.outputs.targets }}
+        run: .github/publish-beta.sh

@@ -277,8 +277,11 @@ test('samples in the same price bucket on opposite sides of a rolling cutoff bot
   const at=now+2*minute
   t.mock.method(Date,'now',()=>at)
   for(const days of [1,7,30,90]){
-    const length=({30:31,90:92})[days]||days
-    const cache={},calls=[],start=at-length*day
+    // The local calendar quarter may cross a daylight-saving transition.
+    const date=new Date(at)
+    if(days>=30)date.setMonth(date.getMonth()-(days===90?3:1))
+    const start=days>=30?date.getTime():at-days*day
+    const cache={},calls=[],length=Math.ceil((at-start)/day)
     await refreshHistory(stock,'USD',cache,async url=>{
       const n=Number(new URL(url).searchParams.get('days'))
       calls.push(n)

@@ -36,6 +36,7 @@ public final class MainActivity extends Activity {
     private Vault vault;
     private AssetPacks packs;
     private final ExecutorService artwork = Executors.newFixedThreadPool(2);
+    private final MobileWallet mobile=new MobileWallet(this,this::reply);
     private int pickerId = -1;
     private String exportText;
     private volatile boolean pricesAllowed;
@@ -118,6 +119,7 @@ public final class MainActivity extends Activity {
         });
     }
     @Override protected void onDestroy() {
+        mobile.destroy();
         pricesAllowed = false;
         indicesAllowed = false;
         bulletinsAllowed = false;
@@ -128,6 +130,7 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
     private void disposeWeb() {
+        mobile.clear();
         SyncService.detach(watch);
         watch=null;
         if (web!=null) {
@@ -223,6 +226,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int mode, int result, Intent data) {
         super.onActivityResult(mode,result,data);
+        if (mobile.returned(mode)) return;
         int id=pickerId;
         pickerId=-1;
         String output=exportText;
@@ -319,6 +323,30 @@ public final class MainActivity extends Activity {
                 });
                 return;
             }
+            if (op.matches("walletOptions|onekeyBrowser|onekeyDownload|gemDownload|mwa|mwaClear")) {
+                runOnUiThread(() -> {
+                    try {
+                        if (isDestroyed() || web==null) return;
+                        WalletLinks links=new WalletLinks(MainActivity.this);
+                        if ("walletOptions".equals(op)) { reply(id,true,links.options()); return; }
+                        if ("mwa".equals(op)) { mobile.start(id,value); return; }
+                        if ("mwaClear".equals(op)) { mobile.clear(); reply(id,true,""); return; }
+                        reply(id,true,links.open(op,value));
+                    } catch (Exception e) { reply(id,false,"wallet-unavailable"); }
+                });
+                return;
+            }
+            if ("tradeRequest".equals(op)) {
+                downloads.execute(() -> {
+                    try {
+                        String config=vault.read("trading");
+                        String key=config.isEmpty()?"":new JSONObject(config).optString("key","");
+                        reply(id,true,Trading.request(value,key));
+                    } catch (Trading.Failure e) { reply(id,false,"HTTP "+e.status,e.status,e.retryAfterMs); }
+                    catch (Exception e) { reply(id,false,"trade-unavailable"); }
+                });
+                return;
+            }
             if ("openPublic".equals(op)) {
                 runOnUiThread(() -> {
                     try {
@@ -389,8 +417,17 @@ public final class MainActivity extends Activity {
                             else bulletinsAllowed=enabled;
                             out=enabled?"yes":"no";
                             break;
+                        case "tradeConfig":
+                            String stored=vault.read("trading");
+                            JSONObject config=stored.isEmpty()?new JSONObject():new JSONObject(stored);
+                            if (!value.isEmpty()) {
+                                config=Trading.configure(config,value);
+                                vault.write("trading",config.toString());
+                            }
+                            out=Trading.configuration(config);
+                            break;
                         case "read":
-                            if ("sync".equals(value)) throw new IOException();
+                            if ("sync".equals(value) || "trading".equals(value)) throw new IOException();
                             out=vault.read(value);
                             break;
                         case "display": vault.updateDisplay(value); break;

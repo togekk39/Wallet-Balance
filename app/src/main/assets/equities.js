@@ -88,12 +88,13 @@ export function compareIssuers(members,stock,requested,now){
   const source=chosen?'stock':average==null?'none':requested?'fallback':'average'
   const series=chosen?chosen.series:averageSeries(issuers)
   return {issuers,average,spread,divergence,warning,price,change,time,source,series,
-    available:available.length,sourceTime:chosen?.sourceTime,fxTime:chosen?.fxTime}
+    available:available.length,sourceTime:chosen?.sourceTime,fxTime:chosen?.fxTime,
+    stockStatus:chosen?.stockStatus,fxDelayed:chosen?.fxDelayed}
 }
 
 // Only the market ticker or USD currency pair is placed in a request.
-// History and spot in the response are read independently. A previous close
-// or a delayed bar must never be presented as a live trade.
+// Only the timestamped regular-market trade can price a stock. Never turn
+// a previous close or history bar into a new trade by using the fetch time.
 export const provider='https://query1.finance.yahoo.com/v8/finance/chart/'
 // Yahoo's 1d is today's session and 5d can omit last week's opening day.
 // Use it only for the compact board. Detail charts need the preceding close
@@ -139,73 +140,120 @@ export function mergeBars(old,quote,now){
     quote.series=[...buckets.values()].sort((a,b)=>a[0]-b[0])
   }
 }
+// Cover weekends and exchange holidays without indefinitely reusing old data.
+export const quoteAgeDays=5
+function invalidQuote(q,now){
+  if(!positive(q?.price))return {reason:'price'}
+  if(!positive(q.time))return {reason:'time'}
+  if(q.time>now+minute)return {reason:'future',time:q.time}
+  if(now-q.time>quoteAgeDays*day)return {reason:'expired',time:q.time}
+  return null
+}
 function parseChart(data,code,now,range,fx){
   const row=data?.chart?.result?.[0], meta=row?.meta
-  if(data?.chart?.error||meta?.symbol!==code||meta.currency!==(fx?code.slice(3,6):'USD')||
-    !(fx?meta.instrumentType==='CURRENCY':['EQUITY','ETF'].includes(meta.instrumentType)))return null
-  const time=meta.regularMarketTime*1000, price=meta.regularMarketPrice
-  if(!positive(time)||time>now+minute||!positive(price)||!Number.isFinite(meta.regularMarketTime)||
-    (meta.exchangeDataDelayedBy??0)>0||now-time>(fx?60:5)*minute)return null
+  const error=data?.chart?.error||data?.finance?.error
+  if(error){
+    const known=['Not Found','Bad Request','Unauthorized','Forbidden','Too Many Requests','Unprocessable Entity']
+    return {reason:error.code==='Not Found'?'missing':'provider',providerCode:known.includes(error.code)?error.code:null}
+  }
+  if(!meta)return {reason:Array.isArray(data?.chart?.result)&&!row?'missing':'format'}
+  // Yahoo can return a USD pair's short symbol (e.g. TWD=X for USDTWD=X).
+  if(meta.symbol!==code&&!(fx&&meta.symbol===code.slice(3)))return {reason:'symbol'}
+  if(meta.currency!==(fx?code.slice(3,6):'USD'))return {reason:'currency'}
+  if(!(fx?meta.instrumentType==='CURRENCY':['EQUITY','ETF'].includes(meta.instrumentType)))return {reason:'type'}
+  const time=positive(meta.regularMarketTime)?meta.regularMarketTime*1000:0, price=meta.regularMarketPrice
+  const issue=invalidQuote({price,time},now)
+  if(issue)return issue
   const series=barSeries(row,time,price,now)
-  const start=meta.currentTradingPeriod?.regular?.start*1000
-  const prior=start<=time?series.filter(([t])=>t<start).pop()?.[1]:null
+  const regular=meta.currentTradingPeriod?.regular
+  const start=positive(regular?.start)?regular.start*1000:0
+  const end=positive(regular?.end)?regular.end*1000:0
+  const prior=start&&start<=time?series.filter(([t])=>t<start).pop()?.[1]:null
   const previous=meta.previousClose??meta.regularMarketPreviousClose??(range==='1d'?meta.chartPreviousClose:prior)
-  return {price,time,checked:now,range,previous:positive(previous)?previous:null,
-    series}
+  return {price,time,checked:now,range,previous:positive(previous)?previous:null,series,start,end,
+    delayed:meta.exchangeDataDelayedBy>0,closed:['CLOSED','PRE','PREPRE','POST','POSTPOST'].includes(meta.marketState)}
+}
+
+// Keep response bodies, URLs and exception text out of both the cache and UI.
+export function stockIssues(cache,ticker,currency,now=Date.now()){
+  if(!/^[A-Z]{3}$/.test(currency))return [{code:currency,reason:'unsupported'}]
+  const issues=[]
+  for(const code of [ticker,fxSymbol(currency)]){
+    if(!code)continue
+    const q=cache.stocks?.[code]
+    const invalid=q&&invalidQuote(q,now)
+    const retry=cache.stockRetry>now?cache.stockRetry:null
+    const issue=cache.stockErrors?.[code]||
+      (retry&&(!q||invalid)?{reason:'http',status:cache.stockStatus}:invalid)
+    if(issue)issues.push({...issue,code,retry,cached:!!q&&!invalid})
+  }
+  return issues
 }
 export async function refreshStocks(tickers,currency,cache,get,days=1,force=false,valid=()=>true,historyOnly=false){
   if(!/^[A-Z]{3}$/.test(currency))return 0
   const [range,interval]=chartPeriod(days)
   const codes=[...new Set(tickers.filter(s=>typeof s==='string'&&tickerPattern.test(s)))]
   if(!codes.length)return 0
-  if(!cache.stocks)cache.stocks={}
-  const entries=cache.stocks
+  const entries=cache.stocks??={}
+  const errors=cache.stockErrors??={}
   const fx=fxSymbol(currency)
   async function fetchOne(code){
     const now=Date.now(), old=entries[code]
-    if(!force&&old?.range===range&&now-old.checked<minute&&now>=old.checked&&now-old.time<5*minute)return true
+    if(!force&&!errors[code]&&old?.range===range&&now-old.checked<minute&&now>=old.checked&&!invalidQuote(old,now))return true
     if(!valid()||cache.stockRetry>now)return false
     let quote
     try{
       const data=await get(provider+code+'?interval='+interval+'&range='+range)
       quote=parseChart(data,code,Date.now(),range,fx===code)
     }catch(e){
-      if([401,403,429].includes(e.status)){
-        cache.stockRetry=Date.now()+Math.max(minute,e.retryAfterMs||0)
-        cache.stockStatus=e.status
+      const status=e?.status
+      quote=Number.isInteger(status)&&status>=100&&status<=599?{reason:'http',status}:
+        {reason:e instanceof SyntaxError?'format':'network'}
+      if(valid()&&[401,403,429].includes(status)){
+        const until=Date.now()+Math.max(minute,positive(e.retryAfterMs)?e.retryAfterMs:0)
+        if(!(cache.stockRetry>until)){cache.stockRetry=until;cache.stockStatus=status}
       }
     }
     if(!valid())return false
-    if(!quote){
-      if(!historyOnly&&entries[code]===old)delete entries[code]
+    if(quote.reason){
+      // An unsuccessful refresh doesn't invalidate the last verified trade.
+      if(entries[code]===old&&(!historyOnly||invalidQuote(old,now)))errors[code]={...quote,checked:Date.now()}
       return false
     }
     const latest=entries[code]
-    if(latest?.time>quote.time){
+    if(latest?.time>quote.time&&!invalidQuote(latest,now)){
       const newer={...latest}
       mergeBars(quote,newer,now)
       quote=newer
     }else mergeBars(latest,quote,now)
     entries[code]=quote
+    delete errors[code]
     return true
   }
-  if(fx&&!await fetchOne(fx))return 0
+  // A missing conversion rate must not prevent the stock lookups themselves.
+  const targets=fx?[fx,...codes]:codes
   let next=0,hits=0
   async function worker(){
-    while(next<codes.length&&valid()){
-      if(await fetchOne(codes[next++]))hits++
+    while(next<targets.length&&valid()){
+      const code=targets[next++]
+      if(await fetchOne(code)&&code!==fx)hits++
     }
   }
   await Promise.all([worker(),worker()])
-  const keys=Object.keys(entries).sort((a,b)=>entries[b].checked-entries[a].checked)
-  for(const key of keys.slice(160))delete entries[key]
-  return hits
+  for(const records of [entries,errors]){
+    const keys=Object.keys(records).sort((a,b)=>records[b].checked-records[a].checked)
+    for(const key of keys.slice(160))delete records[key]
+  }
+  return fx&&invalidQuote(entries[fx],Date.now())?0:hits
 }
 export function stockQuote(cache,ticker,currency,now=Date.now()){
   const stock=cache.stocks?.[ticker]
   const fx=currency==='USD'?null:cache.stocks?.[fxSymbol(currency)]
-  const fresh=(item,age)=>positive(item?.price)&&item.time<=now+minute&&now-item.time<=age*minute
-  if(!fresh(stock,5)||currency!=='USD'&&!fresh(fx,60))return null
+  if(invalidQuote(stock,now)||currency!=='USD'&&invalidQuote(fx,now))return null
+  const session=stock.start>0&&stock.end>stock.start
+  const closed=stock.closed||session&&(now<stock.start||now>=stock.end)
+  const stockStatus=closed?'closed':stock.delayed||now-stock.time>5*minute?'delayed':null
+  const fxDelayed=!!fx&&(fx.delayed||now-fx.time>60*minute)
   const price=stock.price*(fx?.price??1)
   const change=positive(stock.previous)?(stock.price/stock.previous-1)*100:null
   const series=[]
@@ -218,5 +266,5 @@ export function stockQuote(cache,ticker,currency,now=Date.now()){
   const time=Math.max(stock.time,fx?.time||0)
   if(series[series.length-1]?.[0]===time)series.pop()
   series.push([time,price])
-  return {price,time,series,change,sourceTime:stock.time,fxTime:fx?.time}
+  return {price,time,series,change,sourceTime:stock.time,fxTime:fx?.time,stockStatus,fxDelayed}
 }

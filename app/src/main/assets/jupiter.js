@@ -1,0 +1,492 @@
+import {base58,base64,hex,sha256,ed25519,getProgramDerivedAddress,getTransactionEncoder,getTransactionDecoder,getCompiledTransactionMessageDecoder} from './vendor/protocol.js'
+import {SOL,SOL_MINT,check,solKey,t,raw,ratePrice,units,power,integer,ceil,textBytes,params,unitPrice} from './trade-core.js'
+import {tokenPrograms} from './spl.js'
+
+const recurring='/recurring/v1'
+const v2='/trigger/v2',v1='/trigger/v1',swap='/swap/v2'
+const maxSol=(1n<<64n)-1n
+const same=(a,b)=>a.length===b.length&&a.every((b1,i)=>b1===b[i])
+const uuid=s=>typeof s==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(s)
+const expired=till=>check(Date.now()<till,t('委託已過期，請重新預覽。','Order expired. Preview again.'))
+const safeId=value=>typeof value==='string'&&value.length>0&&value.length<128
+async function rpc(api,method,params){
+  const res=await api('solana','/',{jsonrpc:'2.0',id:1,method,params})
+  check(!res.error&&res.result&&res.id===1,t('Solana 節點未能核對資料。','Solana RPC check failed.'))
+  return res.result.value
+}
+export async function searchTokens(api,query){
+  check(/^[A-Za-z0-9 ._-]{1,48}$/.test(query))
+  const results=await api('jup','/tokens/v2/search?'+params({query}))
+  return results.filter(a=>a.isVerified===true&&solKey(a.id)&&/^[A-Za-z0-9.$_-]{1,22}$/.test(a.symbol)&&
+    Number.isInteger(a.decimals)&&a.decimals>=0&&a.decimals<=18)
+    .map(a=>({id:a.id,d:a.decimals,symbol:a.symbol,stock:a.tags?.some(x=>['xstocks','stocks','equities'].includes(x))||false}))
+}
+export async function mintInfo(api,mint){
+  check(solKey(mint))
+  if(mint===SOL_MINT)return {d:9}
+  const result=await rpc(api,'getAccountInfo',[mint,{encoding:'jsonParsed',commitment:'confirmed'}])
+  const parsed=result?.data?.parsed
+  check(tokenPrograms.includes(result?.owner)&&parsed?.type==='mint'&&parsed.info?.isInitialized===true)
+  const d=integer(parsed.info.decimals,0,18)
+  const state=parsed.info.extensions?.find(e=>e.extension==='scaledUiAmountConfig')?.state
+  if(!state)return {d}
+  const multiplier=String(Number(state.newMultiplierEffectiveTimestamp)*1000<=Date.now()?state.newMultiplier:state.multiplier)
+  return {d,multiplier:raw(multiplier,18)}
+}
+export async function solBalance(api,owner,asset){
+  if(asset.id===SOL_MINT){
+    const n=await rpc(api,'getBalance',[owner,{commitment:'confirmed'}])
+    return BigInt(integer(n))
+  }
+  const items=await rpc(api,'getTokenAccountsByOwner',[owner,{mint:asset.id},{encoding:'jsonParsed',commitment:'confirmed'}])
+  return items.reduce((sum,r)=>{
+    const a=r.account?.data?.parsed?.info
+    check(a.owner===owner&&a.mint===asset.id&&a.tokenAmount?.decimals===asset.d&&/^\d+$/.test(a.tokenAmount.amount))
+    return a.state==='initialized'?sum+BigInt(a.tokenAmount.amount):sum
+  },0n)
+}
+
+export async function quoteSwap(api,x,owner){
+  const query={inputMint:x.input.id,outputMint:x.output.id,amount:String(x.amount),slippageBps:x.bps}
+  if(owner)query.taker=owner
+  const r=await api('jup',swap+'/order?'+params(query))
+  return verifyQuote(r,x,owner)
+}
+function verifyQuote(r,x,owner){
+  check(!r.error&&!r.errorCode,t('無可用報價或餘額不足。','No quote or insufficient funds.'))
+  check(r.inputMint===x.input.id&&r.outputMint===x.output.id&&r.swapMode==='ExactIn'&&
+    r.inAmount===String(x.amount)&&(!owner||r.taker===owner))
+  const out=raw(r.outAmount,0,maxSol),min=raw(r.otherAmountThreshold,0,maxSol)
+  const bps=integer(r.slippageBps,0,x.bps)
+  check(min<=out&&min>=out*BigInt(10000-bps)/10000n)
+  const lines=[[t('預估收到','Est. proceeds'),units(out,x.output.d)+' '+x.output.symbol],
+    unitPrice(x,out),[t('最低收到','Minimum'),units(min,x.output.d)+' '+x.output.symbol],
+    [t('滑價上限','Max slippage'),r.slippageBps/100+'%'],[t('路由','Route'),r.router||'Jupiter']]
+  if(r.feeBps!=null)lines.push([t('路由費率','Route fee'),integer(r.feeBps,0,10000)/100+'%'])
+  if(r.priceImpact!=null&&Number.isFinite(+r.priceImpact))lines.push([t('價格影響','Price impact'),Number(r.priceImpact).toFixed(3)+'%'])
+  if(r.rentFeeLamports)lines.push([t('帳戶租金','Rent'),units(integer(r.rentFeeLamports),9)+' SOL'])
+  return {r,out,min,lines}
+}
+export async function solStatus(api,id){
+  check(typeof id==='string'&&id.length<=88&&base58.decode(id).length===64)
+  const [status]=await rpc(api,'getSignatureStatuses',[[id],{searchTransactionHistory:true}])
+  if(!['confirmed','finalized'].includes(status?.confirmationStatus))return {pending:true}
+  return {pending:false,failed:status.err!==null}
+}
+export function swapDeadline(expireAt,now=Date.now()){
+  const cap=now+20000
+  if(expireAt==null)return cap
+  const end=/^\d+$/.test(expireAt)?Number(expireAt)*(Number(expireAt)<1e12?1000:1):Date.parse(expireAt)
+  check(Number.isFinite(end)&&end>now,t('報價已過期，請重新預覽。','Quote expired. Preview again.'))
+  return Math.min(cap,end)
+}
+
+// V1 exact rate is expressed as integer input/output totals. Round in the user's favour.
+export function exactTerms(x,price,days,now=Date.now()){
+  const p=raw(price,18)
+  const want=x.buy?ceil(x.amount*power(18+x.output.d),p*power(x.input.d)):
+    ceil(x.amount*p*power(x.output.d),power(18+x.input.d))
+  check(want>0n&&want<=maxSol)
+  return {makingAmount:String(x.amount),takingAmount:String(want),expiredAt:String(Math.floor(now/1000)+integer(days,1,365)*86400)}
+}
+export function triggerTerms(x,form,now=Date.now()){
+  const lines=[],body={inputMint:x.input.id,outputMint:x.output.id,inputAmount:String(x.amount)}
+  if(x.mode==='dca'){
+    const orderCount=integer(form.count,2,100000),intervalSeconds=integer(form.interval,1,525600)*60
+    const each=x.amount/BigInt(orderCount)
+    check(each>0n)
+    Object.assign(body,{orderType:'time_based',orderCount,intervalSeconds})
+    lines.push([t('執行次數','Rounds'),orderCount],[t('間隔（分鐘）','Interval (min)'),intervalSeconds/60],
+      [t('每期投入，餘數併入末期','Per round, remainder in last'),units(each,x.input.d)+' '+x.input.symbol])
+    if(form.min||form.max){
+      body.orderType='price_conditional'
+      body.triggerMint=x.base.id
+      if(form.min)body.minPriceUsd=ratePrice(form.min)
+      if(form.max)body.maxPriceUsd=ratePrice(form.max)
+      check(!(form.min&&form.max)||body.minPriceUsd<body.maxPriceUsd,t('下限必須小於上限。','Minimum must be below maximum.'))
+      lines.push([x.base.symbol+' · USD',(form.min||'—')+' – '+(form.max||'—')])
+    }
+    if(form.start){
+      const time=Date.parse(form.start)
+      check(time>now&&time<=now+30*86400000,t('開始時間需在未來 30 天內。','Start within the next 30 days.'))
+      body.beginFillAt=new Date(time).toISOString()
+    }
+    lines.push([t('開始','Start'),body.beginFillAt||t('立即','Now')],[t('滑價','Slippage'),t('由 Jupiter 每期決定','Set by Jupiter each round')])
+  }else{
+    check(x.mode==='trigger'&&['single','oco','otoco','trail'].includes(form.variant))
+    const type=form.variant==='trail'?'single':form.variant
+    Object.assign(body,{orderType:type,triggerMint:x.base.id,expiresAt:now+integer(form.days,1,365)*86400000})
+    if(type!=='oco'){
+      const trailing=form.variant==='trail'
+      body.triggerCondition=trailing?(x.buy?'above':'below'):form.condition
+      check(['above','below'].includes(body.triggerCondition))
+      body.slippageBps=x.bps
+      if(trailing)body.trailingBps=integer(form.trail,50,9000)
+      else body.triggerPriceUsd=ratePrice(form.price)
+      lines.push([x.base.symbol+' · '+(body.triggerCondition==='below'?t('跌至','Below'):t('升至','Above')),
+        trailing?t('移動觸發 ','Trailing ')+body.trailingBps/100+'%':form.price+' USD'])
+    }
+    if(type!=='single'){
+      check(type===(x.buy?'otoco':'oco'))
+      body.tpPriceUsd=ratePrice(form.tp)
+      body.slPriceUsd=ratePrice(form.sl)
+      check(body.tpPriceUsd>body.slPriceUsd,t('停利價需高於停損價。','Take profit must exceed stop loss.'))
+      body.tpSlippageBps=x.bps
+      body.slSlippageBps=x.bps
+      lines.push([t('停利 / 停損','TP / SL'),form.tp+' / '+form.sl+' USD'])
+    }
+    lines.push([t('到期','Expires'),new Date(body.expiresAt).toLocaleString()],
+      [t('滑價上限','Max slippage'),x.bps/100+'%'])
+  }
+  return {body,lines}
+}
+
+const tokenSystem='11111111111111111111111111111111'
+const associated='ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL'
+const compute='ComputeBudget111111111111111111111111111111'
+const limitProgram='j1o2qRpjcyUwEvwtcfhEQefh773ZgjxcVRry7LDqg5X'
+const u64=(data,offset)=>new DataView(data.buffer,data.byteOffset,data.byteLength).getBigUint64(offset,true)
+async function ata(owner,mint,program){
+  const [id]=await getProgramDerivedAddress({programAddress:associated,seeds:[owner,program,mint].map(x=>base58.decode(x))})
+  return id
+}
+// Trigger V2 may create separate SPL accounts for each order, including both legs of OTOCO.
+function accountRent(data,code,destination,terms){
+  check(terms.vault&&solKey(destination)&&[terms.deposit,terms.takeProfit].includes(destination))
+  let start=4
+  if(code===3){
+    const seedBytes=u64(data,36)
+    check(seedBytes<=32n)
+    start=44+Number(seedBytes)
+    const key=sha256(new Uint8Array([...data.slice(4,36),...data.slice(44,start),...data.slice(start+16)]))
+    check(base58.encode(key)===destination)
+  }
+  check((code===0||code===3)&&data.length===start+48&&u64(data,start+8)>=165n&&
+    u64(data,start+8)<=1024n&&tokenPrograms.includes(base58.encode(data.slice(start+16))))
+  const rent=u64(data,start)
+  check(rent<=10000000n)
+  return rent
+}
+// Validate the current simulated balance changes, including routed instructions
+// and v0 lookup tables. Never broadcast from RPC. Fail closed on incomplete data.
+export function checkSwapEffects(sim,owner,slot,x,minimum,fee,rent){
+  const failed=t('無法核對模擬結果、金額或額外授權，已停止簽署。','Could not verify simulation, amounts or permissions. Signing stopped.')
+  check(sim?.err===null&&Array.isArray(sim.preTokenBalances)&&Array.isArray(sim.postTokenBalances)&&
+    Array.isArray(sim.innerInstructions)&&(sim.fee==null||sim.fee===fee),failed)
+  for(const group of sim.innerInstructions){
+    for(const ix of group.instructions){
+      if(tokenPrograms.includes(ix.programId)){
+        const {type,info}=ix.parsed||{}
+        check(['transfer','transferChecked','transferCheckedWithFee','syncNative','closeAccount',
+          'initializeImmutableOwner','getAccountDataSize','initializeAccount','initializeAccount2','initializeAccount3',
+          'mintTo','mintToChecked','burn','burnChecked'].includes(type),failed)
+        if(type==='closeAccount'&&(info?.owner===owner||info?.authority===owner))check(info.destination===owner,failed)
+      }
+      if(ix.programId===tokenSystem&&ix.parsed?.info?.source===owner)
+        check(['transfer','createAccount','createAccountWithSeed'].includes(ix.parsed.type),failed)
+    }
+  }
+  const delta=new Map()
+  for(const [list,sign] of [[sim.preTokenBalances,-1n],[sim.postTokenBalances,1n]]){
+    for(const row of list){
+      check(solKey(row.owner)&&solKey(row.mint)&&/^\d+$/.test(row.uiTokenAmount?.amount),failed)
+      if(row.owner===owner)delta.set(row.mint,(delta.get(row.mint)||0n)+sign*BigInt(row.uiTokenAmount.amount))
+    }
+  }
+  for(const [mint,amount] of delta)if(mint!==x.input.id)check(amount>=0n,failed)
+  const before=sim.preBalances?.[slot],after=sim.postBalances?.[slot]
+  check(Number.isSafeInteger(before)&&Number.isSafeInteger(after),failed)
+  const sol=BigInt(after)-BigInt(before)+BigInt(slot===0?fee:0)
+  if(x.input.id===SOL_MINT)check(sol<=-x.amount&&sol>=-x.amount-rent&&(delta.get(SOL_MINT)||0n)>=0n,failed)
+  else check(delta.get(x.input.id)===-x.amount&&sol>=-rent,failed)
+  if(x.output.id===SOL_MINT)check(sol>=minimum,failed)
+  else check(delta.get(x.output.id)>=minimum,failed)
+}
+
+// Check the signing slot, lamport transfers, SPL authority operations and V1 terms locally.
+export async function inspectSolana(tx,owner,terms={}){
+  const m=getCompiledTransactionMessageDecoder().decode(tx.messageBytes),keys=m.staticAccounts
+  const slot=keys.slice(0,m.header.numSignerAccounts).indexOf(owner)
+  check(slot>=0&&m.instructions.length>0&&tx.signatures[owner]===null)
+  const {x,limit,cancel,vault}=terms
+  let match=false,route=false,funded=false,transferred=0n,tokenDebits=0n,rent=0n
+  const orderProgram=terms.recurring?'DCA265Vj8a9CEuX1eb1LWRnDT7uK6q1xMipnNyatn23M':limitProgram
+  for(const ins of m.instructions){
+    const program=keys[ins.programAddressIndex],accounts=(ins.accountIndices||[]).map(i=>keys[i]),data=ins.data||new Uint8Array()
+    check(program)
+    const utility=[tokenSystem,...tokenPrograms,associated,compute].includes(program)
+    if(program===tokenSystem&&accounts.includes(owner)&&accounts[0]!==owner)
+      check(accounts[1]===owner&&data.length===12&&data[0]===2)
+    if(limit||cancel)check(utility||program===orderProgram)
+    if(!utility&&accounts.includes(owner)&&data.length){
+      route=true
+      if(vault&&accounts.includes(vault)&&accounts.includes(terms.deposit))funded=true
+    }
+    if(program===tokenSystem&&accounts[0]===owner){
+      const code=new DataView(data.buffer,data.byteOffset,data.byteLength).getUint32(0,true)
+      if(code===0||code===3){
+        rent+=accountRent(data,code,accounts[1],terms)
+        check(rent<=20000000n)
+        continue
+      }
+      check(code===2&&data.length===12&&x?.input.id===SOL_MINT)
+      transferred+=u64(data,4)
+      check(transferred<=x.amount)
+      if(vault&&accounts[1]&&[vault,terms.deposit,await ata(vault,SOL_MINT,tokenPrograms[0])].includes(accounts[1])){
+        check(transferred===x.amount)
+        funded=true
+      }else check(accounts[1]===await ata(owner,SOL_MINT,tokenPrograms[0]))
+    }
+    if(tokenPrograms.includes(program)){
+      check([1,3,9,12,16,17,18,21,22].includes(data[0]))
+      if(data[0]===9&&accounts[2]===owner)check(accounts[1]===owner&&accounts[0]===await ata(owner,SOL_MINT,program))
+      if([3,12].includes(data[0])&&accounts[data[0]===3?2:3]===owner){
+        tokenDebits+=u64(data,1)
+        check(vault&&x&&accounts[0]===await ata(owner,x.input.id,program)&&tokenDebits===x.amount)
+        if(data[0]===12)check(accounts[1]===x.input.id&&data[9]===x.input.d)
+        const dest=accounts[data[0]===3?1:2]
+        check(dest&&dest===(terms.deposit||await ata(vault,x.input.id,program)))
+        funded=true
+      }
+    }
+    if(program===orderProgram){
+      check(!match)
+      if(limit)check(accounts[0]===owner&&accounts[1]===owner&&accounts[2]===terms.order&&
+        accounts[7]===x.input.id&&accounts[8]===x.output.id&&hex.encode(data.slice(0,8))==='856e4aaf709ff59f'&&
+        u64(data,16)===x.amount&&u64(data,24)===BigInt(limit.takingAmount)&&
+        data[32]===1&&u64(data,33)===BigInt(limit.expiredAt))
+      if(cancel)check(accounts.includes(cancel)&&accounts.includes(owner))
+      match=true
+    }
+  }
+  if(limit||cancel)check(match)
+  if(x?.mode==='market')check(route)
+  if(vault)check(funded)
+  if(rent&&terms.lines)terms.lines.push([t('新代幣帳戶租金','New token account rent'),units(rent,9)+' SOL'])
+  return slot
+}
+export async function signSolana(wallet,transaction,terms){
+  const tx=getTransactionDecoder().decode(base64.decode(transaction))
+  await inspectSolana(tx,wallet.account,terms)
+  const message=tx.messageBytes
+  wallet.valid()
+  const reply=await (wallet.signTransaction?wallet.signTransaction(transaction):wallet.request('solana_signTransaction',{transaction}))
+  wallet.valid()
+  let sig
+  if(reply.transaction||reply.signedTransaction){
+    const signed=getTransactionDecoder().decode(base64.decode(reply.transaction||reply.signedTransaction))
+    check(same(message,signed.messageBytes))
+    sig=signed.signatures[wallet.account]
+  }else sig=base58.decode(reply.signature)
+  check(sig?.length===64&&ed25519.verify(sig,message,base58.decode(wallet.account)))
+  return base64.encode(getTransactionEncoder().encode({...tx,signatures:{...tx.signatures,[wallet.account]:sig}}))
+}
+
+export class Jupiter {
+  constructor(api,wallet){this.api=api;this.wallet=wallet}
+  async authenticate(){
+    const {wallet,api}=this
+    wallet.valid()
+    check(!wallet.methods||wallet.methods.includes('solana_signMessage'),t('此錢包不支援登入訊息，仍可使用市價交易。','No message signing. Market swaps are available.'))
+    const owner=wallet.account
+    const r=await api('jup',v2+'/auth/challenge',{walletPubkey:owner,type:'message'})
+    const prefix='Sign this message to authenticate with Jupiter that you are the owner of '+owner+'.\n\nThis challenge expires at '
+    check(r.type==='message'&&r.challenge.startsWith(prefix)&&
+      /^[\dT:.Z-]+ with the nonce of [a-f0-9-]{36}\.$/i.test(r.challenge.slice(prefix.length)))
+    const bytes=textBytes(r.challenge)
+    const message=base58.encode(bytes)
+    wallet.valid()
+    const {signature}=await (wallet.signMessage?wallet.signMessage(message):wallet.request('solana_signMessage',{pubkey:owner,message}))
+    wallet.valid()
+    check(ed25519.verify(base58.decode(signature),bytes,base58.decode(owner)))
+    const auth=await api('jup',v2+'/auth/verify',{type:'message',walletPubkey:owner,signature,authMode:'access_refresh'})
+    wallet.valid()
+    this.setAuth(auth)
+  }
+  setAuth(auth){
+    check(auth.accessToken&&auth.refreshToken&&Date.parse(auth.expiresAt)>Date.now())
+    this.auth=auth
+  }
+  logout(){
+    const token=this.auth?.refreshToken
+    this.auth=null
+    if(token)this.api('jup',v2+'/auth/logout',{refreshToken:token}).catch(()=>{})
+  }
+  async authorized(path,body,patch=false){
+    this.wallet.valid()
+    check(this.auth,t('請先簽署 Jupiter 登入訊息。','Sign the Jupiter login message first.'))
+    try{
+      if(Date.parse(this.auth.expiresAt)<Date.now()+60000){
+        const auth=await this.api('jup',v2+'/auth/refresh',{refreshToken:this.auth.refreshToken})
+        this.wallet.valid()
+        this.setAuth(auth)
+      }
+      return await this.api('jup',v2+path,body,this.auth.accessToken,patch)
+    }catch(e){if(e.status===401)this.logout();throw e}
+  }
+  async prepare(x,form){
+    const owner=this.wallet.account,api=this.api
+    this.wallet.valid()
+    const lines=[]
+    let r,execute,terms={x}
+    if(x.mode==='market'){
+      const quote=await quoteSwap(api,x,owner)
+      r=quote.r
+      terms.minimum=quote.min
+      lines.push(...quote.lines)
+      execute=signedTransaction=>api('jup',swap+'/execute',{signedTransaction,requestId:r.requestId,
+        ...(r.lastValidBlockHeight?{lastValidBlockHeight:String(r.lastValidBlockHeight)}:{})})
+    }else if(x.mode==='limit'){
+      const limit=exactTerms(x,form.price,form.days)
+      terms.limit=limit
+      r=await api('jup',v1+'/createOrder',{maker:owner,payer:owner,inputMint:x.input.id,outputMint:x.output.id,
+        params:limit,computeUnitPrice:'auto',wrapAndUnwrapSol:true})
+      check(solKey(r.order))
+      terms.order=r.order
+      lines.push([t('委託價','Limit'),form.price+' '+x.quote.symbol],
+        [t('指定收款量','Target output'),units(limit.takingAmount,x.output.d)+' '+x.output.symbol],
+        [t('到期','Expires'),new Date(+limit.expiredAt*1000).toLocaleString()])
+      execute=signedTransaction=>api('jup',v1+'/execute',{signedTransaction,requestId:r.requestId})
+    }else{
+      const {body,lines:conditions}=triggerTerms(x,form)
+      const dca=x.mode==='dca'
+      let vault
+      try{vault=await this.authorized('/vault')}
+      catch(e){
+        if(e.status!==404)throw e
+        vault=await this.authorized('/vault/register')
+      }
+      check(vault.userPubkey===owner&&solKey(vault.vaultPubkey))
+      terms.vault=vault.vaultPubkey
+      r=await this.authorized('/deposit/craft',{inputMint:x.input.id,outputMint:x.output.id,userAddress:owner,
+        amount:body.inputAmount,...(dca?{orderType:'dca'}:{orderType:'price',orderSubType:body.orderType})})
+      check(r.receiverAddress===terms.vault&&r.mint===x.input.id&&String(r.amount)===body.inputAmount&&r.tokenDecimals===x.input.d)
+      check(solKey(r.inputTokenAccount)&&r.inputTokenAccount!==owner)
+      terms.deposit=r.inputTokenAccount
+      if(body.orderType==='otoco'){
+        check(solKey(r.outputTokenAccount)&&r.outputTokenAccount!==r.inputTokenAccount)
+        terms.takeProfit=r.outputTokenAccount
+      }
+      lines.push(...conditions,[t('Privy 託管金庫','Privy custodial vault'),terms.vault])
+      lines.push([t('訂單存款帳戶','Order deposit account'),terms.deposit])
+      if(terms.takeProfit)lines.push([t('停利停損帳戶','TP / SL account'),terms.takeProfit])
+      execute=depositSignedTx=>this.authorized('/orders/'+(dca?'dca':'price'),{...body,userPubkey:owner,
+        depositRequestId:r.requestId,depositSignedTx})
+    }
+    return this.signingPlan(r,terms,lines,execute)
+  }
+  async signingPlan(r,terms,lines,execute){
+    const wallet=this.wallet
+    check(safeId(r.requestId)&&r.transaction,t('Jupiter 未提供可簽署的交易。','Jupiter returned no transaction.'))
+    const {transaction,requestId}=r,owner=wallet.account,api=this.api
+    const tx=getTransactionDecoder().decode(base64.decode(transaction))
+    const slot=await inspectSolana(tx,wallet.account,{...terms,lines})
+    const readFee=()=>rpc(api,'getFeeForMessage',[base64.encode(tx.messageBytes),{commitment:'processed'}])
+    const fee=await readFee()
+    check(Number.isSafeInteger(fee)&&fee>=0,t('區塊已過期或無法核對費用。','Expired blockhash or fee unavailable.'))
+    lines.push([t('本帳戶網路費（另計租金）','Your network fee, excl. rent'),units(slot===0?fee:0,9)+' SOL'])
+    const market=terms.x?.mode==='market',till=market?swapDeadline(r.expireAt):Date.now()+60000
+    const snapshot=()=>JSON.stringify([r.inputMint,r.outputMint,r.inAmount,r.outAmount,r.otherAmountThreshold,
+      r.slippageBps,r.rentFeeLamports,r.lastValidBlockHeight,r.expireAt,terms.x?.bps])
+    const expected=snapshot()
+    let used=false
+    return {lines,till,async send(){
+      check(!used)
+      used=true
+      wallet.valid()
+      expired(till)
+      check(wallet.account===owner&&(!wallet.chain||wallet.chain===SOL)&&r.transaction===transaction&&requestId===r.requestId)
+      const costs=readFee()
+      if(market){
+        const simulation=rpc(api,'simulateTransaction',[transaction,{encoding:'base64',sigVerify:false,
+          replaceRecentBlockhash:false,commitment:'processed',innerInstructions:true}])
+        const [current,sim]=await Promise.all([costs,simulation])
+        check(current===fee&&expected===snapshot())
+        check(verifyQuote(r,terms.x,owner).min===terms.minimum)
+        checkSwapEffects(sim,owner,slot,terms.x,terms.minimum,fee,BigInt(integer(r.rentFeeLamports??0,0,20000000)))
+      }else check(await costs===fee)
+      wallet.valid()
+      expired(till)
+      const signed=await signSolana(wallet,transaction,terms)
+      wallet.valid()
+      expired(till)
+      let res
+      try{res=await execute(signed)}
+      catch(e){
+        const first=Object.values(getTransactionDecoder().decode(base64.decode(signed)).signatures)[0]
+        if(first)return {id:base58.encode(first),chain:SOL,pending:true}
+        throw Error(e.message+' '+t('送出結果未知，請先查訂單及鏈上紀錄，切勿重複送出。','Unknown result. Check orders and chain before retrying.'))
+      }
+      if(res.status==='Failed')return {id:res.signature||r.requestId,failed:true,chain:SOL}
+      if(res.status==='Success'&&safeId(res.signature))return {id:res.signature,chain:SOL}
+      check(uuid(res.id)&&safeId(res.txSignature),t('結果未知，請先查訂單再操作。','Unknown outcome. Check orders before retrying.'))
+      return {id:res.txSignature,order:res.id,pending:res.depositConfirmed!==true,chain:SOL}
+    }}
+  }
+  async list(kind,past,page=1){
+    const user=this.wallet.account
+    this.wallet.valid()
+    const dcaV1=kind==='recurring',legacy=kind==='limit'||dcaV1
+    const r=dcaV1?await this.api('jup',recurring+'/getRecurringOrders?'+params({user,orderStatus:past?'history':'active',page,recurringType:'time',includeFailedTx:false})):legacy?await this.api('jup',v1+'/getTriggerOrders?'+params({user,orderStatus:past?'history':'active',page})):
+      await this.authorized('/orders/history'+(kind==='dca'?'/dca':'')+'?'+params({state:past?'past':'active',limit:20,offset:(page-1)*20}))
+    if(dcaV1)r.orders=r.time
+    check(Array.isArray(r.orders)&&(!legacy||r.user===user))
+    const orders=r.orders.map(o=>{
+      const id=legacy?o.orderKey:o.id
+      check(o.userPubkey===user&&solKey(o.inputMint)&&solKey(o.outputMint)&&(legacy?solKey(id):uuid(id)))
+      const state=o.orderState||o.state||o.status||(past?'closed':'active')
+      if(dcaV1){
+        const left=BigInt(o.rawInDeposited)-BigInt(o.rawInUsed)-BigInt(o.rawInWithdrawn)
+        check(left>=0n)
+        Object.assign(o,{inputAmountInitial:o.rawInDeposited,inputAmountRemaining:String(left),outputAmountTotal:o.rawOutReceived})
+      }
+      return {...o,id,kind,state,canCancel:!past&&(legacy||['open','pending_withdraw','ready_to_cancel','active','withdrawing'].includes(state))}
+    })
+    return {orders,more:legacy?r.totalPages>page:r.pagination?.total>page*20}
+  }
+  updatePlan(order,fields){
+    const {id,orderType}=order
+    check(order.kind==='trigger'&&order.state==='open'&&order.userPubkey===this.wallet.account&&uuid(id))
+    check(['single','oco','otoco'].includes(orderType))
+    const body={orderType},lines=[[t('訂單編號','Order'),id]]
+    if(orderType!=='oco'){
+      if(order.trailingBps){
+        body.trailingBps=integer(fields.trail,50,9000)
+        lines.push([t('追蹤距離','Trail'),body.trailingBps/100+'%'])
+      }else{
+        body.triggerPriceUsd=ratePrice(fields.price)
+        lines.push([t('觸發價','Trigger'),body.triggerPriceUsd+' USD'])
+      }
+    }
+    if(orderType==='single'&&fields.bps){
+      body.slippageBps=integer(fields.bps,1,500)
+      lines.push([t('滑價上限','Max slippage'),body.slippageBps/100+'%'])
+    }
+    if(orderType!=='single'){
+      body.tpPriceUsd=ratePrice(fields.tp)
+      body.slPriceUsd=ratePrice(fields.sl)
+      check(body.tpPriceUsd>body.slPriceUsd)
+      lines.push(['TP / SL',body.tpPriceUsd+' / '+body.slPriceUsd+' USD'])
+    }
+    return {lines,update:true,send:async()=>{
+      const result=await this.authorized('/orders/price/'+id,body,true)
+      check(result.id===id)
+      return {id,updated:true,chain:SOL}
+    }}
+  }
+  // A V2 cancellation changes server state, so only initiate after explicit confirmation.
+  async cancel(order){
+    const {kind,id}=order,dcaV1=kind==='recurring',legacy=kind==='limit'||dcaV1,owner=this.wallet.account
+    this.wallet.valid()
+    check(order.canCancel&&order.userPubkey===owner&&(legacy?solKey(id):uuid(id)))
+    const route='/orders/'+(kind==='dca'?'dca':'price')
+    const r=dcaV1?await this.api('jup',recurring+'/cancelOrder',{user:owner,order:id,recurringType:'time'}):legacy?await this.api('jup',v1+'/cancelOrder',{maker:owner,order:id,computeUnitPrice:'auto'}):
+      await this.authorized(route+'/cancel/'+id,{})
+    check(legacy||r.id===id)
+    const lines=[[t('訂單編號','Order'),id],[t('退回資產','Refund mint'),order.inputMint]]
+    if(r.refundAmount)lines.push([t('退回最小單位','Refund in atomic units'),r.refundAmount])
+    return this.signingPlan(r,legacy?{cancel:id,recurring:dcaV1}:{},lines,signedTransaction=>legacy?
+      this.api('jup',(dcaV1?recurring:v1)+'/execute',{signedTransaction,requestId:r.requestId}):
+      this.authorized(route+'/confirm-cancel/'+id,{signedTransaction,cancelRequestId:r.requestId}))
+  }
+}
