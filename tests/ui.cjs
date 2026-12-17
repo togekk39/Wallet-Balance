@@ -2110,6 +2110,9 @@ solana:
    assert.deepEqual(JSON.parse(detail.symbols),['^GSPC'])
    await p.evaluate(token=>window.onIndexEvent(token,'ticks',0,[{code:'^GSPC',price:6350.25,time:Date.now()}]),detail.token)
    await p.locator('.big').filter({hasText:'6,350.25'}).waitFor()
+   // Only opening a detail chart needs history, not the live board.
+   assert.equal(count('indexPrice'),http+1)
+   assert.match(records.filter(([op])=>op==='indexPrice').at(-1)[1],/%5EGSPC\?interval=1m&range=5d$/)
    assert(await p.evaluate(()=>goBack()))
    assert.deepEqual(JSON.parse(await p.evaluate(()=>window.indexRequests.at(-1).symbols)),ids)
    await click('indexSettings')
@@ -2437,7 +2440,7 @@ solana:
  }
 
  // Public indices and bulletin feeds have independent consent and never use wallet queries.
- const baseRequests=count('query'),basePrices=count('price')
+ const baseRequests=count('query'),basePrices=count('price'),baseIndices=count('indexPrice')
  const profile={raw:`fiat: [TWD]\ninclude_sol_stake: true\nsolana:\n  addresses: [${owner}]\ntia:\n  addresses: [celestia1${'x'.repeat(38)}]\nethereum:\n  addresses: [0x${'a'.repeat(40)}]\n`,
     rows:[],dates:{},holdings:{tia:{'@native':142.37},solana:{'@native':2.8},ethereum:{'@native':1.1}},
     nativeDetails:{tia:{liquid:30,staked:100,unbonding:10,rewards:2.37,time:Date.now(),unlockAt:Date.now()+7*86400000},
@@ -2468,10 +2471,11 @@ solana:
  await p.setViewportSize({width:320,height:740})
  await load()
  await click('market')
- assert.equal(count('indexPrice')+count('bulletin'),0)
+ assert.equal(count('indexPrice'),baseIndices)
+ assert.equal(count('bulletin'),0)
  await click('indexSettings');await click('ok')
  await p.waitForSelector('.indexCard strong:text("6,280.42")')
- assert.equal(count('indexPrice'),7)
+ assert.equal(count('indexPrice'),baseIndices+7)
  await click('toggleIndices')
  await screen('indices-oled')
  await p.fill('#search','費半')
