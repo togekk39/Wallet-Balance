@@ -16,8 +16,8 @@ android {
         }
         minSdk = 26
         targetSdk = 35
-        versionCode = beta.isPresent() ? beta.get().toInteger() : 37
-        versionName = '1.7.6'
+        versionCode = beta.isPresent() ? beta.get().toInteger() : 38
+        versionName = '1.7.7'
     }
 
     sourceSets {
