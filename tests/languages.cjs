@@ -16,6 +16,7 @@ async function run(){
     return route.fulfill({path:path.join(dir,url.pathname)})
   })
   const languageFiles=fs.readdirSync(path.join(root,'packs')).filter(f=>f.startsWith('lang-'))
+  const {index}=await import('../app/src/main/assets/vendor/marks.js')
   const dict={en:read(path.join(dir,'strings.json')),'zh-TW':{}}
   for(const file of languageFiles)dict[file.slice(5,-5)]=read(path.join(root,'packs',file))
   let current='en',logos=true,failPack=false
@@ -65,8 +66,24 @@ async function run(){
       const width=await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)
       assert.equal(width,0,code+' '+tab)
       if(tab==='market'){
+        await page.locator('[data-action=viewMode][data-id=stock]').click()
+        await page.waitForSelector('.quoteSwitch')
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0,code+' watchlist prices')
+        await click('watchLists')
+        const fits=()=>page.locator('.sheet').evaluate(sheet=>sheet.scrollWidth<=sheet.clientWidth&&
+          sheet.querySelector('.body').scrollWidth<=sheet.querySelector('.body').clientWidth)
+        assert(await fits(),code+' lists')
+        await click('watchNew')
+        assert(await fits(),code+' new list')
+        await click('close')
         for(const action of ['watchAdd','watchEdit']){
+          assert.deepEqual(requests,[])
           await click(action)
+          if(action==='watchAdd'){
+            // AMD is the only visible suggestion outside the bundled logo set.
+            await page.waitForSelector('[data-action=watchPick][data-id="stock:AMD"] img')
+            assert.deepEqual(requests.splice(0),[['logos','marks-'+index['S-AMD']]])
+          }
           const fits=await page.locator('.watchEditor').evaluate(sheet=>
             [sheet,sheet.querySelector('#watchOptions')].every(el=>el.scrollWidth<=el.clientWidth))
           assert(fits,code+' '+action)

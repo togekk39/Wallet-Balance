@@ -244,7 +244,33 @@ const watchLabels={
   af:['Dophoulys','Voeg by','Verwyder','Skuif op','Skuif af','Die lys is leeg','Bygevoeg','teenoor sluiting','VSA-aandeel of ETF-simbool','Net die lys verander. Bates en transaksies bly behoue.'],
   yo:['Àtòjọ àkíyèsí','Fi kún','Yọ kúrò','Gbé sókè','Gbé sísàlẹ̀','Àtòjọ ṣófo','A ti fi kún','sí iye ìparí','Àmì ọjà US tàbí ETF','Àtòjọ nìkan ló yí padà. Ohun ìní àti ìdúnàádúrà wà bí wọ́n ti rí.']
 }
+const listLabels={
+  'zh-TW':['管理清單','新增清單','重新命名','刪除清單','已有同名清單，請換個名稱。'],
+  'zh-CN':['管理列表','新建列表','重命名','删除列表','已有同名列表，请更换名称。'],
+  en:['Manage watchlists','New watchlist','Rename','Delete watchlist','A watchlist with that name already exists.'],
+  ja:['リストの管理','リストを追加','名前を変更','リストを削除','同じ名前のリストがすでにあります。'],
+  ko:['관심 목록 관리','새 목록','이름 변경','목록 삭제','같은 이름의 목록이 이미 있습니다.'],
+  es:['Gestionar listas','Nueva lista','Cambiar nombre','Eliminar lista','Ya existe una lista con ese nombre.'],
+  fr:['Gérer les listes','Nouvelle liste','Renommer','Supprimer la liste','Une liste porte déjà ce nom.'],
+  de:['Listen verwalten','Neue Liste','Umbenennen','Liste löschen','Eine Liste mit diesem Namen ist bereits vorhanden.'],
+  it:['Gestisci elenchi','Nuovo elenco','Rinomina','Elimina elenco','Esiste già un elenco con questo nome.'],
+  pt:['Gerir listas','Nova lista','Renomear','Eliminar lista','Já existe uma lista com este nome.'],
+  nl:['Lijsten beheren','Nieuwe lijst','Naam wijzigen','Lijst verwijderen','Er bestaat al een lijst met deze naam.'],
+  pl:['Zarządzaj listami','Nowa lista','Zmień nazwę','Usuń listę','Lista o tej nazwie już istnieje.'],
+  ru:['Управление списками','Новый список','Переименовать','Удалить список','Список с таким названием уже существует.'],
+  tr:['Listeleri yönet','Yeni liste','Yeniden adlandır','Listeyi sil','Bu adda bir liste zaten var.'],
+  hi:['सूचियाँ प्रबंधित करें','नई सूची','नाम बदलें','सूची हटाएँ','इस नाम की सूची पहले से मौजूद है।'],
+  id:['Kelola daftar','Daftar baru','Ubah nama','Hapus daftar','Daftar dengan nama ini sudah ada.'],
+  vi:['Quản lý danh sách','Danh sách mới','Đổi tên','Xóa danh sách','Đã có danh sách trùng tên.'],
+  th:['จัดการรายการ','สร้างรายการ','เปลี่ยนชื่อ','ลบรายการ','มีรายการชื่อนี้อยู่แล้ว'],
+  ar:['إدارة القوائم','قائمة جديدة','إعادة التسمية','حذف القائمة','توجد قائمة بهذا الاسم بالفعل.'],
+  sw:['Dhibiti orodha','Orodha mpya','Badilisha jina','Futa orodha','Orodha yenye jina hili tayari ipo.'],
+  af:['Bestuur lyste','Nuwe lys','Hernoem','Skrap lys','Daar is reeds ’n lys met hierdie naam.'],
+  yo:['Ṣàkóso àwọn àkójọ','Àkójọ tuntun','Yí orúkọ padà','Pa àkójọ rẹ́','Àkójọ kan ti ní orúkọ yìí.']
+}
 export function watchText(){
-  const [title,add,remove,up,down,empty,added,close,ticker,hint]=watchLabels[locale==='es-419'?'es':locale]||watchLabels.en
-  return {title,add,remove,up,down,empty,added,close,ticker,hint}
+  const code=locale==='es-419'?'es':locale
+  const [title,add,remove,up,down,empty,added,close,ticker,hint]=watchLabels[code]||watchLabels.en
+  const [manage,create,rename,deleteList,duplicate]=listLabels[code]||listLabels.en
+  return {title,add,remove,up,down,empty,added,close,ticker,hint,manage,create,rename,deleteList,duplicate}
 }

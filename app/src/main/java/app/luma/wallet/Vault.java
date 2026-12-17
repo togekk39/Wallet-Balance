@@ -9,6 +9,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.security.KeyStore;
 import java.util.Arrays;
+import java.util.HashSet;
 import javax.crypto.*;
 import javax.crypto.spec.GCMParameterSpec;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -72,6 +73,27 @@ final class Vault {
             throw e;
         }
     }
+    private static void validateWatchlist(JSONObject watchlist) throws Exception {
+        if (watchlist.length()!=3 || !watchlist.getString("mode").matches("token|stock") ||
+            !(watchlist.opt("active") instanceof String)) throw new IOException();
+        JSONArray lists=watchlist.getJSONArray("lists");
+        HashSet<String> seen=new HashSet<>();
+        for (int i=0;i<lists.length();i++) {
+            JSONObject list=lists.getJSONObject(i);
+            if (list.length()!=4 || !(list.opt("id") instanceof String) || list.getString("id").isEmpty() ||
+                !seen.add(list.getString("id")) || !(list.opt("name") instanceof String) ||
+                list.getString("name").length()>48) throw new IOException();
+            for (String key:new String[]{"token","stock"}) {
+                JSONArray ids=list.getJSONArray(key);
+                for (int j=0;j<ids.length();j++) {
+                    Object id=ids.get(j);
+                    if (!(id instanceof String) || ((String)id).isEmpty()) throw new IOException();
+                }
+            }
+        }
+        String active=watchlist.getString("active");
+        if (seen.isEmpty() ? !active.isEmpty() : !seen.contains(active)) throw new IOException();
+    }
     // Only display settings, watchlists and local receipt decisions may change while
     // the service owns the profile. Patch the latest snapshot under the same lock.
     synchronized void updateDisplay(String value) throws Exception {
@@ -89,14 +111,7 @@ final class Vault {
         }
         JSONObject watchlist=patch.optJSONObject("watchlist");
         if (watchlist!=null) {
-            if (watchlist.length()!=3 || !watchlist.getString("mode").matches("token|stock")) throw new IOException();
-            for (String key:new String[]{"token","stock"}) {
-                JSONArray ids=watchlist.getJSONArray(key);
-                for (int i=0;i<ids.length();i++) {
-                    Object id=ids.get(i);
-                    if (!(id instanceof String) || ((String)id).isEmpty()) throw new IOException();
-                }
-            }
+            validateWatchlist(watchlist);
             profile.put("watchlist",watchlist);
             accepted++;
         }
