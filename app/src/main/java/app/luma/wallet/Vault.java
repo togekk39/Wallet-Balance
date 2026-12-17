@@ -9,6 +9,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.security.KeyStore;
 import java.util.Arrays;
+import java.util.HashSet;
 import javax.crypto.*;
 import javax.crypto.spec.GCMParameterSpec;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -72,8 +73,29 @@ final class Vault {
             throw e;
         }
     }
-    // Only display settings and local receipt decisions may change while the service owns the
-    // profile. Patch the latest committed snapshot under the same vault lock.
+    private static void validateWatchlist(JSONObject watchlist) throws Exception {
+        if (watchlist.length()!=3 || !watchlist.getString("mode").matches("token|stock") ||
+            !(watchlist.opt("active") instanceof String)) throw new IOException();
+        JSONArray lists=watchlist.getJSONArray("lists");
+        HashSet<String> seen=new HashSet<>();
+        for (int i=0;i<lists.length();i++) {
+            JSONObject list=lists.getJSONObject(i);
+            if (list.length()!=4 || !(list.opt("id") instanceof String) || list.getString("id").isEmpty() ||
+                !seen.add(list.getString("id")) || !(list.opt("name") instanceof String) ||
+                list.getString("name").length()>48) throw new IOException();
+            for (String key:new String[]{"token","stock"}) {
+                JSONArray ids=list.getJSONArray(key);
+                for (int j=0;j<ids.length();j++) {
+                    Object id=ids.get(j);
+                    if (!(id instanceof String) || ((String)id).isEmpty()) throw new IOException();
+                }
+            }
+        }
+        String active=watchlist.getString("active");
+        if (seen.isEmpty() ? !active.isEmpty() : !seen.contains(active)) throw new IOException();
+    }
+    // Only display settings, watchlists and local receipt decisions may change while
+    // the service owns the profile. Patch the latest snapshot under the same lock.
     synchronized void updateDisplay(String value) throws Exception {
         JSONObject profile = new JSONObject(read("profile"));
         JSONObject patch = new JSONObject(value);
@@ -85,6 +107,12 @@ final class Vault {
         }
         if (patch.optString("currency").matches("[A-Z]{3,5}")) {
             profile.put("currency", patch.getString("currency"));
+            accepted++;
+        }
+        JSONObject watchlist=patch.optJSONObject("watchlist");
+        if (watchlist!=null) {
+            validateWatchlist(watchlist);
+            profile.put("watchlist",watchlist);
             accepted++;
         }
         JSONArray exclusions=patch.optJSONArray("costExclusions");
@@ -104,7 +132,8 @@ final class Vault {
         if (accepted==0 || accepted!=patch.length()) throw new IOException();
         JSONObject display = new JSONObject().put("currency", profile.optString("currency", ""));
         for (String key:settings) display.put(key,profile.optBoolean(key));
-        // A currency change can follow a receipt edit before the next checkpoint.
+        // Preserve earlier edits when multiple patches precede one checkpoint.
+        if (profile.has("watchlist") && !profile.isNull("watchlist")) display.put("watchlist",profile.getJSONObject("watchlist"));
         if (profile.has("costExclusions")) display.put("costExclusions",profile.getJSONArray("costExclusions"));
         write("profile", profile.toString());
         pendingDisplay = display;

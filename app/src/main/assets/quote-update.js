@@ -54,7 +54,10 @@ export async function runQuoteUpdate(plan,cache,{get:request,save,report,stream,
     if(!tickers.length)return
     // Do not hold back an available stock quote for a slow token provider.
     try{
-      const n=await updateStocks(stream,tickers,unit,cache,get,days,true,valid,charts.some(([,ticker])=>ticker))
+      // A standalone watchlist stock has no matching issuer chart. Its
+      // detail view still needs historical bars, even after a live tick.
+      const history=basket===false||charts.some(([,ticker])=>ticker)
+      const n=await updateStocks(stream,tickers,unit,cache,get,days,true,valid,history)
       hits+=n
       await checkpoint()
     }finally{stream?.stop()}

@@ -4,7 +4,7 @@ import {canonicalId, stockAlias} from './quotes.js'
 
 const minute=60_000, day=86_400_000
 const positive=n=>Number.isFinite(n)&&n>0
-const tickerPattern=/^[A-Z]{1,6}(?:-[A-Z])?$/
+export const tickerPattern=/^[A-Z]{1,6}(?:-[A-Z])?$/
 export const spreadLimit=3
 const equalWeight=values=>values.length?values.reduce((a,b)=>a+b,0)/values.length:null
 
