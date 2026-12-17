@@ -42,7 +42,7 @@ public final class MainActivity extends Activity {
     private volatile boolean stocksAllowed;
     private volatile boolean indicesAllowed;
     private volatile boolean bulletinsAllowed;
-    private Consumer<String> watch;
+    private Consumer<String> watch, quoteWatch;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -109,6 +109,8 @@ public final class MainActivity extends Activity {
         super.onNewIntent(intent);
         if (SyncService.SHOW_SYNC.equals(intent.getAction()) && web != null) {
             web.evaluateJavascript("window.showWalletSync && window.showWalletSync()",null);
+        } else if (QuoteService.SHOW_QUOTES.equals(intent.getAction()) && web != null) {
+            web.evaluateJavascript("window.showQuotes && window.showQuotes()",null);
         }
     }
     @Override public void onBackPressed() {
@@ -130,6 +132,8 @@ public final class MainActivity extends Activity {
     private void disposeWeb() {
         SyncService.detach(watch);
         watch=null;
+        QuoteService.detach(quoteWatch);
+        quoteWatch=null;
         if (web!=null) {
             web.removeJavascriptInterface("Luma");
             ((ViewGroup)web.getParent()).removeView(web);
@@ -158,13 +162,26 @@ public final class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(code,permissions,grants);
-        if (code==23) SyncService.refreshNotification();
+        if (code==23) {
+            SyncService.refreshNotification();
+            QuoteService.refreshNotification();
+        }
     }
 
     private void syncCommand(int id, String op, String value) {
         if (isDestroyed() || web==null) return;
         try {
             switch (op) {
+                case "quoteStart":
+                    reply(id,true,QuoteService.start(this,value,pricesAllowed,stocksAllowed,indicesAllowed));
+                    askForNotifications();
+                    break;
+                case "quoteWatch":
+                    quoteWatch=result -> reply(id,true,result);
+                    QuoteService.watch(value,quoteWatch);
+                    break;
+                case "quoteCancel": QuoteService.cancel(value); reply(id,true,""); break;
+                case "quoteAck": QuoteService.acknowledge(value); reply(id,true,""); break;
                 case "syncStart":
                     String snapshot=SyncService.start(this,value);
                     reply(id,true,snapshot);
@@ -187,7 +204,7 @@ public final class MainActivity extends Activity {
                 default: throw new IOException();
             }
         } catch (Exception e) {
-            reply(id,false,"無法啟動同步，請回到 App 後再試。");
+            reply(id,false,op.startsWith("quote")?"Android 無法啟動背景服務。請回到 App 再試。":"無法啟動同步，請回到 App 後再試。");
         }
     }
 
@@ -287,6 +304,9 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public boolean openSync() {
             return SyncService.SHOW_SYNC.equals(getIntent().getAction());
         }
+        @JavascriptInterface public boolean openQuotes() {
+            return QuoteService.SHOW_QUOTES.equals(getIntent().getAction());
+        }
         @JavascriptInterface public boolean takeLaunchHint() {
             SharedPreferences prefs=getPreferences(MODE_PRIVATE);
             if (prefs.getBoolean("launchHintShown",false)) return false;
@@ -301,7 +321,12 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> picker(id,op,value));
                 return;
             }
-            if (op.startsWith("sync")) {
+            if ("quoteStart".equals(op)) {
+                // Drain queued screen saves before handing the price cache to the service.
+                disk.execute(() -> runOnUiThread(() -> syncCommand(id,op,value)));
+                return;
+            }
+            if (op.startsWith("sync") || op.startsWith("quote")) {
                 runOnUiThread(() -> syncCommand(id,op,value));
                 return;
             }
@@ -356,6 +381,10 @@ public final class MainActivity extends Activity {
                     String out="";
                     if (("profile".equals(op) || "clear".equals(op)) && SyncService.hasSession()) {
                         reply(id,false,"同步中，請等本機資料更新完成");
+                        return;
+                    }
+                    if (("prices".equals(op) || "clear".equals(op)) && QuoteService.hasSession()) {
+                        reply(id,false,"正在更新公開行情…");
                         return;
                     }
                     switch(op) {

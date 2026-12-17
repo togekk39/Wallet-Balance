@@ -134,8 +134,78 @@ async function run(){
      progress:(...args)=>window.workerEvent(...args)
    }
  })
+ // The quote service owns its own WebView and price cache even when the
+ // screen and chain worker are busy. Only the five market operations exist.
+ const quotesPage=await browser.newPage()
+ await quotesPage.route('**/*',assets)
+ quotesPage.on('pageerror',e=>errors.push(e.message))
+ let quoteRun,quoteListener,quoteSerial=0,quoteStarts=0,quoteHides=0
+ const publishQuotes=patch=>{
+   Object.assign(quoteRun,patch,{token:String(++quoteSerial)})
+   const reply=quoteListener
+   quoteListener=null
+   reply?.(JSON.stringify(quoteRun))
+ }
+ await quotesPage.exposeFunction('quoteCall',async(id,op,value)=>{
+   const current=quoteRun
+   if(current?.id!==id||current.finished)return null
+   if(op==='plan')return current.plan
+   if(op==='cache')return store.prices||''
+   if(op==='save'){
+     store.prices=value
+     current.checkpoint++
+     return ''
+   }
+   assert(['price','indexPrice'].includes(op),op)
+   const result=await native(op,value)
+   return current===quoteRun&&!current.finished?result:null
+ })
+ await quotesPage.exposeFunction('quoteEvent',(id,patch)=>{
+   if(quoteRun?.id===id&&!quoteRun.finished)publishQuotes(patch)
+ })
+ await quotesPage.addInitScript(()=>{
+   const task=location.hash.slice(1)
+   window.Luma={
+     post:async(id,op,value)=>{
+       const data=await window.quoteCall(task,op,value)
+       if(data==null)return
+       if(data.status)window.receive(id,false,btoa('HTTP '+data.status),data.status,data.retryAfterMs)
+       else window.receive(id,true,btoa(unescape(encodeURIComponent(data))))
+     },
+     progress:(hits,charts,done,total)=>window.quoteEvent(task,{hits,charts,done,total}),
+     finish:ok=>window.quoteEvent(task,{finished:true,reason:ok?'':'worker'})
+   }
+ })
  await p.exposeFunction('native',async(op,value)=>{
    assert(!['node','query','delay','orders'].includes(op),'only the foreground service may issue RPCs')
+   if(op==='quoteStart'){
+     assert(!quoteRun,'only one market update')
+     assert(!value.includes(owner)&&!value.includes(mint)&&!value.includes('https://'))
+     const id=String(++quoteSerial)
+     quoteStarts++
+     quoteRun={id,plan:value,checkpoint:0,hits:0,charts:0,total:0,done:0,visible,finished:false}
+     publishQuotes({})
+     const snapshot=JSON.stringify(quoteRun)
+     await quotesPage.goto('https://appassets.androidplatform.net/quote-worker.html?task='+id+'#'+id)
+     return snapshot
+   }
+   if(op==='quoteWatch'){
+     if(!quoteRun)return ''
+     if(quoteRun.finished||quoteRun.token!==value)return JSON.stringify(quoteRun)
+     return new Promise(resolve=>quoteListener=resolve)
+   }
+   if(op==='quoteCancel'){
+     assert.equal(value,quoteRun.id)
+     publishQuotes({finished:true,reason:'cancel'})
+     return ''
+   }
+   if(op==='quoteAck'){
+     assert.equal(value,quoteRun.id)
+     assert(quoteRun.finished)
+     quoteRun=null
+     return ''
+   }
+   if(op==='prices'||op==='clear')assert(!quoteRun,'service owns market cache')
    if(op==='syncStart'){
      assert(!session)
      session={id:String(++serial),plan:value,visible}
@@ -154,7 +224,7 @@ async function run(){
    if(op==='syncAck'){assert.equal(session.id,value);assert(session.finished);session=null;return ''}
    if(op==='syncLast')return last?JSON.stringify(last):''
    if(op==='syncForget'){last=null;return ''}
-   if(op==='syncHide')return ''
+   if(op==='syncHide'){if(quoteRun)quoteHides++;return ''}
    if(op==='display'){
      assert(session)
      display={...display,...JSON.parse(value)}
@@ -175,6 +245,7 @@ async function run(){
       return true
     },
     openSync:()=>sessionStorage.notification==='yes',
+    openQuotes:()=>sessionStorage.notification==='quotes',
     launchSync:()=>{
       const first=sessionStorage.fresh==='yes'
       delete sessionStorage.fresh
@@ -1004,10 +1075,18 @@ arbitrum:
  await click('currency');await click('unit','TWD')
  await p.waitForTimeout(300)
  const beforePull=count('price')
+ let resumePrices
+ marketReply=url=>url.includes('/simple/price')?new Promise(resolve=>{resumePrices=()=>resolve({})}):{}
  await pull()
  assert(count('price')>beforePull)
  assert.equal(await p.innerText('.periods .on'),'1年')
+ await p.locator('#quoteDock').waitFor()
+ assert(await p.evaluate(()=>document.querySelector('#quoteDock').getBoundingClientRect().bottom<=
+   document.querySelector('#syncDock').getBoundingClientRect().top))
  await screen('sync-mini-home')
+ await click('quoteShow')
+ assert(await p.isVisible('#quoteProgress'))
+ assert(await p.evaluate(()=>goBack()))
  await click('syncAll')
  assert(await p.isVisible('#syncLines'))
  assert.equal(await p.evaluate(()=>goBack()),true)
@@ -1017,6 +1096,11 @@ arbitrum:
  assert.equal(session.id,runId)
  assert.equal(fetched(),baseFetch+1)
  await click('wallet');await click('appearance')
+ marketReply=null
+ resumePrices()
+ await p.waitForFunction(()=>document.querySelector('#quoteDock').hidden)
+ assert.equal(await p.innerText('#modal h2'),'外觀')
+ assert.equal(session.id,runId)
  releaseTx()
  await p.waitForFunction(()=>document.querySelector('#syncDock').hidden)
  assert.equal(await p.innerText('#modal h2'),'外觀')
@@ -1722,6 +1806,71 @@ solana:
    }finally{mode='closed';releaseTokens?.()}
    await p.waitForFunction(()=>!document.querySelector('.quoteBadge.loading'))
    console.log('PASS: SPCX close, stock and FX timestamps, fallback, no quote, HTTP error details and recovery')
+   // A slow response survives leaving the page and destroying the screen.
+   // Tapping its notification must reattach to the same service, not resubmit.
+   const normal=marketReply
+   const starts=quoteStarts,hides=quoteHides
+   let releaseQuote,requested=0
+   marketReply=async url=>{
+     const data=await normal(url)
+     if(url.includes('/SPCX?')){
+       requested++
+       await new Promise(resolve=>{releaseQuote=resolve})
+       data.chart.result[0].meta.regularMarketPrice=137
+     }
+     return data
+   }
+   await pull()
+   await p.locator('#quoteDock').waitFor()
+   assert.equal(quoteStarts,starts+1)
+   assert.deepEqual(JSON.parse(quoteRun.plan).tickers,['SPCX'])
+   await click('quoteShow')
+   await p.locator('#quoteProgress').waitFor()
+   assert.match(await p.innerText('#quoteHint'),/進度列|通知/)
+   await screen('quotes-running')
+   await click('quoteHide')
+   assert.equal(quoteHides,hides+1)
+   assert(await p.evaluate(()=>goBack()))
+   await click('wallet');await click('prices');await click('fetch')
+   assert(await p.isVisible('#quoteProgress'))
+   await p.locator('.syncControls [data-action=close]').click()
+   await screen('quotes-dock')
+   await p.evaluate(()=>{sessionStorage.notification='quotes'})
+   await load()
+   await p.evaluate(()=>{delete sessionStorage.notification})
+   assert(await p.isVisible('#quoteProgress'))
+   assert.equal(quoteStarts,starts+1)
+   assert.equal(requested,1)
+   await p.goto('about:blank')
+   releaseQuote()
+   for(let i=0;i<60&&!quoteRun.finished;i++)await quotesPage.waitForTimeout(40)
+   assert(quoteRun.finished)
+   assert.equal(JSON.parse(store.prices).stocks.SPCX.price,137)
+   await load()
+   assert.equal(quoteRun,null)
+   assert.equal(requested,1)
+   assert.equal(await p.innerText('.big'),'$274.00')
+   assert(await p.isHidden('#quoteDock'))
+
+   // Cancelling stops this job only. A late reply may not overwrite the
+   // saved checkpoint; revoking stock consent also stops its in-flight job.
+   const previousPrice=store.prices
+   await pull()
+   await click('quoteShow');await click('quoteCancel')
+   assert(!quoteRun)
+   releaseQuote()
+   await p.waitForTimeout(100)
+   assert.equal(store.prices,previousPrice)
+   assert(await p.isHidden('#quoteDock'))
+   await click('wallet');await click('prices');await click('fetch')
+   await p.locator('#quoteDock').waitFor()
+   await click('prices');await click('disableStocks')
+   assert.equal(quoteRun,null)
+   assert.equal(JSON.parse(store.profile).equityApproved,false)
+   releaseQuote()
+   marketReply=normal
+   console.log('PASS: background SPCX update, dock, notification, screen replacement, cancellation and revocation')
+
  }
 
  // A month shared by all positions hides older prices in a longer holding.

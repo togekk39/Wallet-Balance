@@ -157,3 +157,8 @@ export function receiptText(){
   const [exclude,restore,excluded,explanation]=receiptLabels[locale]||receiptLabels.en
   return {exclude,restore,excluded,explanation}
 }
+
+export const cancelQuoteLabel=()=>({'zh-TW':'取消更新','zh-CN':'取消更新',es:'Cancelar','es-419':'Cancelar',fr:'Annuler',
+    de:'Abbrechen',it:'Annulla',pt:'Cancelar',nl:'Annuleren',pl:'Anuluj',ru:'Отменить',tr:'İptal',
+    ja:'キャンセル',ko:'취소',hi:'रद्द करें',id:'Batal',vi:'Hủy',th:'ยกเลิก',ar:'إلغاء',
+    sw:'Ghairi',af:'Kanselleer',yo:'Fagilé'})[locale]||'Cancel update'
