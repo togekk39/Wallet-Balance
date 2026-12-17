@@ -13,6 +13,11 @@ if(window.top===window&&window.isSecureContext&&location.protocol==='https:'){
   const registry=getWallets()
   const desk=new TradingDesk({active:()=>true,repaint:()=>{app.innerHTML=desk.render()},getAssets:()=>[],
     webWallet:oneKey(window,registry),api:apiBridge(webRequest)})
+  // Refresh the visible choices on late injection. Never request a grant on registration.
+  const refresh=()=>desk.refreshWalletOptions()
+  registry.on('register',refresh)
+  registry.on('unregister',refresh)
+  addEventListener('focus',refresh)
   let lang=navigator.language.startsWith('zh')?'zh-TW':'en'
   const toggle=document.getElementById('lang')
   function render(){

@@ -203,12 +203,23 @@ export class TradingDesk {
     this.options=this.webWallet?this.webWallet.options(chain):JSON.parse(await call('walletOptions')||'{}')
     await this.settings('connect')
   }
+  refreshWalletOptions(){
+    if(!this.webWallet||this.screen!=='connect')return
+    const next=this.webWallet.options(this.target)
+    if(next.onekey===this.options.onekey&&next.reason===this.options.reason)return
+    this.options=next
+    this.notice=''
+    this.paint()
+  }
   chooseWallet(kind){
     if(this.wallets.pending||!Object.hasOwn(hotWallets,kind))return
     const target=this.target
     this.pairKind=kind
+    // The wallet can finish injecting after the user has opened the sheet.
+    if(this.webWallet)this.options=this.webWallet.options(target)
     if(!walletRoute(kind,this.options,target)){
-      this.screen='walletInfo'
+      if(!this.webWallet)this.screen='walletInfo'
+      else this.notice=t('已重新偵測，尚未送出授權請求。','Checked again. No approval request was sent.')
       return this.paint()
     }
     const token=this.pairToken={}

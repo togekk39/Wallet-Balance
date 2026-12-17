@@ -54,6 +54,43 @@ test('OneKey discovery only accepts a secure top-level page, a unique wallet and
     assert(!p.api.create(SOL).isAvailable())
   }
 })
+test('OneKey finds Solana beside same-name Aptos, other networks and wallet aliases in any order',async()=>{
+  for(const reverse of [true,false]){
+    const {api,wallet,wallets,registry,scope}=page()
+    wallet.features['onekey:']={onekey:scope.$onekey.solana}
+    const other={name:'OneKey',chains:['aptos:mainnet'],features:{'standard:connect':{connect:deny}}}
+    const list=[other,{...wallet,name:'Jupiter'},wallet,{...wallet,chains:['solana:devnet']}]
+    registry.get=()=>reverse?[...list].reverse():list
+    assert.equal(api.options(SOL).onekey,'provider')
+    const session=await wallets.connect(api.create(SOL))
+    assert.equal(session.provider,wallet)
+    assert.equal(await signSolana(session,v0()),signed(v0()))
+    wallets.disconnect()
+  }
+})
+test('OneKey rejects conflicting Solana entries, a mismatched binding or non-callable signing',async()=>{
+  for(const change of [p=>p.registry.get=()=>[p.wallet,{...p.wallet}],
+    p=>p.wallet.features['onekey:']={onekey:{isOneKey:true}},
+    p=>p.wallet.features['solana:signTransaction'].signTransaction=true]){
+    const p=page()
+    change(p)
+    assert.equal(p.api.options(SOL).onekey,'unavailable')
+    await assert.rejects(p.wallets.connect(p.api.create(SOL)))
+    assert.equal(p.wallets.sessions.size,0)
+  }
+})
+test('OneKey accountChanged clears the active grant even before the standard account updates',async()=>{
+  const {api,wallet,wallets,scope}=page(),events=new Map()
+  const source=scope.$onekey.solana
+  source.on=(k,handler)=>events.set(k,handler)
+  source.removeListener=(k,handler)=>{if(events.get(k)===handler)events.delete(k)}
+  wallet.features['onekey:']={onekey:source}
+  const session=await wallets.connect(api.create(SOL))
+  events.get('accountChanged')(null)
+  assert.equal(wallets.sessions.size,0)
+  assert.equal(events.size,0)
+  assert.throws(()=>session.valid())
+})
 test('transaction-only OneKey signs v0, verifies identical bytes and never calls send or batch signing',async()=>{
   const {api,wallet,wallets}=page()
   delete wallet.features['solana:signMessage']

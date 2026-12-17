@@ -197,9 +197,28 @@ async function run(){
     assert.equal(await p.locator('head [integrity^="sha384-"]').count(),2)
     await click('connect');await click('wallet:onekey')
     assert.equal(await desk('accounts').count(),0)
+    await p.getByText('已重新偵測，尚未送出授權請求。').waitFor()
+    // Register after the sheet opens, then withdraw the provider. Neither event grants access.
+    await p.evaluate(()=>{
+      const solana={isOneKey:true}
+      window.$onekey={solana}
+      const unexpected=()=>{throw Error('Automatic wallet request')}
+      const w={name:'OneKey',chains:['solana:mainnet'],features:{
+        'onekey:':{onekey:solana},
+        'standard:connect':{connect:unexpected},'standard:events':{on:unexpected},
+        'solana:signTransaction':{signTransaction:unexpected}
+      }}
+      dispatchEvent(new CustomEvent('wallet-standard:register-wallet',{
+        detail:({register})=>{window.unregister=register({name:'OneKey',chains:['aptos:mainnet']},w)}
+      }))
+    })
+    await p.getByText('在錢包內授權').waitFor()
+    await p.evaluate(()=>window.unregister())
+    await p.getByText('點此重新偵測').waitFor()
+    assert.equal(await desk('accounts').count(),0)
     const secret=new Uint8Array(32).fill(7),key=secp256k1.getPublicKey(secret)
     const osmo=bech32.encode('osmo',bech32.toWords(ripemd160(sha256(key))))
-    await p.exposeFunction('webSign',(type,data)=>{
+    const sign=(type,data)=>{
       if(type==='cosmos'){
         const bytes=SignDoc.encode(SignDoc.fromPartial({...data,accountNumber:BigInt(data.accountNumber),
           bodyBytes:new Uint8Array(data.bodyBytes),authInfoBytes:new Uint8Array(data.authInfoBytes)})).finish()
@@ -208,22 +227,29 @@ async function run(){
       const bytes=new Uint8Array(data)
       if(type==='transaction')bytes.set(ed25519.sign(getTransactionDecoder().decode(bytes).messageBytes,secret),1)
       return Array.from(type==='message'?ed25519.sign(bytes,secret):bytes)
-    })
-    await p.addInitScript(({owner,pubkey,osmo,key,site})=>{
-      if(location.href!==site)return
-      const account={address:owner,publicKey:new Uint8Array(pubkey),chains:['solana:mainnet'],features:['solana:signTransaction','solana:signMessage']}
-      const wallet={name:'OneKey',accounts:[account],chains:account.chains,features:{
-        'standard:connect':{connect:async()=>({accounts:[account]})},'standard:events':{on:()=>()=>{}},
-        'solana:signTransaction':{signTransaction:async({transaction})=>[{signedTransaction:new Uint8Array(await window.webSign('transaction',[...transaction]))}]},
-        'solana:signMessage':{signMessage:async({message})=>[{signedMessage:message,signature:new Uint8Array(await window.webSign('message',[...message]))}]}
-      }}
-      window.addEventListener('wallet-standard:app-ready',({detail})=>detail.register(wallet))
-      window.$onekey={solana:{isOneKey:true},cosmos:{
-        isOneKey:true,enable:async()=>true,on(){},getKey:async()=>({bech32Address:osmo,algo:'secp251k1',pubKey:new Uint8Array(key)}),
-        signDirect:async(chain,signer,doc)=>({signed:doc,signature:await window.webSign('cosmos',
-          {...doc,bodyBytes:[...doc.bodyBytes],authInfoBytes:[...doc.authInfoBytes]})})
-      }}
-    },{owner,pubkey:[...base58.decode(owner)],osmo,key:[...key],site})
+    }
+    const injection=process.env.ONEKEY_TEST_ARCHIVE
+    if(injection){
+      const {install}=require('./onekey-injected.cjs')
+      await install(p,{injection,sign,owner,osmo,key,site,base58,hex,ripemd160,sha256})
+    }else{
+      await p.exposeFunction('webSign',sign)
+      await p.addInitScript(({owner,pubkey,osmo,key,site})=>{
+        if(location.href!==site)return
+        const account={address:owner,publicKey:new Uint8Array(pubkey),chains:['solana:mainnet'],features:['solana:signTransaction','solana:signMessage']}
+        const wallet={name:'OneKey',accounts:[account],chains:account.chains,features:{
+          'standard:connect':{connect:async()=>({accounts:[account]})},'standard:events':{on:()=>()=>{}},
+          'solana:signTransaction':{signTransaction:async({transaction})=>[{signedTransaction:new Uint8Array(await window.webSign('transaction',[...transaction]))}]},
+          'solana:signMessage':{signMessage:async({message})=>[{signedMessage:message,signature:new Uint8Array(await window.webSign('message',[...message]))}]}
+        }}
+        window.addEventListener('wallet-standard:app-ready',({detail})=>detail.register({name:'OneKey',chains:['aptos:mainnet']},wallet))
+        window.$onekey={solana:{isOneKey:true},cosmos:{
+          isOneKey:true,enable:async()=>true,on(){},getKey:async()=>({bech32Address:osmo,algo:'secp251k1',pubKey:new Uint8Array(key)}),
+          signDirect:async(chain,signer,doc)=>({signed:doc,signature:await window.webSign('cosmos',
+            {...doc,bodyBytes:[...doc.bodyBytes],authInfoBytes:[...doc.authInfoBytes]})})
+        }}
+      },{owner,pubkey:[...base58.decode(owner)],osmo,key:[...key],site})
+    }
     await p.reload()
     assert.equal(await p.evaluate(()=>Boolean(window.Luma)),false)
     await desk('pick:base').waitFor()
@@ -236,7 +262,16 @@ async function run(){
     await p.locator('#deskOutput').filter({hasText:'1.25 NVDAx'}).waitFor()
     await shot('trade-quote')
     assert(!broadcasts)
-    await click('connect');await click('wallet:onekey');await click('preview');await desk('sign').waitFor()
+    await click('connect')
+    await p.getByText('在錢包內授權').waitFor()
+    await shot('onekey-solana')
+    if(injection){
+      assert.deepEqual(await p.evaluate(()=>window.testMethods),[])
+      await click('wallet:onekey')
+      await p.getByText('已在錢包拒絕或取消。').waitFor()
+      assert.equal(await desk('accounts').count(),0)
+    }
+    await click('wallet:onekey');await click('preview');await desk('sign').waitFor()
     assert.equal(broadcasts,0)
     await shot('trade-review')
     await click('return');assert.equal(broadcasts,0)
@@ -298,6 +333,11 @@ async function run(){
     await click('path:ibc');await click('flow:deposit')
     await desk('source').waitFor()
     await shot('trade-ibc')
+    if(injection){
+      const requests=await p.evaluate(()=>window.testMethods)
+      assert.deepEqual(requests.filter(r=>r.startsWith('solana.')),['solana.connect','solana.connect','solana.signTransaction','solana.signMessage'])
+      assert(requests.includes('cosmos.enable')&&requests.includes('cosmos.signDirect'))
+    }
     await click('accounts');await click('disconnect')
     await desk('connect').waitFor()
     assert.equal(broadcasts,2)
@@ -307,6 +347,7 @@ async function run(){
     await p.getByRole('dialog',{name:'Connect wallet'}).waitFor()
     await shot('wallet-en')
     assert.deepEqual(errors,[])
+    if(injection)console.log('PASS: OneKey 2.2.79 injectedNative, user rejection, Solana transaction and message signatures, Cosmos Direct (mock native replies)')
     console.log('PASS: Android direct wallet detection and approval, bilingual sheets, mock OneKey providers, simulated Solana and Cosmos signatures, Jupiter, cancel guard, funds and logout')
   }finally{await browser.close()}
 }

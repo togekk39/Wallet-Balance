@@ -71,11 +71,12 @@ jobs:
           node --test tests/*.test.mjs
           npm ci --prefix trading --ignore-scripts --no-audit
           npm run web --prefix trading
-      - name: Test the project URL and mock wallet flows in Chrome
+      - name: Test the project URL with OneKey's WebView script and mock native replies
         run: |
           export NODE_PATH="$PWD/trading/node_modules"
           export CHROMIUM="$(command -v google-chrome)"
-          node tests/trading-ui.cjs
+          npm pack --ignore-scripts --silent --pack-destination "$RUNNER_TEMP" @onekeyfe/cross-inpage-provider-injected@2.2.79
+          ONEKEY_TEST_ARCHIVE="$RUNNER_TEMP/onekeyfe-cross-inpage-provider-injected-2.2.79.tgz" node tests/trading-ui.cjs
       - uses: actions/upload-artifact@v6
         with:
           name: Luma-OneKey-${{ matrix.sha }}

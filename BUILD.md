@@ -51,6 +51,15 @@ git diff -- app/src/main/assets/vendor
 
 使用者在 OneKey 內建瀏覽器核對網址後直接授權。頁面拒絕 HTTP、檔案網址與內嵌框架。瀏覽器的授權和本機 App 各自獨立。網站不讀取 Android 金庫、YML 或自訂 API key。公開 API 的 CORS、地區或流量限制仍適用。
 
+CI 也會以 OneKey 6.8.0 採用的官方 WebView 注入程式驗證 Solana 與 Aptos 同名註冊、拒絕後重試、交易和訊息簽署，以及 Osmosis Direct。測試先核對套件的 SHA-512，再從封存檔讀取腳本。原生回覆和交易 API 都由測試程式模擬。官方注入程式只用於測試，不隨網頁或 APK 發布。完成上方網頁建置後，可在根目錄執行以下指令。
+
+```sh
+testdir="$(mktemp -d)"
+npm pack --silent --ignore-scripts --pack-destination "$testdir" @onekeyfe/cross-inpage-provider-injected@2.2.79
+ONEKEY_TEST_ARCHIVE="$testdir/onekeyfe-cross-inpage-provider-injected-2.2.79.tgz" \
+  NODE_PATH="$PWD/trading/node_modules" CHROMIUM="$(command -v google-chrome)" node tests/trading-ui.cjs
+```
+
 ## 自行簽署發行版
 
 在 Android Studio 選擇 **Build → Generate Signed Bundle / APK → APK**，或在 macOS、Linux 的 Bash 執行下列步驟。請把簽署金鑰及密碼留在專案外，另行安全備份。範例會在目前專案的上層目錄建立私有資料夾，第一次產生金鑰後請勿重新建立。

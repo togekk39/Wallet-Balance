@@ -7,19 +7,31 @@ const mainnet='solana:mainnet',sign='solana:signTransaction',message='solana:sig
 function requireGrant(ok,code='unsupported'){
   if(!ok)throw Object.assign(Error(code),{code})
 }
-function provider(scope,chain,registry){
-  if(!scope.isSecureContext||scope.top!==scope||scope.location.protocol!=='https:')return
+function discover(scope,chain,registry){
+  if(!scope.isSecureContext||scope.top!==scope||scope.location.protocol!=='https:')return {reason:'insecure'}
   const hub=scope.$onekey
+  if(!hub)return {reason:'missing'}
   if(chain===SOL){
-    if(hub?.solana?.isOneKey!==true)return
-    const list=registry.get().filter(w=>w.name==='OneKey')
-    if(list.length!==1)return
-    const w=list[0],f=w.features
-    if(w.chains?.includes(mainnet)&&f['standard:connect']?.connect&&f['standard:events']?.on&&f[sign]?.signTransaction)return w
+    const solana=hub.solana
+    if(solana?.isOneKey!==true)return {reason:'network'}
+    // OneKey registers Aptos and Solana under the same name, plus other wallet
+    // aliases. Only count usable, mainnet Solana Wallet Standard entries.
+    const matches=registry.get().filter(w=>{
+      if(w?.name!=='OneKey'||!Array.isArray(w.chains)||!w.chains.includes(mainnet))return false
+      const f=w.features
+      return typeof f?.['standard:connect']?.connect==='function'&&
+        typeof f['standard:events']?.on==='function'&&typeof f[sign]?.signTransaction==='function'
+    })
+    if(!matches.length)return {reason:'network'}
+    if(matches.length!==1)return {reason:'conflict'}
+    const wallet=matches[0],binding=wallet.features['onekey:']
+    if(binding!==undefined&&binding?.onekey!==solana)return {reason:'conflict'}
+    return {wallet}
   }else if(coins.some(c=>c.chain===chain)){
-    const p=hub?.cosmos
-    if(p?.isOneKey===true&&['enable','getKey','signDirect','on'].every(k=>typeof p[k]==='function'))return p
+    const p=hub.cosmos
+    if(p?.isOneKey===true&&['enable','getKey','signDirect','on'].every(k=>typeof p[k]==='function'))return {wallet:p}
   }
+  return {reason:'network'}
 }
 
 class DirectWallet extends WalletAdapter {
@@ -65,6 +77,13 @@ class Solana extends DirectWallet {
     this.cleanup.push(wallet.features['standard:events'].on('change',()=>{
       this.listeners.get('changed')?.()
     }))
+    // OneKey can notify accountChanged before synchronizing the Standard account.
+    const source=wallet.features['onekey:']?.onekey
+    if(typeof source?.on==='function'&&typeof source.removeListener==='function'){
+      const changed=()=>this.listeners.get('changed')?.()
+      source.on('accountChanged',changed)
+      this.cleanup.push(()=>source.removeListener('accountChanged',changed))
+    }
   }
   valid(){
     super.valid()
@@ -135,9 +154,12 @@ class Cosmos extends DirectWallet {
   }
 }
 export function oneKey(scope,registry){
-  const find=chain=>provider(scope,chain,registry)
+  const find=chain=>discover(scope,chain,registry)
   return {
-    options:chain=>({onekey:find(chain)?'provider':'unavailable'}),
-    create:chain=>new (chain===SOL?Solana:Cosmos)(chain,()=>find(chain))
+    options(chain){
+      const {wallet,reason}=find(chain)
+      return wallet?{onekey:'provider'}:{onekey:'unavailable',reason}
+    },
+    create:chain=>new (chain===SOL?Solana:Cosmos)(chain,()=>find(chain).wallet)
   }
 }

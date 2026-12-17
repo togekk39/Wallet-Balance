@@ -1,4 +1,4 @@
-# Luma 1.7.4 直連與測試報告
+# Luma 1.7.5 直連與測試報告
 
 **本版已移除 Reown 和 WalletConnect。** 無須設定 Project ID。APK 與 OneKey 瀏覽器網頁是獨立的執行環境，不傳送配對碼、不互相轉交簽署權限。
 
@@ -20,11 +20,21 @@
 - **Gem Wallet** 查驗 [1.3.100 官方 APK](https://github.com/gemwalletcom/gem-android/releases/tag/1.3.100) 和 [1.3.105](https://github.com/gemwalletcom/gem-android/releases/tag/1.3.105) 的 [Manifest](https://github.com/gemwalletcom/gem-android/blob/eed4e2e1d58b412719ff661a7a89b345bdd25fca/app/src/main/AndroidManifest.xml)、[MainViewModel](https://github.com/gemwalletcom/gem-android/blob/eed4e2e1d58b412719ff661a7a89b345bdd25fca/app/src/main/kotlin/com/gemwallet/android/MainViewModel.kt) 及[深層連結解析器](https://github.com/gemwalletcom/core/blob/8a173f8d5fa048732163fb88acaafb2af4292ab9/crates/primitives/src/deeplink.rs)。`wc:` 會發起 WalletConnect 配對，`gem:` 的資產等連結未提供簽署 API。這版不呼叫兩者。
 - **Android 驗證** 只接受 `so.onekey.app.wallet`、`com.gemwallet.android`。每次開啟授權前重新核對 Android 已驗證網域或[已核對的 APK 憑證](../app/src/main/java/app/luma/wallet/WalletLinks.java)，確認指定套件能接收 [Solana MWA](https://docs.solanamobile.com/) 的本機請求。商店若使用不同簽署金鑰且無法驗證網域，會停止。Luma 不讀取私鑰。錢包未揭露的帳戶類型無法由 App 獨立證明。
 
+## 1.7.5 修正 OneKey 內建瀏覽器的 Solana 偵測
+
+[OneKey 6.8.0](https://github.com/OneKeyHQ/app-monorepo/blob/d2c11eade8bf7d588c801e41126950c5c2601b3c/package.json) 使用 `@onekeyfe/cross-inpage-provider-injected` 2.2.79。[官方注入程式](https://github.com/OneKeyHQ/cross-inpage-provider/blob/dc72e2f31c8603559be9d07db0b0c42b7c1315f5/packages/providers/inpage-providers-hub/src/injectWeb3Provider.ts) 會同時註冊名為 OneKey 的 Solana 和 Aptos 錢包。舊版要求名稱唯一，在發出授權請求前就顯示「Signing unavailable on this network」。
+
+新版先核對主網、授權、事件和純交易簽署方法，再要求符合條件的 OneKey 只有一個。若有 `onekey:` 欄位，會和 `window.$onekey.solana` 核對。兩個符合的 Solana 介面、來源衝突、測試網或只有簽署並送出的介面都會停止。開啟清單後才註冊的介面會更新清單，必須再次由使用者點選才能送出請求。
+
+在 Chromium 使用官方注入程式重現舊版錯誤。修正後確認授權請求送往 Solana，拒絕後仍未連線，再次核准後驗證模擬的交易與登入訊息簽章。另驗證 Osmosis Direct。手機的帳戶選擇、核准和簽署回覆由測試程式模擬，尚待實機驗收。[查看重現方式](../BUILD.md#onekey-靜態交易頁)。
+
+[相對 Beta 1077 的檔案差異](https://github.com/togekk39/Wallet-Balance/compare/9dd4a6e8d2fede19f05abb80ede458db277b2d49...codex/walletconnect-trading) 涵蓋瀏覽器偵測、交易介面、版本、CI、測試、畫面和說明。
+
 ## 驗證結果
 
 | 測項 | 結果 |
 | --- | --- |
-| 邏輯 | `node --test tests/*.test.mjs` 共 272 項通過，含 37 項交易和錢包測試。驗證拒簽、逾時、取消、錯誤鏈、帳戶改變、v0、惡意回覆、簽章及防重送。 |
+| 邏輯 | `node --test tests/*.test.mjs` 共 275 項通過，含 40 項交易和錢包測試。驗證拒簽、逾時、取消、錯誤鏈、帳戶改變、v0、惡意回覆、簽章及防重送。 |
 | 介面與模擬 | `tests/trading-ui.cjs` 在攔截網路的 Chromium 測試中英文版、兩款錢包偵測、原生 MWA 模擬和 OneKey 網頁。模擬 Solana 市價、驗證訊息、改單、Osmosis 限價、撤單防護、部分成交與存提款。`tests/ui.cjs`、`tests/languages.cjs` 及原生測試通過。 |
 | 公開唯讀查詢 | Jupiter SOL/USDC、SQS OSMO/USDC.n 與 Osmosis 節點資訊回應成功。檢查 Solana RPC、Jupiter execute 和 Osmosis simulate 的 CORS 預檢回應。未向這些端點送出已簽署交易。實際網站來源和額度仍可能受限。 |
 | 打包 | Debug、未簽署 Release 與網頁打包成功。`lintRelease` 0 錯誤，2 項可升級提示涉及 Android Gradle 外掛及 MWA。Debug 簽章、簽署回歸、Beta 版號及無中繼檢查通過。npm 正式依賴稽核未報漏洞。 |
@@ -33,7 +43,7 @@
 
 ## 1.7.4 交易頁與自動部署
 
-相對於 [Beta 1073](https://github.com/togekk39/Wallet-Balance/commit/649176f234054cd55b3216818c78ea92b1142ee9)，[GitHub 比較頁](https://github.com/togekk39/Wallet-Balance/compare/649176f234054cd55b3216818c78ea92b1142ee9...codex/walletconnect-trading) 列出完整檔案差異。
+相對於 [Beta 1073](https://github.com/togekk39/Wallet-Balance/commit/649176f234054cd55b3216818c78ea92b1142ee9)，[GitHub 比較頁](https://github.com/togekk39/Wallet-Balance/compare/649176f234054cd55b3216818c78ea92b1142ee9...9dd4a6e8d2fede19f05abb80ede458db277b2d49) 列出完整檔案差異。
 
 - 自動發布與測試使用 `.github/workflows/android-preview.yml`、`.github/publish-pages.py`、`.github/publish-beta.sh`、`tests/pages.py`、`tests/trading-ui.cjs`。
 - 網頁打包與測試依賴在 `trading/web/build.mjs`、`trading/package.json`、`trading/package-lock.json`。

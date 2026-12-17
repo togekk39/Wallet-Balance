@@ -171,13 +171,18 @@ function settings(s){
 const customTitle=()=>t('自訂連線服務','Custom connection services')
 const choice=(id,title,detail,glyph='wallet')=>button(id,`<i>${glyph==='gem'?gemIcon:icon(glyph,21)}</i><span><b>${e(title)}</b><small>${e(detail)}</small></span>${icon('right',17)}`,'deskChoice')
 const mainnet=chain=>name(chain)+' Mainnet'
+function webHint(reason){
+  if(reason==='conflict')return t('偵測到衝突的 OneKey 簽署介面。請關閉此分頁，再從 OneKey 開啟交易頁。','Conflicting OneKey providers. Close this tab and reopen the trading page in OneKey.')
+  if(reason==='missing')return t('尚未偵測到 OneKey。若已在 OneKey 內，請重新整理此頁。','OneKey has not loaded. If you are already in OneKey’s browser, refresh this page.')
+  return t('OneKey 尚未提供此主網的簽署介面。請檢查錢包版本及所選主網。','OneKey has not provided signing for this mainnet. Check your wallet version and network.')
+}
 const gemIcon=`<svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h12l4 6-10 11L2 10zM2 10h20M9 4l-2 6 5 11 5-11-2-6"/></svg>`
 function connect(s){
   const row=kind=>{
     const status=s.options[kind]
     const detail=walletRoute(kind,s.options,s.target)?
       (s.webWallet?t('在錢包內授權','Approve in this wallet'):t('在手機直接授權','Approve on this phone')):
-      s.webWallet?t('找不到此網路的簽署介面','Signing unavailable on this network'):
+      s.webWallet?t('點此重新偵測','Tap to check again'):
       status==='unverified'?t('無法驗證官方版本','Cannot verify installation'):
       status==='missing'?t('尚未安裝','Not installed'):
       kind==='onekey'?t('需使用錢包內建瀏覽器','Requires the in-wallet browser'):t('未提供此網路的直連','Direct connection unavailable')
@@ -187,7 +192,7 @@ function connect(s){
   return `<div class="deskNetwork">${icon('globe',16)} ${e(mainnet(s.target))}</div>`+
     row('onekey')+(s.webWallet?'':row('gem'))+
     note(available?t('請在錢包內選擇熱錢包帳戶並核准。每筆交易需另外簽署。','Choose a hot wallet account and approve. Each transaction needs a separate signature.'):
-      s.webWallet?t('請在 OneKey 內建瀏覽器開啟本頁，確認錢包支援所選主網。','Open this page in the OneKey browser and check support for the selected mainnet.'):
+      s.webWallet?webHint(s.options.reason):
       t('目前無法從這支手機直接授權此主網。仍可查行情與試算。','Neither wallet offers a direct app connection to this mainnet here. Quotes are available.'))+
     `<details class="deskPrivacy"><summary>${t('連線隱私','Connection privacy')}</summary>`+
     note(t('連線只在本次使用期間有效。查詢及交易時，節點或交易服務會收到公開地址與請求內容。','The session is temporary. Nodes and trading APIs receive public addresses and query details when used.'))+'</details>'
@@ -202,7 +207,6 @@ function panel(s){
   if(screen==='connect')return connect(s)
   if(screen==='walletInfo'){
     const kind=s.pairKind
-    if(s.webWallet)return note(t('本頁需要 OneKey 在內建瀏覽器提供的簽署介面。若錢包未提供此網路的授權，仍可使用試算。','Open this page in OneKey’s browser. If signing is unavailable for this network, you can still request quotes.'))
     if(o[kind]==='unverified')return note(t('無法驗證錢包來源，已停止連線。','Wallet identity could not be verified. Connection stopped.'))
     if(kind==='onekey')return note(t('複製網址，貼到 OneKey 內建瀏覽器。核對網址後，在網頁選擇主網並連結錢包。授權不會傳回 Luma App。','Paste this URL into OneKey’s browser. Check the URL, select the mainnet and connect there. Approval stays on the page.'))+
       idCard(t('Luma 交易頁','Luma trading page'),oneKeySite)+
