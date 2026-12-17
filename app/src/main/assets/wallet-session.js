@@ -13,10 +13,10 @@ function volatileStore(){
 export function permissions(session,chain){
   const id=walletChain(chain),key=id.split(':')[0]
   const ns=session.namespaces[id]||session.namespaces[key]
-  const account=ns?.accounts.find(a=>a.startsWith(id+':'))?.slice(id.length+1)
-  check(account&&(chain===SOL?solKey(account):address(account,coins.find(c=>c.chain===chain)?.prefix)),
+  const account=ns?.accounts?.find(a=>typeof a==='string'&&a.startsWith(id+':'))?.slice(id.length+1)
+  check((!ns?.chains||ns.chains.includes(id))&&account&&(chain===SOL?solKey(account):address(account,coins.find(c=>c.chain===chain)?.prefix)),
     t('錢包未授權此主網帳戶。','No account approved for this mainnet.'))
-  return {account,methods:ns.methods}
+  return {account,methods:Array.isArray(ns.methods)?ns.methods:[]}
 }
 async function init(project){
   const {SignClient}=await import('./vendor/walletconnect.js')
@@ -30,90 +30,212 @@ async function init(project){
   })
 }
 const disconnected={code:6000,message:'User disconnected'}
-export class Wallets {
-  constructor(onChange,create=init){
-    this.sessions=new Map()
-    this.onChange=onChange
-    this.create=create
+
+export const unsupported=()=>t('錢包未授權此主網的必要簽署方式，請改用相容錢包。','Wallet did not grant signing for this mainnet. Choose a compatible wallet.')
+export const unavailable=()=>t('無法開啟錢包，請檢查是否已安裝官方版本。','Wallet unavailable. Check the official app is installed.')
+const changed=()=>t('錢包授權已變更，請重新連線。','Wallet session changed. Reconnect.')
+const error=code=>Object.assign(Error(code),{code})
+export function walletError(e){
+  const code=e?.code||e?.message
+  if([4001,5000,5001,5002,5003,'rejected'].includes(code))return t('已在錢包拒絕或取消。','Request rejected or cancelled in wallet.')
+  if(['timeout',408].includes(code))return t('等待錢包逾時，請重新嘗試。','Wallet timed out. Try again.')
+  if(code==='cancel')return t('已取消。','Cancelled.')
+  if(code==='changed')return changed()
+  if(code==='wallet-unavailable')return unavailable()
+  if([5100,5101,5102,5103,5104,4200,-32601,'unsupported'].includes(code))return unsupported()
+  return t('無法完成錢包請求，請檢查連線與主網權限。','Wallet request failed. Check the connection and mainnet permissions.')
+}
+export class WalletAdapter {
+  constructor(chain,name){
+    this.chain=chain
+    this.name=name
+    this.listeners=new Map()
+    this.methods=[]
   }
-  async open(project,chain,show){
-    check(/^[0-9a-f]{32}$/.test(project),t('請先設定 Reown Project ID。','Set the Reown Project ID first.'))
-    check(!this.pending&&!this.sessions.has(chain))
-    const attempt=this.pending={}
+  isAvailable(){return true}
+  async connect(){throw error('unsupported')}
+  async disconnect(){}
+  getAccount(){return this.account}
+  getCapabilities(){return [...this.methods]}
+  signTransaction(transaction){return this.request('solana_signTransaction',{transaction})}
+  signMessage(message){return this.request('solana_signMessage',{pubkey:this.account,message})}
+  onAccountChanged(fn){this.listeners.set('changed',fn)}
+  onDisconnect(fn){this.listeners.set('disconnect',fn)}
+  valid(){check(this.manager?.sessions.get(this.chain)===this,changed())}
+  async request(method,params){
+    this.valid()
+    check(!this.cancelRequest&&this.methods.includes(method),unsupported())
+    let timer
+    const deadline=Date.now()+120000
+    const stop=new Promise((_,reject)=>{
+      this.cancelRequest=()=>reject(error('changed'))
+      timer=setTimeout(()=>reject(error('timeout')),120000)
+    })
     try{
-      if(!this.client||this.project!==project){
-        check(!this.sessions.size)
-        const client=await this.create(project)
-        if(this.pending!==attempt){await client.core.relayer.transportClose();return}
-        this.project=project
-        this.client=client
-        for(const event of ['session_delete','session_expire','session_update','session_event']){
-          client.on(event,data=>{
-            if(this.client!==client)return
-            if(event==='session_event'&&!['accountsChanged','chainChanged'].includes(data.params?.event?.name))return
-            for(const [k,v] of this.sessions){
-              if(data.topic===v.topic)this.drop(k)
-            }
-          })
-        }
+      const result=await Promise.race([this.invoke(method,params),stop])
+      if(Date.now()>=deadline)throw error('timeout')
+      this.valid()
+      return result
+    }catch(e){
+      if(['timeout','changed'].includes(e.code||e.message))this.listeners.get('disconnect')?.()
+      throw Error(walletError(e))
+    }finally{clearTimeout(timer);this.cancelRequest=null}
+  }
+}
+
+const direct=['cosmos_getAccounts','cosmos_signDirect']
+const keplr=['keplr_getKey','keplr_signDirect']
+export class WalletConnectAdapter extends WalletAdapter {
+  constructor(project,chain,show,{kind='wc',call}={}){
+    super(chain,({keplr:'Keplr',onekey:'OneKey'})[kind]||'WalletConnect')
+    Object.assign(this,{project,show,kind,call})
+    this.required=chain===SOL?['solana_signTransaction']:kind==='keplr'?keplr:direct
+  }
+  isAvailable(){return /^[0-9a-f]{32}$/.test(this.project)}
+  async connect(){
+    const {chain,kind,manager}=this
+    const client=this.client=await manager.relay(this)
+    if(manager.pending!==this)throw error('cancel')
+    const namespace=chain===SOL?'solana':'cosmos'
+    const methods=chain===SOL?[...this.required,'solana_signMessage']:this.required
+    const events=kind==='keplr'?['keplr_accountsChanged']:['accountsChanged','chainChanged']
+    const {uri,approval}=await client.connect({
+      optionalNamespaces:{[namespace]:{chains:[walletChain(chain)],methods,events}}
+    })
+    this.pairing=uri?.split('@')[0].slice(3)
+    const result=approval().then(session=>{
+      if(manager.pending!==this){
+        client.disconnect({topic:session.topic,reason:disconnected}).catch(()=>{})
+        throw error('cancel')
       }
-      const client=this.client
-      const namespace=chain===SOL?'solana':'cosmos'
-      const chains=[walletChain(chain)]
-      const methods=chain===SOL?['solana_signTransaction']:['cosmos_getAccounts','cosmos_signDirect']
-      const {uri,approval}=await client.connect({
-        optionalNamespaces:{[namespace]:{chains,methods:chain===SOL?[...methods,'solana_signMessage']:methods,events:[]}}
-      })
-      const approved=approval()
-      if(this.pending===attempt&&uri)show(uri)
-      const session=await approved
-      try{
-        if(this.pending!==attempt)return await client.disconnect({topic:session.topic,reason:disconnected})
-        const {account,methods:allowed}=permissions(session,chain)
-        check(methods.every(m=>allowed.includes(m)))
-        const wallet={account,chain,topic:session.topic,methods:allowed,
-          valid:()=>{
-            check(this.sessions.get(chain)===wallet&&Date.now()<session.expiry*1000&&
-              permissions(client.session.get(session.topic),chain).account===account,
-              t('錢包授權已變更，請重新連線。','Wallet session changed. Reconnect.'))
-          },
-          request:async(method,params)=>{
-            wallet.valid()
-            check(allowed.includes(method),t('錢包未授權此簽署方式。','Signing method unavailable.'))
-            const response=await client.request({topic:session.topic,chainId:walletChain(chain),request:{method,params}})
-            wallet.valid()
-            return response
-          }
-        }
-        this.sessions.set(chain,wallet)
-        return wallet
-      }catch(e){
-        await client.disconnect({topic:session.topic,reason:disconnected}).catch(()=>{})
-        throw e
-      }
-    }finally{
-      if(this.pending===attempt)this.pending=null
-      this.closeIdle()
+      this.topic=session.topic
+      return session
+    })
+    if(manager.pending!==this||!uri){result.catch(()=>{});throw error('cancel')}
+    const [session]=await Promise.all([result,this.show(uri)])
+    if(!session.topic||!(session.expiry*1000>Date.now()))throw error('timeout')
+    let grant
+    try{grant=permissions(session,chain)}catch{throw error('unsupported')}
+    if(!this.required.every(m=>grant.methods.includes(m)))throw error('unsupported')
+    this.account=grant.account
+    this.allowed=methods.filter(method=>grant.methods.includes(method))
+    this.methods=kind==='keplr'?direct:[...this.allowed]
+    const name=session.peer?.metadata?.name
+    if(kind==='wc'&&typeof name==='string')this.name=name.slice(0,48).replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g,'')||this.name
+  }
+  valid(){
+    super.valid()
+    try{
+      const session=this.client.session.get(this.topic),grant=permissions(session,this.chain)
+      check(session.expiry*1000>Date.now()&&grant.account===this.account&&this.allowed.every(m=>grant.methods.includes(m)))
+    }catch{
+      this.listeners.get('changed')?.()
+      throw Error(changed())
     }
   }
-  closeIdle(){
-    if(!this.client||this.pending||this.sessions.size)return
+  async invoke(method,params){
+    const {kind,chain}=this
+    if(kind==='keplr'){
+      if(method===direct[0]){method=keplr[0];params={chainId:chain}}
+      else {
+        method=keplr[1]
+        params={chainId:chain,signer:this.account,signDoc:params.signDoc,signOptions:{preferNoSetFee:true,preferNoSetMemo:true}}
+      }
+    }
+    if(!this.allowed.includes(method))throw error('unsupported')
+    const pending=this.client.request({topic:this.topic,chainId:walletChain(chain),request:{method,params}})
+    if(kind!=='wc'&&this.call&&!['cosmos_getAccounts','keplr_getKey'].includes(method))
+      this.call('walletFocus',kind).catch(()=>{})
+    const response=await pending
+    if(method===keplr[0])return [{address:response.bech32Address,algo:response.algo,pubkey:response.pubKey}]
+    return response
+  }
+  async disconnect(){
+    if(this.topic)await this.client.disconnect({topic:this.topic,reason:disconnected}).catch(()=>{})
+    if(this.pairing)await this.client?.core?.pairing?.disconnect({topic:this.pairing}).catch(()=>{})
+  }
+}
+export class OneKeyWalletConnectAdapter extends WalletConnectAdapter {
+  constructor(project,show,call){super(project,SOL,show,{kind:'onekey',call})}
+}
+
+export class Wallets {
+  constructor(onChange,create=init,timeout=120000){
+    this.sessions=new Map()
+    Object.assign(this,{onChange,create,timeout})
+  }
+  async relay(adapter){
+    if(this.client&&this.project===adapter.project)return this.client
+    check(!this.client)
+    const client=await this.create(adapter.project)
+    if(this.pending!==adapter){
+      await client.core?.relayer.transportClose()
+      throw error('cancel')
+    }
+    this.client=client
+    this.project=adapter.project
+    for(const event of ['session_delete','session_expire','session_update','session_event']){
+      client.on(event,data=>{
+        if(this.client!==client)return
+        if(event==='session_event'&&!['accountsChanged','chainChanged','keplr_accountsChanged'].includes(data.params?.event?.name))return
+        for(const v of this.sessions.values())if(v.topic&&v.topic===data.topic)
+          v.listeners.get(['session_update','session_event'].includes(event)?'changed':'disconnect')?.()
+      })
+    }
+    return client
+  }
+  async open(project,chain,show){return this.connect(new WalletConnectAdapter(project,chain,show))}
+  async connect(adapter){
+    const {chain}=adapter
+    check(!this.pending&&!this.sessions.has(chain)&&adapter.isAvailable(),unsupported())
+    adapter.manager=this
+    this.pending=adapter
+    const deadline=Date.now()+this.timeout
+    let timer
+    const stopped=new Promise((_,reject)=>{
+      adapter.cancel=()=>reject(error('cancel'))
+      timer=setTimeout(()=>reject(error('timeout')),this.timeout)
+    })
+    try{
+      await Promise.race([adapter.connect(),stopped])
+      if(Date.now()>=deadline)throw error('timeout')
+      check(this.pending===adapter&&adapter.getAccount())
+      const lost=()=>{if(this.sessions.get(chain)===adapter)this.drop(chain)}
+      adapter.onAccountChanged(lost)
+      adapter.onDisconnect(lost)
+      this.sessions.set(chain,adapter)
+      adapter.valid()
+      return adapter
+    }finally{
+      clearTimeout(timer)
+      if(this.pending===adapter){
+        this.pending=null
+        if(this.sessions.get(chain)!==adapter)this.release(adapter)
+      }
+    }
+  }
+  release(adapter){
+    adapter.cancelRequest?.()
+    const closing=adapter.disconnect().catch(()=>{})
+    if(!adapter.client)return
+    this.closing=Promise.all([this.closing,closing])
+    if(this.pending||[...this.sessions.values()].some(w=>w.client===this.client))return
     const client=this.client
     this.client=null
-    const wait=this.closing
+    this.closing.then(()=>client?.core?.relayer.transportClose()).catch(()=>{})
     this.closing=null
-    // Revoke locally at once, let the SDK send session_delete before closing the transport.
-    Promise.resolve(wait).then(()=>client.core?.relayer.transportClose()).catch(()=>{})
   }
-  abort(){this.pending=null;this.closeIdle()}
+  abort(){
+    const pending=this.pending
+    this.pending=null
+    if(pending){pending.cancel();this.release(pending)}
+  }
   drop(chain){
     const session=this.sessions.get(chain)
     if(!session)return
     this.sessions.delete(chain)
+    this.release(session)
     this.onChange(chain)
-    const sent=this.client.disconnect({topic:session.topic,reason:disconnected}).catch(()=>{})
-    this.closing=Promise.all([this.closing,sent])
-    this.closeIdle()
   }
   disconnect(){
     this.abort()

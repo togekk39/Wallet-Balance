@@ -76,7 +76,10 @@ function orderForm(s){
        (f.mode==='dca'?t(' 每期至少 10 美元。',' Minimum $10 per round.'):t(' 最低 10 美元。',' Minimum $10.'))):'')+
     (f.mode==='limit'&&sol?note(t('固定兌換比率使用即將停用的 Jupiter Trigger V1。若不支援此幣對，可改用美元觸發。','Fixed rate via legacy Jupiter Trigger V1, scheduled for retirement. USD triggers are also available.')):'')+
     (f.base.stock||f.quote.stock?note(t('股票代幣按未套用倍率的代幣單位委託。請核對發行商、換股倍率及所在地交易資格。','Stock tokens use unscaled token units. Check issuer, conversion ratio and eligibility.')):'')+
-    (wallet?main('preview',t('預覽','Review ')+directions()[f.side]+' '+e(f.base.symbol),f.side):main('connect',WC+connectLabel()))+
+    (custody&&wallet&&!wallet.methods.includes('solana_signMessage')?
+      note(t('此錢包無法簽署登入訊息。可使用市價或固定限價，或切換錢包。','This wallet cannot sign login messages. Use market or fixed limits, or switch wallets.'))+
+        main('accounts',t('切換錢包','Switch wallet')):
+      wallet?main('preview',t('預覽','Review ')+directions()[f.side]+' '+e(f.base.symbol),f.side):main('connect',icon('wallet',19)+connectLabel()))+
     (custody?note(t('首次預覽會查詢或建立金庫。每筆訂單另行確認。','First preview checks or registers your vault. Confirm each order separately.')):'')+
     (s.quote||wallet?'':`<div class="deskFoot">${icon('shield',16)}${t('由你的錢包簽署每筆主網交易','Sign every mainnet transaction in your wallet')}</div>`)
 }
@@ -88,7 +91,7 @@ function funding(s){
   return bar('flow',[['deposit',t('存入','Deposit')],['withdraw',t('提領','Withdraw')]],f.flow,'deskSides buy')+
     `<div class="deskPair">${tokenButton('fund',a)}</div>`+
     (route?bar('path',[['local','Osmosis'],['ibc','IBC · '+route.chain]],f.path,'deskTypes'):'')+
-    (!wallet?main('connect',WC+connectLabel()):deposit&&!ibc?
+    (!wallet?main('connect',icon('wallet',19)+connectLabel()):deposit&&!ibc?
       note(t('僅接收 Osmosis 網路資產。其他網路請先確認跨鏈通道。','Only send assets on Osmosis. For other networks verify the IBC channel.'))+
       `<div class="deskQr">${qr(wallet.account)}</div>`+idCard(t('Osmosis 收款地址','Osmosis receiving address'),wallet.account)+
       button('copy',t('複製地址','Copy address'),'soft'):
@@ -147,7 +150,7 @@ function orderList(s){
   const sol=s.f.chain===SOL,{orders,page,more}=s.history||{}
   return (sol?select('kind',s.f.kind,[['limit','Jupiter · '+t('固定比率 V1','Fixed rate V1')],['trigger','Jupiter · '+t('美元觸發 V2','USD trigger V2')],['dca','Jupiter · DCA V2'],['recurring','Jupiter · DCA V1']],t('委託類型','Order type'))+
     bar('history',[['active',t('未結委託','Open')],['past',t('歷史委託','History')]],s.f.history,'deskTypes'):'')+
-    (!s.wallet?main('connect',WC+connectLabel()):section(sol?'Jupiter':'Osmosis · Sumtree',button('orders',icon('refresh',16)+t('查詢委託','Refresh'),'pill'))+
+    (!s.wallet?main('connect',icon('wallet',19)+connectLabel()):section(sol?'Jupiter':'Osmosis · Sumtree',button('orders',icon('refresh',16)+t('查詢委託','Refresh'),'pill'))+
       (!orders?note(t('查詢已連結帳戶的委託。','Fetch orders for the connected account.')):
         (orders.map((r,i)=>showOrder(s,r,i)).join('')||note(t('沒有符合的委託。','No matching orders.')))+
         `<div class="deskInline">${page>1?button('prev',t('上一頁','Previous'),'textbtn'):''}${more?button('next',t('下一頁','Next'),'textbtn'):''}</div>`))+
@@ -156,27 +159,69 @@ function orderList(s){
 
 function settings(s){
   const {config}=s
-  return note(t('使用 Reown 專案的公開 ID 配對錢包。可在 dashboard.reown.com 建立專案，使用來源為 appassets.androidplatform.net。','Pair using your public Reown project ID from dashboard.reown.com. Origin is appassets.androidplatform.net.'))+
+  return note(t('選填。清空自訂 ID 可使用本版預設值。','Optional. Clear the custom ID to use the build default.'))+
     field('Reown Project ID','project',s.project,'',t('32 位十六進位字元','32 hex digits'),'text','text')+
     field('Jupiter API key · '+optional(),'key','','',config.hasKey?t('已加密儲存，留空保留','Saved. Leave blank to keep'):optional(),'password','text')+
     (config.hasKey?`<label class="check"><input type="checkbox" data-field="removeKey">${t('移除已存金鑰','Remove saved key')}</label>`:'')+
     note(t('金鑰由 Android 加密保存，僅送往 api.jup.ag。部分端點或額度需要 API 金鑰。切勿輸入私鑰或助記詞。','Android encrypts the key and only sends it to api.jup.ag. Some endpoints or quotas require it. Never enter a private key or seed phrase.'))+
-    main('save',t('儲存設定','Save settings'))
+    main('save',t('儲存設定','Save settings'))+
+    button('restore',t('恢復預設設定','Restore defaults'),'soft')+
+    note(t('恢復預設會移除自訂 ID 和 Jupiter 金鑰。','Restoring defaults removes the custom ID and Jupiter key.'))
 }
+const customTitle=()=>t('自訂連線服務','Custom connection services')
+const choice=(id,title,detail,glyph='wallet')=>button(id,`<i>${glyph==='wc'?WC:icon(glyph,21)}</i><span><b>${e(title)}</b><small>${e(detail)}</small></span>${icon('right',17)}`,'deskChoice')
+const mainnet=chain=>name(chain)+' Mainnet'
 function connect(s){
-  return idCard(t('授權網路','Network'),name(s.target))+
-    note(t('這是主網交易，與示範資料及追蹤地址分開。請只在信任的錢包中確認配對和簽署。','Mainnet trading is separate from demo data and watched addresses. Approve pairing and signatures only in your trusted wallet.'))+
-    note(t('WalletConnect 中繼服務可看到 IP 及連線資訊。查詢時，Jupiter、SQS 與相關主網節點會依操作收到公開地址、交易參數和簽署內容。','The WalletConnect relay sees IP and connection metadata. Jupiter, SQS and applicable chain endpoints receive public addresses, request details and signed transactions as needed.'))+
-    (s.config.project?main('pair',WC+t('開始配對','Pair wallet')):note(t('尚未設定 WalletConnect 專案。','Set up WalletConnect first.'))+main('settings',t('設定連線','Connection settings')))
+  const {options:o,target,config}=s,sol=target===SOL,wc=!!config.project
+  const oneKey=o.onekey==='missing'?t('前往官方網站下載','Get the official app'):
+    o.onekey==='unverified'?t('無法驗證此版本','Unverified installation'):
+    t('查看 Solana 支援與硬體簽署方式','Solana compatibility and hardware signing')
+  const rows=[]
+  if(sol&&o.onekey)rows.push(choice('onekey','OneKey',oneKey))
+  if(sol&&o.mwa?.length)rows.push(choice(o.mwa.length===1?'mobile:0':'mwa',t('此裝置上的 Solana 錢包','Solana wallets on this device'),
+    'MWA · '+o.mwa.map(a=>a.name).join(' / '),'layers'))
+  if(wc&&!sol){
+    if(o.keplr)rows.push(choice('pair:keplr','Keplr',target+' · Direct'))
+  }
+  if(wc&&o.wc)rows.push(choice('pair','WalletConnect',t('開啟此裝置上的錢包','Open a wallet on this device'),'wc'))
+  if(wc)rows.push(choice('pair:qr',t('掃描 QR Code','Scan QR code'),t('使用另一部裝置配對','Pair from another device'),'grid'))
+  if(sol&&o.camera)rows.push(choice('airgap','AirGap QR',t('支援 Solana QR 的離線硬體錢包','Offline hardware with Solana QR support'),'shield'))
+  return `<div class="deskNetwork">${icon('globe',16)} ${e(mainnet(target))}</div>`+
+    rows.join('')+(!wc?note(t('本版未設定 WalletConnect。仍可查看資產、試算報價。','WalletConnect is not configured. Holdings and quotes are available.'))+
+      button('settings',t('進階設定','Advanced settings'),'textbtn'):'')+
+    (!sol?note(t('僅接受此主網的 Direct 簽署。跨鏈存入時需另行授權來源鏈。','Requires Direct signing on this mainnet. IBC deposits require source chain approval.')):'')+
+    note(t('交易帳戶與追蹤地址分開。只在信任的錢包核准，切勿分享配對碼。','Trading accounts are separate from watched addresses. Approve only in a trusted wallet. Keep pairing codes private.'))+
+    `<details class="deskPrivacy"><summary>${t('連線隱私','Connection privacy')}</summary>${note(t('WalletConnect 中繼服務可看到 IP 和連線資訊。Jupiter、SQS 與主網節點會依操作收到公開地址、交易參數及簽署內容。','The WalletConnect relay sees IP and connection metadata. Jupiter, SQS and chain endpoints receive addresses, trade details and signed transactions as needed.'))}</details>`
 }
 function panel(s){
-  const {screen,plan}=s
-  if(screen==='settings')return settings(s)
+  const {screen,plan,options:o}=s
+  if(screen==='settings')return facts([
+    ['WalletConnect',s.config.custom?t('自訂','Custom'):s.config.project?t('使用內建服務','Built in'):t('未設定','Not configured')],
+    ['Jupiter',s.config.hasKey?t('自訂','Custom'):t('免金鑰','Keyless')]])+
+    choice('custom',customTitle(),'WalletConnect · Jupiter','sliders')
+  if(screen==='custom')return settings(s)
   if(screen==='connect')return connect(s)
-  if(screen==='pair')return s.uri?`<div class="deskQr">${qr(s.uri)}</div>`+
-    note(t('用另一台裝置掃描，或開啟此手機上的錢包。請勿轉傳配對碼。','Scan on another device or open a wallet here. Keep this code private.'))+
-    main('open',WC+t('開啟錢包','Open wallet')):note(t('正在連線至 WalletConnect…','Connecting to WalletConnect…'))
-  if(screen==='accounts')return [...s.sessions.values()].map(w=>idCard(name(w.chain),w.account)).join('')+
+  if(screen==='onekey')return note(t('OneKey 目前公開的 Android 程式碼未啟用 WalletConnect 的 Solana 簽署。使用 OneKey App 管理硬體帳戶也受此限制。','OneKey’s published Android code does not enable Solana signing over WalletConnect. This includes hardware accounts managed in the app.'))+
+    (o.onekey==='missing'?main('download',t('前往 OneKey 官方網站下載','Get OneKey from the official site')):
+      o.onekey==='unverified'?note(t('無法驗證已安裝的 OneKey，已阻擋配對。','Cannot verify the installed OneKey app. Pairing blocked.')):
+      s.config.project?choice('pair:onekey',t('嘗試 OneKey 配對','Try OneKey pairing'),t('僅接受授權 Solana 簽署的版本','Requires a version granting Solana signing'),'wc'):
+        note(t('本版未設定 WalletConnect。','WalletConnect is not configured.')))+
+    (o.camera?choice('airgap','AirGap QR',t('需支援 QR 的硬體與韌體','Requires QR-capable hardware and firmware'),'grid'):'')
+  if(screen==='mwa')return o.mwa.map((a,i)=>choice('mobile:'+i,a.name,a.pkg)).join('')
+  if(screen==='airgap')return note(t('僅輸入硬體錢包的公開資料。先用硬體簽署一次性驗證訊息，再以相機掃描簽章。切勿輸入私鑰或助記詞。','Use public hardware details only. Sign a one-time verification message on your device, then scan its signature. Never enter a seed or private key.'))+
+    field(t('Solana 公開地址','Solana public address'),'public','','','','text','text')+
+    field(t('主金鑰指紋','Master fingerprint')+' · XFP','xfp','','','8 hex','text','text')+
+    field(t('衍生路徑','Derivation path'),'derivation',"m/44'/501'/0'/0'",'','','text','text')+
+    main('pair:airgap',t('產生驗證 QR Code','Create verification QR'))
+  if(screen==='pair')return `<div class="deskWait" role="status">${e(s.pairStatus)}</div>`+
+    (s.uri&&s.pairKind==='qr'?`<div class="deskQr">${qr(s.uri)}</div>`+
+      note(t('請使用另一部裝置上的錢包掃描，不要分享此配對碼。','Scan with a wallet on another device. Keep this code private.')):
+      s.uri?main('open',t('再次開啟錢包','Reopen wallet')):'')
+  if(screen==='accounts')return [...s.sessions.values()].map((w,i)=>
+    section(w.name,button('switch:'+i,t('切換帳戶','Switch account'),'pill'))+
+    idCard(mainnet(w.chain)+' · '+short(w.account),w.account)+
+    button('copy:'+i,t('複製完整地址','Copy full address'),'textbtn')+
+    (w.chain===SOL&&!w.methods.includes('solana_signMessage')?note(t('可簽署交易。此錢包未授權登入訊息。','Can sign transactions. Login messages unavailable.')):'')).join('')+
     note(t('僅在本次使用期間連線。中斷連線不會取消已送出的訂單。','Sessions are temporary. Disconnecting does not cancel orders.'))+
     main('disconnect',t('中斷全部連線','Disconnect all'))
   if(screen==='picker')return field(t('搜尋代號或識別碼','Search symbol or address'),'search',s.search,'',s.sol?'SOL, NVDAx, Mint':'ATOM, ibc/…','text','search')+
@@ -220,17 +265,31 @@ export function pickerRows(s){
 }
 export function tradeView(s){
   const {screen,task}=s
-  const titles={edit:t('修改委託','Edit order'),settings:t('連線設定','Settings'),picker:t('選擇資產','Select asset'),connect:'WalletConnect',accounts:t('已連結帳戶','Accounts'),pair:'WalletConnect',
+  const titles={edit:t('修改委託','Edit order'),settings:t('進階設定','Advanced settings'),custom:customTitle(),onekey:'OneKey',airgap:'AirGap QR',mwa:t('選擇 Solana 錢包','Choose Solana wallet'),picker:t('選擇資產','Select asset'),connect:connectLabel(),accounts:t('已連結帳戶','Accounts'),pair:connectLabel(),
     auth:t('驗證帳戶','Verify wallet'),review:t('核對委託','Review'),result:t('交易回報','Receipt'),cancel:t('確認撤單','Cancel order')}
   const pages=[['ticket',t('下單','Trade')],['orders',t('委託','Orders')]]
   if(!s.sol)pages.push(['funds',t('存提款','Funds')])
+  const message=s.error?`<div class="deskError" role="alert">${e(s.error)}</div>`:
+    s.notice?`<div class="deskNotice" role="status">${e(s.notice)}</div>`:''
+  const modal=s.scan||['onekey','airgap','mwa','connect','pair'].includes(screen)
+  if(modal){
+    const scan=s.scan
+    const content=scan?(scan.challenge?idCard(t('待驗證訊息','Verification message'),scan.challenge):'')+
+      note(t('以硬體掃描並核對內容，再用手機掃描硬體回傳的簽章。','Scan and verify on your hardware, then use this phone to scan its signature.'))+
+      `<div id="airCode" class="deskQr">${qr(scan.frames[0].toUpperCase())}</div>`+main('scan',t('掃描簽章','Scan signature')):panel(s)
+    return `<section class="desk"><div inert aria-hidden="true">${chainTabs(s)}${bar('section',pages,s.section,'deskSections')}${s.section==='ticket'?orderForm(s):s.section==='orders'?orderList(s):funding(s)}</div>
+      <div class="deskShade"><div class="deskSheet" role="dialog" aria-modal="true" aria-labelledby="walletTitle">
+        <div class="heading"><h2 id="walletTitle">${scan?'AirGap QR':titles[screen]}</h2>
+        ${button(scan?'stopScan':'return',screen==='pair'||scan?t('取消','Cancel'):t('返回','Back'),'textbtn')}</div>
+        ${message}${content}</div></div></section>`
+  }
   return `<section class="desk" dir="ltr" ${task?'inert aria-busy="true"':''}><header>${screen?
     button('return',icon('back'),'iconbtn',t('返回','Back'))+'<h1>'+titles[screen]+'</h1>':
     '<h1 class="stretch">'+t('交易','Trade')+'</h1>'+
-    button(s.wallet?'accounts':'connect',WC+(s.wallet?e(short(s.wallet.account)):connectLabel()),'pill')+
+    button(s.wallet?'accounts':'connect',icon('wallet',17)+(s.wallet?e(short(s.wallet.account)):connectLabel()),'pill')+
     button('settings',icon('sliders',20),'iconbtn',titles.settings)}</header>
     ${task?'<div class="deskWait" role="status">'+e(task)+'</div>':''}
-    ${s.error?'<div class="deskError" role="alert">'+e(s.error)+'</div>':''}
+    ${message}
     ${screen?panel(s):chainTabs(s)+bar('section',pages,s.section,'deskSections')+
       (s.section==='ticket'?orderForm(s):s.section==='orders'?orderList(s):funding(s))}
     ${!screen&&s.sessions.size&&!s.wallet?button('accounts',titles.accounts,'soft'):''}</section>`

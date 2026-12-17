@@ -1,9 +1,10 @@
 import {call} from './bridge.js'
-import {Wallets} from './wallet-session.js'
+import {Wallets,WalletConnectAdapter,OneKeyWalletConnectAdapter,walletError} from './wallet-session.js'
+import {SolanaMobileWalletAdapter,AirGapAdapter} from './solana-wallets.js'
 import {Jupiter,quoteSwap,solBalance,mintInfo,searchTokens,triggerTerms,solStatus} from './jupiter.js'
 import {marketRoute,osmoOrder,osmoOrders,manageBook,transfer,prepareCosmos,spendable,cosmosStatus} from './osmosis-trade.js'
 import {modes,pickerRows,tradeView} from './trade-view.js'
-import {SOL,OSMO,t,check,ticket,apiBridge,coins,mints,osmoAssets,solKey,raw,units,power} from './trade-core.js'
+import {SOL,OSMO,t,check,ticket,apiBridge,jupiterLimits,qr,coins,mints,osmoAssets,solKey,raw,units,power} from './trade-core.js'
 
 const defaults=chain=>({
   chain,base:chain===SOL?mints[0]:coins[0],quote:chain===SOL?mints[1]:coins[3],
@@ -22,7 +23,9 @@ export class TradingDesk {
     this.active=active
     this.repaint=repaint
     this.getAssets=getAssets
-    this.api=api
+    this.api=jupiterLimits(api)
+    this.options={}
+    this.generation=0
     this.wallets=new Wallets(()=>this.lost(),sessionFactory)
     this.sessions=this.wallets.sessions
     this.solAssets=[...mints]
@@ -77,20 +80,28 @@ export class TradingDesk {
   }
   clear(){
     this.balance=this.history=this.quote=this.plan=null
+    this.notice=''
+    this.clearScan()
     this.screen=this.error=this.uri=''
     this.cancelRow=this.editRow=this.edit=null
     this.resume=null
   }
   lost(){
+    this.generation++
+    this.pairToken=null
+    this.api.invalidate()
+    this.wallets.abort()
     if(!this.sessions.has(SOL)){this.jup?.logout();this.jup=null}
     this.clear()
     this.receipts=[]
     this.error=t('錢包已中斷，請重新連線。','Wallet disconnected. Reconnect to continue.')
     this.paint()
   }
-  disconnect(){
+  disconnect(reset=true){
+    this.pairToken=null
     this.wallets.disconnect()
-    this.reset(SOL)
+    if(reset)this.reset(SOL)
+    else this.clear()
     this.receipts=[]
     this.solAssets=[...mints]
   }
@@ -132,9 +143,12 @@ export class TradingDesk {
     this.countdown=setTimeout(()=>this.tick(),500)
   }
   back(){
+    if(this.scan){this.clearScan();return true}
     if(this.task)return true
     if(!this.screen)return false
-    if(this.screen==='pair')this.wallets.abort()
+    if(this.screen==='pair'){this.pairToken=null;this.wallets.abort()}
+    if(['onekey','airgap','mwa'].includes(this.screen)){this.screen='connect';this.error='';this.paint();return true}
+    if(this.screen==='custom'){this.screen='settings';this.error='';this.paint();return true}
     this.screen=this.uri=this.error=''
     this.cancelRow=this.editRow=this.edit=null
     this.resume=this.plan=null
@@ -142,7 +156,8 @@ export class TradingDesk {
     return true
   }
   leave(){
-    if(!this.task)this.back()
+    if(this.scan)this.clearScan()
+    if(!this.task&&this.screen){this.back();this.screen=''}
   }
   filtered(){
     const list=this.sol?this.solAssets:unique([...coins,...osmoAssets])
@@ -183,30 +198,88 @@ export class TradingDesk {
   }
   async settings(next){
     this.config=JSON.parse(await call('tradeConfig')||'{}')
-    this.project=this.config.project||''
+    this.api.configure(this.config.hasKey)
+    this.project=this.config.custom||''
     this.screen=next
   }
   async connect(chain){
     this.target=chain
+    this.notice=''
+    this.options=JSON.parse(await call('walletOptions')||'{}')
     await this.settings('connect')
   }
-  pair(){
-    const target=this.target
+  clearScan(){
+    if(!this.scan)return
+    clearInterval(this.scan.timer)
+    this.scan.reject(Error('cancel'))
+    this.scan=null
+  }
+  scanResponse(frames,challenge){
+    return new Promise((resolve,reject)=>{
+      const scan=this.scan={frames,challenge,resolve,reject}
+      let i=0
+      this.paint()
+      if(frames.length>1)scan.timer=setInterval(()=>{
+        if(this.scan!==scan||document.hidden)return
+        const node=query('#airCode')
+        if(node)node.innerHTML=qr(frames[++i%frames.length].toUpperCase())
+      },420)
+    })
+  }
+  async readSignature(){
+    const scan=this.scan
+    if(!scan||scan.reading)return
+    scan.reading=true
+    try{scan.resolve(await call('scanSignature'))}
+    catch{scan.reject(Error('cancel'))}
+    finally{if(scan===this.scan){this.clearScan();this.paint()}}
+  }
+  pair(kind='wc',index){
+    if(this.wallets.pending)return
+    const target=this.target,token=this.pairToken={}
+    const show=async uri=>{
+      if(this.pairToken!==token)return
+      this.uri=uri
+      if(kind!=='qr'){
+        await call(kind+'Open',uri)
+        if(this.pairToken!==token)return
+      }
+      this.pairStatus=t('等待錢包授權','Waiting for wallet approval')
+      this.paint()
+    }
+    const project=this.config.project
+    let adapter
+    if(kind==='airgap'){
+      const get=k=>query('[data-field="'+k+'"]').value.trim()
+      adapter=new AirGapAdapter({account:get('public'),xfp:get('xfp'),path:get('derivation')},(...a)=>this.scanResponse(...a))
+      if(!adapter.isAvailable()){
+        this.error=t('請核對公開地址、8 位指紋與 Solana 衍生路徑。','Check public address, 8-digit fingerprint and derivation path.')
+        return this.paint()
+      }
+    }else if(kind==='mwa')adapter=new SolanaMobileWalletAdapter(this.options.mwa?.[index],call)
+    else if(kind==='onekey')adapter=new OneKeyWalletConnectAdapter(project,show,call)
+    else adapter=new WalletConnectAdapter(project,target,show,{kind:kind==='qr'?'wc':kind,call})
+    this.pairKind=kind
+    this.pairStatus=kind==='onekey'?t('正在開啟 OneKey…','Opening OneKey…'):
+      kind==='mwa'?t('等待錢包授權','Waiting for wallet approval'):t('正在連線…','Connecting…')
     this.screen='pair'
     this.uri=''
-    this.paint(true)
-    this.wallets.open(this.config.project,target,uri=>{
-      this.uri=uri
-      this.paint()
-    }).then(w=>{
-      if(!w)return
+    this.paint()
+    this.wallets.connect(adapter).then(w=>{
+      if(this.pairToken!==token)return
       if(target===SOL)this.jup=new Jupiter(this.api,w)
+      this.api.invalidate()
       this.clear()
-      this.paint(true)
-    },()=>{
-      if(this.screen!=='pair'||this.wallets.pending)return
+      this.notice=t('已連線','Connected')+' · '+w.name+' · '+(target===SOL?'Solana Mainnet':target)
+    },e=>{
+      if(this.pairToken!==token)return
       this.screen='connect'
-      this.error=t('配對失敗或已拒絕。請確認 Project ID、主網與錢包支援。','Pairing failed or rejected. Verify project ID, network and wallet support.')
+      this.error=walletError(e)
+    }).finally(()=>{
+      if(this.pairToken!==token)return
+      this.pairToken=null
+      this.uri=''
+      this.clearScan()
       this.paint(true)
     })
   }
@@ -218,9 +291,10 @@ export class TradingDesk {
     query('.deskWait')?.scrollIntoView({block:'nearest'})
     try{await fn()}
     catch(e){this.error=errorText(e)}
-    finally{this.task='';this.paint(true)}
+    finally{this.clearScan();this.task='';this.paint(true)}
   }
   auth(continuation){
+    check(this.wallet?.methods.includes('solana_signMessage'),t('錢包不支援登入訊息，可改用市價或固定限價。','No message signing. Market and fixed limits remain available.'))
     if(this.jup.auth)return continuation()
     this.resume=continuation
     this.screen='auth'
@@ -263,8 +337,10 @@ export class TradingDesk {
     const source=deposit?coins.find(c=>c.id===f.fund.id)?.chain:OSMO
     const wallet=this.sessions.get(source)
     check(wallet&&this.wallet)
-    const tx=await transfer(this.api,wallet.account,f.fund,raw(f.fundAmount,f.fund.d),deposit?this.wallet.account:f.recipient,deposit,ibc,f.memo)
-    const plan=await prepareCosmos(this.api,wallet,tx)
+    const receiver=deposit?this.wallet:null
+    const tx=await transfer(this.api,wallet.account,f.fund,raw(f.fundAmount,f.fund.d),deposit?receiver.account:f.recipient,deposit,ibc,f.memo)
+    const plan=await prepareCosmos(this.api,wallet,tx,60000,receiver)
+    receiver?.valid()
     this.review(plan,wallet,deposit?t('存入','Deposit'):t('提領','Withdrawal'))
   }
   async load(page=1){
@@ -292,7 +368,7 @@ export class TradingDesk {
     check(Date.now()<plan.till,t('報價已過期，請重新預覽。','Quote expired. Preview again.'))
     plan.wallet.valid()
     const r=await plan.send()
-    if(!this.sessions.has(plan.wallet.chain))return
+    if(this.sessions.get(plan.wallet.chain)!==plan.wallet)return
     this.receipts.unshift({...r,label:nameOf(r.chain)+' · '+plan.label,status:receiptStatus(r)})
     this.receipts.length=Math.min(this.receipts.length,25)
     if(this.section==='ticket'&&this.sol&&this.f.mode!=='market')this.f.kind=this.f.mode
@@ -300,11 +376,13 @@ export class TradingDesk {
     this.screen='result'
   }
   async action(id){
-    if(this.task)return
-    this.error=''
+    if(id==='scan')return this.readSignature()
+    if(id==='stopScan')return this.back()
+    if(this.task||this.wallets.pending&&!['return','open'].includes(id))return
+    this.error=this.notice=''
     const colon=id.indexOf(':'),k=colon<0?id:id.slice(0,colon),v=colon<0?'':id.slice(colon+1)
     const f=this.f,working=t('正在核對資料…','Verifying details…')
-    const approving=t('請在錢包確認，完成後返回 Luma。','Confirm in the wallet, then return to Luma.')
+    const approving=t('等待錢包簽署，完成後請返回 Luma。','Waiting for signature. Return to Luma after signing.')
     switch(k){
       case 'return':return this.back()
       case 'chain':if(v!==f.chain)this.reset(v);break
@@ -338,28 +416,44 @@ export class TradingDesk {
         this.solAssets=unique([...rows,...this.solAssets])
       })
       case 'settings':return this.run(working,()=>this.settings('settings'))
-      case 'save':{
+      case 'custom':this.screen='custom';break
+      case 'restore':case 'save':{
         const key=query('[data-field="key"]').value.trim()
         const remove=query('[data-field="removeKey"]')?.checked
         return this.run(working,async()=>{
-          check(/^(?:[a-f0-9]{32})?$/.test(this.project)&&/^[a-zA-Z0-9._-]{0,512}$/.test(key),t('請核對連線設定。','Check the connection settings.'))
+          check(k==='restore'||/^(?:[a-f0-9]{32})?$/.test(this.project)&&/^[a-zA-Z0-9._-]{0,512}$/.test(key),t('請核對連線設定。','Check the connection settings.'))
           check(!this.sessions.size,t('請先中斷錢包再變更設定。','Disconnect wallets before changing settings.'))
-          this.config=JSON.parse(await call('tradeConfig',JSON.stringify({project:this.project,key:remove?'':key||undefined})))
+          this.config=JSON.parse(await call('tradeConfig',JSON.stringify(k==='restore'?{project:'',key:''}:{project:this.project,key:remove?'':key||undefined})))
+          this.api.invalidate()
+          this.api.configure(this.config.hasKey)
+          this.notice=k==='restore'?t('已恢復預設連線服務。','Default services restored.'):t('已儲存設定。','Settings saved.')
           this.screen=''
         })
       }
       case 'accounts':this.screen='accounts';break
-      case 'disconnect':this.disconnect();break
+      case 'disconnect':this.disconnect(false);this.notice=t('已中斷錢包連線。','Wallet disconnected.');break
+      case 'switch':{
+        const chain=[...this.sessions.keys()][Number(v)]
+        this.wallets.drop(chain)
+        return this.run(working,()=>this.connect(chain))
+      }
       case 'connect':return this.run(working,()=>this.connect(f.chain))
       case 'source':return this.run(working,()=>this.connect(coins.find(c=>c.id===f.fund.id).chain))
-      case 'pair':return this.pair()
+      case 'onekey':case 'airgap':case 'mwa':this.screen=k;break
+      case 'download':
+        try{await call('onekeyDownload')}catch(e){this.error=walletError(e)}
+        break
+      case 'pair':return this.pair(v||'wc')
+      case 'mobile':return this.pair('mwa',Number(v))
       case 'open':
-        try{await call('wcOpen',this.uri)}
-        catch{this.error=t('未找到可開啟的錢包，請用另一台裝置掃描。','No compatible wallet. Scan with another device.')}
+        try{await call(this.pairKind+'Open',this.uri)}
+        catch(e){this.error=walletError(e)}
         break
       case 'copy':
-        try{await navigator.clipboard.writeText(this.wallet.account)}
-        catch{this.error=t('請長按地址複製。','Long press the address to copy.')}
+        try{
+          await navigator.clipboard.writeText([...this.sessions.values()][Number(v)].account)
+          this.notice=t('已複製地址。','Address copied.')
+        }catch{this.error=t('請長按地址複製。','Long press the address to copy.')}
         break
       case 'balance':return this.run(working,async()=>{
         const wallet=this.wallet
@@ -370,11 +464,13 @@ export class TradingDesk {
         this.balance=n
       })
       case 'quote':return this.run(working,async()=>{
+        const epoch=this.generation
         this.quote=null
         await this.resolve(f.base)
         await this.resolve(f.quote)
         const x=ticket(f)
-        this.quote=await (this.sol?quoteSwap(this.api,x):marketRoute(this.api,x))
+        const quote=await (this.sol?quoteSwap(this.api,x):marketRoute(this.api,x))
+        if(this.generation===epoch)this.quote=quote
       })
       case 'authenticate':return this.run(approving,async()=>{
         const resume=this.resume

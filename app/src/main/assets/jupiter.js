@@ -50,11 +50,15 @@ export async function quoteSwap(api,x,owner){
   const query={inputMint:x.input.id,outputMint:x.output.id,amount:String(x.amount),slippageBps:x.bps}
   if(owner)query.taker=owner
   const r=await api('jup',swap+'/order?'+params(query))
+  return verifyQuote(r,x,owner)
+}
+function verifyQuote(r,x,owner){
   check(!r.error&&!r.errorCode,t('無可用報價或餘額不足。','No quote or insufficient funds.'))
   check(r.inputMint===x.input.id&&r.outputMint===x.output.id&&r.swapMode==='ExactIn'&&
     r.inAmount===String(x.amount)&&(!owner||r.taker===owner))
   const out=raw(r.outAmount,0,maxSol),min=raw(r.otherAmountThreshold,0,maxSol)
-  check(min<=out&&min>=out*BigInt(10000-x.bps)/10000n&&r.slippageBps<=x.bps)
+  const bps=integer(r.slippageBps,0,x.bps)
+  check(min<=out&&min>=out*BigInt(10000-bps)/10000n)
   const lines=[[t('預估收到','Est. proceeds'),units(out,x.output.d)+' '+x.output.symbol],
     unitPrice(x,out),[t('最低收到','Minimum'),units(min,x.output.d)+' '+x.output.symbol],
     [t('滑價上限','Max slippage'),r.slippageBps/100+'%'],[t('路由','Route'),r.router||'Jupiter']]
@@ -163,8 +167,43 @@ function accountRent(data,code,destination,terms){
   check(rent<=10000000n)
   return rent
 }
+// Validate the current simulated balance changes, including routed instructions
+// and v0 lookup tables. Never broadcast from RPC. Fail closed on incomplete data.
+export function checkSwapEffects(sim,owner,slot,x,minimum,fee,rent){
+  const failed=t('無法核對模擬結果、金額或額外授權，已停止簽署。','Could not verify simulation, amounts or permissions. Signing stopped.')
+  check(sim?.err===null&&Array.isArray(sim.preTokenBalances)&&Array.isArray(sim.postTokenBalances)&&
+    Array.isArray(sim.innerInstructions)&&(sim.fee==null||sim.fee===fee),failed)
+  for(const group of sim.innerInstructions){
+    for(const ix of group.instructions){
+      if(tokenPrograms.includes(ix.programId)){
+        const {type,info}=ix.parsed||{}
+        check(['transfer','transferChecked','transferCheckedWithFee','syncNative','closeAccount',
+          'initializeImmutableOwner','getAccountDataSize','initializeAccount','initializeAccount2','initializeAccount3',
+          'mintTo','mintToChecked','burn','burnChecked'].includes(type),failed)
+        if(type==='closeAccount'&&(info?.owner===owner||info?.authority===owner))check(info.destination===owner,failed)
+      }
+      if(ix.programId===tokenSystem&&ix.parsed?.info?.source===owner)
+        check(['transfer','createAccount','createAccountWithSeed'].includes(ix.parsed.type),failed)
+    }
+  }
+  const delta=new Map()
+  for(const [list,sign] of [[sim.preTokenBalances,-1n],[sim.postTokenBalances,1n]]){
+    for(const row of list){
+      check(solKey(row.owner)&&solKey(row.mint)&&/^\d+$/.test(row.uiTokenAmount?.amount),failed)
+      if(row.owner===owner)delta.set(row.mint,(delta.get(row.mint)||0n)+sign*BigInt(row.uiTokenAmount.amount))
+    }
+  }
+  for(const [mint,amount] of delta)if(mint!==x.input.id)check(amount>=0n,failed)
+  const before=sim.preBalances?.[slot],after=sim.postBalances?.[slot]
+  check(Number.isSafeInteger(before)&&Number.isSafeInteger(after),failed)
+  const sol=BigInt(after)-BigInt(before)+BigInt(slot===0?fee:0)
+  if(x.input.id===SOL_MINT)check(sol<=-x.amount&&sol>=-x.amount-rent&&(delta.get(SOL_MINT)||0n)>=0n,failed)
+  else check(delta.get(x.input.id)===-x.amount&&sol>=-rent,failed)
+  if(x.output.id===SOL_MINT)check(sol>=minimum,failed)
+  else check(delta.get(x.output.id)>=minimum,failed)
+}
+
 // Check the signing slot, lamport transfers, SPL authority operations and V1 terms locally.
-// Routed CPI and lookup-table effects still need to be checked in the signing wallet.
 export async function inspectSolana(tx,owner,terms={}){
   const m=getCompiledTransactionMessageDecoder().decode(tx.messageBytes),keys=m.staticAccounts
   const slot=keys.slice(0,m.header.numSignerAccounts).indexOf(owner)
@@ -176,6 +215,8 @@ export async function inspectSolana(tx,owner,terms={}){
     const program=keys[ins.programAddressIndex],accounts=(ins.accountIndices||[]).map(i=>keys[i]),data=ins.data||new Uint8Array()
     check(program)
     const utility=[tokenSystem,...tokenPrograms,associated,compute].includes(program)
+    if(program===tokenSystem&&accounts.includes(owner)&&accounts[0]!==owner)
+      check(accounts[1]===owner&&data.length===12&&data[0]===2)
     if(limit||cancel)check(utility||program===orderProgram)
     if(!utility&&accounts.includes(owner)&&data.length){
       route=true
@@ -228,7 +269,9 @@ export async function signSolana(wallet,transaction,terms){
   const tx=getTransactionDecoder().decode(base64.decode(transaction))
   await inspectSolana(tx,wallet.account,terms)
   const message=tx.messageBytes
-  const reply=await wallet.request('solana_signTransaction',{transaction})
+  wallet.valid()
+  const reply=await (wallet.signTransaction?wallet.signTransaction(transaction):wallet.request('solana_signTransaction',{transaction}))
+  wallet.valid()
   let sig
   if(reply.transaction||reply.signedTransaction){
     const signed=getTransactionDecoder().decode(base64.decode(reply.transaction||reply.signedTransaction))
@@ -244,13 +287,17 @@ export class Jupiter {
   async authenticate(){
     const {wallet,api}=this
     wallet.valid()
+    check(!wallet.methods||wallet.methods.includes('solana_signMessage'),t('此錢包不支援登入訊息，仍可使用市價交易。','No message signing. Market swaps are available.'))
     const owner=wallet.account
     const r=await api('jup',v2+'/auth/challenge',{walletPubkey:owner,type:'message'})
     const prefix='Sign this message to authenticate with Jupiter that you are the owner of '+owner+'.\n\nThis challenge expires at '
     check(r.type==='message'&&r.challenge.startsWith(prefix)&&
       /^[\dT:.Z-]+ with the nonce of [a-f0-9-]{36}\.$/i.test(r.challenge.slice(prefix.length)))
     const bytes=textBytes(r.challenge)
-    const {signature}=await wallet.request('solana_signMessage',{pubkey:owner,message:base58.encode(bytes)})
+    const message=base58.encode(bytes)
+    wallet.valid()
+    const {signature}=await (wallet.signMessage?wallet.signMessage(message):wallet.request('solana_signMessage',{pubkey:owner,message}))
+    wallet.valid()
     check(ed25519.verify(base58.decode(signature),bytes,base58.decode(owner)))
     const auth=await api('jup',v2+'/auth/verify',{type:'message',walletPubkey:owner,signature,authMode:'access_refresh'})
     wallet.valid()
@@ -285,6 +332,7 @@ export class Jupiter {
     if(x.mode==='market'){
       const quote=await quoteSwap(api,x,owner)
       r=quote.r
+      terms.minimum=quote.min
       lines.push(...quote.lines)
       execute=signedTransaction=>api('jup',swap+'/execute',{signedTransaction,requestId:r.requestId,
         ...(r.lastValidBlockHeight?{lastValidBlockHeight:String(r.lastValidBlockHeight)}:{})})
@@ -330,15 +378,36 @@ export class Jupiter {
   async signingPlan(r,terms,lines,execute){
     const wallet=this.wallet
     check(safeId(r.requestId)&&r.transaction,t('Jupiter 未提供可簽署的交易。','Jupiter returned no transaction.'))
-    const tx=getTransactionDecoder().decode(base64.decode(r.transaction))
+    const {transaction,requestId}=r,owner=wallet.account,api=this.api
+    const tx=getTransactionDecoder().decode(base64.decode(transaction))
     const slot=await inspectSolana(tx,wallet.account,{...terms,lines})
-    const fee=await rpc(this.api,'getFeeForMessage',[base64.encode(tx.messageBytes),{commitment:'processed'}])
+    const readFee=()=>rpc(api,'getFeeForMessage',[base64.encode(tx.messageBytes),{commitment:'processed'}])
+    const fee=await readFee()
     check(Number.isSafeInteger(fee)&&fee>=0,t('區塊已過期或無法核對費用。','Expired blockhash or fee unavailable.'))
     lines.push([t('本帳戶網路費（另計租金）','Your network fee, excl. rent'),units(slot===0?fee:0,9)+' SOL'])
-    const till=terms.x?.mode==='market'?swapDeadline(r.expireAt):Date.now()+60000
+    const market=terms.x?.mode==='market',till=market?swapDeadline(r.expireAt):Date.now()+60000
+    const snapshot=()=>JSON.stringify([r.inputMint,r.outputMint,r.inAmount,r.outAmount,r.otherAmountThreshold,
+      r.slippageBps,r.rentFeeLamports,r.lastValidBlockHeight,r.expireAt,terms.x?.bps])
+    const expected=snapshot()
+    let used=false
     return {lines,till,async send(){
+      check(!used)
+      used=true
+      wallet.valid()
       expired(till)
-      const signed=await signSolana(wallet,r.transaction,terms)
+      check(wallet.account===owner&&(!wallet.chain||wallet.chain===SOL)&&r.transaction===transaction&&requestId===r.requestId)
+      const costs=readFee()
+      if(market){
+        const simulation=rpc(api,'simulateTransaction',[transaction,{encoding:'base64',sigVerify:false,
+          replaceRecentBlockhash:false,commitment:'processed',innerInstructions:true}])
+        const [current,sim]=await Promise.all([costs,simulation])
+        check(current===fee&&expected===snapshot())
+        check(verifyQuote(r,terms.x,owner).min===terms.minimum)
+        checkSwapEffects(sim,owner,slot,terms.x,terms.minimum,fee,BigInt(integer(r.rentFeeLamports??0,0,20000000)))
+      }else check(await costs===fee)
+      wallet.valid()
+      expired(till)
+      const signed=await signSolana(wallet,transaction,terms)
       wallet.valid()
       expired(till)
       let res

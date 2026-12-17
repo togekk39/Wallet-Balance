@@ -76,3 +76,21 @@
   .desk header h1{font-size:20px}.desk header{gap:5px}.deskSections{gap:18px}
   .deskGrid{gap:8px}.deskField .deskBox b{font-size:12px}
 }
+.deskShade{position:fixed;inset:0;z-index:180;display:flex;align-items:flex-end;justify-content:center;background:rgba(6,13,26,.48);overscroll-behavior:contain}
+body:has(.deskShade){overflow:hidden}
+.deskSheet{width:min(100%,600px);padding:9px var(--pad) calc(22px + env(safe-area-inset-bottom));border-radius:26px 26px 0 0;border:1px solid var(--line);background:var(--bg);max-height:92%;overflow:auto;overscroll-behavior:contain}
+.deskSheet:before{content:"";display:block;width:38px;height:4px;border-radius:9px;background:var(--line);margin:0 auto 4px}
+.deskSheet .heading{margin:0 0 8px}
+.deskSheet .heading h2{font-size:21px;letter-spacing:-.3px}
+.deskNetwork,.deskChoice{display:flex;align-items:center;gap:8px}
+.deskNetwork{font-size:13px;font-weight:600;color:var(--blue);margin-bottom:14px}
+.deskChoice{width:100%;text-align:left;justify-content:flex-start;padding:13px 12px;margin:9px 0;border:1px solid var(--line);border-radius:16px;gap:12px}
+.deskChoice>i{background:var(--wash);color:var(--blue);border-radius:13px;display:grid;place-items:center;width:40px;height:40px;flex:none}
+.deskChoice>span{flex:1;min-width:0;font-size:16px}
+.deskChoice>svg,.deskChoice small{color:var(--muted)}
+.deskChoice small{display:block;font-size:13px;line-height:1.4;margin-top:3px;font-weight:400}
+.deskSheet .note,.deskPrivacy{font-size:13px;line-height:1.55;margin:10px 0 0;color:var(--secondary)}
+.deskPrivacy summary{color:var(--blue);font-weight:600;cursor:pointer}
+.deskNotice{color:var(--blue);background:var(--wash);padding:10px 12px;border-radius:12px;margin-bottom:12px;font-size:13px;font-weight:600}
+.deskSheet .deskWait{position:static}
+#airCode{width:min(96%,360px)}

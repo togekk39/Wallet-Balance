@@ -1,5 +1,9 @@
 # 驗證範圍
 
+## 1.7.1 外部錢包
+
+[本次測試報告、相容性證據及變更清單](wallet-compatibility.md) 區分實作、模擬與實機。新增的 `tests/wallets.test.mjs` 已包含在一般 Node 測試指令中。維護者可依 [BUILD.md](../BUILD.md) 確認發行 APK 的 WalletConnect 內建狀態，另用空錢包驗證授權，無須送出交易。
+
 ## 1.7.0 交易模組
 
 `node --test tests/*.test.mjs` 共 256 項通過，其中 21 項為新交易測試。測試涵蓋主網和帳戶授權、拒絕變更後的訊息、代幣精度、交易對報價、限價取整、條件單、DCA、修改和取消委託、訂單簿、部分成交、IBC 與交易回報。`tests/native/run.sh` 加入固定服務路徑、方法與配對 URI 的檢查。

@@ -21,11 +21,14 @@ while read -r sha expected; do
   tag="android-beta-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
   if [[ "$sha" != "$GITHUB_SHA" ]]; then tag+="-$sha"; fi
   url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag/Luma-beta.apk"
+  wallet_status=$(python3 .github/check-project.py "$dir/Luma-beta.apk")
   cat > "$RUNNER_TEMP/notes.md" <<NOTES
 [下載 Luma Beta APK]($url) · [SHA-256 校驗檔]($url.sha256)
 
 Android 8.0 以上。已有 Luma Beta 請直接覆蓋更新，保留原有設定與本機資料。請勿先解除安裝。
 獨立的 Luma Dev 與舊版 Preview 使用不同套件，資料各自保存。
+
+$wallet_status
 
 本版包含主網交易功能，請先用空的測試錢包驗證。請參閱[操作及風險說明]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$sha/docs/trading.md)。
 

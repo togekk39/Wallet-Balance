@@ -1,6 +1,6 @@
 # Luma ｜ Android 錢包、交易與投資組合
 
-Luma 沿用 wallet-balance 0.9.0 的 YML 結構。用公開地址即可查詢餘額、股票代幣交易歷史、行情和投資組合。另可從「交易」透過 WalletConnect 連結外部錢包，操作 Solana 和 Osmosis 主網。Luma 不保管你的錢包私鑰。
+Luma 沿用 wallet-balance 0.9.0 的 YML 結構。用公開地址即可查詢餘額、股票代幣交易歷史、行情和投資組合。另可從「交易」連結外部錢包，操作 Solana 和 Osmosis 主網。Luma 不保管你的錢包私鑰。
 
 <p>
   <img src="docs/screens/home.png" width="30%" alt="示範帳戶的總覽">
@@ -11,6 +11,17 @@ Luma 沿用 wallet-balance 0.9.0 的 YML 結構。用公開地址即可查詢餘
 以上是以 Chromium 手機視窗擷取的實際前端，使用模擬帳戶和測試報價。畫面中的價格只供展示，測試資料不會寫入你的錢包。
 
 ## 交易
+
+在「交易 → 選擇鏈 → 連結錢包」選擇同機錢包。只有取得指定主網帳戶與必要的簽署權限後，才會顯示已連線。點右上角地址可複製、切換帳戶或中斷連線。
+
+- **Solana** 可選支援純交易簽署的 MWA 錢包，不依賴 WalletConnect。Jupiter 允許免金鑰的請求預設直接使用。需要簽署登入訊息的功能另行檢查。
+- **Osmosis** 可選已安裝的 Keplr 或相容的 WalletConnect 錢包。WalletConnect 的可用性取決於 APK 是否內建專案 ID 或已設定自訂 ID，請查看該版 Release 說明。
+- **OneKey** 已加入官方 Android App 的驗證與啟動流程。官方 6.8.0 WalletConnect 未啟用 Solana 與 Cosmos，未確認支援 MWA。相容的 QR 硬體可另試 Solana AirGap。詳見[支援能力與驗收報告](docs/wallet-compatibility.md)。
+
+<p>
+  <img src="docs/screens/wallet-sheet.png" width="34%" alt="Solana 連結錢包選單，模擬已安裝錢包">
+  <img src="docs/screens/osmosis-sheet.png" width="34%" alt="Osmosis 連結錢包選單，模擬已安裝錢包">
+</p>
 
 同一張委託單可以切換 Solana 和 Osmosis。先選交易對及買賣方向，再輸入支付金額。市價可以先試算。預覽會顯示實際簽署帳戶、金額、費用和有效時間。從「委託」查單、撤單和確認交易回報。
 

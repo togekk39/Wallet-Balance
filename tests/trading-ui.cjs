@@ -15,7 +15,7 @@ export const SignClient={async init(){
       const owner=ns==='solana'?sol:bech32.encode('osmo',bech32.toWords(ripemd160(sha256(key))))
       const session={topic:network,expiry:Date.now()/1000+120,namespaces:{[ns]:{accounts:[network+':'+owner],methods}}}
       sessions.set(network,session)
-      return {approval:async()=>session}
+      return {uri:'wc:local-test',approval:async()=>session}
     },async request({request:{method,params}}){
       if(method==='cosmos_getAccounts')return [{pubkey:base64.encode(key),algo:'secp256k1',address:params.owner||sessions.get('cosmos:osmosis-1').namespaces.cosmos.accounts[0].split(':')[2]}]
       if(method==='cosmos_signDirect'){
@@ -38,9 +38,10 @@ async function run(){
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM})
   try{
     const p=await browser.newPage({viewport:{width:393,height:880},isMobile:true,hasTouch:true,reducedMotion:'reduce',locale:'zh-TW'})
-    p.setDefaultTimeout(6500)
+    p.setDefaultTimeout(14000)
     const errors=[],calls=[]
-    let realClient=true,project='a'.repeat(32),paired=false,proposal=false,broadcasts=0,filled=false,edits=0
+    let realClient=true,project='a'.repeat(32),paired=false,proposal=false,broadcasts=0,filled=false,edits=0,download=false,oneKeyOpened=false
+    const options={onekey:'missing',camera:true,wc:true,keplr:true,mwa:[{pkg:'test.wallet',name:'Local test'}]}
     p.on('pageerror',e=>errors.push(e.message))
     await p.routeWebSocket('**/*',ws=>{
       assert.equal(new URL(ws.url()).hostname,'relay.walletconnect.org')
@@ -65,6 +66,12 @@ async function run(){
       calls.push(route)
       const b=body&&JSON.parse(body)
       if(service==='solana'){
+        if(b.method==='simulateTransaction'){
+          assert.equal(b.params[1].sigVerify,false)
+          const balance=(i,amount)=>({owner,mint:mints[i].id,uiTokenAmount:{amount}})
+          return {id:1,result:{value:{err:null,preBalances:[12000],postBalances:[7000],
+            preTokenBalances:[balance(1,'150000000')],postTokenBalances:[balance(5,'125000000')],innerInstructions:[]}}}
+        }
         const value=b.method==='getAccountInfo'?{owner:'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
           data:{parsed:{type:'mint',info:{isInitialized:true,decimals:b.params[0]===mints[5].id?8:6}}}}:
           b.method==='getTokenAccountsByOwner'?[{account:{data:{parsed:{info:{owner,state:'initialized',mint:b.params[1].mint,tokenAmount:{amount:'500000000',decimals:6}}}}}}]:5000
@@ -118,6 +125,15 @@ async function run(){
       throw Error('unexpected service call: '+route)
     }
     await p.exposeFunction('native',(op,value)=>{
+      if(op==='walletOptions')return JSON.stringify(options)
+      if(op==='onekeyOpen'){oneKeyOpened=value.startsWith('wc:');return ''}
+      if(op==='onekeyDownload'){download=true;return ''}
+      if(op==='mwa'){
+        const req=JSON.parse(value)
+        assert.equal(req.pkg,'test.wallet')
+        assert.equal(req.method,'connect')
+        return JSON.stringify({account:base64.encode(base58.decode(owner)),chain:'solana:mainnet',versions:[0,'legacy'],messages:false})
+      }
       if(op==='wcOpen'){paired=/^wc:[a-f0-9]{64}@2\?.*&symKey=[a-f0-9]{64}/.test(value);return ''}
       if(op==='tradeConfig'){
         if(value)project=JSON.parse(value).project
@@ -145,14 +161,50 @@ async function run(){
     }
     await start()
     assert.equal(calls.length,0)
-    await click('connect');await click('pair');await desk('open').waitFor()
-    await click('open')
+    await click('connect')
+    await p.getByRole('dialog').waitFor()
+    await shot('wallet-sheet')
+    await click('onekey');await click('download');assert(download)
+    await click('return');await click('pair:qr');await p.locator('.deskSheet .deskQr').waitFor()
+    await click('return');await click('connect');await click('pair');await desk('open').waitFor()
     assert(proposal&&paired)
+    await click('return')
+    options.onekey='onekey'
+    await type('amount','55')
+    await click('connect');await click('onekey');await click('pair:onekey')
+    await desk('open').waitFor()
+    assert(oneKeyOpened)
+    const other=await browser.newPage()
+    await other.bringToFront();await p.bringToFront();await other.close()
+    await p.getByText('等待錢包授權').waitFor()
+    assert.equal(await desk('accounts').count(),0)
+    await click('return')
+    assert.equal(await p.inputValue('[data-field=amount]'),'55')
+    await click('connect');await click('airgap')
+    await type('public',owner);await type('xfp','01020304')
+    await click('pair:airgap')
+    await p.locator('#airCode svg').waitFor()
+    await click('stopScan')
+    await p.getByText('已取消。').waitFor()
     await click('return')
     realClient=false
     project=''
     await start()
-    await click('connect');await click('settings')
+    await type('amount','41')
+    await click('connect');await click('mobile:0')
+    await desk('preview').waitFor()
+    assert.equal(await p.inputValue('[data-field=amount]'),'41')
+    await click('mode:dca')
+    assert.equal(await desk('preview').count(),0)
+    await click('mode:market')
+    await click('accounts');await p.getByText(owner,{exact:true}).waitFor()
+    await click('switch:0');await p.getByRole('dialog').waitFor()
+    assert.equal(await desk('pair').count(),0)
+    await click('settings')
+    assert.equal(await p.locator('[data-field=project]').count(),0)
+    await click('custom')
+    await click('restore')
+    await click('settings');await click('custom')
     await type('project','0'.repeat(32));await click('save')
     await click('pick:base');await type('search','NVDAx');await click('choose:0')
     await type('amount','150')
@@ -193,7 +245,9 @@ async function run(){
     assert.equal(edits,1)
     await click('return')
     await click('chain:osmosis-1')
-    await click('connect');await click('pair');await desk('preview').waitFor()
+    await p.evaluate(()=>document.documentElement.dataset.theme='oled')
+    await click('connect');await desk('pair:keplr').waitFor()
+    await shot('osmosis-sheet');await click('pair');await desk('preview').waitFor()
     await click('mode:limit');await type('amount','30');await type('price','0.02')
     await p.locator('h1').first().click()
     assert.match(await p.innerText('#deskLimit'),/1500 OSMO/)
@@ -224,8 +278,13 @@ async function run(){
     await click('accounts');await click('disconnect')
     await desk('connect').waitFor()
     assert.equal(broadcasts,2)
+    await p.addInitScript(()=>{window.Luma.language=()=>JSON.stringify({current:'en',mode:'en'})})
+    await start()
+    await click('connect')
+    await p.getByRole('dialog',{name:'Connect wallet'}).waitFor()
+    await shot('wallet-en')
     assert.deepEqual(errors,[])
-    console.log('PASS: WalletConnect QR, settings, token picker, quotes, reviews, simulated Solana and Cosmos signatures, Jupiter authentication and amend, cancel guard, partial claim review, funds and logout')
+    console.log('PASS: bilingual wallet sheets, OneKey intent and warm return, MWA, AirGap QR, WalletConnect, settings, quotes, simulated Solana and Cosmos signatures, Jupiter authentication, amend, cancel guard, partial claim, funds and logout')
   }finally{await browser.close()}
 }
 run().catch(e=>{console.error(e);process.exitCode=1})

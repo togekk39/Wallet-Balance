@@ -14,7 +14,21 @@ Windows 使用 `gradlew.bat assembleDebug`。APK 位於 `build/outputs/apk/debug
 
 ## 交易設定與前端相依套件
 
-可在建置前將 `LUMA_WC_PROJECT_ID` 設為 Reown 的公開 Project ID，格式為 32 位小寫十六進位字元。未設定時，使用者可在「交易 → 連線設定」填入。請勿把 Jupiter API key 或任何錢包金鑰放在 Gradle、網頁資源、APK 或版控內。Jupiter 的個人 API key 由 Android 另行加密保存。詳見[交易設定與風險](docs/trading.md)。
+### 維護者只需設定一次
+
+1. 使用 Luma 自己的 [Reown Dashboard](https://dashboard.reown.com/) 專案。到 [GitHub → Settings → Secrets and variables → Actions → Variables](https://github.com/togekk39/Wallet-Balance/settings/variables/actions) 新增 **Repository variable** `LUMA_WC_PROJECT_ID`，內容為專案的 32 位小寫十六進位公開 ID。請勿使用其他專案或範例 ID。此值會出現在 APK 內。Beta 簽署用的 `LUMA_BETA_SIGNING_SEED` 必須繼續留在 Secrets。
+2. 依 [Reown Relay Allowlist](https://github.com/reown-com/reown-docs/blob/856aef694f56f60d3bbe9adc553a91ed11554c4f/cloud/relay.mdx#allowlist) 設定精確來源 `https://appassets.androidplatform.net`。JavaScript SDK 由 WebView 發起連線。使用 scheme 時需精確相符，留空會開放所有來源，設定可能需要約 15 分鐘生效。Android App 共用此網域，無法單靠它驗證 Luma 身分。請核對下載來源、套件名稱及簽章，監控專案用量和異常請求，避免使用萬用字元。
+3. 下一次推送至支援分支後，`android-preview.yml` 會把 `vars.LUMA_WC_PROJECT_ID` 傳給真正執行 Gradle 的矩陣建置工作。對已發布提交，修改 Variable 不會回寫舊 APK，可在 Actions 以該分支手動執行 Android Preview。建置會以 `aapt2` 比對 APK 的 `string/wc_project` 與輸入值，發行說明另外檢查簽好的 APK。這只能驗證封裝結果，Reown 專案有效性和主網授權仍需用空錢包實測。
+
+Beta 和一般 Release 都從 `defaultConfig` 取值。自行建置正式版時，先在執行 Gradle 的環境匯出同名變數，再呼叫 `./gradlew assembleRelease` 或 `sign-release.sh`。GitHub Variables 只會傳給有明確對應的 Actions 步驟。在相同環境執行 `python3 .github/check-project.py build/outputs/apk/release/Luma-release-unsigned.apk --verify-build` 可檢查結果。空值允許建置，會標示 WalletConnect 尚未設定，非空且格式有誤則建置失敗。
+
+Luma 依序使用非空的自訂 ID、內建 ID，最後才是未設定。舊版儲存的空字串會自動回到內建值。未設定時仍能追蹤、試算及使用相容的 Solana MWA 或離線 QR 硬體。選擇「交易 → 右上角進階設定 → 自訂連線服務 → 恢復預設設定」會同時移除自訂 ID 及個人 Jupiter 金鑰，不會清除 YML、持倉、成本與歷史。
+
+Jupiter 使用允許免金鑰的 API，無內建伺服器金鑰。個人選填的 API key 由 Android 加密保存，只送到 `api.jup.ag`。請勿把它、助記詞、私鑰或 PIN 放入 Gradle、APK 或版本庫。詳見[交易與風險](docs/trading.md)。
+
+### 依賴與重建
+
+Android 編譯 SDK 35 使用 Solana Mobile `mobile-wallet-adapter-clientlib:2.1.1`、ZXing Android Embedded 4.3.0、ZXing Core 3.5.3 和 Java 函式庫 desugaring。MWA 的單純簽署功能在新版協定屬選用，更新 SDK 時須保留能力檢查。不要用自動廣播的方法替代。
 
 一般 Gradle 建置會直接使用已提交的前端檔案。要重建交易模組的瀏覽器套件，使用 Node.js 24 與 npm，從專案根目錄執行以下指令。
 
@@ -27,7 +41,7 @@ cd ..
 git diff -- app/src/main/assets/vendor
 ```
 
-`trading/package-lock.json` 鎖定版本。`build.mjs` 產生 `protocol.js`、`walletconnect.js` 及 `LICENSE-trading.txt`。更新時請一起提交並核對授權條款，尤其是 Reown 的 WalletConnect Community License。簽署與鏈上交易測試請見[驗證範圍](docs/verification.md)。
+`trading/package-lock.json` 鎖定版本。`build.mjs` 產生 `protocol.js`、`walletconnect.js`、`airgap.js` 及 `LICENSE-trading.txt`。更新時請一起提交並核對授權條款，尤其是 Reown 的 WalletConnect Community License。簽署與鏈上交易測試請見[驗證範圍](docs/verification.md)。
 
 ## 自行簽署發行版
 

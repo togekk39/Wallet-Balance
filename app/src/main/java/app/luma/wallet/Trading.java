@@ -21,7 +21,7 @@ final class Trading {
                 return "https://api.jup.ag"+path;
         } else if ("solana".equals(service)) {
             if (post && "/".equals(path) && new JSONObject(body).getString("method").matches(
-                    "getBalance|getTokenAccountsByOwner|getAccountInfo|getFeeForMessage|getSignatureStatuses"))
+                    "getBalance|getTokenAccountsByOwner|getAccountInfo|getFeeForMessage|getSignatureStatuses|simulateTransaction"))
                 return "https://api.mainnet-beta.solana.com/";
         } else if ("sqs".equals(service)) {
             if (!post && route.matches("/(router/quote|pools/canonical-orderbooks|passthrough/active-orders)"))
@@ -52,13 +52,49 @@ final class Trading {
     }
 
     static boolean pairing(String uri) {
-        return uri.length()<1024 && uri.matches("wc:[a-f0-9]{64}@2\\?[a-zA-Z0-9_=&%.+-]+")
-            && uri.matches(".*[?&]symKey=[a-f0-9]{64}(&.*)?");
+        if (uri.length()>1024 || !uri.matches("wc:[a-f0-9]{64}@2\\?[a-zA-Z0-9_=&%.+-]+")) return false;
+        java.util.Set<String> keys=new java.util.HashSet<>();
+        for (String part:uri.substring(uri.indexOf('?')+1).split("&",-1)) {
+            if (!part.matches("symKey=[a-f0-9]{64}|relay-protocol=irn|expiryTimestamp=[0-9]{10}|methods=[a-zA-Z0-9_%.-]*")
+                    || !keys.add(part.split("=",2)[0])) return false;
+        }
+        return keys.contains("symKey") && keys.contains("relay-protocol");
+    }
+
+    static String walletLink(String target,String uri) throws IOException {
+        if (!pairing(uri)) throw new IOException();
+        String encoded=java.net.URLEncoder.encode(uri,"UTF-8");
+        switch(target) {
+            case "onekey": return "onekey-wallet://wc?uri="+encoded;
+            case "onekeyAppLink": return "https://app.onekey.so/wc/connect/wc?uri="+encoded;
+            case "keplr": return "keplrwallet://wcV2?"+encoded;
+            case "wc": return uri;
+            default: throw new IOException();
+        }
+    }
+
+    static JSONObject configure(JSONObject previous,String update) throws Exception {
+        JSONObject input=new JSONObject(update);
+        String project=input.getString("project").trim();
+        String key=input.optString("key",previous.optString("key",""));
+        if (!project.matches("[a-f0-9]{32}|") || !key.matches("[a-zA-Z0-9._-]{0,512}")) throw new IOException();
+        return new JSONObject().put("project",project).put("key",key);
+    }
+
+    static String configuration(JSONObject config,String builtin) throws Exception {
+        String custom=config.optString("project","").trim();
+        if (!custom.matches("[a-f0-9]{32}")) custom="";
+        return new JSONObject().put("project",custom.isEmpty()?builtin:custom).put("custom",custom)
+            .put("hasKey",!config.optString("key","").isEmpty()).toString();
     }
 
     static final class Failure extends IOException {
         final int status;
-        Failure(int status) { this.status=status; }
+        final long retryAfterMs;
+        Failure(int status,String header) {
+            this.status=status;
+            retryAfterMs=NodeReader.retryAfterMs(header,System.currentTimeMillis());
+        }
     }
 
     static String request(String value,String key) throws Exception {
@@ -95,7 +131,7 @@ final class Trading {
                 try(OutputStream out=http.getOutputStream()){ out.write(bytes); }
             }
             int status=http.getResponseCode();
-            if (status<200 || status>=300) throw new Failure(status);
+            if (status<200 || status>=300) throw new Failure(status,http.getHeaderField("Retry-After"));
             return MainActivity.text(http.getInputStream(),4*1024*1024);
         } finally { http.disconnect(); }
     }

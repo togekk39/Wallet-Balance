@@ -164,8 +164,9 @@ async function broadcast(api,chain,tx){
   }
   return receipt
 }
-export async function prepareCosmos(api,wallet,{message,memo='',lines,input},reviewMs=60000){
+export async function prepareCosmos(api,wallet,{message,memo='',lines,input},reviewMs=60000,receiver=null){
   wallet.valid()
+  receiver?.valid()
   const {chain,account:owner}=wallet
   const network=coins.find(c=>c.chain===chain)
   check(network&&address(owner,network.prefix))
@@ -199,10 +200,13 @@ export async function prepareCosmos(api,wallet,{message,memo='',lines,input},rev
   const till=Date.now()+reviewMs
   const valid=()=>{
     wallet.valid()
+    receiver?.valid()
     check(Date.now()<till,t('委託已過期，請重新預覽。','Order expired. Preview again.'))
   }
+  let submitted=false
   return {till,lines:[...lines,[t('網路費','Network fee'),token(cost,network)]],async send(){
     valid()
+    check(!submitted)
     const {signature,signed}=await wallet.request('cosmos_signDirect',{signerAddress:owner,signDoc:{...doc}})
     check(signed?.bodyBytes===doc.bodyBytes&&signed.authInfoBytes===doc.authInfoBytes&&
       signed.chainId===chain&&String(signed.accountNumber)===doc.accountNumber&&signature.pub_key.value===key.pubkey,
@@ -210,6 +214,8 @@ export async function prepareCosmos(api,wallet,{message,memo='',lines,input},rev
     const sig=base64.decode(signature.signature)
     check(sig.length===64&&secp256k1.verify(sig,digest,keyBytes))
     valid()
+    check(!submitted)
+    submitted=true
     return broadcast(api,chain,bytes(authInfoBytes,sig))
   }}
 }

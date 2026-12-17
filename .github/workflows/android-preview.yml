@@ -80,6 +80,7 @@ jobs:
           fi
       - name: Build and lint unsigned beta
         env:
+          LUMA_WC_PROJECT_ID: ${{ vars.LUMA_WC_PROJECT_ID }}
           BETA_CODE: ${{ matrix.code }}
         shell: bash
         run: |
@@ -101,6 +102,7 @@ jobs:
           # The download action flattens a single matching artifact. Bind the
           # revision to the file itself, including when just one build passed.
           cp build/outputs/apk/release/Luma-release-unsigned.apk "build/${{ matrix.sha }}.apk"
+          python3 .github/check-project.py "build/${{ matrix.sha }}.apk" --verify-build
       - uses: actions/upload-artifact@v6
         with:
           name: unsigned-beta-${{ matrix.sha }}

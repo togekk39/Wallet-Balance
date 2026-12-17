@@ -96,10 +96,61 @@ export function apiBridge(call){
       reply=await call('tradeRequest',JSON.stringify({service,path,patch,body:body===undefined?undefined:JSON.stringify(body),token}))
     }catch(e){
       const message=e.status===429?t('請求過多，請稍後再試。','Rate limited. Try again later.'):
+        e.status===403?t('服務拒絕存取，請確認地區及端點權限。','Service denied access. Check region and endpoint permissions.'):
         e.status===401?t('請檢查 API 金鑰或重新驗證錢包。','Check the API key or authenticate again.'):
         t('請檢查網路、訂單條件與餘額。','Check connection, order terms and balance.')
-      throw Object.assign(Error(service+' · '+(e.status?'HTTP '+e.status+' · ':'')+message),{status:e.status})
+      throw Object.assign(Error(service+' · '+(e.status?'HTTP '+e.status+' · ':'')+message),{status:e.status,retryAfterMs:e.retryAfterMs})
     }
     try{return JSON.parse(reply)}catch{throw Error(t('無法讀取交易回應。','Invalid trading response.'))}
   }
+}
+
+// Only public, owner-free reads may be shared. Creating, signing, cancelling
+// and executing orders always have their own request and are never replayed.
+export function jupiterLimits(api,now=Date.now,pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))){
+  const cache=new Map(),pending=new Map()
+  const bucket=()=>({next:0,blocked:0,tail:Promise.resolve()})
+  const normal=bucket(),execute=bucket()
+  let generation=0,keyed=false
+  function limited(service,path,body,token,patch){
+    if(service!=='jup')return api(service,path,body,token,patch)
+    const queue=path==='/swap/v2/execute'?execute:normal
+    const ttl=body===undefined&&!token&&!patch?
+      path.startsWith('/tokens/v2/search?')?60000:path.startsWith('/swap/v2/order?')&&!/[?&]taker=/.test(path)?3500:0:0
+    const hit=cache.get(path),epoch=generation
+    if(ttl&&hit?.until>now())return Promise.resolve(hit.data)
+    if(ttl&&pending.has(path))return pending.get(path)
+    function throttled(){
+      const retryAfterMs=queue.blocked-now()
+      return Object.assign(Error('Jupiter · HTTP 429 · '+t('請稍候 ','Try again in ')+Math.ceil(retryAfterMs/1000)+t(' 秒再試。',' s.')),{status:429,retryAfterMs})
+    }
+    const task=queue.tail.then(async()=>{
+      if(queue.blocked>now())throw throttled()
+      const wait=queue.next-now()
+      if(wait>0)await pause(wait)
+      check(epoch===generation,t('帳戶或服務已變更，請重新操作。','Account or service changed. Try again.'))
+      queue.next=now()+(queue===execute?55:keyed?1010:2010)
+      try{
+        const data=await api(service,path,body,token,patch)
+        if(ttl&&epoch===generation&&!data.error&&!data.errorCode&&!data.transaction){
+          if(cache.size>=32)cache.delete(cache.keys().next().value)
+          cache.set(path,{data,until:now()+ttl})
+        }
+        if(ttl)check(epoch===generation)
+        return data
+      }catch(e){
+        if(e.status===429||e.retryAfterMs>0){
+          queue.blocked=now()+(e.retryAfterMs||5000)
+          if(e.status===429)throw throttled()
+        }
+        throw e
+      }
+    }).finally(()=>{if(pending.get(path)===task)pending.delete(path)})
+    queue.tail=task.catch(()=>{})
+    if(ttl)pending.set(path,task)
+    return task
+  }
+  limited.invalidate=()=>{generation++;cache.clear();pending.clear()}
+  limited.configure=hasKey=>{keyed=!!hasKey}
+  return limited
 }
