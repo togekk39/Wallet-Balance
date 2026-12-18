@@ -238,7 +238,8 @@ async function run(){
    }
    return native(op,value)
  })
- await p.addInitScript(()=>{window.Luma={appearance:()=>localStorage.theme||'light',
+ const betaVersion=text('build.gradle').match(/versionName = '([^']+)'/)[1]+'-beta.1234'
+ await p.addInitScript(version=>{window.Luma={appVersion:()=>version,appearance:()=>localStorage.theme||'light',
     ...(location.protocol==='https:'&&sessionStorage.mockSocket==='yes'?{
       streamStocks:(token,symbols)=>{(window.stockRequests??=[]).push({token,symbols});return true},
       streamIndices:(token,symbols)=>{(window.indexRequests??=[]).push({token,symbols});return true}
@@ -269,7 +270,7 @@ async function run(){
     const data=await window.native(op,v)
     if(data.status)window.receive(id,false,btoa('HTTP '+data.status),data.status,data.retryAfterMs)
     else window.receive(id,true,btoa(unescape(encodeURIComponent(data))))
- }}})
+ }}},betaVersion)
  const click=async(action,id)=>{const selector='[data-action="'+action+'"]'+(id===undefined?'':'[data-id="'+id+'"]')
     await p.locator(selector).filter({visible:true}).first().click()
     await p.waitForTimeout(60)
@@ -522,6 +523,7 @@ async function run(){
  assert(await p.isVisible('.composition'))
  await click('wallet')
  await screen('start')
+ assert((await p.innerText('#main')).includes('Luma '+betaVersion))
  // Build a local wallet without an import, then reload and export it.
  {
    const {parseConfig}=await import('../app/src/main/assets/config.js')
@@ -642,7 +644,7 @@ async function run(){
  assert.equal(JSON.parse(store.profile).raw,picker)
  assert.equal(await background('body'),'rgb(0, 0, 0)')
  await screen('wallet')
- assert((await p.innerText('#main')).includes('Luma '+text('build.gradle').match(/versionName = '([^']+)'/)[1]))
+ assert((await p.innerText('#main')).includes('Luma '+betaVersion))
  await click('appearance')
  assert.equal(await background('.sheet'),'rgb(0, 0, 0)')
  await click('theme','light')

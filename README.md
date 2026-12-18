@@ -16,7 +16,9 @@
 
 要測試同一儲存庫的 PR，可登入 GitHub，從 [Android Preview](https://github.com/togekk39/Wallet-Balance/actions/workflows/android-preview.yml) 對應的執行摘要下載 `signed-beta`，解壓縮後安裝 `Luma-beta.apk`。這些 APK 與已發布的 Beta [使用相同簽章](BUILD.md#github-actions)，會共用本機資料，請只安裝信任的版本。
 
-**升級**：已有 Luma Beta 時，直接安裝版本代碼更高的 Beta 即可。若使用舊的 Luma Preview，請保留舊版，匯出 YML 後在 Beta 匯入。兩個 App 可並存，本機快取不共用。請重新同步或匯入交易來源檔。
+**覆蓋更新**　請在「錢包」底部或 Android 的「應用程式資訊」查看版本，例如 `1.8.0-beta.1119` 的版本代碼是 1119。跨 PR 或從測試版切回 Releases 時，請選擇版本代碼更高的 Luma Beta。Android 會阻擋降版，請保留已安裝的 App 和本機資料，等候較新的建置。不同 PR 的功能可能不同。
+
+若使用舊的 Luma Preview，請保留舊版，匯出 YML 後在 Beta 匯入。兩個 App 可並存，本機快取不共用。請重新同步或匯入交易來源檔。
 
 ## 語言與資產圖示
 

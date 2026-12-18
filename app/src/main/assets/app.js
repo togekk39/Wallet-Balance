@@ -1602,6 +1602,8 @@ function tokens(){
 }
 function wallet(){
   const theme=uiText(themes[document.documentElement.dataset.theme])
+  const version=window.Luma?.appVersion?.()
+  const footer=note('Luma'+(version?' '+esc(version):'')+' · '+uiText('本機加密儲存，僅提供唯讀查詢。'))
   const top=header(uiText('錢包'),false,btn('appearance',icon('moon',17)+theme,'','pill',uiText('外觀 · ')+theme))
   if(!personal())return top+`<section class="onboarding">
     <span class="welcomeIcon">${icon('wallet',36)}</span><h2>${uiText('加入你的錢包')}</h2>
@@ -1609,7 +1611,7 @@ function wallet(){
     ${btn('add',icon('plus',18)+uiText('新增地址'),'','primary')}
     ${btn('import',icon('import',19)+uiText('匯入 YML 設定'),'','soft')}
     ${btn('new',walletText('建立空白錢包','创建空白钱包','Create empty wallet'),'','textbtn')}</section>`+
-    resourceRows()+launchSwitches()+actionRow('start','shield',uiText('資料加密保存在這台裝置'),uiText('查看示範帳戶與本機資料說明'))
+    resourceRows()+launchSwitches()+actionRow('start','shield',uiText('資料加密保存在這台裝置'),uiText('查看示範帳戶與本機資料說明'))+footer
   const eps=endpoints(cfg)
   const chains=Object.keys(names).filter(k=>cfg[k]&&(cfg[k].addresses?.length||cfg[k].endpoint||Object.keys(cfg[k].tokens||{}).length||cfg[k].portfolios?.length))
   const total=chains.reduce((n,k)=>n+(cfg[k].addresses||[]).length,0)
@@ -1646,7 +1648,7 @@ function wallet(){
     title(uiText('本機資料'))+`<div class="fileActions">${files}</div>`+
     actionRow('files','folder',uiText('匯入本機資料'),uiText('CLI 餘額、交易紀錄、歷史價格'))+
     actionRow('raw','file',uiText('編輯原始 YML'),walletText('進階選項','高级选项','Advanced'))+
-    btn('clear',uiText('清除本機資料'),'','remove')+note(uiText('Luma 1.8.0 · 本機加密儲存，僅提供唯讀查詢。'))
+    btn('clear',uiText('清除本機資料'),'','remove')+footer
 }
 function render(enter=false){
   const {page,id}=route()

@@ -9,19 +9,23 @@ dependencies {
 android {
     namespace = 'app.luma.wallet'
     compileSdk = 35
+    buildFeatures {
+        buildConfig = true
+    }
 
     defaultConfig {
         applicationId = 'app.luma.wallet'
         def beta = providers.gradleProperty('lumaBetaCode')
         manifestPlaceholders = [appLabel: beta.isPresent() ? 'Luma Beta' : 'Luma']
-        if (beta.isPresent()) {
-            applicationIdSuffix = '.beta'
-            versionNameSuffix = '-beta'
-        }
         minSdk = 26
         targetSdk = 35
         versionCode = beta.isPresent() ? beta.get().toInteger() : 41
         versionName = '1.8.0'
+        if (beta.isPresent()) {
+            applicationIdSuffix = '.beta'
+            // Make builds from different PRs distinguishable in Android's app info.
+            versionNameSuffix = "-beta.${versionCode}"
+        }
     }
 
     sourceSets {
