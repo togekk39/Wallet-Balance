@@ -47,6 +47,9 @@ const ccSymbols = {
 
 export const quoteTokens = Object.freeze({TIA:'celestia', SOL:'solana', ATOM:'cosmos', OSMO:'osmosis'})
 
+// A custom YML unit may also be an existing, unambiguous token ticker.
+export const tokenUnit=Object.freeze(Object.fromEntries(Object.entries(ccSymbols).map(([id,symbol])=>[symbol,id])))
+
 // The watchlist picker shares the price adapters' exact public IDs.
 export const tokenSymbols=new Map([
   ...Object.entries(ccSymbols),
@@ -195,13 +198,62 @@ export function saveSpot(cache, id, currency, price, change, stamp, source) {
   return true
 }
 
+function simplePrices(ids,unit,cache,get){
+  const vs=unit==='USD'?'usd':unit.toLowerCase()+',usd'
+  return request(CG,'/simple/price?ids='+ids.join(',')+'&vs_currencies='+vs+
+    '&include_24hr_change=true&include_last_updated_at=true&precision=full',cache,get)
+}
+
+const fresh=(time,now)=>Number.isSafeInteger(time)&&time>=now-15*MIN&&time<=now+MIN
+const factor=delta=>Number.isFinite(delta)&&delta>-100?1+delta/100:null
+
+// Units per USD. A token only needs its own dollar price. USDC itself
+// must be priced separately for SQS, whose quotes are denominated in USDC.
+function dollarRate(code,data,now){
+  const base=tokenUnit[code],usdc=data?.['usd-coin']
+  const asset=base?data?.[base]:usdc
+  const observedAt=asset?.last_updated_at*1000
+  const usdcUsd=fresh(usdc?.last_updated_at*1000,now)&&positive(usdc.usd)&&
+    usdc.usd>=0.5&&usdc.usd<=1.5?usdc.usd:null
+  if(!fresh(observedAt,now)||!positive(asset.usd)||!base&&!usdcUsd)return null
+  const key=code.toLowerCase()
+  const local=base?1:asset[key]
+  if(!positive(local)||!positive(local/asset.usd))return null
+  const numerator=base?1:factor(asset[key+'_24h_change'])
+  const denominator=factor(asset.usd_24h_change)
+  const relative=code==='USD'?1:numerator&&denominator?numerator/denominator:null
+  return {rate:local/asset.usd,relative,usdcUsd,observedAt,fetchedAt:now,source:'CoinGecko'}
+}
+
+function rememberRate(cache,code,fx){
+  const old=cache.reference?.[code]
+  if(old?.observedAt>fx.observedAt||old?.observedAt===fx.observedAt&&old.usdcUsd&&!fx.usdcUsd)return
+  cache.reference??={}
+  cache.reference[code]=fx
+}
+
+export async function referenceRate(code,cache,get,now=Date.now,needsUsdc=false){
+  if(!fiat(code)||code!==code.toUpperCase())return null
+  const old=cache.reference?.[code]
+  if(old&&(!needsUsdc||positive(old.usdcUsd))&&fresh(old.observedAt,now())&&
+      now()-old.fetchedAt<5*MIN&&now()>=old.fetchedAt)return old
+  const base=tokenUnit[code]
+  const ids=base?[base]:['usd-coin']
+  if(needsUsdc&&!ids.includes('usd-coin'))ids.push('usd-coin')
+  const data=await simplePrices(ids,base?'USD':code,cache,get)
+  const fx=dollarRate(code,data,now())
+  if(fx)rememberRate(cache,code,fx)
+  return fx
+}
+
 // Return the number of unique prices found (including fresh local hits).
 // The caller owns cache persistence and can distinguish no data from a price of 0.
 export async function refreshPrices(assets, currency, cache, get, force = false, receive = null, compare = true) {
   const code = fiat(currency)
   if (!code) return 0
   const base = quoteTokens[code]
-  const vs = base ? 'usd' : code.toLowerCase()
+  const vs = code.toLowerCase()
+  let reference
   const ids = [...new Set(assets.map(asset => canonicalId(asset?.coingecko)).filter(Boolean))]
   const due = force ? ids : ids.filter(id => {
     const age = Date.now() - entry(cache, id, code).spotChecked
@@ -213,77 +265,125 @@ export async function refreshPrices(assets, currency, cache, get, force = false,
   for (let start = 0; start < due.length; start += size) {
     const group = due.slice(start, start + size)
     const query = base && !group.includes(base) ? [...group,base] : group
-    const data = await request(CG, '/simple/price?ids=' + query.join(',') +
-      '&vs_currencies=' + (vs === 'usd' ? vs : vs + ',usd') + '&include_24hr_change=true&include_last_updated_at=true&precision=full', cache, get)
+    let data=await simplePrices(query,base?'USD':code,cache,get)
+    // Some APIs reject the entire multi-currency request.
+    if(!base&&code!=='USD'&&!group.some(id=>positive(data?.[id]?.[vs])||positive(data?.[id]?.usd))){
+      data=await simplePrices(group,'USD',cache,get)
+    }
     const missing = []
+    const batchRate=code!=='USD'?dollarRate(code,data,Date.now()):null
+    if(batchRate)rememberRate(cache,code,batchRate)
     for (const id of group) {
       const item = data?.[id]
       // Cost and market value need the same timestamp. A second USD
       // batch used to be dropped when the first batch exhausted quota.
       if (code !== 'USD') accept(id,'USD',item?.usd,item?.usd_24h_change,item?.last_updated_at,'CoinGecko')
       let price=item?.[vs], change=item?.[vs+'_24h_change'], stamp=item?.last_updated_at
-      if(base){
-        const ref=data?.[base], delta=ref?.usd_24h_change
-        const valid=positive(price)&&positive(ref?.usd)&&positive(stamp)&&positive(ref.last_updated_at)&&
-          Math.abs(stamp-ref.last_updated_at)<=15*60
-        price=valid?price/ref.usd:null
-        change=id===base?0:Number.isFinite(change)&&Number.isFinite(delta)&&delta>-100?
-          100*(change-delta)/(100+delta):null
-        stamp=valid?Math.min(stamp,ref.last_updated_at):null
+      if(code!=='USD'&&!positive(price)&&positive(item?.usd)){
+        const fx=batchRate??await (reference??=referenceRate(code,cache,get))
+        if(fx&&(stamp==null||fresh(stamp*1000,Date.now())&&Math.abs(stamp*1000-fx.observedAt)<=15*MIN)){
+          const self=id===tokenUnit[code]
+          price=self?1:item.usd*fx.rate
+          change=self?0:Number.isFinite(item.usd_24h_change)&&fx.relative?
+            (100+item.usd_24h_change)*fx.relative-100:null
+          stamp=Math.min(stamp??Date.now()/1000,fx.observedAt/1000)
+        }
       }
       if (accept(id,code,price,change,stamp,'CoinGecko')) count++
       else if (compare && own(ccSymbols, id)) missing.push(id)
     }
     if (!missing.length) continue
     const symbols = missing.map(id => ccSymbols[id])
-    const fallback = await request(CC, '/pricemulti?fsyms=' + symbols.join(',') + '&tsyms=' + code, cache, get)
+    const comparePrices=(list,unit)=>request(CC,'/pricemulti?fsyms='+list.join(',')+'&tsyms='+unit,cache,get)
+    const direct=await comparePrices(symbols,code)
+    const absent=missing.filter(id=>!positive(direct?.[ccSymbols[id]]?.[code]))
+    let usd,rate
+    if(absent.length&&code!=='USD'){
+      const list=absent.map(id=>ccSymbols[id])
+      if(tokenUnit[code]&&!list.includes(code)&&list.length<24)list.push(code)
+      usd=await comparePrices(list,'USD')
+      const denominator=usd?.[code]?.USD
+      rate=tokenUnit[code]&&positive(denominator)?1/denominator:
+        (batchRate??await (reference??=referenceRate(code,cache,get)))?.rate
+    }
     for (const id of missing) {
-      if (accept(id,code,fallback?.[ccSymbols[id]]?.[code],null,null,'CryptoCompare')) count++
+      const symbol=ccSymbols[id],dollar=usd?.[symbol]?.USD
+      let price=direct?.[symbol]?.[code]
+      if(!positive(price)&&positive(dollar)){
+        accept(id,'USD',dollar,null,null,'CryptoCompare')
+        if(positive(rate))price=id===tokenUnit[code]?1:dollar*rate
+      }
+      if (accept(id,code,price,null,null,'CryptoCompare')) count++
     }
   }
   return count
 }
 
-// Share the denominator across assets in the same chart window.
-const referenceCharts=new WeakMap()
-async function chartPrices(id,code,window,cache,get){
-  const base=quoteTokens[code]
-  const unit=base?'usd':code.toLowerCase()
-  const path=window.days?'/market_chart?vs_currency='+unit+'&days='+window.days:
-    '/market_chart/range?vs_currency='+unit+'&from='+window.from/1000+'&to='+window.to/1000
-  const fetchChart=coin=>request(CG,'/coins/'+coin+path,cache,get)
-  if(!base)return fetchChart(id)
-  const key=base+path
-  let ref=referenceCharts.get(cache)
-  if(ref?.key!==key||Date.now()-ref.at>=MIN){
-    ref={key,at:Date.now(),data:fetchChart(base)}
-    referenceCharts.set(cache,ref)
-  }
-  const data=await ref.data
-  if(!Array.isArray(data?.prices)||!data.prices.length){
-    referenceCharts.delete(cache)
-    return null
-  }
-  const rates=data.prices.filter(row=>Array.isArray(row)&&positive(row[0])&&positive(row[1]))
-    .sort((a,b)=>a[0]-b[0])
-  if(id===base)return {prices:rates.map(([t])=>[t,1])}
-  const asset=await fetchChart(id)
-  if(!Array.isArray(asset?.prices))return null
-  // CoinGecko samples coins independently. Allow more drift for hourly and daily data.
-  const span=window.days?window.days*DAY:window.to-window.from
-  const tolerance=span>90*DAY?12*HOUR:span>DAY?30*MIN:5*MIN
+// CoinGecko samples coins independently. Allow more drift for hourly and daily data.
+function crossSeries(values,rates,tolerance){
   const prices=[]
-  for(const row of asset.prices){
-    if(!Array.isArray(row)||!positive(row[0])||!positive(row[1]))continue
-    const [time,value]=row
+  for(const [time,value] of values){
     const i=bound(rates,time)
     const nearest=i>0&&(!rates[i]||time-rates[i-1][0]<=rates[i][0]-time)?rates[i-1]:rates[i]
-    if(nearest&&Math.abs(nearest[0]-time)<=tolerance)prices.push([time,value/nearest[1]])
+    if(nearest&&Math.abs(nearest[0]-time)<=tolerance&&positive(value*nearest[1])){
+      prices.push([time,value*nearest[1]])
+    }
   }
-  return {prices}
+  return prices
 }
 
-async function compareHistory(id, code, days, cache, get) {
+function toleranceFor(window){
+  const span=window.days?window.days*DAY:window.to-window.from
+  return span>90*DAY?12*HOUR:span>DAY?30*MIN:5*MIN
+}
+
+async function geckoSeries(id,code,window,cache,get){
+  const unit=code.toLowerCase()
+  const path=window.days?'/market_chart?vs_currency='+unit+'&days='+window.days:
+    '/market_chart/range?vs_currency='+unit+'&from='+window.from/1000+'&to='+window.to/1000
+  const data=await request(CG,'/coins/'+id+path,cache,get)
+  if(!Array.isArray(data?.prices))return null
+  return data.prices.filter(row=>Array.isArray(row)&&positive(row[0])&&positive(row[1]))
+}
+
+// Share the denominator across assets and stock charts in the same window.
+const referenceCharts=new WeakMap()
+export async function rateSeries(code,window,cache,get){
+  if(!fiat(code)||code==='USD'||code!==code.toUpperCase())return []
+  const key=[code,window.days,window.from,window.to].join(':')
+  const old=referenceCharts.get(cache)
+  if(old?.key===key&&Date.now()-old.at<MIN)return old.data
+  async function load(){
+    const base=tokenUnit[code]
+    const dollars=await geckoSeries(base||'usd-coin','USD',window,cache,get)
+    if(!dollars?.length)return []
+    const rates=dollars.map(([time,price])=>[time,1/price]).sort((a,b)=>a[0]-b[0])
+    if(base)return rates
+    const local=await geckoSeries('usd-coin',code,window,cache,get)
+    return crossSeries(local||[],rates,toleranceFor(window)).sort((a,b)=>a[0]-b[0])
+  }
+  const data=load()
+  referenceCharts.set(cache,{key,at:Date.now(),data})
+  const result=await data
+  if(!result.length&&referenceCharts.get(cache)?.data===data)referenceCharts.delete(cache)
+  return result
+}
+
+async function chartPrices(id,code,window,cache,get){
+  let direct
+  if(!quoteTokens[code]){
+    direct=await geckoSeries(id,code,window,cache,get)
+    if(code==='USD'||direct?.length)return direct&&{prices:direct}
+  }
+  const rates=await rateSeries(code,window,cache,get)
+  if(!rates.length)return direct&&{prices:direct}
+  if(id===tokenUnit[code])return {prices:rates.map(([t])=>[t,1])}
+  const asset=await geckoSeries(id,'USD',window,cache,get)
+  if(!asset)return null
+  return {prices:crossSeries(asset,rates,toleranceFor(window))}
+}
+
+async function compareSeries(id, code, days, cache, get) {
   if (!own(ccSymbols, id)) return []
   const daily = days > 90
   const interval = daily ? DAY : HOUR
@@ -295,6 +395,19 @@ async function compareHistory(id, code, days, cache, get) {
   if (!Array.isArray(rows)) return []
   return rows.filter(row => positive(row?.time) && positive(row?.close)).map(row =>
     [Math.min(Date.now(), row.time * 1000 + aggregate * interval), row.close])
+}
+
+async function compareHistory(id,code,days,cache,get){
+  const direct=await compareSeries(id,code,days,cache,get)
+  if(direct.length||code==='USD'||!own(ccSymbols,id))return direct
+  const dollars=await compareSeries(id,'USD',days,cache,get)
+  if(!dollars.length)return []
+  const base=tokenUnit[code]
+  if(base===id)return dollars.map(([time])=>[time,1])
+  const ref=await compareSeries(base||'usd-coin','USD',days,cache,get)
+  const inverse=ref.map(([t,p])=>[t,1/p]).sort((a,b)=>a[0]-b[0])
+  const rates=base?inverse:crossSeries(await compareSeries('usd-coin',code,days,cache,get),inverse,MIN)
+  return crossSeries(dollars,rates,MIN)
 }
 
 // Older daily closes are only available for the existing unambiguous CC

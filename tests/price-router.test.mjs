@@ -495,3 +495,16 @@ test('chain quotes use the token USD rate even when USDC has a newer timestamp',
   assert.equal(quote(cache,sol,'SOL').price,1)
   assert.equal(quote(cache,sol,'SOL').change,0)
 })
+
+test('a USD chain price needs only the quote token while SQS still needs a USDC observation',async()=>{
+  const cache={},time=clock(),osmo=token('osmosis','@native')
+  const get=async url=>{
+    if(url.includes('jup.ag'))return {[stock.mint]:tick(120)}
+    if(url.includes('sqs.'))return {uosmo:{[usdcDenoms[0]]:'2'}}
+    return {celestia:{usd:3,last_updated_at:Math.floor(time.now()/1000)}}
+  }
+  await refreshTokens(targets([stock,osmo]),'TIA',cache,get,true,time)
+  assert.equal(quote(cache,stock,'TIA').price,40)
+  assert.equal(quote(cache,osmo,'TIA').price,null)
+  assert.equal(quote(cache,osmo,'USD').price,null)
+})

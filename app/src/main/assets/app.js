@@ -596,7 +596,7 @@ function quoteErrors(assets){
 }
 function errorDetails(errors){
   const copy=stockText(quoteAgeDays)
-  return errors.map(({code,reason,status,providerCode,retry,time,checked,cached})=>{
+  return errors.map(({code,reason,status,providerCode,retry,time,checked,cached,source})=>{
     const fx=code.endsWith('=X')
     const name=fx?'USD/'+cur+' · '+uiText('匯率'):code
     const field={symbol:uiText('代號'),currency:uiText('幣別')+' ('+(fx?cur:'USD')+')',
@@ -610,7 +610,7 @@ function errorDetails(errors){
     })[reason]||uiText('查詢失敗')
     const info=[time?uiText('報價時間')+' '+stampFull(time):'',cached?uiText('快取'):'',
       retry?new Date(retry).toLocaleString(locale,{hour12:false})+' '+uiText('後可重試'):''].filter(Boolean)
-    return `<div class="quoteIssue"><small class="issueHead"><span>Yahoo Finance · ${esc(name)}</span>${checked?'<time>'+dt(checked)+'</time>':''}</small>
+    return `<div class="quoteIssue"><small class="issueHead"><span>${esc(source||'Yahoo Finance')} · ${esc(name)}</span>${checked?'<time>'+dt(checked)+'</time>':''}</small>
       ${esc(message)}${providerCode?' ('+esc(providerCode)+')':''}
       ${info.length?`<small>${esc(info.join(' · '))}</small>`:''}</div>`
   }).join('')

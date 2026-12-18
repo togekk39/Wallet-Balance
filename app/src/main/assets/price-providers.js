@@ -1,4 +1,4 @@
-import {canonicalId,refreshPrices,quoteTokens} from './quotes.js'
+import {canonicalId,refreshPrices} from './quotes.js'
 import {evmId,usdcDenoms,wrapped} from './price-assets.js'
 
 const positive=v=>Number.isFinite(v)&&v>0
@@ -116,24 +116,4 @@ export class CoinGeckoPriceProvider {
       },compare)
     return result
   }
-}
-
-// USDC is a traded asset. Its two contemporaneous CoinGecko prices yield
-// both a USD value for SQS and a USD/fiat rate, without a Yahoo permission.
-export async function referenceRate(unit,cache,get,now=Date.now){
-  const old=cache.reference?.[unit]
-  if(old&&fresh(old.observedAt,now())&&now()-old.fetchedAt<300000&&now()>=old.fetchedAt)return old
-  const result=await new CoinGeckoPriceProvider().fetch(['usd-coin'],unit,cache,get,now,false)
-  const dollar=result.get('USD:usd-coin'),fiat=result.get(unit+':usd-coin')
-  if(!dollar||!fiat||!fresh(dollar.observedAt,now())||!fresh(fiat.observedAt,now())||
-     (!quoteTokens[unit]&&fiat.observedAt!==dollar.observedAt)||
-     dollar.price<0.5||dollar.price>1.5)return null
-  const rate=fiat.price/dollar.price
-  if(!positive(rate))return null
-  const relative=unit==='USD'?1:fiat.change24h!=null&&dollar.change24h!=null&&dollar.change24h>-100?
-    (100+fiat.change24h)/(100+dollar.change24h):null
-  const fx={rate,relative,usdcUsd:dollar.price,observedAt:fiat.observedAt,fetchedAt:now(),source:'CoinGecko'}
-  cache.reference??={}
-  cache.reference[unit]=fx
-  return fx
 }
