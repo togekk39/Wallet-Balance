@@ -47,6 +47,10 @@ const ccSymbols = {
 
 export const quoteTokens = Object.freeze({TIA:'celestia', SOL:'solana', ATOM:'cosmos', OSMO:'osmosis'})
 
+// CoinGecko lists SOL as a supported quote currency alongside EUR.
+// TIA, ATOM and OSMO require the two USD legs.
+const usdOnly=code=>!!quoteTokens[code]&&code!=='SOL'
+
 // A custom YML unit may also be an existing, unambiguous token ticker.
 export const tokenUnit=Object.freeze(Object.fromEntries(Object.entries(ccSymbols).map(([id,symbol])=>[symbol,id])))
 
@@ -128,13 +132,17 @@ function dailyChange(series, time, price) {
 
 export function getQuote(asset, currency, cache = {}, useChain=true) {
   const code=fiat(currency)
-  const item=entry(cache,canonicalId(asset?.coingecko),code)
-  const series=item.series||[]
+  const id=canonicalId(asset?.coingecko)
+  const item=entry(cache,id,code)
+  const series=cachedCross(cache,id,code,item)
   const key=asset?.chain&&useChain&&usesDirectPrice(asset)?spotKey(asset,code):null
   const spot=key&&cache.spots?.[key]
   const issue=key&&cache.spotErrors?.[key]
   const last=series[series.length-1]
-  const newerLegacy=useChain==='offline'&&item.spotChecked&&(item.observedAt??item.spotChecked)>(spot?.observedAt??spot?.fetchedAt)
+  const spotTime=spot?.observedAt??spot?.fetchedAt
+  const newerLegacy=spot&&(
+    useChain==='offline'&&item.spotChecked&&(item.observedAt??item.spotChecked)>spotTime||
+    last&&last[0]>spotTime&&(spot.stale||Date.now()-spotTime>5*MIN))
   if(positive(spot?.price)&&!newerLegacy){
     // Keep chain observations separate from the shared ID-based chart.
     const price=spot.price
@@ -265,10 +273,10 @@ export async function refreshPrices(assets, currency, cache, get, force = false,
   for (let start = 0; start < due.length; start += size) {
     const group = due.slice(start, start + size)
     const query = base && !group.includes(base) ? [...group,base] : group
-    let data=await simplePrices(query,base?'USD':code,cache,get)
+    let data=await simplePrices(query,usdOnly(code)?'USD':code,cache,get)
     // Some APIs reject the entire multi-currency request.
-    if(!base&&code!=='USD'&&!group.some(id=>positive(data?.[id]?.[vs])||positive(data?.[id]?.usd))){
-      data=await simplePrices(group,'USD',cache,get)
+    if(!usdOnly(code)&&code!=='USD'&&!group.some(id=>positive(data?.[id]?.[vs])||positive(data?.[id]?.usd))){
+      data=await simplePrices(query,'USD',cache,get)
     }
     const missing = []
     const batchRate=code!=='USD'?dollarRate(code,data,Date.now()):null
@@ -346,41 +354,109 @@ async function geckoSeries(id,code,window,cache,get){
   return data.prices.filter(row=>Array.isArray(row)&&positive(row[0])&&positive(row[1]))
 }
 
-// Share the denominator across assets and stock charts in the same window.
+// Persist successful USD prices independently. A second request can fail
+// after the first succeeds, and switching units starts a new quote worker.
+async function componentSeries(id,code,window,cache,get,valid){
+  const now=Date.now(),old=entry(cache,id,code)
+  const from=window.days?now-window.days*DAY:window.from,to=window.days?now:window.to
+  const step=to-from<=DAY?5*MIN:2*toleranceFor(window)
+  const samples=old.series||[]
+  const local=samples.slice(bound(samples,from-step),bound(samples,to,true))
+  // A recent spot or a daily chart alone must not satisfy an intraday request.
+  if(local.length>=2&&local[0][0]<=from+step&&local.at(-1)[0]>=to-step&&
+      local.every(([t],i)=>!i||t-local[i-1][0]<=step*2.25))return local
+  if(!valid())return []
+  const rows=await geckoSeries(id,code,window,cache,get)
+  if(!valid())return []
+  if(!rows?.length)return local.length>=2?local:[]
+  const latest=entry(cache,id,code)
+  const focus=to-from<=90*DAY&&to-from>DAY?{from,to}:latest.focus
+  const series=mergeSeries(latest.series,rows,Date.now(),focus)
+  store(cache,id,code,{...latest,series,focus,checked:Date.now()})
+  // Join before downsampling: two quotes in a single five-minute bucket
+  // can sit on opposite sides of a stock trade or a chart boundary.
+  return rows
+}
+
+function unitRates(code,dollars,local,tolerance){
+  const inverse=dollars.map(([time,price])=>[time,1/price]).sort((a,b)=>a[0]-b[0])
+  return tokenUnit[code]?inverse:crossSeries(local,inverse,tolerance).sort((a,b)=>a[0]-b[0])
+}
+
+// Preserve observed quotes at both ends of a hole. Within it use every
+// matched sample, including the ones immediately next to those endpoints.
+function missingPrices(original,converted,now){
+  if(!original.length)return converted
+  return converted.filter(([t])=>{
+    const i=bound(original,t)
+    if(!i)return t<original[0][0]
+    if(i===original.length)return t>original.at(-1)[0]+5*MIN
+    return t!==original[i][0]&&original[i][0]-original[i-1][0]>2*startTolerance(now-t)
+  })
+}
+
+// A currency switch, an offline launch or a throttled request can leave
+// only a fresh spot in the selected unit. Rebuild from paired observations,
+// never from today's rate applied to the entire USD chart.
+function cachedCross(cache,id,code,item){
+  const original=item.series||[]
+  if(!id||!code||code==='USD')return original
+  const asset=entry(cache,id,'USD'),base=tokenUnit[code]
+  const dollars=entry(cache,base||'usd-coin','USD').series
+  if(!(asset.series?.length>=2&&dollars?.length>=2))return original
+  const local=base?[]:entry(cache,'usd-coin',code).series||[]
+  if(!base&&local.length<2)return original
+  const now=Date.now()
+  if(original.length>1&&original[0][0]<=Math.max(asset.series[0][0],dollars[0][0])&&
+      original.at(-1)[0]>=Math.min(asset.series.at(-1)[0],dollars.at(-1)[0])-5*MIN&&
+      !historyGap(original,original[0][0],original.at(-1)[0],now))return original
+  const rates=unitRates(code,dollars,local,5*MIN)
+  const converted=id===base?rates.map(([t])=>[t,1]):crossSeries(asset.series,rates,5*MIN)
+  const missing=missingPrices(original,converted,now)
+  return missing.length?mergeSeries(missing,original,now,item.focus||asset.focus):original
+}
+
+// Share the same reference across concurrent workers, even when another
+// asset also needs a padded interval. Bound this short-lived in-memory cache.
 const referenceCharts=new WeakMap()
-export async function rateSeries(code,window,cache,get){
+export async function rateSeries(code,window,cache,get,valid=()=>true){
   if(!fiat(code)||code==='USD'||code!==code.toUpperCase())return []
   const key=[code,window.days,window.from,window.to].join(':')
-  const old=referenceCharts.get(cache)
-  if(old?.key===key&&Date.now()-old.at<MIN)return old.data
+  if(!referenceCharts.has(cache))referenceCharts.set(cache,new Map())
+  const refs=referenceCharts.get(cache),old=refs.get(key)
+  if(old&&Date.now()-old.at<MIN)return old.data
   async function load(){
     const base=tokenUnit[code]
-    const dollars=await geckoSeries(base||'usd-coin','USD',window,cache,get)
-    if(!dollars?.length)return []
-    const rates=dollars.map(([time,price])=>[time,1/price]).sort((a,b)=>a[0]-b[0])
-    if(base)return rates
-    const local=await geckoSeries('usd-coin',code,window,cache,get)
-    return crossSeries(local||[],rates,toleranceFor(window)).sort((a,b)=>a[0]-b[0])
+    const dollars=await componentSeries(base||'usd-coin','USD',window,cache,get,valid)
+    if(!dollars.length||!valid())return []
+    const local=base?[]:await componentSeries('usd-coin',code,window,cache,get,valid)
+    return unitRates(code,dollars,local,toleranceFor(window))
   }
   const data=load()
-  referenceCharts.set(cache,{key,at:Date.now(),data})
+  refs.set(key,{at:Date.now(),data})
+  if(refs.size>6)refs.delete(refs.keys().next().value)
   const result=await data
-  if(!result.length&&referenceCharts.get(cache)?.data===data)referenceCharts.delete(cache)
+  if((result.length<2||cache.geckoRetry>Date.now())&&refs.get(key)?.data===data)refs.delete(key)
   return result
 }
 
-async function chartPrices(id,code,window,cache,get){
+async function chartPrices(id,code,window,cache,get,valid=()=>true){
   let direct
-  if(!quoteTokens[code]){
+  if(!usdOnly(code)){
     direct=await geckoSeries(id,code,window,cache,get)
-    if(code==='USD'||direct?.length)return direct&&{prices:direct}
+    if(code==='USD'||!valid())return direct&&{prices:direct}
+    if(direct?.length>1&&!historyGap(direct,direct[0][0],direct.at(-1)[0],Date.now())){
+      return {prices:direct}
+    }
   }
-  const rates=await rateSeries(code,window,cache,get)
-  if(!rates.length)return direct&&{prices:direct}
+  const rates=await rateSeries(code,window,cache,get,valid)
+  if(!rates.length||!valid())return direct&&{prices:direct}
   if(id===tokenUnit[code])return {prices:rates.map(([t])=>[t,1])}
-  const asset=await geckoSeries(id,'USD',window,cache,get)
-  if(!asset)return null
-  return {prices:crossSeries(asset,rates,toleranceFor(window))}
+  const asset=await componentSeries(id,'USD',window,cache,get,valid)
+  const item=entry(cache,id,code)
+  const prices=crossSeries(asset,rates,toleranceFor(window))
+    .filter(([t])=>!item.spotChecked||t<item.time||t>item.time+5*MIN)
+  return {prices:direct?.length?missingPrices(direct,prices,Date.now()).concat(direct):prices}
 }
 
 async function compareSeries(id, code, days, cache, get) {
@@ -445,7 +521,7 @@ export async function backfillHistory(asset,currency,cache,get,view,force=false,
   const focus=to-from<=90*DAY&&from<to?{from:Math.max(from,detailTo-90*DAY),to:detailTo}:null
   let rows=[]
   if(from<to&&gap.to>now-365*DAY){
-    const data=await chartPrices(id,code,{from,to},cache,get)
+    const data=await chartPrices(id,code,{from,to},cache,get,valid)
     if(!valid())return false
     if(Array.isArray(data?.prices))rows=mergeSeries([],data.prices,now,focus)
       .filter(([time])=>time>=from&&time<=to)
@@ -454,7 +530,7 @@ export async function backfillHistory(asset,currency,cache,get,view,force=false,
     if(data?.prices?.length!==0&&!rows.some(([t])=>t>=gap.from-HOUR&&t<=gap.to+HOUR)&&
         !(cache.geckoRetry>now)){
       const days=now-gap.from<=89*DAY?90:365
-      const fallback=await chartPrices(id,code,{days},cache,get)
+      const fallback=await chartPrices(id,code,{days},cache,get,valid)
       if(Array.isArray(fallback?.prices))rows=mergeSeries(fallback.prices,rows,now,focus)
     }
   }
@@ -503,7 +579,9 @@ export async function refreshHistory(asset, currency, cache, get, days = 30, for
     return i>0&&start-points[i-1][0]<=tolerance ||
       i<points.length&&points[i][0]-start<=tolerance
   }
+  const hasHole=(points,at)=>code!=='USD'&&historyGap(points,periodStart(span,at),at,at)
   const covered = samples.length > 1 && coversStart(samples,since) && coversStart(samples,Date.now()) &&
+    !hasHole(samples,Date.now()) &&
     samples[samples.length - 1][0] >= since - Math.min(span * DAY * .08, 1.5 * DAY)
   const lastTry = Date.now() - cached.shortReply?.[span]
   if (!force && (elapsed >= 0 && elapsed < ttl && covered || lastTry >= 0 && lastTry < MIN)) {
@@ -550,7 +628,7 @@ export async function refreshHistory(asset, currency, cache, get, days = 30, for
   const previous = entry(cache, id, code)
   if(focus===cached.focus)focus=previous.focus
   const series = mergeSeries(previous.series, rows, now, focus)
-  const complete = series.length>1 && coversStart(series,now) &&
+  const complete = series.length>1 && coversStart(series,now) && !hasHole(series,now) &&
     series[series.length-1][0]>=now-Math.min(span*DAY*.08,1.5*DAY)
   const saved={...previous.history}, shortReply={...previous.shortReply}
   if(complete){

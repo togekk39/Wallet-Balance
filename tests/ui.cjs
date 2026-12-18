@@ -2506,6 +2506,27 @@ solana:
    await click('wallet')
    await p.waitForTimeout(1600)
    assert.equal(attempts,3)
+
+   // When the asset's USD page is throttled after a successful denominator
+   // request, show the retry time and resume without reloading that page.
+   const now=Date.now(),seen=[]
+   store.profile=JSON.stringify({...stockOnly,currency:'ATOM'})
+   store.prices=JSON.stringify({entries:{'ATOM:nvidia-xstock':{series:[[now,30]],time:now,spotChecked:now}}})
+   marketReply=url=>{
+     const u=new URL(url),coin=u.pathname.split('/')[4]
+     assert.equal(u.searchParams.get('vs_currency'),'usd')
+     seen.push(coin)
+     if(seen.length===2)return {status:429,retryAfterMs:1200}
+     return {prices:Array.from({length:2161},(_,i)=>[now-(2160-i)*3600000,coin==='cosmos'?4:100+i/108])}
+   }
+   await load()
+   await p.locator('#main').filter({hasText:'自動補價'}).waitFor()
+   assert.match(await p.innerText('#main'),/CoinGecko 限流（429）/)
+   assert.equal(await p.locator('#chart').count(),0)
+   await p.waitForFunction(()=>Number(document.querySelector('#chart')?.dataset.points)>600)
+   assert.deepEqual(seen,['cosmos','nvidia-xstock','nvidia-xstock'])
+   assert.doesNotMatch(await p.innerText('#main'),/自動補價/)
+   console.log('PASS: single ATOM spot shows the retry time and resumes the missing USD history')
  }
 
  // Only one day is cached. Move to a completely earlier interval, then

@@ -508,3 +508,12 @@ test('a USD chain price needs only the quote token while SQS still needs a USDC 
   assert.equal(quote(cache,osmo,'TIA').price,null)
   assert.equal(quote(cache,osmo,'USD').price,null)
 })
+
+test('an expired chain spot cannot cut off newer history in the selected unit',()=>{
+  const now=Date.now(),key=spotKey(stock,'ATOM')
+  const series=[[now-7200000,25],[now-3600000,27],[now-60000,30]]
+  const cache={spots:{[key]:{price:20,fetchedAt:now-86400000}},entries:{'ATOM:nvidia-xstock':{series}}}
+  const q=quote(cache,stock,'ATOM')
+  assert.equal(q.price,30)
+  assert.deepEqual(q.series,series)
+})

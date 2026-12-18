@@ -305,7 +305,7 @@ function graph(item,kind='value',home=false){
   let {points:data,partial,timeline}=full
   let range=saved?.key===key?restoreRange(full,saved.from,saved.to):full
   let subset=range.timeline.subset
-  const interactive=timeline.points.length>1||online&&timeline.points.length===1||
+  const interactive=timeline.points.length>1||
     !!timeline.holdings&&item.assets.some(a=>!a.excluded&&a.valueSeries.length>1)
   const switchable=home||route().page==='group'
   const chartTitle=index?uiText('指數點位'):home?uiText('總資產'):price?(item.equity?sourceLabel(item):uiText('代幣價格')):qty?(item.equity?uiText('等值股數'):uiText('持有數量')):uiText('持倉市值')
@@ -318,6 +318,8 @@ function graph(item,kind='value',home=false){
   const unavailable=index?feed.failed(item.id,requestedDays()):historyState?.key===chartKey()&&historyState.missing&&!qty
   const limited=online&&historyLimit(index)
   const help=noBalance?uiText('同步或匯入餘額後即可查看走勢'):noId?uiText('請在錢包設定這個代幣的 CoinGecko ID'):
+    limited&&limited.code===429?limited.name+' '+uiText('限流（429）')+' · '+
+      new Date(limited.at).toLocaleTimeString(locale,{hour12:false})+' '+uiText('自動補價'):
     home&&!known(item.value)?uiText('尚無可用的 ')+cur+uiText(' 報價'):
     qty?uiText('沒有這段期間的持倉紀錄'):pending?uiText('正在取得歷史行情…'):
     !online?uiText('尚無此期間的歷史價格'):limited?uiText('行情服務暫時限制查詢'):uiText('此期間的歷史報價不足')
@@ -382,7 +384,8 @@ function graph(item,kind='value',home=false){
     if(!canLoad)return null
     const job=range.base&&backfill?.key===key&&backfill.screen===route()?backfill:null
     if(job?.loading)return {text:uiText('正在載入較早的走勢…'),loading:true}
-    const incomplete=range.partial||subset||item.partial||job?.missing||!job&&unavailable
+    const incomplete=range.partial||range.points.length<2||subset||item.partial||job?.missing||!job&&unavailable||
+      cache.geckoRetry>now&&historyGap(range.points,range.from,range.to,now,exchange)
     const limit=online&&incomplete&&historyLimit(index)
     if(limit){
       historyWake={screen:route(),key,storage:cache,at:limit.at}

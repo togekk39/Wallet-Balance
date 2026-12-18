@@ -114,7 +114,7 @@ function stockRate(cache,currency,now){
   const ref=cache.reference?.[currency]
   if(positive(ref?.rate)&&ref.observedAt>(fallback?.time||0)&&
       ref.observedAt<=now+minute&&now-ref.observedAt<=15*minute){
-    return {price:ref.rate,time:ref.observedAt,series:fallback?.series||[]}
+    return {price:ref.rate,time:ref.observedAt,series:fallback?.series||[],range:fallback?.range}
   }
   if(!invalidQuote(fallback,now)&&now-fallback.time<=15*minute)return fallback
 }
@@ -320,7 +320,7 @@ export async function refreshStocks(tickers,currency,cache,get,days=1,force=fals
       const key=rateKey(currency),old=entries[key],now=Date.now()
       const needBars=days>0&&(!stream||stream.history)&&
         (old?.range!==range||!old?.barsAt||now-old.barsAt>=15*minute)
-      const series=needBars?await rateSeries(currency,{days:Math.min(days,365)},cache,guarded):[]
+      const series=needBars?await rateSeries(currency,{days:Math.min(days,365)},cache,guarded,valid):[]
       if(!valid())return 0
       const time=rate.observedAt
       const next={price:rate.rate,time,checked:now,range:series.length?range:old?.range,
@@ -352,6 +352,15 @@ export function stockQuote(cache,ticker,currency,now=Date.now()){
     if(!fx){series.push([time,value]);continue}
     while(fx.series[j+1]?.[0]<=time)j++
     if(j>=0&&time-fx.series[j][0]<=maxGap)series.push([time,value*fx.series[j][1]])
+  }
+  // A crypto-denominated holding can move throughout a US market holiday.
+  // Only apply rates observed after the verified close, retaining the
+  // original stock timestamp separately from the time of each valuation.
+  if(closed&&tokenUnit[currency]){
+    for(;j+1<fx.series.length;j++){
+      const [at,rate]=fx.series[j+1]
+      if(at>stock.time&&at<fx.time&&positive(rate))series.push([at,stock.price*rate])
+    }
   }
   const time=Math.max(stock.time,fx?.time||0)
   if(series[series.length-1]?.[0]===time)series.pop()
