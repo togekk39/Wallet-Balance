@@ -69,6 +69,11 @@ async function run(){
         await page.locator('[data-action=viewMode][data-id=stock]').click()
         await page.waitForSelector('.quoteSwitch')
         assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0,code+' watchlist prices')
+        await page.fill('#search','VTI')
+        assert(await page.isVisible('[data-action=watchQuick][data-id="stock:VTI"]'))
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0,code+' market search')
+        await click('clearQuery')
+        assert.deepEqual(requests,[],code+' searching must not download logo packs')
         await click('watchLists')
         const fits=()=>page.locator('.sheet').evaluate(sheet=>sheet.scrollWidth<=sheet.clientWidth&&
           sheet.querySelector('.body').scrollWidth<=sheet.querySelector('.body').clientWidth)

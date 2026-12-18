@@ -626,6 +626,11 @@ html:not(:lang(zh)) .walletStatus{flex-wrap:wrap}
 .watchCheck{min-width:34px;min-height:34px;border-radius:50%;background:var(--wash);color:var(--blue);justify-content:center}
 .watchChoice[aria-pressed=true] .watchCheck{background:var(--accent);color:white}
 .watchChoice:disabled .watchCheck{color:var(--muted);background:none;font-size:13px}
+.marketChoices .heading{margin:10px 0 0;min-height:35px}
+.marketChoices h2{font-size:14px;color:var(--muted)}
+.marketChoices .pickAction{display:flex;align-items:center;gap:3px;border-radius:22px;background:var(--wash);
+  color:var(--blue);font-size:13px;font-weight:550;padding:9px 11px;max-width:42%}
+.marketChoices [data-action=viewMode] .pickAction{background:none;color:var(--muted);padding-inline-end:0}
 @media(max-width:370px){
  .watchTools{gap:9px}
  .watchTabs button{padding:0 9px}

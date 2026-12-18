@@ -4,7 +4,8 @@ import {orderView} from './order-view.js'
 import {pullToRefresh} from './pull.js'
 import {portals,bulletinFeed} from './bulletins.js'
 import {benchmarks,indexFeed} from './indices.js'
-import {companies,customQuote,newList,watchlist,watchQuote,watchSettings,watchTargets} from './watchlist.js'
+import {companies,newList,searchWatch,watchlist,watchQuote,watchSettings,watchTargets} from './watchlist.js'
+import {marketName} from './market-directory.js'
 import {bindWatchTabs} from './watch-tabs.js'
 import {call} from './bridge.js'
 import {quotePlan,addedQuotes} from './quote-update.js'
@@ -883,23 +884,56 @@ const watchItems=()=>watch.current?.[watch.mode].map(id=>watch.catalog[watch.mod
 const watchEntry=id=>watch.catalog.stock.get(id)||watch.catalog.token.get(id)
 const watchItem=id=>watchQuote(watchEntry(id),cur,cache,personal()?null:example,personal()?liveStocks():state.equityLive)
 function watchDescription(a){
-  if(a.equity)return company(a)||uiText('股票')
+  if(a.equity)return company(a)||marketName(a)||uiText('股票')
   if(a.publicQuote&&a.instrument)return [company(a),a.instrument.issuer].filter(Boolean).join(' · ')
-  if(a.publicQuote)return company(a)||(a.coingecko===a.symbol?'CoinGecko':a.coingecko)
+  if(a.publicQuote)return marketName(a)||(a.coingecko===a.symbol?'CoinGecko':a.coingecko)
   return [a.instrument?.issuer||company(a),names[a.chain]].filter((s,i,all)=>s&&all.indexOf(s)===i).join(' · ')
 }
+function watchIdentity(a,{manual=false,download=false}={}){
+  const detail=manual?uiText('手動')+' · '+(a.equity?'Yahoo Finance':'CoinGecko ID'):
+    watchDescription(a)+(a.publicQuote&&!a.equity?' · '+a.coingecko:'')
+  return mark(a,download)+`<span class="stretch"><strong dir="auto">${esc(a.symbol)}</strong><small dir="auto">${esc(detail)}</small></span>`
+}
+const watchLabel=mode=>mode==='stock'?uiText('股票'):uiText('代幣')
+function marketSearch(copy){
+  const groups=[watch.mode,watchStock()?'token':'stock'].map(mode=>{
+    const saved=new Set(watch.current?.[mode])
+    const hits=searchWatch(watch.catalog[mode],mode,query,{saved,hideSaved:mode===watch.mode,limit:4,extra:matches})
+    return {...hits,saved,mode}
+  })
+  const selected=groups[0].matches
+  const fallback=!selected.size&&!matchingIndices().length&&!groups.some(g=>g.items.length)
+  const limit=groups.every(g=>g.items.length)?2:4
+  const html=groups.sort((a,b)=>a.rank-b.rank).map(({items,more,mode,saved,manual})=>{
+    const choices=fallback&&manual?[manual]:items.slice(0,limit)
+    if(!choices.length)return ''
+    const expand=more||items.length>limit?btn('watchAdd',uiText('顯示更多')+icon('right',16),
+      mode,'textbtn',uiText('顯示更多')+' · '+watchLabel(mode)):''
+    return `<section class="marketChoices">${title(watchLabel(mode),expand)}`+choices.map(a=>{
+      const added=saved.has(a.id)
+      const tail=added?copy.added+icon('right',16):icon('plus',16)+copy.add
+      return btn(added?'viewMode':'watchQuick',watchIdentity(a,{manual:a===manual})+
+        `<span class="pickAction">${tail}</span>`,added?mode:a.id,'watchChoice')
+    }).join('')+'</section>'
+  }).join('')
+  return {selected,html}
+}
 function watchAccess(items){
-  if(!personal()||state.online||!items.some(a=>!a.equity||a.members.length))return ''
+  if(!personal())return ''
+  if(!state.equityLive&&items.some(a=>a.equity&&!a.members.length)){
+    return btn('priceSource',icon('trend',17)+uiText('開啟股票報價'),'stock','watchAccess')
+  }
+  if(state.online||!items.some(a=>!a.equity||a.members.length))return ''
   return btn('prices',icon('trend',17)+uiText('開啟公開行情'),'','watchAccess')
 }
 function marketRows(){
   const copy=watchText(),stock=watchStock(),items=watchItems()
-  if(!watch.current)return emptyView(icon('list',24)+copy.empty,btn('watchNew',icon('plus',17)+copy.create,'','soft'))
-  const results=items.filter(a=>matches(a)).map(a=>watchItem(a.id))
+  const search=query.trim()?marketSearch(copy):null
+  if(!watch.current&&!search)return emptyView(icon('list',24)+copy.empty,btn('watchNew',icon('plus',17)+copy.create,'','soft'))
+  const results=items.filter(a=>!search||search.selected.has(a.id)).map(a=>watchItem(a.id))
   if(!results.length){
-    if(query&&matchingIndices().length)return ''
-    return emptyView(icon(query?'search':'list',24)+(query?uiText('找不到符合的')+uiText('標的'):copy.empty),
-      btn('watchAdd',icon('plus',17)+copy.add+' '+(stock?uiText('股票'):uiText('代幣')),'','soft'))
+    if(search)return search.html||(matchingIndices().length?'':noMatches(uiText('標的')))
+    return emptyView(icon('list',24)+copy.empty,btn('watchAdd',icon('plus',17)+copy.add+' '+watchLabel(watch.mode),'','soft'))
   }
   const quote=stock&&state.equityLive
   const change=quote?copy.close:'24h '+uiText('漲跌')
@@ -907,7 +941,7 @@ function marketRows(){
     'Yahoo Finance · '+uiText('報價可能延遲'):uiText('每家發行商各計一份報價，取算術平均')
   return watchAccess(results)+
     `<div class="between dim watchColumns"><span>${uiText('標的')}</span><span>${uiText('價格')} (${cur}) · ${change}</span></div>`+
-    results.map(a=>row(a,'market')).join('')+note(personal()?hint:uiText('示範帳戶使用模擬行情'))
+    results.map(a=>row(a,'market')).join('')+(search?search.html:note(personal()?hint:uiText('示範帳戶使用模擬行情')))
 }
 const listName=list=>list.name||watchText().title
 const listCounts=list=>uiText('代幣')+' '+list.token.length+' · '+uiText('股票')+' '+list.stock.length
@@ -934,12 +968,12 @@ function market(){
   const copy=watchText(),current=watch.current
   const panel=current?`role="tabpanel" aria-labelledby="watchTab-${esc(current.id)}"`:''
   return header(uiText('行情'),false,btn('chains',icon('layers',17)+uiText('區塊鏈'),'','pill')+ib('refresh','sliders',uiText('更新資料與設定')))+
-    searchField(watchStock()?copy.ticker:uiText('搜尋代號、公司或區塊鏈'))+
+    searchField(uiText('搜尋股票、代幣或發行商'))+
     `<section id="indices">${indexPanel()}</section>`+viewSwitch()+
     (current?watchHeader(copy):'')+`<div id="results" ${panel}>${marketRows()}</div>`
 }
 function watchDetail(a){
-  const subtitle=a.equity?company(a)||uiText('股票'):a.coingecko
+  const subtitle=a.equity?watchDescription(a):a.coingecko
   const name=mark(a)+`<span class="instrumentName">${esc(a.symbol)}<small>${esc(subtitle)}</small></span>`
   return header(name,true)+(a.equity?priceSwitch():'')+watchAccess([a])+graph(a,'price')+
     (a.equity?equityHint(a)+issuerPrices(a):note(personal()?'CoinGecko · '+esc(a.coingecko):uiText('示範帳戶使用模擬行情')))+
@@ -1037,58 +1071,72 @@ function moveItem(draft,{id,action}){
   const i=Number(id),[item]=draft.splice(i,1)
   if(action!=='watchRemove')draft.splice(action==='watchUp'?i-1:i+1,0,item)
 }
-function watchEditor(adding){
-  const copy=watchText(),mode=watch.mode,stock=mode==='stock'
-  const list=watch.current,catalog=new Map(watch.catalog[mode]),current=list[mode],draft=[...current],existing=new Set(current)
-  const name=stock?uiText('股票'):uiText('代幣')
+async function saveWatchItems(list,mode,items){
+  const updated={...list,[mode]:items}
+  const lists=watch.lists.length?watch.lists.map(l=>l.id===list.id?updated:l):[updated]
+  await saveWatch({lists,mode})
+  notify(uiText('已儲存變更'))
+}
+function watchQuick(id){
+  const list=watch.current||newList([],'')
+  const mode=id.startsWith('stock:')?'stock':'token'
+  if(!list[mode].includes(id))return saveWatchItems(list,mode,[...list[mode],id])
+}
+function watchEditor(adding,mode=watch.mode){
+  const copy=watchText(),stock=mode==='stock'
+  const list=watch.current||newList([],''),catalog=watch.catalog[mode],current=list[mode],draft=[...current],existing=new Set(current)
+  const name=watchLabel(mode)
   const space=locale.startsWith('zh')?'':' '
   const label=adding?copy.add+space+name:uiText('編輯')+space+copy.title
-  const placeholder=stock?copy.ticker:uiText('代號')+' / CoinGecko ID'
+  const placeholder=stock?copy.ticker:uiText('名稱')+' / '+uiText('代號')+' / CoinGecko ID'
   const search=`<div class="search">${icon('search',19)}<input id="watchSearch" type="search" aria-label="${placeholder}" placeholder="${placeholder}" value="${esc(query)}" autocomplete="off" autocapitalize="off" spellcheck="false"></div>`
-  sheet(label,(adding?search:note(copy.hint))+'<div id="watchOptions"></div>',uiText('儲存'),async()=>{
-    await saveWatch({lists:watch.lists.map(l=>l.id===list.id?{...l,[mode]:draft}:l)})
-    notify(uiText('已儲存變更'))
-  },'watchEditor')
+  sheet(label,(adding?search:note(copy.hint))+'<div id="watchOptions"></div>',uiText('儲存'),
+    ()=>saveWatchItems(list,mode,draft),'watchEditor')
   const options=$('#watchOptions'),input=$('#watchSearch'),saveButton=$('#modal [data-action=ok]')
-  const identity=a=>mark(a)+`<span class="stretch"><strong>${esc(a.symbol)}</strong><small>${esc(watchDescription(a))}</small></span>`
+  let choices,limit=40
+  const pending=new Map()
   function update(){
     const term=input?.value.trim()||''
     if(adding){
-      const items=[...catalog.values()].filter(a=>matches(a,term))
-      const custom=personal()&&term?customQuote(mode,term):null
-      items.sort((a,b)=>Number(existing.has(a.id))-Number(existing.has(b.id)))
-      if(custom&&!catalog.has(custom.id)&&!items.some(a=>[a.symbol,company(a)].some(s=>s.toLowerCase()===term.toLowerCase())||
-        !stock&&canonicalId(a.coingecko)===custom.coingecko))items.push(custom)
+      const source=!term&&pending.size?new Map([...pending,...catalog]):catalog
+      const {items,manual,more}=searchWatch(source,mode,term,{saved:existing,limit,extra:matches})
+      if(manual)items.push(manual)
+      choices=items
       const selected=new Set(draft)
       options.innerHTML=items.map(a=>{
         const saved=existing.has(a.id),checked=selected.has(a.id)
         return `<button type="button" class="watchChoice" ${attr('watchPick',a.id)} aria-pressed="${checked}" ${saved?'disabled':''}>
-          ${identity(a)}<span class="watchCheck">${saved?copy.added:icon(checked?'check':'plus',18)}</span></button>`
-      }).join('')||emptyView(uiText('找不到符合的')+uiText('標的'))
+          ${watchIdentity(a,{manual:a===manual,download:!term&&catalog.has(a.id)})}<span class="watchCheck">${saved?copy.added:icon(checked?'check':'plus',18)}</span></button>`
+      }).join('')+(more?btn('watchMore',uiText('顯示更多'),'','soft'):'')||emptyView(uiText('找不到符合的')+uiText('標的'))
       const count=draft.length-current.length
       saveButton.disabled=!count
       saveButton.textContent=count?copy.add+' ('+count+')':copy.add
     }else{
-      options.innerHTML=draft.map((id,i)=>`<div class="watchChoice">${identity(catalog.get(id))}
+      options.innerHTML=draft.map((id,i)=>`<div class="watchChoice">${watchIdentity(catalog.get(id),{download:true})}
         ${moveButtons(i,draft.length,catalog.get(id).symbol,copy)}
         ${ib('watchRemove','delete',copy.remove+' '+catalog.get(id).symbol,i)}</div>`).join('')||emptyView(copy.empty)
       saveButton.disabled=current.length===draft.length&&draft.every((id,i)=>id===current[i])
     }
   }
   if(input){
-    input.oninput=()=>{update();options.scrollTop=0}
-    input.onkeydown=e=>{if(e.key==='Enter')input.blur()}
+    input.oninput=()=>{limit=40;update();options.scrollTop=0}
+    input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)input.blur()}
   }
   options.onclick=e=>{
     const button=e.target.closest('button')
     if(!button||button.disabled)return
     e.stopPropagation()
     const {id}=button.dataset
-    if(adding){
-      if(!catalog.has(id))catalog.set(id,customQuote(mode,input.value.trim()))
+    if(button.dataset.action==='watchMore')limit+=40
+    else if(adding){
       const i=draft.indexOf(id)
-      if(i<0)draft.push(id)
-      else draft.splice(i,1)
+      if(i<0){
+        draft.push(id)
+        if(!catalog.has(id))pending.set(id,choices.find(a=>a.id===id))
+      }else{
+        draft.splice(i,1)
+        pending.delete(id)
+      }
     }else moveItem(draft,button.dataset)
     update()
   }
@@ -1701,7 +1749,7 @@ function render(enter=false){
       $('#results').innerHTML=searchResults()
       if(page==='market')paintIndices()
     }
-    field.onkeydown=e=>{if(e.key==='Enter')field.blur()}
+    field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)field.blur()}
   }
 }
 
@@ -3172,7 +3220,8 @@ async function action(key,id){
     case 'refreshIndices':close();updateMarkets('indices');break
     case 'stopIndices':await indexAccess('no');close();render();break
     case 'start':return start()
-    case 'watchAdd':return watchEditor(true)
+    case 'watchAdd':return watchEditor(true,id||watch.mode)
+    case 'watchQuick':return watchQuick(id)
     case 'watchEdit':return watchEditor(false)
     case 'watchLists':return watchLists()
     case 'watchTab':

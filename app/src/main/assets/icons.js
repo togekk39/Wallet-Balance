@@ -74,7 +74,7 @@ export function logoKey(asset){
   if(['STRC','STRD','STRF','STRK'].includes(ticker))ticker='MSTR'
   return 'S-'+ticker
 }
-export function mark(asset){
+export function mark(asset,download=true){
   const key=logoKey(asset)
   const symbol=typeof asset==='string'?asset:asset.symbol
   const id=String(asset.coingecko||'').toLowerCase()
@@ -86,7 +86,7 @@ export function mark(asset){
   let hash=0
   for(let i=0;i<symbol.length;i++)hash=(hash*31+symbol.charCodeAt(i))>>>0
   const body=src?'<img alt="" src="'+src+'">':'<span>'+esc(Array.from(symbol).slice(0,3).join(''))+'</span>'
-  const lazy=index[key]?' data-logo="'+esc(key)+'"':''
+  const lazy=download&&index[key]?' data-logo="'+esc(key)+'"':''
   return '<span class="mark'+(src?' hasLogo':'')+'" aria-hidden="true"'+lazy+
     ' style="--monogram:'+palette[hash%palette.length]+'">'+body+badge+'</span>'
 }

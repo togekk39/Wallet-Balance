@@ -1,6 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {customQuote,newList,watchlist,watchQuote,watchSettings,watchTargets} from '../app/src/main/assets/watchlist.js'
+import {customQuote,newList,searchWatch,watchlist,watchQuote,watchSettings,watchTargets} from '../app/src/main/assets/watchlist.js'
+import {directory,marketName} from '../app/src/main/assets/market-directory.js'
 import {quotePlan,runQuoteUpdate} from '../app/src/main/assets/quote-update.js'
 import {demo} from '../app/src/main/assets/demo.js'
 import {buildPortfolio} from '../app/src/main/assets/portfolio.js'
@@ -47,6 +48,82 @@ test('public entries normalize the price identifier and never accept arbitrary U
   assert.equal(customQuote('stock',' brk.b ').id,'stock:BRK-B')
   assert.equal(customQuote('stock','USDTWD=X'),null)
   assert.equal(customQuote('stock','^DJI'),null)
+})
+
+test('the offline directories only contain restorable public price identifiers',()=>{
+  for(const mode of ['token','stock']){
+    const entries=directory(mode)
+    assert(entries.size>(mode==='token'?10000:9000))
+    for(const [key,entry] of entries){
+      const quote=customQuote(mode,key)
+      assert.equal(quote?.id,(mode==='stock'?'stock:':'coin:')+key)
+      assert(entry.name&&entry.symbol)
+      assert.equal(marketName(quote),entry.name)
+    }
+  }
+})
+
+test('search finds unheld symbols, IDs, companies, ETFs and aliases without seeding positions',()=>{
+  const watch=watchlist([])
+  const find=(mode,term)=>searchWatch(watch.catalog[mode],mode,term)
+  const snapshot=structuredClone(watch)
+  for(const mode of ['token','stock']){
+    const first=searchWatch(watch.catalog[mode],mode,'',{limit:10})
+    const next=searchWatch(watch.catalog[mode],mode,'',{limit:20})
+    assert(first.more&&first.items.some(a=>!watch.catalog[mode].has(a.id)))
+    assert.deepEqual(next.items.slice(0,first.items.length),first.items)
+    assert.equal(new Set(next.items.map(a=>a.id)).size,next.items.length)
+  }
+  for(const [term,id] of [['  ShIb ','shiba-inu'],['Shiba Inu','shiba-inu'],
+    ['jupiter-exchange-solana','jupiter-exchange-solana'],['比特幣','bitcoin'],['XMR','monero']]){
+    const hit=find('token',term).items[0]
+    assert.equal(hit.id,'coin:'+id)
+    assert(!('qty' in hit))
+  }
+  for(const [term,symbol] of [['Costco','COST'],['brk.b','BRK-B'],['tqqq','TQQQ'],['台積電','TSM']]){
+    assert.equal(find('stock',term).items[0].id,'stock:'+symbol)
+  }
+  assert.equal(find('token','unlisted-coin').manual.id,'coin:unlisted-coin')
+  assert.equal(find('stock','ZYXZZZ').manual.id,'stock:ZYXZZZ')
+  for(const term of ['https://example.com','0x'+'A'.repeat(40),'1'.repeat(44),'USDTWD=X']){
+    for(const mode of ['token','stock']){
+      assert.equal(find(mode,term).manual,null)
+      assert.deepEqual(find(mode,term).items,[])
+    }
+  }
+  assert.deepEqual(watch,snapshot)
+})
+
+test('duplicate symbols keep separate CoinGecko IDs, chain entries stay distinct and saved hits are excluded',()=>{
+  const {catalog}=watchlist(wallet)
+  const hype=searchWatch(catalog.token,'token','HYPE',{limit:2})
+  assert.equal(hype.items[0].id,'coin:hyperliquid')
+  assert.equal(hype.items[0].symbol,hype.items[1].symbol)
+  assert.notEqual(hype.items[0].id,hype.items[1].id)
+  assert(hype.more)
+  assert.equal(hype.manual,null)
+  const saved=new Set(['ethereum:@native'])
+  const eth=searchWatch(catalog.token,'token','ETH',{saved,hideSaved:true})
+  assert.deepEqual(eth.matches,saved)
+  assert(eth.items.some(a=>a.id==='arbitrum:@native'))
+  assert(!eth.items.some(a=>a.id==='coin:ethereum'||saved.has(a.id)))
+  assert.equal(searchWatch(catalog.token,'token','nvdax').items[0].id,'solana:one')
+})
+
+test('public selections survive reload in both profiles and only the chosen IDs enter quote plans',()=>{
+  const stored={mode:'stock',token:['coin:hyperliquid'],stock:['stock:COST']}
+  for(const sample of [false,true]){
+    const {current,catalog}=watchlist([],stored,sample)
+    const coin=catalog.token.get(current.token[0]),stock=catalog.stock.get(current.stock[0])
+    assert.equal(coin.symbol,'HYPE')
+    assert.match(marketName(stock),/Costco/)
+    assert.deepEqual(watchQuote(coin,'USD',{},demo(Date.now())).series,[])
+    const targets=watchTargets([coin,stock],true,true)
+    const plan=quotePlan(targets.candidates,'USD',targets,30)
+    assert.deepEqual(plan.ids,['hyperliquid'])
+    assert.deepEqual(plan.tickers,['COST'])
+    assert.deepEqual(plan.charts,[['hyperliquid',null]])
+  }
 })
 
 test('migrate both modes, preserve inactive custom symbols and keep a stable selection across list edits',()=>{
