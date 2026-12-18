@@ -322,3 +322,202 @@ test('a 92-day calendar quarter reuses the hourly page and fetches the annual pa
   assert.deepEqual(calls,[90,365])
   assert(getQuote(stock,'USD',cache).series.length>2400)
 })
+
+test('token units use USD cross rates and relative returns within the native ID limit',async t=>{
+  t.mock.method(Date,'now',()=>now)
+  for(const [unit,id] of Object.entries({TIA:'celestia',SOL:'solana',ATOM:'cosmos',OSMO:'osmosis'})){
+    const cache={}, urls=[]
+    const get=async url=>{
+      urls.push(url)
+      const params=new URL(url).searchParams
+      assert.equal(params.get('vs_currencies'),unit==='SOL'?'sol,usd':'usd')
+      const ids=params.get('ids').split(',')
+      assert.ok(ids.length<=24&&ids.includes(id))
+      return Object.fromEntries(ids.map(key=>[key,{usd:key===id?5:20,
+        usd_24h_change:key===id?10:21,last_updated_at:now/1000}]))
+    }
+    const batch=[stock,...Array.from({length:23},(_,i)=>({coingecko:'asset-'+i})),{coingecko:id}]
+    assert.equal(await refreshPrices(batch,unit,cache,get),25)
+    assert.equal(urls.length,2)
+    assert.equal(getQuote(stock,unit,cache).price,4)
+    assert.equal(getQuote(stock,unit,cache).change,10)
+    assert.equal(getQuote(stock,'USD',cache).price,20)
+    assert.equal(getQuote({coingecko:id},unit,cache).price,1)
+  }
+})
+
+test('token history matches nearby USD observations and skips gaps',async t=>{
+  t.mock.method(Date,'now',()=>now)
+  const cache={}
+  const get=async url=>url.includes('/coins/cosmos/')?
+    {prices:[[now-day,2],[now,5]]}:
+    {prices:[[now-day,10],[now-hour,12],[now-minute,15]]}
+  await refreshHistory(stock,'ATOM',cache,get,1)
+  assert.deepEqual(getQuote(stock,'ATOM',cache).series,[[now-day,5],[now-minute,3]])
+})
+
+test('missing local prices reuse USD and a measured exchange rate without overwriting direct prices',async t=>{
+  t.mock.method(Date,'now',()=>now)
+  const cache={},calls=[]
+  const get=async url=>{
+    calls.push(url)
+    const item={last_updated_at:now/1000}
+    if(url.includes('ids=usd-coin'))return {'usd-coin':{...item,usd:0.98,eur:0.882,usd_24h_change:0,eur_24h_change:10}}
+    return {solana:{...item,usd:30,eur:28},'nvidia-xstock':{...item,usd:120,usd_24h_change:10}}
+  }
+  assert.equal(await refreshPrices([coin,stock],'EUR',cache,get),2)
+  assert.equal(calls.length,2)
+  assert.equal(getQuote(stock,'USD',cache).price,120)
+  assert.equal(getQuote(stock,'EUR',cache).price,108)
+  assert.ok(Math.abs(getQuote(stock,'EUR',cache).change-21)<1e-8)
+  assert.equal(getQuote(coin,'EUR',cache).price,28)
+})
+
+test('an unsupported YML currency pair retries USD and prices the known denominator',async t=>{
+  t.mock.method(Date,'now',()=>now)
+  const cache={}
+  const get=async url=>{
+    if(url.includes('vs_currencies=btc,usd'))throw Error('HTTP 400')
+    if(url.includes('vs_currencies=usd&'))return url.includes('bitcoin')?
+      {bitcoin:{usd:60000,last_updated_at:now/1000}}:{'nvidia-xstock':{usd:120,last_updated_at:now/1000}}
+    return {}
+  }
+  assert.equal(await refreshPrices([stock],'BTC',cache,get),1)
+  assert.equal(getQuote(stock,'BTC',cache).price,0.002)
+})
+
+test('unavailable or stale conversion data never relabels a USD quote',async t=>{
+  t.mock.method(Date,'now',()=>now)
+  for(const ref of [undefined,0,5]){
+    const cache={}
+    await refreshPrices([stock],'TIA',cache,async()=>({'nvidia-xstock':{usd:25,last_updated_at:now/1000},
+      celestia:{usd:ref,last_updated_at:now/1000-901}}))
+    assert.equal(getQuote(stock,'TIA',cache).price,null)
+    assert.equal(getQuote(stock,'USD',cache).price,25)
+  }
+})
+
+test('missing EUR history crosses each USD observation using contemporaneous USDC pairs',async t=>{
+  t.mock.method(Date,'now',()=>now)
+  const cache={}
+  const get=async url=>{
+    const eur=url.includes('vs_currency=eur')
+    const values=url.includes('/usd-coin/')?(eur?[0.8,0.9]:[1,1]):eur?[]:[10,20]
+    return {prices:values.map((v,i)=>[now-day+i*day,v])}
+  }
+  await refreshHistory(stock,'EUR',cache,get,1)
+  assert.deepEqual(getQuote(stock,'EUR',cache).series,[[now-day,8],[now,18]])
+})
+
+test('CryptoCompare can cross two USD prices and matching candle closes when the pair is missing',async t=>{
+  t.mock.method(Date,'now',()=>now)
+  const cache={}
+  const get=async url=>{
+    if(!url.includes('cryptocompare')||!url.includes('=USD'))return {}
+    if(url.includes('pricemulti'))return {SOL:{USD:100},ATOM:{USD:5}}
+    const base=url.includes('fsym=ATOM')
+    return {Data:{Data:[{time:(now-day-hour)/1000,close:base?4:40},{time:(now-hour)/1000,close:base?5:100}]}}
+  }
+  await refreshPrices([coin],'ATOM',cache,get)
+  assert.equal(getQuote(coin,'ATOM',cache).price,20)
+  await refreshHistory(coin,'ATOM',cache,get,1)
+  assert.deepEqual(getQuote(coin,'ATOM',cache).series,[[now-day,10],[now,20]])
+})
+
+test('during a 429 the five units retain a full month from paired histories, including after reload', async t=>{
+  t.mock.method(Date,'now',()=>now)
+  const page=price=>({series:Array.from({length:2161},(_,i)=>[now-(2160-i)*hour,price+i/10000]),
+    focus:{from:now-90*day,to:now}})
+  for(const [code,base] of Object.entries({EUR:'usd-coin',SOL:'solana',ATOM:'cosmos',TIA:'celestia',OSMO:'osmosis'})){
+    const entries={'USD:nvidia-xstock':page(120),['USD:'+base]:page(code==='EUR'?1:4),
+      [code+':nvidia-xstock']:{time:now,spotChecked:now,series:[[now,42]]}}
+    if(code==='EUR')entries['EUR:usd-coin']=page(.9)
+    const cache={entries,geckoRetry:now+minute,geckoStatus:429}
+    const original=JSON.stringify(cache)
+    let calls=0
+    const get=async()=>{calls++;return {}}
+    const fromDisk=getQuote(stock,code,cache,'offline')
+    assert.equal(fromDisk.series.length,2161)
+    assert.equal(JSON.stringify(cache),original)
+    await refreshHistory(stock,code,cache,get,30,false,true)
+    const q=getQuote(stock,code,JSON.parse(JSON.stringify(cache)))
+    assert.equal(calls,0)
+    assert.equal(q.price,42)
+    assert.equal(q.series.length,2161)
+    const expected=code==='EUR'?120*.9:120/4
+    assert.equal(q.series[0][1],expected)
+    assert.equal(q.series.at(-1)[0],now)
+    assert.notEqual(q.series[1][1],expected)
+  }
+})
+
+test('SOL uses the direct CoinGecko pair when present, including historical points',async t=>{
+  t.mock.method(Date,'now',()=>now)
+  const cache={},urls=[]
+  const prices=Array.from({length:25},(_,i)=>[now-day+i*hour,2+i/24])
+  const get=async url=>{
+    urls.push(url)
+    return url.includes('simple/price')?{'nvidia-xstock':{sol:3,usd:120,last_updated_at:now/1000},
+      solana:{usd:30,last_updated_at:now/1000}}:{prices}
+  }
+  await refreshPrices([stock],'SOL',cache,get)
+  assert.equal(getQuote(stock,'SOL',cache).price,3)
+  await refreshHistory(stock,'SOL',cache,get,1)
+  assert.equal(urls.length,2)
+  assert.match(urls[0],/vs_currencies=sol,usd&/)
+  assert.match(urls[1],/market_chart\?vs_currency=sol&days=1/)
+  assert.deepEqual(getQuote(stock,'SOL',cache).series,prices)
+})
+
+test('a partial SOL chart uses paired USD data just for the missing hours',async t=>{
+  t.mock.method(Date,'now',()=>now)
+  const cache={}
+  const get=async url=>{
+    if(url.includes('vs_currency=sol'))return {prices:[[now-day,3],[now-23*hour,3.1],[now-hour,3.2],[now,3.3]]}
+    const price=url.includes('/solana/')?30:120
+    return {prices:Array.from({length:25},(_,i)=>[now-day+i*hour,price])}
+  }
+  await refreshHistory(stock,'SOL',cache,get,1)
+  assert.deepEqual(getQuote(stock,'SOL',cache).series.map(p=>p[1]),[3,3.1,...Array(21).fill(4),3.2,3.3])
+})
+
+test('a throttled USD request resumes from the saved denominator and reuses the asset across units',async t=>{
+  let at=now
+  t.mock.method(Date,'now',()=>at)
+  const calls=[]
+  const get=async url=>{
+    const id=new URL(url).pathname.split('/')[4]
+    calls.push(id)
+    if(calls.length===2)throw Object.assign(Error('429'),{status:429,retryAfterMs:minute})
+    const price=id==='nvidia-xstock'?120:id==='cosmos'?4:8
+    return {prices:Array.from({length:2161},(_,i)=>[now-(2160-i)*hour,price])}
+  }
+  let cache={}
+  assert.equal(await refreshHistory(stock,'ATOM',cache,get,30,false,true),0)
+  assert.equal(getQuote(stock,'ATOM',cache).price,null)
+  cache=JSON.parse(JSON.stringify(cache))
+  at+=minute
+  await refreshHistory(stock,'ATOM',cache,get,30,false,true)
+  await refreshHistory(stock,'TIA',cache,get,30,false,true)
+  assert.equal(getQuote(stock,'ATOM',cache).price,30)
+  assert.equal(getQuote(stock,'TIA',cache).price,15)
+  assert.deepEqual(calls,['cosmos','nvidia-xstock','nvidia-xstock','celestia'])
+})
+
+test('a pair of endpoints cannot hide an interior gap or overrule a direct observation',async t=>{
+  t.mock.method(Date,'now',()=>now)
+  const page=value=>({series:Array.from({length:25},(_,i)=>[now-day+i*hour,value])})
+  const cache={entries:{'USD:nvidia-xstock':page(120),'USD:cosmos':page(4),
+    'ATOM:nvidia-xstock':{history:{1:now},series:[[now-day,28],[now,31]]}}}
+  const q=getQuote(stock,'ATOM',cache)
+  assert.equal(q.series.length,25)
+  assert.equal(q.series[0][1],28)
+  assert.equal(q.series.at(-1)[1],31)
+  assert.deepEqual(q.series.find(([t])=>t===now-12*hour),[now-12*hour,30])
+  let calls=0
+  await refreshHistory(stock,'ATOM',cache,async url=>{
+    calls++
+    return {prices:page(url.includes('cosmos')?4:120).series}
+  },1)
+  assert.equal(calls,2)
+})

@@ -119,3 +119,21 @@ test('cache write failures cannot be reported as completed progress',async()=>{
   }),/disk/)
   assert.equal(reports,0)
 })
+
+test('a later token batch supplies the USD denominator for an already received stock',async()=>{
+  const cache={}
+  const plan={...stockPlan(),unit:'SOL',charts:[],days:0}
+  let release
+  const pending=new Promise(resolve=>release=resolve)
+  await runQuoteUpdate(plan,cache,{
+    async get(url){
+      if(url.includes('/SPCX?'))return chart('SPCX',120)
+      if(url.includes('ids=spacex-xstocks,solana'))return pending
+      return {}
+    },
+    save(){release({solana:{usd:30,last_updated_at:stamp},'spacex-xstocks':{usd:126,last_updated_at:stamp}})},
+    report(){}
+  })
+  assert.equal(stockQuote(cache,'SPCX','SOL').price,4)
+  assert.equal(getQuote(asset,'SOL',cache).price,4.2)
+})

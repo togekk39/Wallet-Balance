@@ -482,3 +482,38 @@ test('normalized observations support delayed, out-of-order and cancelled ticks 
   apply(70,1)
   assert.equal(quote(cache,stock).price,60)
 })
+
+test('chain quotes use the token USD rate even when USDC has a newer timestamp',async()=>{
+  const cache={},time=clock()
+  await new PriceRouter(cache,async url=>{
+    if(url.includes('jup.ag'))return {[stock.mint]:tick(120),[wrapped.solana]:tick(31)}
+    const stamp=Math.floor(time.now()/1000)
+    return {...fx(time.now()),solana:{usd:30,usd_24h_change:25,last_updated_at:stamp-10}}
+  },time).refresh(targets([stock,sol]),'SOL')
+  assert.equal(quote(cache,stock,'SOL').price,4)
+  assert.equal(quote(cache,stock,'SOL').change,-20)
+  assert.equal(quote(cache,sol,'SOL').price,1)
+  assert.equal(quote(cache,sol,'SOL').change,0)
+})
+
+test('a USD chain price needs only the quote token while SQS still needs a USDC observation',async()=>{
+  const cache={},time=clock(),osmo=token('osmosis','@native')
+  const get=async url=>{
+    if(url.includes('jup.ag'))return {[stock.mint]:tick(120)}
+    if(url.includes('sqs.'))return {uosmo:{[usdcDenoms[0]]:'2'}}
+    return {celestia:{usd:3,last_updated_at:Math.floor(time.now()/1000)}}
+  }
+  await refreshTokens(targets([stock,osmo]),'TIA',cache,get,true,time)
+  assert.equal(quote(cache,stock,'TIA').price,40)
+  assert.equal(quote(cache,osmo,'TIA').price,null)
+  assert.equal(quote(cache,osmo,'USD').price,null)
+})
+
+test('an expired chain spot cannot cut off newer history in the selected unit',()=>{
+  const now=Date.now(),key=spotKey(stock,'ATOM')
+  const series=[[now-7200000,25],[now-3600000,27],[now-60000,30]]
+  const cache={spots:{[key]:{price:20,fetchedAt:now-86400000}},entries:{'ATOM:nvidia-xstock':{series}}}
+  const q=quote(cache,stock,'ATOM')
+  assert.equal(q.price,30)
+  assert.deepEqual(q.series,series)
+})

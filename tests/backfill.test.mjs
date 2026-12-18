@@ -169,3 +169,22 @@ test('a large missing span reads the public year as daily prices in one call',as
   assert(first>=now-365*day&&first<now-364*day)
   assert(quote(cache).series.length>315)
 })
+
+test('panning a token-denominated chart shares the USD denominator for the exact range',async t=>{
+  t.mock.method(Date,'now',()=>now)
+  const cache={},view={from:now-13*day,to:now-9*day},urls=[]
+  const get=async url=>{
+    urls.push(url)
+    const u=new URL(url)
+    const from=Number(u.searchParams.get('from'))*1000,to=Number(u.searchParams.get('to'))*1000
+    const price=u.pathname.includes('/cosmos/')?4:20
+    return {prices:points(from,to).map(([time])=>[time,price])}
+  }
+  for(const asset of [stock,coin]){
+    assert(await backfillHistory(asset,'ATOM',cache,get,view))
+    assert.equal(getQuote(asset,'ATOM',cache).price,5)
+  }
+  assert.equal(urls.length,3)
+  assert.equal(urls.filter(url=>url.includes('/cosmos/')).length,1)
+  assert.ok(urls.every(url=>url.includes('/range?vs_currency=usd&')))
+})

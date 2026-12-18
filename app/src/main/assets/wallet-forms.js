@@ -386,10 +386,10 @@ export function editWalletToken({sheet,confirmBox,entry={},cfg,names,cur,conceal
   container.oninput=clearError
 }
 
-export function editCurrencies({sheet,cfg,cur,raw,save}){
-  const selected=new Set(cfg.fiat.map(code=>code.toUpperCase()))
+export function editCurrencies({sheet,units,builtInUnits,cur,raw,save}){
+  const selected=new Set(units)
   selected.add(cur)
-  const codes=new Set([...selected,'USD','TWD','EUR','JPY','HKD','CNY','GBP'])
+  const codes=new Set([...selected,...builtInUnits,'JPY','HKD','CNY','GBP'])
   const codeLabel=t('其他幣別','其他币种','Other currency')
   sheet(uiText('顯示幣別'),`<label>${uiText('顯示幣別')}<select id="displayUnit"></select></label>`+
     hint(t('勾選常用幣別，就能在總覽快速切換。','勾选常用币种，即可在总览快速切换。','Select currencies for quick switching on Overview.'))+
@@ -397,7 +397,7 @@ export function editCurrencies({sheet,cfg,cur,raw,save}){
     '<div class="customUnit">'+field('extraUnit',codeLabel,'','CAD')+button('addUnit',icon('plus',16)+uiText('新增'),'pill')+'</div>',
     uiText('儲存'),()=>{
       if(get('extraUnit')&&!add())return
-      if(select.value===cur&&selected.size===original.length&&original.every(code=>selected.has(code)))return save(raw,cur)
+      if(select.value===cur&&selected.size===original.length&&original.every(code=>selected.has(code)))return save(raw)
       const value=select.value,fiat=[value,...[...selected].filter(code=>code!==value)]
       if(fiat.some(code=>!/^[A-Z]{3,5}$/.test(code)))throw Error(uiText('fiat 應為幣別清單，例如 [USD, TWD]。'))
       return save(editConfig(raw,[{path:['fiat'],value:fiat}]),value)

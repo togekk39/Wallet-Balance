@@ -290,3 +290,50 @@ test('a stock history request retains the live quote on error and merges older c
   assert.equal(wider.price,current.price)
   assert(wider.series[0][0]<current.time-450*86400000)
 })
+
+test('USD trades and stock bars use the token rate at each observation without Yahoo crypto pairs',async()=>{
+  for(const [unit,id] of Object.entries({SOL:'solana',ATOM:'cosmos',TIA:'celestia',OSMO:'osmosis'})){
+    const cache={},urls=[]
+    const get=async url=>{
+      urls.push(url)
+      if(url.includes('/NVDA?'))return chart()
+      if(url.includes('/simple/price'))return {[id]:{usd:5,last_updated_at:tick}}
+      if(url.includes('/coins/'+id+'/market_chart?vs_currency=usd'))return {prices:[
+        [(tick-3610)*1000,2],[(tick-3590)*1000,4],[tick*1000,5]]}
+      return {}
+    }
+    assert.equal(await refreshStocks(['NVDA'],unit,cache,get),1)
+    assert.equal(urls.filter(url=>url.includes('yahoo')).length,1)
+    const q=stockQuote(cache,'NVDA',unit)
+    assert.deepEqual(q.series,[[(tick-3600)*1000,48],[tick*1000,q.price]])
+    assert.ok(Math.abs(q.price-101/5)<1e-10)
+    assert.equal(stockQuote(cache,'NVDA','USD').price,101)
+    assert.deepEqual(stockIssues(cache,'NVDA',unit),[])
+    assert.equal(stockQuote(cache,'NVDA',unit,(tick+901)*1000),null)
+  }
+})
+
+test('a missing Yahoo pair uses the measured USDC cross rate, then yields to the direct rate',async()=>{
+  const cache={}
+  const get=async url=>url.includes('USDTWD=X')?{}:url.includes('/NVDA?')?chart():
+    {'usd-coin':{usd:0.98,twd:29.4,last_updated_at:tick}}
+  assert.equal(await refreshStocks(['NVDA'],'TWD',cache,get,0),1)
+  assert.equal(stockQuote(cache,'NVDA','TWD').price,3030)
+  assert.deepEqual(stockIssues(cache,'NVDA','TWD'),[])
+  await refreshStocks(['NVDA'],'TWD',cache,async url=>chart(url.includes('USDTWD=X')?'USDTWD=X':'NVDA'),0,true)
+  assert.equal(stockQuote(cache,'NVDA','TWD').price,3232)
+})
+
+test('a closed USD stock keeps moving with the quote token over a weekend',async()=>{
+  const cache={},close=tick-2*86400
+  await refreshStocks(['NVDA'],'TIA',cache,async url=>{
+    if(url.includes('NVDA'))return chart('NVDA',{marketState:'CLOSED',regularMarketTime:close,regularMarketPrice:120})
+    if(url.includes('simple/price'))return {celestia:{usd:2,last_updated_at:tick}}
+    return {prices:[[(tick-7200)*1000,4],[(tick-3600)*1000,3]]}
+  },1)
+  const q=stockQuote(cache,'NVDA','TIA')
+  assert.equal(q.sourceTime,close*1000)
+  assert.equal(q.stockStatus,'closed')
+  assert.deepEqual(q.series.map(p=>p[1]),[30,40,60])
+  assert.equal(stockQuote(cache,'NVDA','USD').time,close*1000)
+})

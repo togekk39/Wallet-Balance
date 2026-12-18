@@ -12,6 +12,10 @@
 
 Windows 使用 `gradlew.bat assembleDebug`。APK 位於 `build/outputs/apk/debug/Luma-debug.apk`。開發版允許除錯，請用測試資料。最低版本為 Android 8.0（API 26），目標版本為 Android 15（API 35）。
 
+## 連線檢查計價幣別
+
+可選用 Node.js 22 以上版本執行 `node tests/live-quotes.mjs`。這項測試會連線至 CoinGecko，逐筆核對 NVDAx 以 EUR、TIA、SOL、ATOM、OSMO 計價的現價與近一個月走勢，並檢查圖表是否缺少一段資料。只使用公開行情代號，不讀取錢包或金鑰。為配合公開 API 的請求限制，執行約需數分鐘，遇到 HTTP 429 會延後重試。一般離線測試 `node --test tests/*.test.mjs` 不會啟動這項連線檢查。
+
 ## 自行簽署發行版
 
 在 Android Studio 選擇 **Build → Generate Signed Bundle / APK → APK**，或在 macOS、Linux 的 Bash 執行下列步驟。請把簽署金鑰及密碼留在專案外，另行安全備份。範例會在目前專案的上層目錄建立私有資料夾，第一次產生金鑰後請勿重新建立。

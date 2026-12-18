@@ -1,6 +1,6 @@
 // Stock valuation is a view. Never change the underlying token accounts,
 // transactions, cost estimates or token price cache when changing lenses.
-import {canonicalId, stockAlias} from './quotes.js'
+import {canonicalId, stockAlias, tokenUnit, referenceRate, rateSeries} from './quotes.js'
 
 const minute=60_000, day=86_400_000
 const positive=n=>Number.isFinite(n)&&n>0
@@ -101,9 +101,26 @@ export const provider='https://query1.finance.yahoo.com/v8/finance/chart/'
 // as well as bars on both sides of the requested rolling boundary.
 export const chartPeriod=days=>days===0?['1d','1m']:days<=1?['5d','1m']:
   days<=7?['1mo','5m']:days<=30?['3mo','1h']:days<=90?['6mo','1h']:['2y','1d']
-const fxSymbol=currency=>currency==='USD'?null:'USD'+currency+'=X'
+const supported=unit=>/^[A-Z]{3}$/.test(unit)||Object.prototype.hasOwnProperty.call(tokenUnit,unit)
+const fxSymbol=currency=>currency==='USD'||tokenUnit[currency]?null:'USD'+currency+'=X'
+// Keep calculated rates separate from Yahoo symbols and streamed quotes.
+const rateKey=currency=>'USD/'+currency
+function stockRate(cache,currency,now){
+  const direct=cache.stocks?.[fxSymbol(currency)]
+  if(!invalidQuote(direct,now))return direct
+  const fallback=cache.stocks?.[rateKey(currency)]
+  // A parallel asset refresh can finish after the stock request or
+  // bring in a newer denominator while the USD stock stream is live.
+  const ref=cache.reference?.[currency]
+  if(positive(ref?.rate)&&ref.observedAt>(fallback?.time||0)&&
+      ref.observedAt<=now+minute&&now-ref.observedAt<=15*minute){
+    return {price:ref.rate,time:ref.observedAt,series:fallback?.series||[],range:fallback?.range}
+  }
+  if(!invalidQuote(fallback,now)&&now-fallback.time<=15*minute)return fallback
+}
+
 export function streamSymbols(tickers,unit){
-  if(!/^[A-Z]{3}$/.test(unit))return []
+  if(!supported(unit))return []
   const codes=[...new Set(tickers)].filter(s=>typeof s==='string'&&tickerPattern.test(s)).sort()
   if(codes.length&&fxSymbol(unit))codes.push(fxSymbol(unit))
   return codes
@@ -210,9 +227,13 @@ function parseChart(data,code,now,range,fx){
 
 // Keep response bodies, URLs and exception text out of both the cache and UI.
 export function stockIssues(cache,ticker,currency,now=Date.now()){
-  if(!/^[A-Z]{3}$/.test(currency))return [{code:currency,reason:'unsupported'}]
+  if(!supported(currency))return [{code:currency,reason:'unsupported'}]
   const issues=[]
-  for(const code of [ticker,fxSymbol(currency)]){
+  const rate=currency!=='USD'&&stockRate(cache,currency,now)
+  const missingFx=currency!=='USD'&&!rate
+  if(missingFx&&tokenUnit[currency])issues.push({code:currency,reason:'unsupported',source:'CoinGecko'})
+  const usingFallback=rate&&rate!==cache.stocks?.[fxSymbol(currency)]
+  for(const code of [ticker,usingFallback?null:fxSymbol(currency)]){
     if(!code)continue
     const q=cache.stocks?.[code]
     const invalid=q&&invalidQuote(q,now)
@@ -224,7 +245,7 @@ export function stockIssues(cache,ticker,currency,now=Date.now()){
   return issues
 }
 export async function refreshStocks(tickers,currency,cache,get,days=1,force=false,valid=()=>true,historyOnly=false,stream=null){
-  if(!/^[A-Z]{3}$/.test(currency))return 0
+  if(!supported(currency))return 0
   const [range,interval]=chartPeriod(days)
   const codes=[...new Set(tickers.filter(s=>typeof s==='string'&&tickerPattern.test(s)))]
   if(!codes.length)return 0
@@ -289,15 +310,34 @@ export async function refreshStocks(tickers,currency,cache,get,days=1,force=fals
     }
   }
   await Promise.all([worker(),worker()])
+  // Stocks are always quoted in USD. A token unit has no Yahoo FX pair,
+  // and a fiat pair can be unavailable even when its USD trade is valid.
+  if(valid()&&currency!=='USD'&&(!fx||invalidQuote(entries[fx],Date.now()))&&
+      codes.some(code=>!invalidQuote(entries[code],Date.now()))){
+    const guarded=url=>valid()?get(url):Promise.reject(Error('cancel'))
+    const rate=await referenceRate(currency,cache,guarded)
+    if(rate&&valid()){
+      const key=rateKey(currency),old=entries[key],now=Date.now()
+      const needBars=days>0&&(!stream||stream.history)&&
+        (old?.range!==range||!old?.barsAt||now-old.barsAt>=15*minute)
+      const series=needBars?await rateSeries(currency,{days:Math.min(days,365)},cache,guarded,valid):[]
+      if(!valid())return 0
+      const time=rate.observedAt
+      const next={price:rate.rate,time,checked:now,range:series.length?range:old?.range,
+        barsAt:series.length?now:old?.barsAt,series:[...series.filter(([t])=>t<time),[time,rate.rate]]}
+      mergeBars(old,next,now)
+      entries[key]=next
+    }
+  }
   for(const records of [entries,errors]){
     const keys=Object.keys(records).sort((a,b)=>records[b].checked-records[a].checked)
     for(const key of keys.slice(160))delete records[key]
   }
-  return fx&&invalidQuote(entries[fx],Date.now())?0:hits
+  return currency!=='USD'&&!stockRate(cache,currency,Date.now())?0:hits
 }
 export function stockQuote(cache,ticker,currency,now=Date.now()){
   const stock=cache.stocks?.[ticker]
-  const fx=currency==='USD'?null:cache.stocks?.[fxSymbol(currency)]
+  const fx=currency==='USD'?null:stockRate(cache,currency,now)
   if(invalidQuote(stock,now)||currency!=='USD'&&invalidQuote(fx,now))return null
   const session=stock.start>0&&stock.end>stock.start
   const closed=stock.closed||session&&(now<stock.start||now>=stock.end)
@@ -306,11 +346,21 @@ export function stockQuote(cache,ticker,currency,now=Date.now()){
   const price=stock.price*(fx?.price??1)
   const change=positive(stock.previous)?(stock.price/stock.previous-1)*100:null
   const series=[]
+  const maxGap=tokenUnit[currency]?(fx.range==='2y'?day:fx.range==='5d'?15*minute:90*minute):36*60*minute
   let j=-1
   for(const [time,value] of stock.series){
     if(!fx){series.push([time,value]);continue}
     while(fx.series[j+1]?.[0]<=time)j++
-    if(j>=0&&time-fx.series[j][0]<=36*60*minute)series.push([time,value*fx.series[j][1]])
+    if(j>=0&&time-fx.series[j][0]<=maxGap)series.push([time,value*fx.series[j][1]])
+  }
+  // A crypto-denominated holding can move throughout a US market holiday.
+  // Only apply rates observed after the verified close, retaining the
+  // original stock timestamp separately from the time of each valuation.
+  if(closed&&tokenUnit[currency]){
+    for(;j+1<fx.series.length;j++){
+      const [at,rate]=fx.series[j+1]
+      if(at>stock.time&&at<fx.time&&positive(rate))series.push([at,stock.price*rate])
+    }
   }
   const time=Math.max(stock.time,fx?.time||0)
   if(series[series.length-1]?.[0]===time)series.pop()

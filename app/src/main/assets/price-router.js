@@ -1,6 +1,6 @@
-import {canonicalId,saveSpot,refreshPrices} from './quotes.js'
+import {canonicalId,saveSpot,refreshPrices,tokenUnit,referenceRate} from './quotes.js'
 import {confirmedAsset,identity,providerId,spotKey} from './price-assets.js'
-import {JupiterPriceProvider,DexScreenerPriceProvider,OsmosisPriceProvider,CoinGeckoPriceProvider,referenceRate} from './price-providers.js'
+import {JupiterPriceProvider,DexScreenerPriceProvider,OsmosisPriceProvider,CoinGeckoPriceProvider} from './price-providers.js'
 
 const providers={
   solana:new JupiterPriceProvider(),
@@ -61,7 +61,7 @@ function record(cache,d,unit,q,now,source,fallback=false,fx=null){
 }
 
 function convert(q,fx,unit){
-  if((unit!=='USD'||q.quoteDenom)&&!fx)return null
+  if(unit!=='USD'&&!fx||q.quoteDenom&&!positive(fx?.usdcUsd))return null
   const price=q.price*(q.quoteDenom?fx.usdcUsd:1)*(unit==='USD'?1:fx.rate)
   const change24h=unit==='USD'?q.change24h:q.change24h!=null&&positive(fx.relative)?
     (100+q.change24h)*fx.relative-100:null
@@ -109,7 +109,8 @@ export class PriceRouter {
     cache.spotErrors??={}
     const dollar=convert(q,fx,'USD')
     if(unit!=='USD'&&dollar)record(cache,d,'USD',dollar,fetchedAt,provider.name,false,q.quoteDenom?fx:null)
-    const local=unit==='USD'?dollar:convert(q,fx,unit)
+    const local=tokenUnit[unit]&&d.coingecko===tokenUnit[unit]?
+      {...q,price:1,change24h:0}:unit==='USD'?dollar:convert(q,fx,unit)
     if(!local)return 'fx'
     if(!record(cache,d,unit,local,fetchedAt,provider.name,false,fx))return 'older'
     if(cache.spotAttempts)delete cache.spotAttempts[spotKey(d,unit)]
@@ -166,7 +167,7 @@ export class PriceRouter {
       return lookups.get(url)
     }
     let reference
-    const rates=()=>reference??=referenceRate(unit,cache,gecko,now)
+    const rates=()=>reference??=referenceRate(unit,cache,gecko,now,groups.has(sqs))
     const fail=(d,provider,issue)=>{
       const key=spotKey(d,unit)
       const old=cache.spots[key]

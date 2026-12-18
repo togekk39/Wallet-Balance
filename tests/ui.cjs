@@ -602,7 +602,10 @@ async function run(){
    assert(await p.isVisible('#error'))
    await p.fill('#extraUnit','cad');await p.click('#addUnit')
    await p.selectOption('#displayUnit','CAD')
-   await p.click('#fiatChoices button[value=TWD]')
+   for(const code of ['TWD','TIA','SOL','ATOM','OSMO']){
+     assert.equal(await p.getAttribute('#fiatChoices button[value='+code+']','aria-pressed'),'true')
+     await p.click('#fiatChoices button[value='+code+']')
+   }
    await click('ok')
    assert.equal(profile().currency,'CAD')
    assert.deepEqual(config().fiat,['CAD','USD','EUR'])
@@ -1455,7 +1458,9 @@ arbitrum:
  await click('prices');await click('ok')
  await click('home')
  await click('span','365')
- await click('currency');await click('unit','TWD')
+ await click('currency')
+ for(const unit of ['EUR','TIA','SOL','ATOM','OSMO'])assert.equal(await p.locator('[data-action="unit"][data-id="'+unit+'"]').count(),1)
+ await click('unit','TWD')
  await p.waitForTimeout(300)
  const beforePull=count('price')
  let resumePrices
@@ -2501,6 +2506,27 @@ solana:
    await click('wallet')
    await p.waitForTimeout(1600)
    assert.equal(attempts,3)
+
+   // When the asset's USD page is throttled after a successful denominator
+   // request, show the retry time and resume without reloading that page.
+   const now=Date.now(),seen=[]
+   store.profile=JSON.stringify({...stockOnly,currency:'ATOM'})
+   store.prices=JSON.stringify({entries:{'ATOM:nvidia-xstock':{series:[[now,30]],time:now,spotChecked:now}}})
+   marketReply=url=>{
+     const u=new URL(url),coin=u.pathname.split('/')[4]
+     assert.equal(u.searchParams.get('vs_currency'),'usd')
+     seen.push(coin)
+     if(seen.length===2)return {status:429,retryAfterMs:1200}
+     return {prices:Array.from({length:2161},(_,i)=>[now-(2160-i)*3600000,coin==='cosmos'?4:100+i/108])}
+   }
+   await load()
+   await p.locator('#main').filter({hasText:'自動補價'}).waitFor()
+   assert.match(await p.innerText('#main'),/CoinGecko 限流（429）/)
+   assert.equal(await p.locator('#chart').count(),0)
+   await p.waitForFunction(()=>Number(document.querySelector('#chart')?.dataset.points)>600)
+   assert.deepEqual(seen,['cosmos','nvidia-xstock','nvidia-xstock'])
+   assert.doesNotMatch(await p.innerText('#main'),/自動補價/)
+   console.log('PASS: single ATOM spot shows the retry time and resumes the missing USD history')
  }
 
  // Only one day is cached. Move to a completely earlier interval, then
