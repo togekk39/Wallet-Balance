@@ -84,6 +84,15 @@ export function newList(lists,name){
   while(used.has('list'+n))n++
   return {id:'list'+n,name,token:[],stock:[]}
 }
+// Keep untouched arrays by reference so saving another list won't restart
+// the active price stream. Append each missing ID in selection order.
+export function addToLists(lists,selected,mode,ids){
+  return lists.map(list=>{
+    if(!selected.has(list.id))return list
+    const next=new Set([...list[mode],...ids])
+    return next.size===list[mode].length?list:{...list,[mode]:[...next]}
+  })
+}
 export function watchSettings(watch,{lists=watch.lists,mode=watch.mode,active=watch.current?.id}={}){
   if(!lists.some(l=>l.id===active))active=lists[0]?.id||''
   return {mode,active,lists}

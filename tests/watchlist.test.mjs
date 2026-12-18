@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {customQuote,newList,searchWatch,watchlist,watchQuote,watchSettings,watchTargets} from '../app/src/main/assets/watchlist.js'
+import {addToLists,customQuote,newList,searchWatch,watchlist,watchQuote,watchSettings,watchTargets} from '../app/src/main/assets/watchlist.js'
 import {directory,marketName} from '../app/src/main/assets/market-directory.js'
 import {quotePlan,runQuoteUpdate} from '../app/src/main/assets/quote-update.js'
 import {demo} from '../app/src/main/assets/demo.js'
@@ -13,6 +13,20 @@ const wallet=[
   {id:'arbitrum:@native',chain:'arbitrum',mint:'@native',symbol:'ETH',coingecko:'ethereum',qty:0},
   {id:'solana:unknown',chain:'solana',mint:'unknown',symbol:'unknown',qty:2}
 ]
+
+test('multi-list additions append missing items once without changing the active list or sibling mode',()=>{
+  const first={...newList([],'Tech'),stock:['stock:AMD','stock:NVDA'],token:['coin:solana']}
+  const second={...newList([first],'US'),stock:['stock:TSM']}
+  const last=newList([first,second],'Other')
+  const lists=[first,second,last],saved=structuredClone(lists)
+  const selected=new Set([first.id,second.id])
+  const edited=addToLists(lists,selected,'stock',['stock:TSM','stock:AMD','stock:AMD'])
+  assert.deepEqual(edited.map(l=>l.stock),[['stock:AMD','stock:NVDA','stock:TSM'],['stock:TSM','stock:AMD'],[]])
+  assert.equal(edited[0].token,first.token)
+  assert.equal(edited[2],last)
+  assert.equal(addToLists(edited,selected,'stock',['stock:AMD'])[0],edited[0])
+  assert.deepEqual(lists,saved)
+})
 
 test('seed configured tokens by chain, including zero balances, and one stock per underlying',()=>{
   const {catalog,current:list,mode}=watchlist(wallet)

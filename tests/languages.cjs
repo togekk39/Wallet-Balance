@@ -70,7 +70,10 @@ async function run(){
         await page.waitForSelector('.quoteSwitch')
         assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0,code+' watchlist prices')
         await page.fill('#search','VTI')
-        assert(await page.isVisible('[data-action=watchQuick][data-id="stock:VTI"]'))
+        assert(await page.isVisible('[data-action=watch][data-id="stock:VTI"]'))
+        await page.locator('[data-action=watchChoose][data-id="stock:VTI"]').click()
+        assert(await page.locator('.destinations').evaluate(sheet=>sheet.scrollWidth<=sheet.clientWidth),code+' destinations')
+        await click('close')
         assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0,code+' market search')
         await click('clearQuery')
         assert.deepEqual(requests,[],code+' searching must not download logo packs')
@@ -81,19 +84,18 @@ async function run(){
         await click('watchNew')
         assert(await fits(),code+' new list')
         await click('close')
-        for(const action of ['watchAdd','watchEdit']){
-          assert.deepEqual(requests,[])
-          await click(action)
-          if(action==='watchAdd'){
-            // AMD is the only visible suggestion outside the bundled logo set.
-            await page.waitForSelector('[data-action=watchPick][data-id="stock:AMD"] img')
-            assert.deepEqual(requests.splice(0),[['logos','marks-'+index['S-AMD']]])
-          }
-          const fits=await page.locator('.watchEditor').evaluate(sheet=>
-            [sheet,sheet.querySelector('#watchOptions')].every(el=>el.scrollWidth<=el.clientWidth))
-          assert(fits,code+' '+action)
-          await click('close')
-        }
+        assert.deepEqual(requests,[])
+        await click('watchAdd')
+        // AMD is the only visible suggestion outside the bundled logo set.
+        await page.waitForSelector('[data-action=watch][data-id="stock:AMD"] img')
+        assert.deepEqual(requests.splice(0),[['logos','marks-'+index['S-AMD']]])
+        await click('watchBatch')
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0,code+' browse')
+        await click('back')
+        await page.locator('.watchRow .asset').first().press('Shift+F10')
+        assert(await page.isVisible('.editBar'))
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0,code+' reorder')
+        await click('watchCancel')
       }
       if(process.env.SCREENS && ['en','es-419','ja','ar','de'].includes(code)&&['wallet','home'].includes(tab))
         await page.screenshot({path:path.join(process.env.SCREENS,code+tab+'.png')})
