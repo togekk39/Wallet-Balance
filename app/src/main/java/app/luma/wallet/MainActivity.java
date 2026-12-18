@@ -396,6 +396,7 @@ public final class MainActivity extends Activity {
         }
         @JavascriptInterface public String language() { return packs.snapshot(); }
         @JavascriptInterface public String appearance() { return appearance; }
+        @JavascriptInterface public String appVersion() { return BuildConfig.VERSION_NAME; }
 
         @JavascriptInterface public void post(int id, String op, String value) {
             if ("pick".equals(op) || "folder".equals(op) || "export".equals(op)) {

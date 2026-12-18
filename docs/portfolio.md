@@ -15,7 +15,7 @@
 
 每項股票的等值股數為各成分「持有代幣數量乘以每枚對應股數」的合計。市值等於等值股數乘以所選的[股票報價或代幣均價](../PRICES.md#股票模式的報價)。每組只加總自己的成分，以同一份發行商報價清單定價。標示不計入總計的部位另列。一般加密貨幣維持各自的數量和報價。
 
-App 依已知 CoinGecko ID 以及代幣規則辨認 xStocks、Ondo、Dinari 與 Backed。其他發行商或代號無法自動辨認時，可以在「錢包 → 編輯原始 YML」的既有代幣規則加入以下選填欄位。使用同一個 `stock_ticker` 即可合併，`issuer` 用來識別同一家發行商，`shares_per_token` 為每枚代幣對應的股數。
+App 依已知 CoinGecko ID 以及代幣規則辨認 xStocks、Ondo、Dinari 與 Backed。其他發行商或代號無法自動辨認時，請在「錢包 → 管理代幣」選擇該代幣，展開「股票代幣」填寫。使用同一個股票代號 `stock_ticker` 即可合併，`issuer` 用來識別同一家發行商，`shares_per_token` 為每枚代幣對應的股數。
 
 ```yaml
 stock_ticker: NVDA

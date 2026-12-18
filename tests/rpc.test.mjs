@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { endpoints, readBalances, syncTransactions } from '../app/src/main/assets/rpc.js';
+import { addressChains, endpoints, readBalances, syncTransactions } from '../app/src/main/assets/rpc.js';
 
 // Fully synthetic keys and mocked calls. No live blockchain request in this suite.
 const owner = 'A'.repeat(44), bob = 'B'.repeat(44), mint = 'M'.repeat(44);
@@ -20,6 +20,18 @@ const tx = n => ({
 const clone = value => JSON.parse(JSON.stringify(value));
 const config = {solana:{endpoint:node, addresses:[owner,owner],
   portfolios:[{tokens:{[mint]:{symbol:'XYZx'}}}]}, include_spl:true, include_sol_stake:true};
+
+test('guided entry detects only supported public address formats and leaves the EVM choice open', () => {
+  assert.deepEqual(addressChains(' '+owner+'\n'),['solana']);
+  for(const [prefix,chain] of Object.entries({celestia:'tia',sei:'sei',osmo:'osmosis',umee:'ux',ux:'ux'})){
+    const address=prefix+'1'+'x'.repeat(32);
+    assert.deepEqual(addressChains(address),[chain]);
+    assert.deepEqual(Object.keys(endpoints({[chain]:{addresses:[address]}})),[chain]);
+  }
+  assert.deepEqual(addressChains('0x'+'aB'.repeat(20)),['ethereum','arbitrum']);
+  for(const input of ['', 'invalid', owner+' '+bob, 'secret seed words', '0x'+'a'.repeat(64), 'X'.repeat(88)])
+    assert.deepEqual(addressChains(input),[]);
+});
 
 function fixture(index, get = tx) {
   const calls = [], details = [];

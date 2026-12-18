@@ -633,3 +633,48 @@ html:not(:lang(zh)) .walletStatus{flex-wrap:wrap}
  .watchChoice .mark{width:32px;height:32px}
  .watchChoice .iconbtn{width:40px}
 }
+
+/* Keep the active wallet edit above the keyboard and the save button in view. */
+.onboarding>.textbtn{margin:12px auto 0}
+.walletForm .body{overflow-wrap:anywhere}
+.walletForm .between{margin:6px 0;flex-wrap:wrap}
+.walletForm .textbtn{margin:0}
+.walletForm .primary:disabled{opacity:.43}
+.walletForm .formHint{color:var(--secondary);font-size:13px;line-height:1.55;margin:6px 0 14px}
+.walletForm label+.formHint{margin-top:-6px}
+.walletForm .check{font-size:14px;margin:8px 0}
+.walletForm .check input{flex:none;margin-inline-start:0}
+.walletForm details{border-top:1px solid var(--line)}
+.walletForm summary{display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer;list-style:none;min-height:49px;font-weight:550;font-size:14px}
+.walletForm summary::-webkit-details-marker{display:none}
+.walletForm summary svg{flex:none;color:var(--muted)}
+.walletForm details[open] summary svg{transform:rotate(180deg)}
+.walletForm details[open] summary{color:var(--blue)}
+.walletForm .rule summary{min-height:40px;color:var(--secondary);font-size:13px}
+.walletForm details label:first-of-type{margin-top:0}
+.walletForm .scope{display:block;margin-top:14px;color:var(--blue);font-size:14px}
+.walletForm .fieldPair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:end}
+.walletForm .fieldPair label{min-width:0;margin:0}
+.walletForm .fieldPair:last-child{margin-bottom:14px}
+.walletForm .fieldPair+label{margin-top:14px}
+.walletForm .quickTokens,.walletForm .choiceRow{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 16px}
+.quickTokens .pill{font-size:13px;padding:4px 11px 4px 7px}
+.quickTokens .pill[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--blue)}
+.quickTokens .mark,.networkMatch .mark{width:26px;height:26px;font-size:10px}
+.quickTokens .mark i{display:none}
+.walletForm .choiceRow button{min-height:42px;flex:1;border-radius:12px;background:var(--panel);font-size:14px;font-weight:550;padding:6px 10px;border:1px solid var(--line)}
+.walletForm .choiceRow button[aria-pressed=true]{background:var(--wash);color:var(--blue);border-color:var(--blue)}
+#fiatChoices button{flex-basis:27%}
+.networkMatch,.addressRow,.customUnit{display:flex;align-items:center;gap:8px}
+.networkMatch{border-radius:14px;background:var(--profit);color:var(--green);font-weight:600;padding:12px;margin:14px 0 2px}
+.networkMatch svg{margin-inline-start:auto}
+.customUnit label{flex:1;min-width:0;margin-top:0}
+.customUnit button{flex:none;margin-top:12px}
+.addressRow textarea{margin:4px 0;resize:none;flex:1}
+.addressRow button{background:var(--loss);border-radius:50%}
+.walletForm [aria-invalid=true]{outline:2px solid var(--red)!important;outline-offset:-2px}
+#geckoSuggestion button{margin-bottom:12px}
+.tokenRow strong{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.tokenRow .mark{width:36px;height:36px}
+[data-page=tokens] .heading h2{font-size:15px;color:var(--secondary);overflow-wrap:anywhere}
+[data-page=tokens] header .currency{display:none}

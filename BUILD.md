@@ -55,7 +55,9 @@ curl -fsSL https://raw.githubusercontent.com/togekk39/Wallet-Balance/codex/luma-
 
 ### 建置與覆蓋更新
 
-[Android Preview](.github/workflows/android-preview.yml) 完成後，從工作流程摘要下載 `signed-beta`，解壓縮後即可安裝 `Luma-beta.apk`。壓縮檔內另附 `Luma-beta.apk.sha256`，保留 14 天。PR 版可直接更新手機上的 Beta，請只安裝信任的變更。
+[Android Preview](.github/workflows/android-preview.yml) 完成後，從工作流程摘要下載 `signed-beta`，解壓縮後即可安裝 `Luma-beta.apk`。壓縮檔內另附 `Luma-beta.apk.sha256`，保留 14 天。請只安裝信任的變更。
+
+主分支和各 PR 的 Beta 共用套件名稱、簽章和版本序號。安裝前，請確認下載摘要中的 Beta 代碼高於手機「錢包」底部所示的版本代碼。切換分支時，若目標 APK 較舊，請對該 PR 推送新提交來觸發新建置。重新執行原工作流程會沿用同一個 `GITHUB_RUN_NUMBER`，無法解決降版問題。請勿解除安裝或清除資料。
 
 - 推送至 `main`、`codex/luma-android` 或在這兩個分支手動執行時，簽署後還會比對上一版 APK，通過後發布到 [Releases](https://github.com/togekk39/Wallet-Balance/releases)。
 - 同一儲存庫對 `main` 的 PR 使用相同簽章，只提供 Actions 下載。請將儲存庫寫入權限限於可信任的維護者。簽署工作使用 PR 目標分支的腳本與相依套件清單。`codex/luma-android` 已在推送時建置，PR 不重複執行。

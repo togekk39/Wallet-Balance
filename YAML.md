@@ -6,6 +6,8 @@ App 使用本機的 [yaml 2.9.1](https://www.npmjs.com/package/yaml/v/2.9.1) 瀏
 
 `editConfig(raw, ops)` 使用原檔的欄位路徑。未修改時可直接匯出原文。替換單一值時只改對應文字，新增或刪除欄位時會重新排版，可能改變空白、換行和註解位置。輸出會重新解析，比對完整資料後才傳回。
 
+「錢包 → 管理代幣」使用 `editToken(raw, {chain, group, previous, mint, changes, remove})`。省略 `group` 或填入 -1 時編輯該鏈的代幣規則。指定組合索引時只會更動該組合內的成分。`previous` 是修改前的識別碼，新增時省略。清除選填欄位時傳入 `null`，移除整筆設定時使用 `remove: true`。寫入時會保留其他組合、自訂欄位和舊版排除旗標名稱。共用錨點等無法安全分開修改的設定，請在「編輯原始 YML」調整。
+
 `upsertPortfolio(raw, index, name, tokens)` 依照 `solana.portfolios` 的順序更新組合，索引從 0 開始，填寫 -1 會在最後新增組合。編輯同一個 mint 時會保留舊的成本、排除旗標及其他自訂欄位。未填的目標比重會清除。刪除成分只影響所選組合。
 
 `portableConfig(raw)` 在匯出副本時合併重複的 `portfolio` 鍵或同一區塊內重複的 `name`，並保留原組合順序。輸出的 `solana.portfolio` 為單一清單，可供嚴格檢查重複欄位的 YAML 工具使用。若組合使用共用錨點，請在 YML 原文中修改，或直接匯出原文。

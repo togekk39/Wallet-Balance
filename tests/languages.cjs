@@ -100,6 +100,22 @@ async function run(){
       assert.match(await page.innerText('.launchQuotes'),/Refresh prices at startup/)
       assert.match(await page.innerText('.returnQuotes'),/Refresh prices on return or unlock/)
     }
+    const walletFits=async action=>{
+      const fits=await page.locator('.walletForm').evaluate(sheet=>[sheet,sheet.querySelector('.body')]
+        .every(el=>el.scrollWidth<=el.clientWidth))
+      assert(fits,code+' '+action)
+    }
+    await click('add')
+    await page.fill('#newAddress','A'.repeat(44))
+    await walletFits('add')
+    await click('ok')
+    await page.waitForSelector('[data-action=edit]')
+    for(const action of ['edit','editToken','fiat']){
+      await click(action)
+      await page.locator('.walletForm details').evaluateAll(items=>items.forEach(el=>el.open=true))
+      await walletFits(action)
+      await click('close')
+    }
     await click('languages')
     assert.equal(await page.locator('.localeRow.chosen').count(),1)
     console.log('PASS',code)
