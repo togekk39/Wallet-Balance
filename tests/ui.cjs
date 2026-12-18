@@ -3024,6 +3024,14 @@ solana:
    await load();await click('market')
    assert.deepEqual(await items(),['coin:bitcoin'])
    const first='list1'
+   const tabs=p.getByRole('tablist').getByRole('tab')
+   const order=()=>tabs.evaluateAll(nodes=>nodes.map(t=>t.dataset.id))
+   const center=async i=>{
+     const {x,y,width,height}=await tabs.nth(i).boundingBox()
+     return [x+width/2,y+height/2]
+   }
+   assert.equal(await tabs.count(),1)
+   assert(await tabs.locator('b').evaluate(b=>b.scrollWidth<=b.clientWidth))
    const names=()=>profile().watchlist.lists.map(l=>l.name)
    const lists=()=>click('watchLists')
    const saveName=async name=>{await p.fill('#listName',name);await click('ok')}
@@ -3040,8 +3048,42 @@ solana:
    await click('viewMode','stock')
    assert.deepEqual(await items(),[])
    await click('watchAdd');await click('watchPick','stock:NVDA');await click('ok')
-   await lists();await click('watchNew');await saveName('觀察中')
+   await click('watchNewTab');await saveName('觀察中')
    const third=profile().watchlist.active
+   assert.deepEqual(await order(),[first,second,third])
+   await tabs.first().tap()
+   await p.waitForSelector('#results [data-id="stock:AAPL"]')
+   await tabs.first().press('ArrowRight')
+   await p.waitForSelector('[role=tab][aria-selected=true]:focus[data-id="'+second+'"]')
+   assert.deepEqual(await items(),['stock:NVDA'])
+   await screen('watch-tabs')
+
+   // Drag an inactive tab across two neighbours. Previewing or cancelling
+   // never writes the profile, and dropping must not also select the tab.
+   const dragFrom=await center(0),dragTo=await center(2),writes=count('profile')
+   for(const release of ['touchCancel','touchEnd']){
+     await touch('touchStart',...dragFrom)
+     await touch('touchMove',...dragTo)
+     await p.waitForSelector('.watchTabs .dragged')
+     assert.equal(count('profile'),writes)
+     assert(await p.isHidden('#pull'))
+     await touch(release)
+     await p.waitForSelector('.watchTabs .dragged',{state:'detached'})
+   }
+   assert.equal(count('profile'),writes+1)
+   assert.deepEqual(await order(),[second,third,first])
+   await load();await click('market')
+   assert.deepEqual(await order(),[second,third,first])
+   assert.equal(profile().watchlist.active,second)
+   assert.deepEqual(await items(),['stock:NVDA'])
+   await p.mouse.move(...await center(2))
+   await p.mouse.down()
+   await p.mouse.move(...await center(0),{steps:5})
+   await p.mouse.up()
+   await p.waitForSelector('.watchTabs .dragged',{state:'detached'})
+   assert.deepEqual(await order(),[first,second,third])
+   assert.equal(profile().watchlist.active,second)
+   await click('watchTab',third)
    await lists();await click('watchSelect',second)
    assert.deepEqual(await items(),['stock:NVDA'])
    await lists();await click('watchOrder');await click('watchUp','1');await click('close')
@@ -3053,6 +3095,29 @@ solana:
    assert.deepEqual(await items(),['stock:NVDA'])
    await lists();await screen('watch-lists')
    await click('watchRename',third);await saveName('標的 <b> & "ETF"')
+   assert.equal(await tabs.last().locator('b').innerText(),'標的 <b> & "ETF"')
+   const strip=p.getByRole('tablist'),bar=await strip.boundingBox()
+   const y=bar.y+bar.height/2
+   assert(await strip.evaluate(el=>el.scrollWidth>el.clientWidth))
+   await touch('touchStart',bar.x+bar.width-20,y)
+   await touch('touchMove',bar.x+40,y)
+   await touch('touchEnd')
+   await p.waitForFunction(()=>document.querySelector('.watchTabs').scrollLeft>0)
+   assert.deepEqual(await order(),[second,first,third])
+   await load();await click('market')
+   await touch('touchStart',...await center(0))
+   await p.waitForSelector('.watchTabs .dragged')
+   await touch('touchMove',bar.x+bar.width-3,y)
+   await p.waitForFunction(()=>{
+     const el=document.querySelector('.watchTabs')
+     return el.scrollLeft+el.clientWidth>=el.scrollWidth-1
+   })
+   await touch('touchEnd')
+   await p.waitForSelector('.watchTabs .dragged',{state:'detached'})
+   assert.deepEqual(await order(),[first,third,second])
+   assert.equal(profile().watchlist.active,second)
+   assert.deepEqual(await items(),['stock:NVDA'])
+   console.log('PASS: watchlist tabs, keyboard selection, touch and mouse reorder, cancel, overflow scrolling and hold-to-drag')
    await lists()
    assert.equal(await p.innerText('[data-action=watchSelect][data-id="'+third+'"] strong'),'標的 <b> & "ETF"')
    await click('watchDelete',second)
@@ -3070,6 +3135,7 @@ solana:
    }
    await load();await click('market')
    assert.deepEqual(profile().watchlist,{mode:'stock',lists:[],active:''})
+   assert.equal(await tabs.count(),0)
    assert.deepEqual(await items(),[])
    assert.equal(await p.locator('.indexIntro small span').count(),7)
    await click('watchNew');await saveName('重新開始')
