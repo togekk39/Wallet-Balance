@@ -392,15 +392,7 @@ function updateGroup(doc, group, name, tokens) {
       pending.delete(mint)
       const rule = pair.value
       if (!owns(input, 'target_pct')) rule.delete('target_pct')
-      for (const [key,value] of Object.entries(input)) {
-        // An edited normalized rule can carry the modern spelling of a flag
-        // that the original YAML stored under its legacy alias.
-        const field = key === 'exclude_from_pnl' && rule.has('exclude_from_chain_summary')
-          ? 'exclude_from_chain_summary' : key
-        const existing = rule.get(field, true)
-        if (isScalar(existing) && (value === null || typeof value !== 'object')) existing.value = value
-        else rule.set(field, doc.createNode(value))
-      }
+      patchRule(doc, rule, input)
       return true
     })
   }
@@ -455,6 +447,81 @@ export function portableConfig(raw) {
   return writeGroups(raw, null)
 }
 
+// Match normalizeSolana's order without consolidating repeated portfolio keys.
+function portfolioNodes(doc, sol, count) {
+  const groups = []
+  for (const parent of [sol, sol.get('tokens', true)]) {
+    check(!isAlias(parent) && !parent?.anchor, rawEdit)
+    if (!isMap(parent)) continue
+    for (const pair of parent.items) if (keyOf(pair) === 'portfolio') {
+      checkEditable(pair.value)
+      groups.push(...groupsOf(doc, pair.value))
+    }
+  }
+  check(groups.length === count, rawEdit)
+  return groups
+}
+
+// Only apply fields the user edited. Keep unknown fields, comments, and the
+// original spelling of legacy flags, even when the identifier is corrected.
+function patchRule(doc, rule, changes) {
+  for (const [key, value] of Object.entries(changes)) {
+    check(!unsafe(key), rawEdit)
+    const field = key === 'exclude_from_pnl' && rule.has('exclude_from_chain_summary')
+      ? 'exclude_from_chain_summary' : key
+    const old = rule.get(field, true)
+    if (value === null) rule.delete(field)
+    else if (isMap(old) && isObject(value)) patchRule(doc, old, value)
+    else if (isScalar(old) && !isObject(value)) old.value = value
+    else rule.set(field, doc.createNode(value))
+  }
+}
+
+/** Edit one chain rule or one existing portfolio member. A null field
+ * clears the override, allowing the chain default to take effect again. */
+export function editToken(raw, {chain, group = -1, previous, mint, changes = {}, remove = false}) {
+  return guarded(() => {
+    const doc = documentFor(raw)
+    const cfg = normalize(readTree(doc))
+    check(chains.includes(chain) && !doc.contents.anchor, rawEdit)
+    check(group === -1 || (chain === 'solana' && Number.isInteger(group) && cfg.solana.portfolios[group] && previous), rawEdit)
+    const valid = key => isText(key) && !unsafe(key) && !['@native','portfolio'].includes(key) && !/\s/.test(key)
+    check(previous === undefined || valid(previous), uiText('請檢查代幣識別碼。'))
+    check(remove ? !!previous : valid(mint), uiText('請檢查代幣識別碼。'))
+    let section = doc.get(chain, true)
+    if (!section) doc.set(chain, section = doc.createNode({}))
+    check(isMap(section) && !section.anchor, rawEdit)
+    if (group !== -1) section = portfolioNodes(doc, section, cfg.solana.portfolios.length)[group]
+    let list = section.get('tokens', true)
+    check(!list?.anchor && !isAlias(list), rawEdit)
+    if (!list || isScalar(list) && list.value == null) section.set('tokens', list = doc.createNode({}))
+    const maps = isSeq(list) ? list.items : [list]
+    const map = previous ? maps.find(m => m.has(previous)) : list
+    check(isMap(map) && (!previous || map.has(previous)), rawEdit)
+    const pair = map.items.find(p => keyOf(p) === previous)
+    if (pair) {
+      checkEditable(pair.key)
+      checkEditable(pair.value)
+    }
+    if (remove) {
+      map.delete(previous)
+      if (isSeq(list) && !map.items.length) list.items.splice(list.items.indexOf(map), 1)
+    } else {
+      const identity = key => evm.includes(chain) ? key.toLowerCase() : key
+      check(!maps.some(m => m.items.some(p => p !== pair && identity(keyOf(p)) === identity(mint))),
+        evm.includes(chain) ? uiText('合約地址重複，請檢查大小寫。') : uiText('代幣重複或 Mint 格式有誤'))
+      if (pair) pair.key.value = mint
+      else map.set(mint, doc.createNode({}))
+      patchRule(doc, map.get(mint, true), changes)
+    }
+    const expected = normalize(readTree(doc))
+    if (JSON.stringify(expected) === JSON.stringify(cfg)) return raw
+    const output = serialize(doc, raw)
+    check(JSON.stringify(parseConfig(output)) === JSON.stringify(expected), rawEdit)
+    return output
+  })
+}
+
 // Edit only the effective rule for this mint. Do not consolidate legacy
 // duplicate "portfolio" keys or copy a portfolio's flags into another one.
 export function setHoldingCost(raw, mint, cost) {
@@ -466,15 +533,7 @@ export function setHoldingCost(raw, mint, cost) {
     const tokens = sol.get('tokens', true)
     check(!isAlias(tokens) && !tokens?.anchor, rawEdit)
     const base = isMap(tokens) ? tokens.get(mint, true) : null
-    const groups = []
-    for (const parent of [sol,tokens]) {
-      if (!isMap(parent)) continue
-      for (const pair of parent.items) if (keyOf(pair) === 'portfolio') {
-        checkEditable(pair.value)
-        groups.push(...groupsOf(doc,pair.value))
-      }
-    }
-    check(groups.length === cfg.solana.portfolios.length, rawEdit)
+    const groups = portfolioNodes(doc, sol, cfg.solana.portfolios.length)
     let rule = base
     for (const group of groups) {
       const list = group.get('tokens',true)

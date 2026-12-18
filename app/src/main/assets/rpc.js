@@ -48,7 +48,15 @@ function validAddress(key, chain) {
   return (key.startsWith(prefixes[chain] + '1') || (chain === 'ux' && key.startsWith('ux1'))) &&
     /^[a-z0-9]{30,96}$/.test(key);
 }
-function secureEndpoint(value) {
+// A public EVM address alone cannot distinguish Ethereum from Arbitrum.
+// Prefer the explicit Cosmos prefix over a coincidental base58 match.
+export function addressChains(value) {
+  const key = value.trim();
+  const matches = Object.keys(defaults).filter(chain =>
+    validAddress(isEvm(chain) ? key.toLowerCase() : key, chain));
+  return matches.some(chain => prefixes[chain]) ? matches.filter(chain => chain !== 'solana') : matches;
+}
+export function secureEndpoint(value) {
   check(typeof value === 'string' && /^https:\/\//i.test(value) && !/[\s\\#]/.test(value),
     '請使用 HTTPS 節點');
   let u;
