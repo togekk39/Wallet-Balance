@@ -21,6 +21,7 @@ function thin(points,limit) {
 // Presets set the initial viewport and the reset target. Keep a separate
 // timeline, so moving across a preset boundary never discards cached points.
 const day=86400000
+export const exchangeTolerance=4*day
 const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n))
 
 // Half-open indices for observations in [from,to].
@@ -37,8 +38,10 @@ export function bound(points,time,after=false){
 // window by the time a request completes. Keep its actual time for inspection.
 // Limit carry-in by the sampling interval, allowing for exchange holidays.
 export function startTolerance(age,exchange=false){
-  if(exchange)return 4*day
-  const hours=age<=1.05*day?1:age<=8*day?2:age<=31*day?4:age<=91*day?8:36
+  if(exchange)return exchangeTolerance
+  // A calendar quarter can span 91 or 92 days. Beyond the provider's
+  // trailing 90 hourly days the boundary is covered by a daily observation.
+  const hours=age<=1.05*day?1:age<=8*day?2:age<=31*day?4:age<=90*day?8:36
   return hours*3600000
 }
 // Check what is actually visible, not just the age of the oldest cached

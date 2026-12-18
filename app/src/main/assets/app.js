@@ -14,7 +14,7 @@ import {buildPortfolio, chartHoldings, tokenMovements, receiptExclusions} from '
 import {stockQuote,stockIssues,refreshStocks,spreadLimit,quoteAgeDays} from './equities.js'
 import {parseConfig, upsertPortfolio, portableConfig, setHoldingCost} from './config.js'
 import {addAddress,editAddresses,editWalletToken,tokenList,basketChoices,editCurrencies,walletText} from './wallet-forms.js'
-import {quoteTokens, getQuote, refreshHistory, backfillHistory, historyDepth, mergePriceFile, canonicalId} from './quotes.js'
+import {quoteTokens, getQuote, refreshHistory, backfillHistory, historyDepth, mergePriceFile, canonicalId, compareEnabled, setCompareEnabled} from './quotes.js'
 import {cliBalances, cliCosts, mergeTransactions, transactionPayment} from './chain.js'
 import {solKey,watchedMints} from './spl.js'
 import {endpoints, solanaBackups, applyReview} from './rpc.js'
@@ -60,7 +60,7 @@ const amount=v=>known(v)&&v!==0&&Math.abs(v)<1e-8?v.toLocaleString('en-US',{maxi
 const builtInUnits=['USD','TWD','EUR',...Object.keys(quoteTokens)]
 const quickCurrencies=()=>[...cfg.fiat.map(s=>s.toUpperCase()),...(state.customCurrencies?[]:builtInUnits)]
 const prefix=()=>({USD:'$',EUR:'€',TWD:'NT$',HKD:'HK$',GBP:'£',JPY:'¥',CNY:'¥'})[cur]||cur+' '
-const money=(v,price=false)=>known(v)?(v<0?'−':'')+prefix()+fmt(Math.abs(v),2,price&&Math.abs(v)<1?8:2):'—'
+const money=(v,price=false)=>known(v)?(v<0?'−':'')+prefix()+fmt(Math.abs(v),2,price&&Math.abs(v)<1?8:quoteTokens[cur]?6:2):'—'
 const privateText=s=>concealed?'••••':s
 const pc=(v,sign=true)=>known(v)?(sign&&v>0?'+':'')+fmt(v)+'%':'—'
 const dir=v=>!known(v)?'muted':v<0?'neg':'pos'
@@ -271,7 +271,7 @@ document.addEventListener('visibilitychange',()=>{
 })
 function historyLimit(index){
   const sources=index?['index']:liveStocks()?['gecko','stock']:['gecko']
-  if(!index&&cache.compareStatus===429)sources.push('compare')
+  if(!index&&compareEnabled&&cache.compareStatus===429)sources.push('compare')
   return sources.map(source=>({name:source==='gecko'?'CoinGecko':source==='compare'?'CryptoCompare':'Yahoo Finance',
     at:cache[source+'Retry'],code:cache[source+'Status']}))
     .filter(limit=>limit.at>Date.now()).sort((a,b)=>a.at-b.at)[0]
@@ -603,10 +603,10 @@ function quoteErrors(assets){
 function errorDetails(errors){
   const copy=stockText(quoteAgeDays)
   return errors.map(({code,reason,status,providerCode,retry,time,checked,cached,source})=>{
-    const fx=code.endsWith('=X')
-    const name=fx?'USD/'+cur+' · '+uiText('匯率'):code
+    const crypto=code.endsWith('-USD'),fx=code.endsWith('=X')
+    const name=crypto?cur+'/USD · '+uiText('匯率'):fx?'USD/'+cur+' · '+uiText('匯率'):code
     const field={symbol:uiText('代號'),currency:uiText('幣別')+' ('+(fx?cur:'USD')+')',
-      type:fx?'CURRENCY':'EQUITY / ETF',price:uiText('價格'),time:uiText('報價時間')}[reason]
+      type:crypto?'CRYPTOCURRENCY':fx?'CURRENCY':'EQUITY / ETF',price:uiText('價格'),time:uiText('報價時間')}[reason]
     const http=status===429?uiText('行情服務暫時限制查詢'):[401,403].includes(status)?uiText('拒絕查詢'):
       status===404?uiText('尚無報價'):uiText('查詢失敗')
     const message=field?uiText('回應格式錯誤')+' · '+field:({
@@ -2436,7 +2436,7 @@ function approveStocks(){
   return confirmBox(uiText('開啟股票報價？'),
     uiText('Yahoo Finance 會收到你的 IP、美股或 ETF 代號，以及換算所需的幣別。')+
     stockText(quoteAgeDays).consent+
-    (!state.online?uiText('同時啟用 CoinGecko 與 CryptoCompare 公開代幣行情。'):'')+
+    (!state.online?marketCopy().also:'')+
     uiText('不會傳送錢包地址、持有數量或交易紀錄。'),uiText('開啟股票報價'),
     ()=>changeView({online:true,equityApproved:true,equityLive:true}))
 }
@@ -2445,20 +2445,31 @@ const marketCopy=()=>{
   const zh=locale==='zh-TW',cn=locale==='zh-CN'
   return zh?{
     routed:'分鏈報價（推薦）',legacy:'僅 CoinGecko',ask:'啟用分鏈報價？',
-    consent:'Jupiter 會收到 Solana mint，DEX Screener 會收到 Ethereum 或 Arbitrum 鏈別和合約地址，Osmosis SQS 會收到公開 denom。各服務能看到 IP。只查詢已設定或註冊表確認的資產，不傳送錢包地址、持有數量、交易或設定檔。缺價時用 CoinGecko 補查，部分加密貨幣另用 CryptoCompare。匯率使用 CoinGecko。前景約每 5 秒檢查一次。',
-    only:'保留 CryptoCompare 備援，不提交合約地址',enable:'同意並啟用',key:'Jupiter API Key（選填）',
+    consent:'Jupiter 會收到 Solana mint，DEX Screener 會收到 Ethereum 或 Arbitrum 鏈別和合約地址，Osmosis SQS 會收到公開 denom。各服務能看到 IP。只查詢已設定或註冊表確認的資產，不傳送錢包地址、持有數量、交易或設定檔。缺價時用 CoinGecko 補查，設定金鑰後可用 CryptoCompare 補查部分加密貨幣。匯率使用 CoinGecko。前景約每 5 秒檢查一次。',
+    only:'不提交合約地址',enable:'同意並啟用',key:'Jupiter API Key（選填）',
+    publicConsent:'將透過 HTTPS 向 CoinGecko 查詢代幣識別碼和計價幣別。設定金鑰後，可用 CryptoCompare 補查部分幣價。服務會看到 IP 和查詢的幣種，無法取得你的地址、交易檔或數量。開啟後，檢視圖表時也會更新行情。',
+    also:'同時啟用 CoinGecko 公開代幣行情，設定金鑰後可用 CryptoCompare 補查。',
+    compareKey:'CryptoCompare API Key（選填）',noKey:'未設定，略過備援查詢',denied:'請檢查金鑰和方案權限',
+    compareInfo:'用於補查部分加密貨幣的現價與走勢。股票和股票代幣不需要這把金鑰。金鑰加密保存在此裝置，只會送給 CryptoCompare。留空儲存可刪除。',
     keyInfo:'免金鑰即可查價。個人金鑰加密保存在此裝置，只會送給 Jupiter。留空儲存可刪除金鑰。',saved:'已設定',invalid:'請檢查 API Key 格式',
     sources:'報價來源',cached:'本機快取',fallback:'備援',stale:'已過期',received:'取得時間',missing:'來源未提供有效價格',older:'較舊的報價',fx:'缺少有效匯率'
   }:cn?{
     routed:'分链报价（推荐）',legacy:'仅 CoinGecko',ask:'启用分链报价？',
-    consent:'Jupiter 将收到 Solana mint，DEX Screener 将收到 Ethereum 或 Arbitrum 链名和合约地址，Osmosis SQS 将收到公开 denom。服务可见 IP。仅查询已配置或注册表确认的资产，不发送钱包地址、持有量、交易或配置文件。缺价时由 CoinGecko 补充，部分加密货币另用 CryptoCompare。汇率使用 CoinGecko。前台约每 5 秒检查一次。',
-    only:'保留 CryptoCompare 备用来源，不提交合约地址',enable:'同意并启用',key:'Jupiter API Key（可选）',
+    consent:'Jupiter 将收到 Solana mint，DEX Screener 将收到 Ethereum 或 Arbitrum 链名和合约地址，Osmosis SQS 将收到公开 denom。服务可见 IP。仅查询已配置或注册表确认的资产，不发送钱包地址、持有量、交易或配置文件。缺价时由 CoinGecko 补充，设置密钥后可用 CryptoCompare 补查部分加密货币。汇率使用 CoinGecko。前台约每 5 秒检查一次。',
+    only:'不提交合约地址',enable:'同意并启用',key:'Jupiter API Key（可选）',
+    publicConsent:'将通过 HTTPS 向 CoinGecko 查询代币标识和计价币种。设置密钥后，可用 CryptoCompare 补查部分币价。服务能看到 IP 和查询的币种，无法获取你的地址、交易文件或数量。开启后，查看图表时也会更新行情。',
+    also:'同时启用 CoinGecko 公开代币行情，设置密钥后可用 CryptoCompare 补查。',
+    compareKey:'CryptoCompare API Key（可选）',noKey:'未设置，跳过备用查询',denied:'请检查密钥和方案权限',
+    compareInfo:'用于补查部分加密货币的现价与走势。股票和股票代币无需该密钥。密钥加密保存在本机，仅发送给 CryptoCompare。留空保存可删除。',
     keyInfo:'无需密钥即可查价。个人密钥加密保存在本机，仅发送给 Jupiter。留空保存可删除密钥。',saved:'已设置',invalid:'请检查 API Key 格式',
     sources:'报价来源',cached:'本地缓存',fallback:'备用',stale:'已过期',received:'获取时间',missing:'来源未提供有效价格',older:'报价时间较早',fx:'缺少有效汇率'
   }:{
     routed:'Chain pricing (recommended)',legacy:'CoinGecko only',ask:'Enable chain pricing?',
-    consent:'Jupiter receives Solana mints. DEX Screener receives the Ethereum or Arbitrum network and contract addresses. Osmosis SQS receives public denoms. Providers see your IP. Only configured or registered assets are queried. Wallet addresses, balances, trades and config files stay on this device. CoinGecko supplies missing prices and FX, with CryptoCompare for select coins. Quotes are checked about every 5 seconds while visible.',
-    only:'Keep the existing CryptoCompare fallback without sending token identifiers to the new providers.',enable:'Allow and enable',key:'Jupiter API key (optional)',
+    consent:'Jupiter receives Solana mints. DEX Screener receives the Ethereum or Arbitrum network and contract addresses. Osmosis SQS receives public denoms. Providers see your IP. Only configured or registered assets are queried. Wallet addresses, balances, trades and config files stay on this device. CoinGecko supplies missing prices and FX. CryptoCompare can fill gaps for select coins if you set a key. Quotes are checked about every 5 seconds while visible.',
+    only:'Keep contract addresses private.',enable:'Allow and enable',key:'Jupiter API key (optional)',
+    also:'This also enables CoinGecko prices and, if you set a key, CryptoCompare fallback. ',
+    compareKey:'CryptoCompare API key (optional)',noKey:'No key configured. Fallback disabled.',denied:'Check your key and plan access',
+    compareInfo:'For missing prices and history of select cryptocurrencies. Stocks and tokenized shares need no key. The key is encrypted on this device and sent only to CryptoCompare. Save an empty field to remove it.',
     keyInfo:'No key is required. Keys are encrypted on this device and sent only to Jupiter. Save an empty field to remove the key.',saved:'Configured',invalid:'Check API key format',
     sources:'Price sources',cached:'Local cache',fallback:'Fallback',stale:'Stale',received:'Fetched',missing:'No valid price from provider',older:'Older quote',fx:'Exchange rate unavailable'
   }
@@ -2510,33 +2521,53 @@ async function selectProvider(chainQuotes){
   if(chainQuotes)return confirmBox(copy.ask,copy.consent,copy.enable,apply)
   return apply()
 }
-async function jupiterKey(){
-  if(!state.online||!state.chainQuotes)return
+async function providerKey(op){
+  const compare=op==='compareKey'
+  if(!state.online||!compare&&!state.chainQuotes)return
   const copy=marketCopy()
-  const saved=await call('jupiterKey')==='yes'
-  sheet(copy.key,note(copy.keyInfo)+`<input id="jupiterSecret" type="password" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="256" aria-label="Jupiter API Key" placeholder="${saved?copy.saved:'API Key'}">`,uiText('儲存'),async()=>{
-    const key=$('#jupiterSecret').value.trim()
+  const saved=await call(op)==='yes'
+  const title=compare?copy.compareKey:copy.key
+  const id=compare?'compareSecret':'jupiterSecret'
+  sheet(title,note(compare?copy.compareInfo:copy.keyInfo)+`<input id="${id}" type="password" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="256" aria-label="${esc(title)}" placeholder="${saved?copy.saved:'API Key'}">`,uiText('儲存'),async()=>{
+    const key=$('#'+id).value.trim()
     if(key&&!/^[A-Za-z0-9._~-]{8,256}$/.test(key))throw Error(copy.invalid)
-    $('#jupiterSecret').value=''
-    await call('jupiterKey',key||'delete')
-    if(cache.priceLimits)delete cache.priceLimits.jupiter
+    $('#'+id).value=''
+    if(compare){
+      ++refreshEpoch
+      await stopQuotes()
+    }
+    const enabled=await call(op,key||'delete')==='yes'
+    if(compare){
+      setCompareEnabled(enabled)
+      // A rejected key should not block its replacement in the service.
+      // Keep rate limits independent of credential changes.
+      if([401,403].includes(cache.compareStatus)){
+        delete cache.compareStatus
+        delete cache.compareRetry
+      }
+      if([401,403].includes(cache.priceLimits?.compare?.issue?.status))delete cache.priceLimits.compare.issue
+      await call('prices',JSON.stringify(cache))
+    }else if(cache.priceLimits)delete cache.priceLimits.jupiter
     close()
     prices()
   })
 }
 function prices(){
   const copy=marketCopy()
-  if(!state.online)return confirmBox(uiText('開啟公開行情？'),uiText('將透過 HTTPS 向 CoinGecko 查詢代幣識別碼和法幣，必要時以 CryptoCompare 補充幣價。服務會看到 IP 和查詢的幣種，無法取得你的地址、交易檔或數量。開啟後，檢視圖表時也會更新行情。'),uiText('開啟並更新'),async()=>{
+  if(!state.online)return confirmBox(uiText('開啟公開行情？'),copy.publicConsent||uiText('將透過 HTTPS 向 CoinGecko 查詢代幣識別碼和法幣，必要時以 CryptoCompare 補充幣價。服務會看到 IP 和查詢的幣種，無法取得你的地址、交易檔或數量。開啟後，檢視圖表時也會更新行情。'),uiText('開啟並更新'),async()=>{
     await save({online:true})
     await allowPrices()
     close()
     updateMarkets()
   })
   const routed=chainMode()
-  sheet(uiText('公開行情'),actionRow('fetch','refresh',uiText('更新價格與圖表'),(routed?copy.routed:'CoinGecko · CryptoCompare')+(liveStocks()?' · Yahoo Finance':''))+
+  const rejected=[401,403].includes(cache.compareStatus)&&cache.compareRetry>Date.now()
+  const keyStatus=!compareEnabled?copy.noKey:rejected?'HTTP '+cache.compareStatus+' · '+copy.denied:copy.saved
+  sheet(uiText('公開行情'),actionRow('fetch','refresh',uiText('更新價格與圖表'),(routed?copy.routed:'CoinGecko')+(compareEnabled?' · CryptoCompare':'')+(liveStocks()?' · Yahoo Finance':''))+
     actionRow('routePrices','layers',copy.routed,'Jupiter · DEX Screener · Osmosis SQS','',routed?icon('check'):'')+
     actionRow('legacyPrices','market',copy.legacy,copy.only,'',!routed?icon('check'):'')+
     (routed?actionRow('jupiterKey','sliders',copy.key):'')+
+    actionRow('compareKey','sliders',copy.compareKey,keyStatus)+
     actionRow('sourceReport','info',copy.sources)+
     (state.equityApproved?actionRow('disableStocks','offline',uiText('撤回股票報價授權'),uiText('改用各發行商的代幣均價')):'')+
     actionRow('disable','offline',uiText('關閉公開行情'),uiText('保留本機價格與走勢'))+
@@ -3277,13 +3308,13 @@ async function action(key,id){
     case 'prices':return prices()
     case 'routePrices':return selectProvider(true)
     case 'legacyPrices':return selectProvider(false)
-    case 'jupiterKey':return jupiterKey()
+    case 'jupiterKey':case 'compareKey':return providerKey(key)
     case 'sourceReport':return sheet(marketCopy().sources,sourceReport())
     case 'fetch':close();updateMarkets();break
     case 'disableStocks':return changeView({equityLive:false,equityApproved:false})
     case 'disable':await stopQuotes();++refreshEpoch;await call('allow','no');await save({online:false,equityLive:false,equityApproved:false,chainQuotes:false});close();notify(uiText('公開行情已關閉'));break
     case 'clear':return confirmBox(uiText('清除本機資料？'),uiText('將永久刪除設定、持倉、交易紀錄和價格快取。已匯出的檔案不受影響。'),uiText('永久清除'),async()=>{
-      stopIndexStream();stopStockStream();await stopQuotes();++refreshEpoch;await call('syncForget');feed=null;notices=null;await call('clear');clearDock();state=empty('');cache={};derive();navigate('home','',true)
+      stopIndexStream();stopStockStream();await stopQuotes();++refreshEpoch;await call('syncForget');feed=null;notices=null;await call('clear');setCompareEnabled(false);clearDock();state=empty('');cache={};derive();navigate('home','',true)
     },'danger')
   }
 }
@@ -3323,6 +3354,7 @@ async function init(){
   try{
     state=JSON.parse(await call('read','profile')||'null')||empty('')
     cache=JSON.parse(await call('read','prices')||'{}')
+    if(personal())setCompareEnabled(await call('compareKey').catch(()=>'no')==='yes')
     await indexAccess()
     await bulletinAccess()
     derive()

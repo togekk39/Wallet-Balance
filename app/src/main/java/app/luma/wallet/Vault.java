@@ -42,7 +42,8 @@ final class Vault {
         return gen.generateKey();
     }
     private AtomicFile slot(String name) throws IOException {
-        if (!name.equals("profile") && !name.equals("prices") && !name.equals("sync") && !name.equals("jupiter")) throw new IOException();
+        if (!name.equals("profile") && !name.equals("prices") && !name.equals("sync") &&
+                !name.equals("jupiter") && !name.equals("compare")) throw new IOException();
         return new AtomicFile(new File(directory, name + ".bin"));
     }
     synchronized String read(String name) throws Exception {
@@ -164,6 +165,7 @@ final class Vault {
         slot("profile").delete();
         slot("prices").delete();
         slot("jupiter").delete();
+        slot("compare").delete();
         forgetSync();
     }
 }

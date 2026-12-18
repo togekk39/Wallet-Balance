@@ -453,7 +453,7 @@ public final class MainActivity extends Activity {
                         }
                         if (!pricesAllowed) throw new IOException();
                         reply(id,true,Markets.download(value,stocksAllowed,grant,
-                            ()->pricesAllowed && grant==marketGrant && !QuoteService.hasSession(),()->vault.read("jupiter")));
+                            ()->pricesAllowed && grant==marketGrant && !QuoteService.hasSession(),vault::read));
                     } catch (Markets.HttpError e) {
                         reply(id,false,"行情服務回應 " + e.getMessage(),e.status,e.retryAfterMs);
                     } catch (Exception e) { reply(id,false,"暫時無法取得行情"); }
@@ -499,14 +499,16 @@ public final class MainActivity extends Activity {
                                 if (!stocksAllowed) stockChannel.close();
                             }
                             break;
-                        case "jupiterKey":
-                            if ("delete".equals(value)) vault.write("jupiter","");
+                        case "compareKey": case "jupiterKey":
+                            boolean jupiter="jupiterKey".equals(op);
+                            String slot=jupiter?"jupiter":"compare";
+                            if ("delete".equals(value)) vault.write(slot,"");
                             else if (!value.isEmpty()) {
-                                if (!pricesAllowed || marketGrant==Markets.Grant.NONE || !Markets.validKey(value))
+                                if (!pricesAllowed || (jupiter && marketGrant==Markets.Grant.NONE) || !Markets.validKey(value))
                                     throw new IOException();
-                                vault.write("jupiter",value);
+                                vault.write(slot,value);
                             }
-                            out=vault.read("jupiter").isEmpty()?"no":"yes";
+                            out=Markets.validKey(vault.read(slot))?"yes":"no";
                             break;
                         case "bulletinAccess":
                         case "indexAccess":

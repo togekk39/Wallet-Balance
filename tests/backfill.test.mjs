@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {chartWindow,historyGap,historyPeriod,panRange,restoreRange,zoomRange} from '../app/src/main/assets/chart.js'
-import {backfillHistory,historyDepth,mergePriceFile,getQuote,refreshPrices} from '../app/src/main/assets/quotes.js'
+import {backfillHistory,historyDepth,mergePriceFile,getQuote,refreshPrices,setCompareEnabled} from '../app/src/main/assets/quotes.js'
 
 const hour=3600000,day=hour*24,now=Date.UTC(2026,9,8,6,35)
 const stock={coingecko:'nvdax'},coin={coingecko:'solana'}
@@ -110,6 +110,9 @@ test('rate limiting is respected across gestures and manual retries',async t=>{
 })
 test('extended daily history never sends an out-of-policy request to CoinGecko or looks up a token by stock ticker',async t=>{
   t.mock.method(Date,'now',()=>now)
+  assert.equal(historyDepth(coin),365)
+  setCompareEnabled(true)
+  t.after(()=>setCompareEnabled(false))
   assert.equal(historyDepth(stock),365)
   assert.equal(historyDepth(coin),730)
   const cache={},view={from:now-568*day,to:now-510*day}

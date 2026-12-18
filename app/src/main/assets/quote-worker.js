@@ -1,4 +1,5 @@
 import {call} from './bridge.js'
+import {setCompareEnabled} from './quotes.js'
 import {runQuoteUpdate} from './quote-update.js'
 import {stockStream,indexStream} from './stock-stream.js'
 
@@ -7,8 +8,8 @@ import {stockStream,indexStream} from './stock-stream.js'
 async function start(){
   const plan=JSON.parse(await call('plan'))
   const cache=JSON.parse(await call('cache')||'{}')
-  // Only the native transport can attach an optional Jupiter key. The plan
-  // contains a scoped list of public descriptors, never a configuration.
+  // The service can check availability but cannot read or change the key.
+  if(plan.unit)setCompareEnabled(await call('compareKey').catch(()=>'no')==='yes')
   await runQuoteUpdate(plan,cache,{
     valid:()=>navigator.onLine!==false,
     stream:stockStream(window),indexStream:indexStream(window),

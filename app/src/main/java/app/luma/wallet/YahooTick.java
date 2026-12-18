@@ -16,6 +16,7 @@ final class YahooTick {
     private static final Pattern INDEX=Pattern.compile("\\^"+Markets.INDEX_CODES);
     private static final Pattern STOCK=Pattern.compile("[A-Z]{1,6}(-[A-Z])?");
     private static final Pattern PAIR=Pattern.compile("USD[A-Z]{3}=X");
+    private static final Pattern CRYPTO=Pattern.compile(Markets.CRYPTO_PAIR);
     private static final Pattern US=Pattern.compile("NMS|NGM|NCM|NYQ|ASE|PCX|BTS|PNK|BZX");
     private String id="",currency="",exchange="";
     private long time;
@@ -33,7 +34,7 @@ final class YahooTick {
             if (indices) {
                 if (!INDEX.matcher(s).matches()) throw new JSONException("index");
             } else if (!STOCK.matcher(s).matches()) {
-                if (fx || !PAIR.matcher(s).matches()) throw new JSONException("symbol");
+                if (fx || !(PAIR.matcher(s).matches() || CRYPTO.matcher(s).matches())) throw new JSONException("symbol");
                 fx=true;
             }
             result.add(s);
@@ -107,6 +108,8 @@ final class YahooTick {
         String code=id;
         if (type==9) {
             if (!INDEX.matcher(id).matches() || !currency.isEmpty() && !"USD".equals(currency)) return null;
+        } else if (type==41) {
+            if (!CRYPTO.matcher(id).matches() || !"USD".equals(currency) || !"CCC".equals(exchange)) return null;
         } else if (type==14) {
             if (id.matches("[A-Z]{3}=X")) code="USD"+id;
             if (!PAIR.matcher(code).matches() || !currency.isEmpty()&&!code.substring(3,6).equals(currency)) return null;

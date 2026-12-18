@@ -129,6 +129,56 @@ test('USD quotes use a single request per ticker with distinct chart ranges, no 
   assert.equal(stockQuote(cache,'NVDA','USD',now+5*86400000),null)
   assert.equal(stockQuote(cache,'NVDA','TWD'),null)
 })
+test('Yahoo 403 retries the same public stock or FX chart once before entering cooldown',async()=>{
+  const cache={},calls=[]
+  const get=async url=>{
+    calls.push(url)
+    if(url.startsWith('https://query1.'))throw Object.assign(Error(),{status:403})
+    return chart(new URL(url).pathname.split('/').at(-1))
+  }
+  assert.equal(await refreshStocks(['NVDA','AAPL'],'TWD',cache,get,30),2)
+  for(const code of ['USDTWD=X','NVDA','AAPL']){
+    const path='/v8/finance/chart/'+code+'?interval=1h&range=3mo'
+    assert.equal(calls.filter(s=>s==='https://query2.finance.yahoo.com'+path).length,1)
+  }
+  assert.equal(calls.length,5)
+  assert.equal(stockQuote(cache,'AAPL','TWD').price,101*32)
+  assert.deepEqual(stockIssues(cache,'NVDA','TWD'),[])
+  assert.equal(cache.stockRetry,undefined)
+  const rejected=[]
+  const both=async url=>{rejected.push(url);throw Object.assign(Error(),{status:403})}
+  for(let i=0;i<2;i++)assert.equal(await refreshStocks(['NVDA'],'USD',cache,both,1,true),0)
+  assert.equal(rejected.length,2)
+  assert.equal(stockIssues(cache,'NVDA','USD')[0].status,403)
+  assert.equal(stockQuote(cache,'NVDA','USD').price,101)
+})
+test('Yahoo never changes host on Retry-After, authentication errors or rate limits',async()=>{
+  for(const status of [401,403,429]){
+    let calls=0
+    const cache={},get=()=>{calls++;throw Object.assign(Error(),{status,retryAfterMs:120000})}
+    const start=Date.now()
+    await refreshStocks(['NVDA'],'USD',cache,get)
+    assert.equal(calls,1)
+    assert(cache.stockRetry>=start+120000)
+  }
+})
+test('daily non-USD charts use prior FX closes across weekends and holidays without looking ahead',()=>{
+  const day=86400000,hour=3600000,monday=Date.UTC(2026,11,14,21)
+  const now=monday+4*hour
+  const stocks={
+    NVDA:{price:101,time:monday,series:[[monday-3*day,80],[monday,101]]},
+    'USDTWD=X':{price:35,time:now,range:'2y',series:[
+      [monday-4*day+3*hour,30],[monday-3*day+3*hour,32],[now,35]]}
+  }
+  const prices=()=>stockQuote({stocks},'NVDA','TWD',now).series
+  assert.deepEqual(prices(),[[monday-3*day,80*30],[monday,101*32],[now,101*35]])
+  stocks['USDTWD=X'].range='3mo'
+  assert.deepEqual(prices(),[[monday-3*day,80*30],[now,101*35]])
+  stocks['USDTWD=X'].range='2y'
+  stocks['USDTWD=X'].series=[[monday-5*day,28],[now,35]]
+  assert.deepEqual(prices(),[[monday-3*day,80*28],[now,101*35]])
+})
+
 test('stock and FX histories retain the intraday details and earlier bars after changing periods',async()=>{
   const cache={}
   const get=async url=>{
@@ -254,11 +304,13 @@ test('network, invalid JSON and expired FX are distinct and cancellation is sile
   await refreshStocks(['SPCX','NVDA'],'TWD',cache,get)
   assert.deepEqual(stockIssues(cache,'SPCX','TWD').map(e=>e.reason),['network','expired'])
   assert.deepEqual(stockIssues(cache,'NVDA','USD').map(e=>e.reason),['format'])
-  let valid=true
+  let valid=true,calls=0
   await refreshStocks(['AAPL'],'USD',cache,async()=>{
+    calls++
     valid=false
     throw Object.assign(Error('cancel'),{status:403})
   },1,true,()=>valid)
+  assert.equal(calls,1)
   assert.deepEqual(stockIssues(cache,'AAPL','USD'),[])
   assert(!cache.stockRetry)
 })
@@ -291,7 +343,7 @@ test('a stock history request retains the live quote on error and merges older c
   assert(wider.series[0][0]<current.time-450*86400000)
 })
 
-test('USD trades and stock bars use the token rate at each observation without Yahoo crypto pairs',async()=>{
+test('USD trades and stock bars use CoinGecko rates when a Yahoo crypto pair is missing',async()=>{
   for(const [unit,id] of Object.entries({SOL:'solana',ATOM:'cosmos',TIA:'celestia',OSMO:'osmosis'})){
     const cache={},urls=[]
     const get=async url=>{
@@ -303,7 +355,8 @@ test('USD trades and stock bars use the token rate at each observation without Y
       return {}
     }
     assert.equal(await refreshStocks(['NVDA'],unit,cache,get),1)
-    assert.equal(urls.filter(url=>url.includes('yahoo')).length,1)
+    assert.deepEqual(urls.filter(url=>url.includes('yahoo')).map(url=>new URL(url).pathname.split('/').at(-1)).sort(),
+      ['NVDA',unit+'-USD'].sort())
     const q=stockQuote(cache,'NVDA',unit)
     assert.deepEqual(q.series,[[(tick-3600)*1000,48],[tick*1000,q.price]])
     assert.ok(Math.abs(q.price-101/5)<1e-10)

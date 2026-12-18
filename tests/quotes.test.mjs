@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {canonicalId, getQuote, refreshPrices, refreshHistory, mergePriceFile} from '../app/src/main/assets/quotes.js'
+import {canonicalId, getQuote, refreshPrices, refreshHistory, mergePriceFile, setCompareEnabled} from '../app/src/main/assets/quotes.js'
 
 const coin = {symbol:'SOL', coingecko:'solana'}
 const stock = {symbol:'NVDAx', coingecko:'nvdax'}
@@ -56,7 +56,49 @@ test('address and URL inputs never enter public market requests', async () => {
   assert.deepEqual(cache,{})
 })
 
+test('missing or removed CryptoCompare keys skip spot and history requests without blocking CoinGecko',async t=>{
+  t.after(()=>setCompareEnabled(false))
+  const cache={},urls=[]
+  const get=async url=>{urls.push(new URL(url).hostname);return {}}
+  for(const enabled of [false,true,false]){
+    setCompareEnabled(enabled)
+    urls.length=0
+    await refreshPrices([coin],'USD',cache,get,true)
+    await refreshHistory(coin,'USD',cache,get,1,true)
+    const providers=enabled?['api.coingecko.com','min-api.cryptocompare.com']:['api.coingecko.com']
+    assert.deepEqual(urls,[...providers,...providers])
+    assert.equal(cache.compareStatus,undefined)
+  }
+})
+
+test('CryptoCompare rejection blocks only its own fallback and retains the last good price',async t=>{
+  t.mock.method(Date,'now',()=>now)
+  setCompareEnabled(true)
+  t.after(()=>setCompareEnabled(false))
+  for(const http of [true,false]){
+    const cache={},calls=[]
+    const get=async url=>{
+      calls.push(url)
+      if(url.includes('coingecko'))return {}
+      if(http)throw Object.assign(Error('private response'),{status:401})
+      return {Data:{},Err:{http_status_code:401,message:'private response'}}
+    }
+    await refreshPrices([coin],'USD',cache,async()=>({solana:{usd:37}}))
+    assert.equal(await refreshPrices([coin],'USD',cache,get,true),0)
+    assert.equal(cache.compareStatus,401)
+    assert.equal(cache.compareRetry,now+hour)
+    assert.equal(await refreshHistory(coin,'USD',cache,get,30,true),0)
+    assert.equal(calls.filter(url=>url.includes('cryptocompare')).length,1)
+    assert.equal(getQuote(coin,'USD',cache).price,37)
+    assert(!JSON.stringify(cache).includes('private response'))
+    assert.equal(await refreshPrices([coin],'USD',cache,async()=>({solana:{usd:40}}),true),1)
+    assert.equal(getQuote(coin,'USD',cache).price,40)
+  }
+})
+
 test('partial price failures fall back only for unambiguous coin IDs', async t => {
+  setCompareEnabled(true)
+  t.after(()=>setCompareEnabled(false))
   t.mock.method(Date,'now',() => now)
   const cache = {}
   const urls = []
@@ -140,6 +182,8 @@ test('cache distinguishes chart resolutions, reuses compatible history, updates 
 })
 
 test('CryptoCompare fallback timestamps closes at the end of the candle', async t => {
+  setCompareEnabled(true)
+  t.after(()=>setCompareEnabled(false))
   t.mock.method(Date,'now',() => now)
   const cache = {}
   const urls = []
@@ -260,6 +304,8 @@ test('an isolated old point and many prices since midnight cannot satisfy a roll
   assert.deepEqual(getQuote(coin,'USD',cache).series.map(r=>r[1]),[20,50,70,99,100,110])
 })
 test('padded retry and fallback cannot mark a partial response complete or replace a recent price',async t=>{
+  setCompareEnabled(true)
+  t.after(()=>setCompareEnabled(false))
   t.mock.method(Date,'now',()=>now)
   const cache={},calls=[]
   const get=async url=>{
@@ -410,6 +456,8 @@ test('missing EUR history crosses each USD observation using contemporaneous USD
 })
 
 test('CryptoCompare can cross two USD prices and matching candle closes when the pair is missing',async t=>{
+  setCompareEnabled(true)
+  t.after(()=>setCompareEnabled(false))
   t.mock.method(Date,'now',()=>now)
   const cache={}
   const get=async url=>{

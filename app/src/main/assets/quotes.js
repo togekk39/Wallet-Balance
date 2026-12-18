@@ -13,6 +13,13 @@ const retention = 732
 const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key)
 const positive = value => Number.isFinite(value) && value > 0
 
+// Each WebView learns only whether the native vault has a key. Do not
+// persist this capability in a price snapshot or include it in a job.
+export let compareEnabled=false
+export function setCompareEnabled(enabled){
+  compareEnabled=enabled===true
+}
+
 // The CLI sample has both ticker shorthand and canonical IDs for the same assets.
 // Normalize lookups only, leaving the imported configuration unchanged.
 const stockIds = {
@@ -171,17 +178,23 @@ export function getQuote(asset, currency, cache = {}, useChain=true) {
 // A provider's rate limit applies to the whole batch, not just a single asset.
 // Remember only a numeric status and deadline, never a response or URL.
 async function request(provider, path, cache, get) {
+  if(provider===CC&&!compareEnabled)return null
   const source=provider===CG?'gecko':'compare'
   const blocked=source+'Retry'
   if (cache[blocked] > Date.now()) return null
   try {
     const data=await get(provider+path)
+    if(provider===CC&&data?.Err){
+      const status=Number(data.Err.http_status_code)
+      throw Object.assign(Error('CryptoCompare'),{status})
+    }
     if(Number(data?.status?.error_code)===429)throw Object.assign(Error('429'),{status:429})
     return data
   } catch (error) {
     const status=Number(String(error?.status||error?.message||'').match(/\b(429|401|403)\b/)?.[0])
     if(status){
-      const delay=status===429?(error?.retryAfterMs>0?Math.max(1000,error.retryAfterMs):MIN):HOUR
+      const delay=status===429?(error?.retryAfterMs>0?Math.max(1000,error.retryAfterMs):MIN):
+        Math.max(HOUR,positive(error?.retryAfterMs)?error.retryAfterMs:0)
       const until=Date.now()+delay
       if(!(cache[blocked]>until)){
         cache[blocked]=until
@@ -294,11 +307,12 @@ export async function refreshPrices(assets, currency, cache, get, force = false,
           price=self?1:item.usd*fx.rate
           change=self?0:Number.isFinite(item.usd_24h_change)&&fx.relative?
             (100+item.usd_24h_change)*fx.relative-100:null
-          stamp=Math.min(stamp??Date.now()/1000,fx.observedAt/1000)
+          // Both USD observations must be known before the cross is available.
+          stamp=Math.max(stamp??Date.now()/1000,fx.observedAt/1000)
         }
       }
       if (accept(id,code,price,change,stamp,'CoinGecko')) count++
-      else if (compare && own(ccSymbols, id)) missing.push(id)
+      else if (compareEnabled && compare && own(ccSymbols, id)) missing.push(id)
     }
     if (!missing.length) continue
     const symbols = missing.map(id => ccSymbols[id])
@@ -474,6 +488,7 @@ async function compareSeries(id, code, days, cache, get) {
 }
 
 async function compareHistory(id,code,days,cache,get){
+  if(!compareEnabled)return []
   const direct=await compareSeries(id,code,days,cache,get)
   if(direct.length||code==='USD'||!own(ccSymbols,id))return direct
   const dollars=await compareSeries(id,'USD',days,cache,get)
@@ -489,7 +504,7 @@ async function compareHistory(id,code,days,cache,get){
 // Older daily closes are only available for the existing unambiguous CC
 // identifiers. Never look up a token as if it were the underlying stock.
 export function historyDepth(asset){
-  return own(ccSymbols,canonicalId(asset?.coingecko))?730:365
+  return compareEnabled&&own(ccSymbols,canonicalId(asset?.coingecko))?730:365
 }
 
 // Per-asset, in-memory suppression of repeated empty replies for the same
@@ -548,7 +563,7 @@ export async function backfillHistory(asset,currency,cache,get,view,force=false,
   const series=rows.length?mergeSeries(rows,current.series||[],Date.now(),detail):current.series||[]
   if(rows.length)store(cache,id,code,{...current,series,focus:detail,checked:Date.now()})
   const missing=historyGap(series,view.from,view.to,now)
-  if(missing&&!(cache.geckoRetry>Date.now())&&!(own(ccSymbols,id)&&cache.compareRetry>Date.now())){
+  if(missing&&!(cache.geckoRetry>Date.now())&&!(compareEnabled&&own(ccSymbols,id)&&cache.compareRetry>Date.now())){
     // Suppress only the failed view. The extra prefetch margin was never
     // evidence that other periods had no data. A 429 is not an empty reply.
     attempts.set(key,{from:gap.from,to:gap.to,fine,until:Date.now()+MIN})

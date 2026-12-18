@@ -27,6 +27,24 @@ test('index mismatches, invalid times, securities and unsupported symbols reject
     {instrumentType:'ETF'},{regularMarketPrice:0}])assert.equal(parseIndex(ticker('DJI',patch),'DJI',1,now),null)
   assert.equal(parseIndex(ticker('AAA'),'AAA',1,now),null)
 })
+test('Yahoo index fallback retains the encoded benchmark and checks permission before retrying',async()=>{
+  for(const revoke of [false,true]){
+    let active=true
+    const urls=[]
+    const feed=indexFeed({},async url=>{
+      urls.push(url)
+      if(urls.length===1){
+        active=!revoke
+        throw Object.assign(Error(),{status:403})
+      }
+      return ticker('GSPC')
+    },()=>active,()=>now)
+    assert.equal(await feed.refresh(['GSPC','NVDA']),!revoke)
+    assert.equal(urls.length,revoke?1:2)
+    if(!revoke)assert.equal(urls[1],urls[0].replace('query1.','query2.'))
+    assert(urls.every(url=>url.endsWith('/v8/finance/chart/%5EGSPC?interval=1m&range=1d')))
+  }
+})
 test('US benchmarks only send fixed codes, coalesce requests, obey time and retain good quotes on errors',async()=>{
   let t=now,error=false
   const urls=[],feed=indexFeed({},async url=>{

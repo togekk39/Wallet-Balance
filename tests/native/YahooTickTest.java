@@ -28,7 +28,7 @@ public final class YahooTickTest {
         varint(out,24);
         varint(out,time*2);
         string(out,4,currency);
-        string(out,5,"NMS");
+        string(out,5,type==41?"CCC":"NMS");
         varint(out,48); varint(out,type);
         varint(out,56); varint(out,hours);
         number(out,12,1.5f);
@@ -54,6 +54,17 @@ public final class YahooTickTest {
         reject("[\"^GSPC\",\"SPCX\"]",true);
         reject("[\"USDTWD=X\"]",false);
         reject("[\"SPCX\",\"USDTWD=X\",\"USDEUR=X\"]",false);
+        reject("[\"NVDA\",\"TIA-USD\",\"USDEUR=X\"]",false);
+        reject("[\"NVDA\",\"BTC-USD\"]",false);
+        reject("[\"TIA-USD\"]",false);
+        for(String code:Arrays.asList("TIA-USD","SOL-USD","ATOM-USD","OSMO-USD")){
+            Set<String> symbols=YahooTick.symbols("[\"NVDA\",\""+code+"\"]",false);
+            YahooTick tick=YahooTick.decode(frame(code,41,1,"USD",0.25f,NOW));
+            assert tick.quote(symbols,NOW).getString("code").equals(code);
+            assert tick.quote(Collections.singleton("NVDA"),NOW)==null;
+            assert YahooTick.decode(frame(code,8,1,"USD",1,NOW)).quote(symbols,NOW)==null;
+            assert YahooTick.decode(frame(code,41,1,"EUR",1,NOW)).quote(symbols,NOW)==null;
+        }
         reject("[\"https://example.org\"]",false);
         reject("[\"0x1234567890abcdef\"]",false);
         JSONObject q=quote("SPCX",8,1,"USD",125.5f,NOW);
