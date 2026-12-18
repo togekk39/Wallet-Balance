@@ -322,3 +322,36 @@ test('a 92-day calendar quarter reuses the hourly page and fetches the annual pa
   assert.deepEqual(calls,[90,365])
   assert(getQuote(stock,'USD',cache).series.length>2400)
 })
+
+test('token units use USD cross rates and relative returns within the native ID limit',async t=>{
+  t.mock.method(Date,'now',()=>now)
+  for(const [unit,id] of Object.entries({TIA:'celestia',SOL:'solana',ATOM:'cosmos',OSMO:'osmosis'})){
+    const cache={}, urls=[]
+    const get=async url=>{
+      urls.push(url)
+      const params=new URL(url).searchParams
+      assert.equal(params.get('vs_currencies'),'usd')
+      const ids=params.get('ids').split(',')
+      assert.ok(ids.length<=24&&ids.includes(id))
+      return Object.fromEntries(ids.map(key=>[key,{usd:key===id?5:20,
+        usd_24h_change:key===id?10:21,last_updated_at:now/1000}]))
+    }
+    const batch=[stock,...Array.from({length:23},(_,i)=>({coingecko:'asset-'+i})),{coingecko:id}]
+    assert.equal(await refreshPrices(batch,unit,cache,get),25)
+    assert.equal(urls.length,2)
+    assert.equal(getQuote(stock,unit,cache).price,4)
+    assert.equal(getQuote(stock,unit,cache).change,10)
+    assert.equal(getQuote(stock,'USD',cache).price,20)
+    assert.equal(getQuote({coingecko:id},unit,cache).price,1)
+  }
+})
+
+test('token history matches nearby USD observations and skips gaps',async t=>{
+  t.mock.method(Date,'now',()=>now)
+  const cache={}
+  const get=async url=>url.includes('/coins/cosmos/')?
+    {prices:[[now-day,2],[now,5]]}:
+    {prices:[[now-day,10],[now-hour,12],[now-minute,15]]}
+  await refreshHistory(stock,'ATOM',cache,get,1)
+  assert.deepEqual(getQuote(stock,'ATOM',cache).series,[[now-day,5],[now-minute,3]])
+})

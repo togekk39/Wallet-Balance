@@ -482,3 +482,16 @@ test('normalized observations support delayed, out-of-order and cancelled ticks 
   apply(70,1)
   assert.equal(quote(cache,stock).price,60)
 })
+
+test('chain quotes use the token USD rate even when USDC has a newer timestamp',async()=>{
+  const cache={},time=clock()
+  await new PriceRouter(cache,async url=>{
+    if(url.includes('jup.ag'))return {[stock.mint]:tick(120),[wrapped.solana]:tick(31)}
+    const stamp=Math.floor(time.now()/1000)
+    return {...fx(time.now()),solana:{usd:30,usd_24h_change:25,last_updated_at:stamp-10}}
+  },time).refresh(targets([stock,sol]),'SOL')
+  assert.equal(quote(cache,stock,'SOL').price,4)
+  assert.equal(quote(cache,stock,'SOL').change,-20)
+  assert.equal(quote(cache,sol,'SOL').price,1)
+  assert.equal(quote(cache,sol,'SOL').change,0)
+})

@@ -13,7 +13,7 @@ import {priceTargets,refreshTokens} from './price-router.js'
 import {buildPortfolio, chartHoldings, tokenMovements, receiptExclusions} from './portfolio.js'
 import {stockQuote,stockIssues,refreshStocks,spreadLimit,quoteAgeDays} from './equities.js'
 import {parseConfig, editConfig, upsertPortfolio, portableConfig, setHoldingCost} from './config.js'
-import {getQuote, refreshHistory, backfillHistory, historyDepth, mergePriceFile, canonicalId} from './quotes.js'
+import {quoteTokens, getQuote, refreshHistory, backfillHistory, historyDepth, mergePriceFile, canonicalId} from './quotes.js'
 import {cliBalances, cliCosts, mergeTransactions, transactionPayment} from './chain.js'
 import {solKey,watchedMints} from './spl.js'
 import {endpoints, solanaBackups, applyReview} from './rpc.js'
@@ -56,6 +56,7 @@ const allowPrices=()=>{
 }
 const fmt=(v,min=2,max=min)=>known(v)?v.toLocaleString('en-US',{minimumFractionDigits:min,maximumFractionDigits:max}):'—'
 const amount=v=>known(v)&&v!==0&&Math.abs(v)<1e-8?v.toLocaleString('en-US',{maximumSignificantDigits:6}):fmt(v,0,9)
+const builtInUnits=['USD','TWD','EUR',...Object.keys(quoteTokens)]
 const prefix=()=>({USD:'$',EUR:'€',TWD:'NT$',HKD:'HK$',GBP:'£',JPY:'¥',CNY:'¥'})[cur]||cur+' '
 const money=(v,price=false)=>known(v)?(v<0?'−':'')+prefix()+fmt(Math.abs(v),2,price&&Math.abs(v)<1?8:2):'—'
 const privateText=s=>concealed?'••••':s
@@ -1468,7 +1469,7 @@ async function saveCost(a,cost){
 function editCost(a){
   const manual=a.costInfo?.manual
   const currency=manual?.currency.toUpperCase()||cur
-  const units=[...new Set([currency,cur,'USD','TWD'])]
+  const units=[...new Set([currency,cur,...builtInUnits])]
   sheet(a.symbol+uiText(' · 持倉總成本'),
     note(uiText('填寫目前持有 ')+amount(a.qty)+uiText(' 枚的合計取得成本。請勿填單價或目前市值。'))+
     uiText('<label>幣別<select id="costUnit">')+units.map(c=>'<option>'+esc(c)+'</option>').join('')+'</select></label>'+
@@ -1688,7 +1689,7 @@ async function setRaw(raw,replacing=false,backups=state.solanaNodes,solanaAuto=s
       Object.assign(patch,{rows,costExclusions,splChecked:0,costs:{},sync,receipts:{},folder:''})
     }
   }
-  patch.currency=replacing||!next.fiat.includes(cur)?'':cur
+  patch.currency=replacing||(!next.fiat.includes(cur)&&!builtInUnits.includes(cur))?'':cur
   const commit=async()=>{
     ++refreshEpoch
     await save(patch,false)
@@ -3201,7 +3202,7 @@ async function action(key,id){
     case 'sorted':sort=id;close();render();break
     case 'currency':{
       if(!personal())return start()
-      const options=[...new Set([cur,...cfg.fiat.map(s=>s.toUpperCase()),'USD','TWD'])].filter(v=>/^[A-Z]{3,5}$/.test(v))
+      const options=[...new Set([cur,...cfg.fiat.map(s=>s.toUpperCase()),...builtInUnits])].filter(v=>/^[A-Z]{3,5}$/.test(v))
       return sheet(uiText('顯示幣別'),options.map(v=>actionRow('unit','wallet',v,'',v,cur===v?icon('check'):'')).join(''))
     }
     case 'unit':await save({currency:id});close();if(state.online)updateMarkets();break

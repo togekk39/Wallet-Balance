@@ -1,4 +1,4 @@
-import {canonicalId,saveSpot,refreshPrices} from './quotes.js'
+import {canonicalId,saveSpot,refreshPrices,quoteTokens} from './quotes.js'
 import {confirmedAsset,identity,providerId,spotKey} from './price-assets.js'
 import {JupiterPriceProvider,DexScreenerPriceProvider,OsmosisPriceProvider,CoinGeckoPriceProvider,referenceRate} from './price-providers.js'
 
@@ -109,7 +109,8 @@ export class PriceRouter {
     cache.spotErrors??={}
     const dollar=convert(q,fx,'USD')
     if(unit!=='USD'&&dollar)record(cache,d,'USD',dollar,fetchedAt,provider.name,false,q.quoteDenom?fx:null)
-    const local=unit==='USD'?dollar:convert(q,fx,unit)
+    const local=quoteTokens[unit]&&d.coingecko===quoteTokens[unit]?
+      {...q,price:1,change24h:0}:unit==='USD'?dollar:convert(q,fx,unit)
     if(!local)return 'fx'
     if(!record(cache,d,unit,local,fetchedAt,provider.name,false,fx))return 'older'
     if(cache.spotAttempts)delete cache.spotAttempts[spotKey(d,unit)]

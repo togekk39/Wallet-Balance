@@ -45,6 +45,8 @@ const ccSymbols = {
   uniswap:'UNI', binancecoin:'BNB', tron:'TRX', aave:'AAVE', near:'NEAR'
 }
 
+export const quoteTokens = Object.freeze({TIA:'celestia', SOL:'solana', ATOM:'cosmos', OSMO:'osmosis'})
+
 // The watchlist picker shares the price adapters' exact public IDs.
 export const tokenSymbols=new Map([
   ...Object.entries(ccSymbols),
@@ -198,7 +200,8 @@ export function saveSpot(cache, id, currency, price, change, stamp, source) {
 export async function refreshPrices(assets, currency, cache, get, force = false, receive = null, compare = true) {
   const code = fiat(currency)
   if (!code) return 0
-  const vs = code.toLowerCase()
+  const base = quoteTokens[code]
+  const vs = base ? 'usd' : code.toLowerCase()
   const ids = [...new Set(assets.map(asset => canonicalId(asset?.coingecko)).filter(Boolean))]
   const due = force ? ids : ids.filter(id => {
     const age = Date.now() - entry(cache, id, code).spotChecked
@@ -206,9 +209,11 @@ export async function refreshPrices(assets, currency, cache, get, force = false,
   })
   const accept=receive||((...args)=>saveSpot(cache,...args))
   let count = ids.length - due.length
-  for (let start = 0; start < due.length; start += 24) {
-    const group = due.slice(start, start + 24)
-    const data = await request(CG, '/simple/price?ids=' + group.join(',') +
+  const size = base ? 23 : 24
+  for (let start = 0; start < due.length; start += size) {
+    const group = due.slice(start, start + size)
+    const query = base && !group.includes(base) ? [...group,base] : group
+    const data = await request(CG, '/simple/price?ids=' + query.join(',') +
       '&vs_currencies=' + (vs === 'usd' ? vs : vs + ',usd') + '&include_24hr_change=true&include_last_updated_at=true&precision=full', cache, get)
     const missing = []
     for (const id of group) {
@@ -216,7 +221,17 @@ export async function refreshPrices(assets, currency, cache, get, force = false,
       // Cost and market value need the same timestamp. A second USD
       // batch used to be dropped when the first batch exhausted quota.
       if (code !== 'USD') accept(id,'USD',item?.usd,item?.usd_24h_change,item?.last_updated_at,'CoinGecko')
-      if (accept(id,code,item?.[vs],item?.[vs+'_24h_change'],item?.last_updated_at,'CoinGecko')) count++
+      let price=item?.[vs], change=item?.[vs+'_24h_change'], stamp=item?.last_updated_at
+      if(base){
+        const ref=data?.[base], delta=ref?.usd_24h_change
+        const valid=positive(price)&&positive(ref?.usd)&&positive(stamp)&&positive(ref.last_updated_at)&&
+          Math.abs(stamp-ref.last_updated_at)<=15*60
+        price=valid?price/ref.usd:null
+        change=id===base?0:Number.isFinite(change)&&Number.isFinite(delta)&&delta>-100?
+          100*(change-delta)/(100+delta):null
+        stamp=valid?Math.min(stamp,ref.last_updated_at):null
+      }
+      if (accept(id,code,price,change,stamp,'CoinGecko')) count++
       else if (compare && own(ccSymbols, id)) missing.push(id)
     }
     if (!missing.length) continue
@@ -227,6 +242,45 @@ export async function refreshPrices(assets, currency, cache, get, force = false,
     }
   }
   return count
+}
+
+// Share the denominator across assets in the same chart window.
+const referenceCharts=new WeakMap()
+async function chartPrices(id,code,window,cache,get){
+  const base=quoteTokens[code]
+  const unit=base?'usd':code.toLowerCase()
+  const path=window.days?'/market_chart?vs_currency='+unit+'&days='+window.days:
+    '/market_chart/range?vs_currency='+unit+'&from='+window.from/1000+'&to='+window.to/1000
+  const fetchChart=coin=>request(CG,'/coins/'+coin+path,cache,get)
+  if(!base)return fetchChart(id)
+  const key=base+path
+  let ref=referenceCharts.get(cache)
+  if(ref?.key!==key||Date.now()-ref.at>=MIN){
+    ref={key,at:Date.now(),data:fetchChart(base)}
+    referenceCharts.set(cache,ref)
+  }
+  const data=await ref.data
+  if(!Array.isArray(data?.prices)||!data.prices.length){
+    referenceCharts.delete(cache)
+    return null
+  }
+  const rates=data.prices.filter(row=>Array.isArray(row)&&positive(row[0])&&positive(row[1]))
+    .sort((a,b)=>a[0]-b[0])
+  if(id===base)return {prices:rates.map(([t])=>[t,1])}
+  const asset=await fetchChart(id)
+  if(!Array.isArray(asset?.prices))return null
+  // CoinGecko samples coins independently. Allow more drift for hourly and daily data.
+  const span=window.days?window.days*DAY:window.to-window.from
+  const tolerance=span>90*DAY?12*HOUR:span>DAY?30*MIN:5*MIN
+  const prices=[]
+  for(const row of asset.prices){
+    if(!Array.isArray(row)||!positive(row[0])||!positive(row[1]))continue
+    const [time,value]=row
+    const i=bound(rates,time)
+    const nearest=i>0&&(!rates[i]||time-rates[i-1][0]<=rates[i][0]-time)?rates[i-1]:rates[i]
+    if(nearest&&Math.abs(nearest[0]-time)<=tolerance)prices.push([time,value/nearest[1]])
+  }
+  return {prices}
 }
 
 async function compareHistory(id, code, days, cache, get) {
@@ -278,8 +332,7 @@ export async function backfillHistory(asset,currency,cache,get,view,force=false,
   const focus=to-from<=90*DAY&&from<to?{from:Math.max(from,detailTo-90*DAY),to:detailTo}:null
   let rows=[]
   if(from<to&&gap.to>now-365*DAY){
-    const data=await request(CG,'/coins/'+id+'/market_chart/range?vs_currency='+code.toLowerCase()+
-      '&from='+from/1000+'&to='+to/1000,cache,get)
+    const data=await chartPrices(id,code,{from,to},cache,get)
     if(!valid())return false
     if(Array.isArray(data?.prices))rows=mergeSeries([],data.prices,now,focus)
       .filter(([time])=>time>=from&&time<=to)
@@ -288,8 +341,7 @@ export async function backfillHistory(asset,currency,cache,get,view,force=false,
     if(data?.prices?.length!==0&&!rows.some(([t])=>t>=gap.from-HOUR&&t<=gap.to+HOUR)&&
         !(cache.geckoRetry>now)){
       const days=now-gap.from<=89*DAY?90:365
-      const fallback=await request(CG,'/coins/'+id+'/market_chart?vs_currency='+
-        code.toLowerCase()+'&days='+days,cache,get)
+      const fallback=await chartPrices(id,code,{days},cache,get)
       if(Array.isArray(fallback?.prices))rows=mergeSeries(fallback.prices,rows,now,focus)
     }
   }
@@ -355,8 +407,7 @@ export async function refreshHistory(asset, currency, cache, get, days = 30, for
   const windowDays = needDaily?365:wide?90:Math.min(span, gap)
   let focus=cached.focus
   async function gecko(n) {
-    const response = await request(CG, '/coins/' + id + '/market_chart?vs_currency=' +
-      code.toLowerCase() + '&days=' + n, cache, get)
+    const response = await chartPrices(id,code,{days:n},cache,get)
     const at=Date.now()
     if(basket&&n===90&&response?.prices?.length)focus={from:at-90*DAY,to:at}
     return mergeSeries([], Array.isArray(response?.prices) ? response.prices : [], at,focus)

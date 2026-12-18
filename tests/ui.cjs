@@ -1326,7 +1326,9 @@ arbitrum:
  await click('prices');await click('ok')
  await click('home')
  await click('span','365')
- await click('currency');await click('unit','TWD')
+ await click('currency')
+ for(const unit of ['EUR','TIA','SOL','ATOM','OSMO'])assert.equal(await p.locator('[data-action="unit"][data-id="'+unit+'"]').count(),1)
+ await click('unit','TWD')
  await p.waitForTimeout(300)
  const beforePull=count('price')
  let resumePrices

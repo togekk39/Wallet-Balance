@@ -1,6 +1,6 @@
 // Stock valuation is a view. Never change the underlying token accounts,
 // transactions, cost estimates or token price cache when changing lenses.
-import {canonicalId, stockAlias} from './quotes.js'
+import {canonicalId, stockAlias, quoteTokens} from './quotes.js'
 
 const minute=60_000, day=86_400_000
 const positive=n=>Number.isFinite(n)&&n>0
@@ -103,7 +103,7 @@ export const chartPeriod=days=>days===0?['1d','1m']:days<=1?['5d','1m']:
   days<=7?['1mo','5m']:days<=30?['3mo','1h']:days<=90?['6mo','1h']:['2y','1d']
 const fxSymbol=currency=>currency==='USD'?null:'USD'+currency+'=X'
 export function streamSymbols(tickers,unit){
-  if(!/^[A-Z]{3}$/.test(unit))return []
+  if(quoteTokens[unit]||!/^[A-Z]{3}$/.test(unit))return []
   const codes=[...new Set(tickers)].filter(s=>typeof s==='string'&&tickerPattern.test(s)).sort()
   if(codes.length&&fxSymbol(unit))codes.push(fxSymbol(unit))
   return codes
@@ -210,7 +210,7 @@ function parseChart(data,code,now,range,fx){
 
 // Keep response bodies, URLs and exception text out of both the cache and UI.
 export function stockIssues(cache,ticker,currency,now=Date.now()){
-  if(!/^[A-Z]{3}$/.test(currency))return [{code:currency,reason:'unsupported'}]
+  if(quoteTokens[currency]||!/^[A-Z]{3}$/.test(currency))return [{code:currency,reason:'unsupported'}]
   const issues=[]
   for(const code of [ticker,fxSymbol(currency)]){
     if(!code)continue
@@ -224,7 +224,7 @@ export function stockIssues(cache,ticker,currency,now=Date.now()){
   return issues
 }
 export async function refreshStocks(tickers,currency,cache,get,days=1,force=false,valid=()=>true,historyOnly=false,stream=null){
-  if(!/^[A-Z]{3}$/.test(currency))return 0
+  if(quoteTokens[currency]||!/^[A-Z]{3}$/.test(currency))return 0
   const [range,interval]=chartPeriod(days)
   const codes=[...new Set(tickers.filter(s=>typeof s==='string'&&tickerPattern.test(s)))]
   if(!codes.length)return 0
@@ -296,6 +296,7 @@ export async function refreshStocks(tickers,currency,cache,get,days=1,force=fals
   return fx&&invalidQuote(entries[fx],Date.now())?0:hits
 }
 export function stockQuote(cache,ticker,currency,now=Date.now()){
+  if(quoteTokens[currency])return null
   const stock=cache.stocks?.[ticker]
   const fx=currency==='USD'?null:cache.stocks?.[fxSymbol(currency)]
   if(invalidQuote(stock,now)||currency!=='USD'&&invalidQuote(fx,now))return null
