@@ -1,7 +1,7 @@
 import {uiText} from './language.js'
 import {CASH,stablePayment,cleanSum} from './chain.js'
 import {instrument, compareIssuers} from './equities.js'
-import {bound,startTolerance} from './chart.js'
+import {bound,startTolerance,exchangeTolerance} from './chart.js'
 import {symbols as osmosisSymbols} from './vendor/osmosis.js'
 import {denomGecko} from './price-assets.js'
 
@@ -17,6 +17,9 @@ const NATIVE = {
   ux: ['UX', 'ux-chain', 'uumee']
 }
 const AS_OF_LIMIT = 36 * 3600_000
+// An underlying share can close on Friday and next trade on Tuesday.
+// Tokenized shares priced by issuers still trade throughout the weekend.
+const quoteLimit = asset => asset.source==='stock' ? exchangeTolerance : AS_OF_LIMIT
 const known = Number.isFinite
 const number = x => known(x) ? x : null
 const positive = x => known(x) && x > 0
@@ -237,7 +240,7 @@ function history(asset, changes, now, {scaled = false, since = 0} = {}) {
     }
     if (series[j]?.[0] === t) [priceTime, lastPrice] = series[j++]
     qtySeries.push([t, amount])
-    if (t - priceTime <= AS_OF_LIMIT && known(lastPrice * amount)) valueSeries.push([t, lastPrice * amount])
+    if (t - priceTime <= quoteLimit(asset) && known(lastPrice * amount)) valueSeries.push([t, lastPrice * amount])
     else if (amount === 0 && valueSeries.length) valueSeries.push([t, 0])
   }
   if (qtySeries[qtySeries.length - 1]?.[0] !== now) qtySeries.push([now, qty])
@@ -308,7 +311,7 @@ function combinedHistory(assets) {
       // A quantity update can reuse an earlier observation. Its transaction
       // time must not reset the freshness of that underlying quote.
       const lastQuote = prices[quoteCursors[i]]
-      if (!last || (last[1] !== 0 && (!lastQuote || t - lastQuote[0] > AS_OF_LIMIT))) {
+      if (!last || (last[1] !== 0 && (!lastQuote || t - lastQuote[0] > quoteLimit(assets[i])))) {
         sum = null
         break
       }
@@ -452,7 +455,7 @@ function stockView(total, portfolios, costs, displayTx, prices, now) {
       // Another issuer's balance cannot fill a gap in this mint's journal.
       const since = members.reduce((t,a)=>Math.max(t,a.historyFrom || 0),0)
       const scaled = members.some(a=>a.historyMode === 'mixed')
-      const series = history({qty,series:ref.series},changes,now,{since,scaled})
+      const series = history({qty,series:ref.series,source:ref.source},changes,now,{since,scaled})
       const held = members.filter(a=>a.qty!==0)
       const counted = held.filter(a=>a.costQty!==0)
       const costShares = a => a.costQty*a.instrument.ratio
@@ -565,21 +568,28 @@ export function buildPortfolio(config, holdings, rows, quote, currency, now = Da
 // The model is immutable between quote updates. Cache the last basket and
 // cumulative unpriced time so a drag needn't re-sum all holdings per pixel.
 const baskets=new WeakMap(),outages=new WeakMap()
-function coverage(values,from,to,tolerance){
+function coverage(values,from,to,tolerance,limit=AS_OF_LIMIT){
+  const exchange=limit===exchangeTolerance
+  if(exchange)tolerance=limit
   const start=bound(values,from),end=bound(values,to,true)
   const carry=start>0&&from-values[start-1][0]<=tolerance&&values[start]?.[0]!==from
   const i=carry?start-1:start
-  if(end-i<2)return null
-  let gaps=outages.get(values)
+  // A window can sit entirely within a market closure. A single spot
+  // without any historical bars cannot establish coverage.
+  if(end-i<2&&!(exchange&&carry&&values.length>1))return null
+  const cached=outages.get(values)
+  let gaps=cached?.limit===limit?cached.gaps:null
   if(!gaps){
     gaps=[0]
     for(let j=1;j<values.length;j++){
-      gaps.push(gaps[j-1]+Math.max(0,values[j][0]-values[j-1][0]-AS_OF_LIMIT))
+      gaps.push(gaps[j-1]+Math.max(0,values[j][0]-values[j-1][0]-limit))
     }
-    outages.set(values,gaps)
+    outages.set(values,{limit,gaps})
   }
   const first=carry?from:values[i][0]
-  return {first,duration:values[end-1][0]-first-(gaps[end-1]-gaps[i])}
+  const last=values[end-1][0]
+  const through=exchange?Math.min(to,last+limit):last
+  return {first,duration:through-first-(gaps[end-1]-gaps[i])}
 }
 // Choose a single basket over the *visible* interval. A lone old quote and
 // a fresh cluster must not hide a longer history in another holding.
@@ -590,8 +600,8 @@ export function chartHoldings(item,from,to){
   if(members.length<2)return full
   const tolerance=startTolerance(to-from),slack=Math.min(tolerance,(to-from)*.08)
   const spans=members.map(a=>{
-    const prices=coverage(a.series,from,to,tolerance)
-    const values=coverage(a.valueSeries,from,to,tolerance)
+    const prices=coverage(a.series,from,to,tolerance,quoteLimit(a))
+    const values=coverage(a.valueSeries,from,to,tolerance,quoteLimit(a))
     return prices&&values?{first:Math.max(prices.first,values.first),
       duration:Math.min(prices.duration,values.duration)}:null
   })

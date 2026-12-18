@@ -48,6 +48,24 @@ test('a single current quote cannot destroy the history of a priced basket or en
   assert.deepEqual(plot.series,[[now-day,200],[now,220]])
 })
 
+test('mixed stock and crypto charts keep the last trade over a market holiday, but not an expired price',()=>{
+  const friday=Date.UTC(2026,11,18,21), tuesday=friday+4*day
+  const config={solana:{tokens:{X:{symbol:'NVDAx',coingecko:'nvidia-xstock'}}}}
+  const coins=Array.from({length:25},(_,i)=>[friday+(i-4)*day/4,10+i])
+  const series=[[friday-day,80],[friday,100],[tuesday,120]]
+  const model=buildPortfolio(config,{solana:{'@native':1,X:2}},[],a=>({series:a.stock?series:coins}),
+    'EUR',tuesday+day,{}, {requested:true,get:()=>({price:120,time:tuesday,series})})
+  const all=model.stockView.total
+  const weekend=chartHoldings(all,friday+day,friday+2*day)
+  assert.equal(weekend.subset,'')
+  assert.deepEqual(weekend.series.find(([t])=>t===friday+2*day),[friday+2*day,222])
+  assert.equal(chartHoldings(all,friday-day,tuesday).subset,'')
+  assert(!model.total.valueSeries.some(([t])=>t===friday+2*day))
+  const expired=buildPortfolio(config,{solana:{'@native':1,X:2}},[],()=>({series:coins}),
+    'EUR',tuesday+day,{}, {requested:true,get:()=>({price:100,time:friday,series:series.slice(0,2)})})
+  assert(!expired.stockView.total.valueSeries.some(([t])=>t>tuesday))
+})
+
 // Exercise the actual input handlers with a fixed 374 px strip. The final
 // 14 px contain the endpoint halo rather than another slice of market time.
 function fixture(t,days=1){

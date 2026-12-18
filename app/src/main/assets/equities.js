@@ -1,6 +1,6 @@
 // Stock valuation is a view. Never change the underlying token accounts,
 // transactions, cost estimates or token price cache when changing lenses.
-import {canonicalId, stockAlias, tokenUnit, referenceRate, rateSeries} from './quotes.js'
+import {canonicalId, stockAlias, quoteTokens, tokenUnit, referenceRate, rateSeries} from './quotes.js'
 
 const minute=60_000, day=86_400_000
 const positive=n=>Number.isFinite(n)&&n>0
@@ -96,13 +96,31 @@ export function compareIssuers(members,stock,requested,now){
 // Only the timestamped regular-market trade can price a stock. Never turn
 // a previous close or history bar into a new trade by using the fetch time.
 export const provider='https://query1.finance.yahoo.com/v8/finance/chart/'
+const alternate='https://query2.finance.yahoo.com/v8/finance/chart/'
+// Only switch hosts for a refused public chart. Keep the exact path, consent
+// and any provider-imposed wait. A second failure reaches the normal cooldown.
+export function chartReader(get,active,clock=Date.now){
+  let primaryRetry=0
+  return async (code,interval,range)=>{
+    const path=code+'?interval='+interval+'&range='+range
+    if(primaryRetry>clock())return get(alternate+path)
+    try{return await get(provider+path)}
+    catch(error){
+      if(error?.status!==403||error.retryAfterMs>0||!active())throw error
+      primaryRetry=clock()+minute
+      return get(alternate+path)
+    }
+  }
+}
 // Yahoo's 1d is today's session and 5d can omit last week's opening day.
 // Use it only for the compact board. Detail charts need the preceding close
 // as well as bars on both sides of the requested rolling boundary.
 export const chartPeriod=days=>days===0?['1d','1m']:days<=1?['5d','1m']:
   days<=7?['1mo','5m']:days<=30?['3mo','1h']:days<=90?['6mo','1h']:['2y','1d']
-const supported=unit=>/^[A-Z]{3}$/.test(unit)||Object.prototype.hasOwnProperty.call(tokenUnit,unit)
-const fxSymbol=currency=>currency==='USD'||tokenUnit[currency]?null:'USD'+currency+'=X'
+const supported=unit=>typeof unit==='string'&&(/^[A-Z]{3}$/.test(unit)||Object.prototype.hasOwnProperty.call(tokenUnit,unit))
+const fxSymbol=currency=>quoteTokens[currency]?currency+'-USD':
+  currency==='USD'||tokenUnit[currency]?null:'USD'+currency+'=X'
+const cryptoPair=code=>code.endsWith('-USD')&&!!quoteTokens[code.slice(0,-4)]
 // Keep calculated rates separate from Yahoo symbols and streamed quotes.
 const rateKey=currency=>'USD/'+currency
 function stockRate(cache,currency,now){
@@ -184,7 +202,7 @@ export function previousClose(old,time,previous){
 // closed session or its previous-close reference into a new trading day.
 export function applyTick(cache,tick,now=Date.now()){
   const {code,time,price,previous}=tick
-  if(!tickerPattern.test(code)&&!/^USD[A-Z]{3}=X$/.test(code))return false
+  if(typeof code!=='string'||!tickerPattern.test(code)&&!/^USD[A-Z]{3}=X$/.test(code)&&!cryptoPair(code))return false
   if(invalidQuote(tick,now)||!Number.isSafeInteger(time))return false
   const entries=cache.stocks??={}
   const old=entries[code]
@@ -208,10 +226,13 @@ function parseChart(data,code,now,range,fx){
     return {reason:error.code==='Not Found'?'missing':'provider',providerCode:known.includes(error.code)?error.code:null}
   }
   if(!meta)return {reason:Array.isArray(data?.chart?.result)&&!row?'missing':'format'}
-  // Yahoo can return a USD pair's short symbol (e.g. TWD=X for USDTWD=X).
-  if(meta.symbol!==code&&!(fx&&meta.symbol===code.slice(3)))return {reason:'symbol'}
-  if(meta.currency!==(fx?code.slice(3,6):'USD'))return {reason:'currency'}
-  if(!(fx?meta.instrumentType==='CURRENCY':['EQUITY','ETF'].includes(meta.instrumentType)))return {reason:'type'}
+  // Fiat pairs can have a short symbol. The four crypto pairs must match
+  // the full code and quote one coin in USD, in the opposite direction.
+  const crypto=fx&&cryptoPair(code),fiat=fx&&!crypto
+  if(meta.symbol!==code&&!(fiat&&meta.symbol===code.slice(3)))return {reason:'symbol'}
+  if(meta.currency!==(fiat?code.slice(3,6):'USD'))return {reason:'currency'}
+  const types=crypto?['CRYPTOCURRENCY']:fiat?['CURRENCY']:['EQUITY','ETF']
+  if(!types.includes(meta.instrumentType))return {reason:'type'}
   const time=positive(meta.regularMarketTime)?meta.regularMarketTime*1000:0, price=meta.regularMarketPrice
   const issue=invalidQuote({price,time},now)
   if(issue)return issue
@@ -231,7 +252,7 @@ export function stockIssues(cache,ticker,currency,now=Date.now()){
   const issues=[]
   const rate=currency!=='USD'&&stockRate(cache,currency,now)
   const missingFx=currency!=='USD'&&!rate
-  if(missingFx&&tokenUnit[currency])issues.push({code:currency,reason:'unsupported',source:'CoinGecko'})
+  if(missingFx&&tokenUnit[currency]&&!fxSymbol(currency))issues.push({code:currency,reason:'unsupported',source:'CoinGecko'})
   const usingFallback=rate&&rate!==cache.stocks?.[fxSymbol(currency)]
   for(const code of [ticker,usingFallback?null:fxSymbol(currency)]){
     if(!code)continue
@@ -252,6 +273,7 @@ export async function refreshStocks(tickers,currency,cache,get,days=1,force=fals
   const entries=cache.stocks??={}
   const errors=cache.stockErrors??={}
   const fx=fxSymbol(currency)
+  const readChart=chartReader(get,()=>valid()&&!(cache.stockRetry>Date.now()))
   async function fetchOne(code){
     const now=Date.now(), old=entries[code]
     const pushed=!!stream?.live(code)&&!!old&&!invalidQuote(old,now)
@@ -260,7 +282,7 @@ export async function refreshStocks(tickers,currency,cache,get,days=1,force=fals
     if(!valid()||cache.stockRetry>now)return pushed
     let quote
     try{
-      const data=await get(provider+code+'?interval='+interval+'&range='+range)
+      const data=await readChart(code,interval,range)
       quote=parseChart(data,code,Date.now(),range,fx===code)
     }catch(e){
       const status=e?.status
@@ -281,10 +303,10 @@ export async function refreshStocks(tickers,currency,cache,get,days=1,force=fals
     const latest=entries[code]
     if(latest&&!invalidQuote(latest,now)&&(latest.time>quote.time||
         latest.streamed&&latest.time===quote.time)){
-      const newer={...latest}
+      // Different chart ranges can carry slightly different quote clocks.
+      // Record the bars we just fetched even if an HTTP quote is newer.
+      const newer={...latest,range,barsAt:quote.barsAt,checked:quote.checked}
       if(latest.streamed){
-        newer.range=range
-        newer.barsAt=now
         if(quote.start<=latest.time&&latest.time<=quote.end){
           newer.start=quote.start
           newer.end=quote.end
@@ -310,8 +332,8 @@ export async function refreshStocks(tickers,currency,cache,get,days=1,force=fals
     }
   }
   await Promise.all([worker(),worker()])
-  // Stocks are always quoted in USD. A token unit has no Yahoo FX pair,
-  // and a fiat pair can be unavailable even when its USD trade is valid.
+  // An unavailable Yahoo conversion pair must not discard a valid USD
+  // trade. CoinGecko rates are always stored as display units per dollar.
   if(valid()&&currency!=='USD'&&(!fx||invalidQuote(entries[fx],Date.now()))&&
       codes.some(code=>!invalidQuote(entries[code],Date.now()))){
     const guarded=url=>valid()?get(url):Promise.reject(Error('cancel'))
@@ -336,6 +358,7 @@ export async function refreshStocks(tickers,currency,cache,get,days=1,force=fals
   return currency!=='USD'&&!stockRate(cache,currency,Date.now())?0:hits
 }
 export function stockQuote(cache,ticker,currency,now=Date.now()){
+  if(!supported(currency))return null
   const stock=cache.stocks?.[ticker]
   const fx=currency==='USD'?null:stockRate(cache,currency,now)
   if(invalidQuote(stock,now)||currency!=='USD'&&invalidQuote(fx,now))return null
@@ -343,7 +366,12 @@ export function stockQuote(cache,ticker,currency,now=Date.now()){
   const closed=stock.closed||session&&(now<stock.start||now>=stock.end)
   const stockStatus=closed?'closed':stock.delayed||now-stock.time>5*minute?'delayed':null
   const fxDelayed=!!fx&&(fx.delayed||now-fx.time>60*minute)
-  const price=stock.price*(fx?.price??1)
+  // Only Yahoo's coin pairs give dollars per coin. A CoinGecko fallback
+  // has already been inverted, including during a market closure.
+  const inverse=!!quoteTokens[currency]&&fx===cache.stocks[fxSymbol(currency)]
+  const convert=(value,rate)=>inverse?value/rate:value*rate
+  const price=convert(stock.price,fx?.price??1)
+  if(!positive(price))return null
   const change=positive(stock.previous)?(stock.price/stock.previous-1)*100:null
   const series=[]
   const maxGap=tokenUnit[currency]?(fx.range==='2y'?day:fx.range==='5d'?15*minute:90*minute):36*60*minute
@@ -351,7 +379,13 @@ export function stockQuote(cache,ticker,currency,now=Date.now()){
   for(const [time,value] of stock.series){
     if(!fx){series.push([time,value]);continue}
     while(fx.series[j+1]?.[0]<=time)j++
-    if(j>=0&&time-fx.series[j][0]<=maxGap)series.push([time,value*fx.series[j][1]])
+    // Daily FX bars can close after US stocks. Allow for weekends and
+    // holidays when looking up a preceding daily or compacted fiat close.
+    const limit=!tokenUnit[currency]&&(fx.range==='2y'||now-time>=90*day)?4*day:maxGap
+    if(j>=0&&time-fx.series[j][0]<=limit){
+      const local=convert(value,fx.series[j][1])
+      if(positive(local))series.push([time,local])
+    }
   }
   // A crypto-denominated holding can move throughout a US market holiday.
   // Only apply rates observed after the verified close, retaining the
@@ -359,7 +393,8 @@ export function stockQuote(cache,ticker,currency,now=Date.now()){
   if(closed&&tokenUnit[currency]){
     for(;j+1<fx.series.length;j++){
       const [at,rate]=fx.series[j+1]
-      if(at>stock.time&&at<fx.time&&positive(rate))series.push([at,stock.price*rate])
+      const value=convert(stock.price,rate)
+      if(at>stock.time&&at<fx.time&&positive(rate)&&positive(value))series.push([at,value])
     }
   }
   const time=Math.max(stock.time,fx?.time||0)

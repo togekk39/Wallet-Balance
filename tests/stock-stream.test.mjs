@@ -164,17 +164,18 @@ test('stopping or denying a subscription while waiting cannot start a fallback q
   assert.deepEqual(urls,[])
 })
 
-test('a USD stock stream needs only the token price for an OSMO watchlist',async()=>{
+test('a USD stock stream subscribes to the OSMO pair and falls back if the pair is missing',async()=>{
   const {stream,calls,cache,urls,stocks}=mock()
   const work=updateStocks(stream,['SPCX'],'OSMO',cache,async url=>{
     urls.push(url)
     return {osmosis:{usd:0.25,last_updated_at:Math.floor(Date.now()/1000)}}
   },0,true,ok,false)
-  assert.deepEqual(JSON.parse(calls[0].json),['SPCX'])
+  assert.deepEqual(JSON.parse(calls[0].json),['SPCX','OSMO-USD'])
   stocks(tick('SPCX',125))
   assert.equal(await work,1)
   assert.equal(stockQuote(cache,'SPCX','OSMO').price,500)
-  assert.equal(urls.length,1)
-  assert.match(urls[0],/osmosis&vs_currencies=usd&/)
+  assert.equal(urls.length,2)
+  assert.match(urls[0],/OSMO-USD[?]/)
+  assert.match(urls[1],/osmosis&vs_currencies=usd&/)
   stream.stop()
 })

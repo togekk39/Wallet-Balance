@@ -208,7 +208,11 @@ public final class QuoteService extends Service {
                         break;
                     case "price":
                         if (!task.prices) throw new IOException();
-                        result=Markets.download(value,task.stocks,task.grant,()->!task.finished,()->vault.read("jupiter"));
+                        result=Markets.download(value,task.stocks,task.grant,()->!task.finished,vault::read);
+                        break;
+                    case "compareKey":
+                        if (!task.prices || !value.isEmpty()) throw new IOException();
+                        result=Markets.validKey(vault.read("compare"))?"yes":"no";
                         break;
                     case "indexPrice": result=Markets.downloadIndex(value,task.indices); break;
                     default: throw new IOException();

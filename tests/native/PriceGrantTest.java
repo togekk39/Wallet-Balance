@@ -85,7 +85,7 @@ final class PriceGrantTest {
         assert startup.automatic && startup.stocks && !startup.indices;
         assert startup.grant.permits(new URI(jup+usdc));
         assert !startup.grant.permits(new URI(jup+sol));
-        rejected(()->Markets.download(jup+sol,false,grant,()->false,()->{throw new AssertionError();}));
+        rejected(()->Markets.download(jup+sol,false,grant,()->false,slot->{throw new AssertionError();}));
         assert Markets.validKey("abc-def0123");
         assert !Markets.validKey("abc-def0123\r\nHeader:x");
         assert !Markets.validKey("a".repeat(257));

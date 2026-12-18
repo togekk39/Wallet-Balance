@@ -1,6 +1,50 @@
 package app.luma.wallet;
-import java.net.URI;
+import java.net.*;
+import java.io.IOException;
 class MarketsTest {
+ static NodeSpec.Fake opened;
+ static void authTests() throws Exception {
+  URL.setURLStreamHandlerFactory(protocol -> !"https".equals(protocol)?null:new URLStreamHandler(){
+   protected URLConnection openConnection(URL url){return opened=new NodeSpec.Fake(url);}
+  });
+  String base="https://min-api.cryptocompare.com/data/";
+  String spot=base+"pricemulti?fsyms=SOL&tsyms=USD";
+  String history=base+"v2/histohour?fsym=SOL&tsym=TWD&limit=720&aggregate=1";
+  String chart="https://query2.finance.yahoo.com/v8/finance/chart/";
+  String suffix="?interval=1m&range=5d";
+  Markets.Key never=slot->{throw new AssertionError("unexpected secret access");};
+  Markets.Key compare=slot->{assert slot.equals("compare");return "test-compare-secret";};
+  for(String bad:new String[]{spot+"&api_key=foo",spot.replace(".com/",".com.evil/"),spot.replace("SOL","NVDA"),
+          history+"#extra",chart+"NVDA"+suffix,chart+"%5EDJI"+suffix,chart+"USDTWD=X"+suffix}){
+   try{Markets.download(bad,false,Markets.Grant.NONE,()->true,never);throw new AssertionError();}
+   catch(IOException expected){assert opened==null;}
+  }
+  for(String url:new String[]{spot,history}){
+   for(String key:new String[]{"","short","test-key\r\nX: header"}){
+    try{Markets.download(url,false,Markets.Grant.NONE,()->true,slot->key);throw new AssertionError();}
+    catch(IOException expected){assert opened==null;}
+   }
+   Markets.download(url,false,Markets.Grant.NONE,()->true,compare);
+   assert opened.getURL().toString().equals(url) && !opened.getInstanceFollowRedirects();
+   assert "Apikey test-compare-secret".equals(opened.getRequestProperty("Authorization"));
+   assert opened.getRequestProperty("x-api-key")==null;
+   opened=null;
+  }
+  for(String url:new String[]{chart+"NVDA"+suffix,chart+"USDTWD=X"+suffix,
+          "https://api.coingecko.com/api/v3/coins/solana/market_chart?vs_currency=twd&days=1"}){
+   Markets.download(url,true,Markets.Grant.NONE,()->true,never);
+   assert opened.getRequestProperty("Authorization")==null && opened.getRequestProperty("x-api-key")==null;
+  }
+  String index=chart+"%5EDJI"+suffix;
+  Markets.downloadIndex(index,true);
+  assert opened.getRequestProperty("Authorization")==null;
+  for(String bad:new String[]{chart+"NVDA"+suffix,chart+"%5ENONUS"+suffix,index+"&id=x",index.replace("query2","query3")}){
+   opened=null;
+   try{Markets.downloadIndex(bad,true);throw new AssertionError();}
+   catch(IOException expected){assert opened==null;}
+  }
+  System.out.println("PASS native CryptoCompare authentication, key isolation and Yahoo mirror scopes");
+ }
  public static void main(String[] args) throws Exception {
   java.lang.reflect.Method test = Markets.class.getDeclaredMethod("allowed", URI.class);
   test.setAccessible(true);
@@ -24,6 +68,17 @@ class MarketsTest {
   java.lang.reflect.Method index=Markets.class.getDeclaredMethod("allowedIndex",URI.class);
   index.setAccessible(true);
   int count=pass.length+fail.length+permit.length+deny.length+1;
+  for(String host:new String[]{base,base.replace("query1","query2")}){
+    for(String pair:new String[]{"USDEUR=X","TIA-USD","SOL-USD","ATOM-USD","OSMO-USD"}){
+      URI u=new URI(host+pair+suffix);
+      assert (Boolean)test.invoke(null,u) && !(Boolean)index.invoke(null,u);
+      count++;
+    }
+    for(String pair:new String[]{"BTC-USD","SOL-EUR","ATOM-USD/","OSMO-USD%3F"}){
+      assert !(Boolean)test.invoke(null,new URI(host+pair+suffix));
+      count++;
+    }
+  }
   long end=System.currentTimeMillis()/3600000*3600, start=end-86400;
   String prefix=s+"coins/solana/market_chart/range?vs_currency=usd&from=";
   String window=prefix+start+"&to="+end;
@@ -48,5 +103,6 @@ class MarketsTest {
   try { Markets.downloadIndex(base+"%5EGSPC"+suffix,false);throw new Error("missing index permission"); }
   catch(java.io.IOException expected){if(expected.getMessage()!=null)throw expected; count++;}
   System.out.println("PASS "+count+" Native Markets URL and permission checks");
+  authTests();
  }
 }

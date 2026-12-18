@@ -1,7 +1,7 @@
 import {uiText} from './language.js'
 // The native bridge has the same fixed list. No ticker, URL or currency from
 // a wallet is accepted by this feed. Values are index points in every locale.
-import {provider, chartPeriod, barSeries, mergeBars, previousClose} from './equities.js'
+import {chartReader, chartPeriod, barSeries, mergeBars, previousClose} from './equities.js'
 
 export const benchmarks=[
   ['GSPC','S&P 500','標普 500','標準普爾 sp500 spx'],
@@ -76,6 +76,7 @@ export function indexFeed(cache,get,enabled,clock=Date.now){
   const failed=key=>!!cache.indexErrors?.[key]
   const value=id=>codes.has(id)?cache.indices?.[id]:null
   const blocked=()=>cache.indexRetry>clock()
+  const readChart=chartReader(get,()=>enabled()&&!blocked(),clock)
   function quote(id){
     const q=value(id)
     const change=q?.previous?(q.price/q.previous-1)*100:null
@@ -84,7 +85,7 @@ export function indexFeed(cache,get,enabled,clock=Date.now){
   }
   async function load(id,days,range,interval,key){
     try{
-      const data=await get(provider+'%5E'+id+'?interval='+interval+'&range='+range)
+      const data=await readChart('%5E'+id,interval,range)
       if(!enabled())return false
       const now=clock()
       const next=parseIndex(data,id,days,now,range==='1d')

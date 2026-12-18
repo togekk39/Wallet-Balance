@@ -35,6 +35,10 @@ async function run(){
  }
  const native=async(op,v)=>{
    records.push([op,v])
+   if(op==='compareKey'){
+     if(v)consent.compareKey=v==='delete'?'no':'yes'
+     return consent.compareKey||'no'
+   }
    if(op==='indexAccess'||op==='bulletinAccess'){
      if(v)consent[op]=v
      return consent[op]||'no'
@@ -135,7 +139,7 @@ async function run(){
    }
  })
  // The quote service owns its own WebView and price cache even when the
- // screen and chain worker are busy. Only the five market operations exist.
+ // screen and chain worker are busy. Key availability is read-only here.
  const quotesPage=await browser.newPage()
  await quotesPage.route('**/*',assets)
  quotesPage.on('pageerror',e=>errors.push(e.message))
@@ -151,6 +155,11 @@ async function run(){
    if(current?.id!==id||current.finished)return null
    if(op==='plan')return current.plan
    if(op==='cache')return store.prices||''
+   if(op==='compareKey'){
+     assert.equal(value,'')
+     assert(JSON.parse(current.plan).unit)
+     return native(op,value)
+   }
    if(op==='save'){
      store.prices=value
      current.checkpoint++
@@ -2019,6 +2028,10 @@ solana:
  await p.setViewportSize({width:360,height:800})
  await load()
  await click('viewMode','stock')
+ await click('currency')
+ for(const unit of ['EUR','TIA','SOL','ATOM','OSMO'])
+   assert.equal(await p.locator('[data-action="unit"][data-id="'+unit+'"]').count(),1)
+ await click('close')
  await click('quoteMenu')
  await click('priceSource','stock')
  assert.match(await p.innerText('#modal'),/開啟股票報價/)
@@ -2728,6 +2741,22 @@ solana:
    await click('wallet');await click('prices')
    await p.locator('[data-action=routePrices]').waitFor()
    assert(!sent.some(url=>url.includes(configured)||url.includes('jup.ag')))
+   const compareRow=p.locator('[data-action=compareKey]')
+   assert.match(await compareRow.innerText(),/未設定/)
+   await click('compareKey')
+   assert.equal(await p.locator('#compareSecret').getAttribute('type'),'password')
+   await p.locator('#compareSecret').fill('bad key')
+   await click('ok')
+   assert.match(await p.innerText('#error'),/API Key/)
+   await p.locator('#compareSecret').fill('test-compare-fixture')
+   await click('ok')
+   assert.match(await compareRow.innerText(),/已設定/)
+   assert(!JSON.stringify(store).includes('test-compare-fixture'))
+   await click('compareKey')
+   assert.equal(await p.locator('#compareSecret').inputValue(),'')
+   await click('ok')
+   assert.match(await compareRow.innerText(),/未設定/)
+   assert(!sent.some(url=>url.includes('test-compare-fixture')||url.includes('cryptocompare')))
    await click('routePrices')
    assert.match(await p.innerText('#modal'),/Jupiter[\s\S]*DEX Screener[\s\S]*Osmosis SQS/)
    await screen('chain-consent')
