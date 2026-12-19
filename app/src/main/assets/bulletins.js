@@ -1,4 +1,5 @@
 import {uiText} from './language.js'
+import {tickerPattern} from './equities.js'
 // No remote HTML is inserted in the page. Proposal links below are built
 // from known destinations and typed IDs, never from third-party metadata.
 const networks={tia:'celestia',sei:'sei',osmosis:'osmosis',ux:'umee'}
@@ -13,6 +14,7 @@ const requireData=ok=>{if(!ok)throw Error(uiText('無法辨識公開資料'))}
 const rows=a=>{requireData(Array.isArray(a));return a.slice(0,100)}
 const realTime=x=>Number.isSafeInteger(x)&&x>0&&x<8640000000000000
 const newest=list=>list.filter(x=>x?.title&&realTime(x.time)).sort((a,b)=>b.time-a.time).slice(0,5)
+export const isStockNews=k=>typeof k==='string'&&k.startsWith('stock:')&&tickerPattern.test(k.slice(6))
 
 export function portals(k){
   if(networks[k])return [[uiText('Keplr 投票'),'https://wallet.keplr.app/chains/'+networks[k]+'?tab=governance'],
@@ -99,6 +101,8 @@ export function bulletinFeed(cache,request,enabled,clock=Date.now){
       if(!enabled())throw Error()
       return request(k+':'+key)
     }
+    // An empty stock feed is valid. Only chains have project release fallbacks.
+    if(isStockNews(k))return readRSS(k,await get('news'),false)
     if(section==='sgp')return readSolanaProposals(JSON.parse(await get(section)))
     if(section==='votes'){
       try{return readVotes(k,JSON.parse(await get('votes')))}
@@ -122,7 +126,7 @@ export function bulletinFeed(cache,request,enabled,clock=Date.now){
     return {...data,items:data?.items||[],loading:pending.has(key),failed:failed.has(key)}
   }
   async function refresh(k,force=false,onChange=()=>{}){
-    if(!Object.prototype.hasOwnProperty.call(repos,k)||!enabled())return false
+    if(!enabled()||!isStockNews(k)&&!Object.prototype.hasOwnProperty.call(repos,k))return false
     let changed=false
     await Promise.all(sections(k).map(async section=>{
       const key=k+section,old=entry(k,section)
@@ -135,6 +139,14 @@ export function bulletinFeed(cache,request,enabled,clock=Date.now){
         cache.bulletins??={}
         cache.bulletins[k]??={}
         cache.bulletins[k][section]={items,time:clock()}
+        if(isStockNews(k)){
+          // Custom watchlists can introduce arbitrarily many tickers.
+          const stocks=Object.keys(cache.bulletins).filter(isStockNews)
+          if(stocks.length>128){
+            stocks.sort((a,b)=>entry(a,'news').time-entry(b,'news').time)
+            for(const id of stocks.slice(0,-128))delete cache.bulletins[id]
+          }
+        }
         changed=true
         failed.delete(key)
       }catch{if(enabled())failed.set(key,clock()+120000)}

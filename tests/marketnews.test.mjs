@@ -150,6 +150,21 @@ test('independent bulletin refresh, safe fallbacks, TTL, offline cache and revok
   assert(!await feed.refresh('sei',true))
   assert.equal(calls.length,6)
 })
+test('stock news only accepts normalized tickers and never falls back to chain requests',async()=>{
+  const calls=[],cache={bulletins:{'stock:BRK-B':{news:{items:[{title:'Cached'}],time:now-1200000}}}}
+  const feed=bulletinFeed(cache,key=>{calls.push(key);throw Error('offline')},()=>true,()=>now)
+  for(const key of ['NVDA','stock:','stock:NVDAx','stock:AAPL:news','stock:BRK.B','stock:BTC-USD','stock:^GSPC','stock:A&B']){
+    assert(!await feed.refresh(key,true))
+  }
+  assert.deepEqual(calls,[])
+  assert.deepEqual(feed.sections('stock:BRK-B'),['news'])
+  assert(!await feed.refresh('stock:BRK-B'))
+  assert(!await feed.refresh('stock:BRK-B'))
+  assert(feed.view('stock:BRK-B','news').failed)
+  assert.equal(feed.view('stock:BRK-B','news').items[0].title,'Cached')
+  assert(!await feed.refresh('stock:QQQ'))
+  assert.deepEqual(calls,['stock:BRK-B:news','stock:QQQ:news'])
+})
 test('benchmark detail includes the prior session, retaining the real time of its last bar',async()=>{
   const calls=[]
   const feed=indexFeed({},async url=>{

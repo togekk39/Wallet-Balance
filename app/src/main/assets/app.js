@@ -1,8 +1,8 @@
-import {uiText,watchText,cancelQuoteLabel,locale,packs,languages,launchLabel,launchQuotesLabel,returnQuotesLabel,launchHintText,costWarning,applyLanguage,receiptText,stockText,streamNotice} from './language.js'
+import {uiText,watchText,cancelQuoteLabel,locale,packs,languages,launchLabel,launchQuotesLabel,returnQuotesLabel,launchHintText,costWarning,applyLanguage,receiptText,stockText,stockNewsText,streamNotice} from './language.js'
 import {observeLogos} from './lazy-logos.js'
 import {orderView} from './order-view.js'
 import {pullToRefresh} from './pull.js'
-import {portals,bulletinFeed} from './bulletins.js'
+import {portals,bulletinFeed,isStockNews} from './bulletins.js'
 import {benchmarks,indexFeed} from './indices.js'
 import {companies,customQuote,newList,watchlist,watchQuote,watchSettings,watchTargets} from './watchlist.js'
 import {bindWatchTabs} from './watch-tabs.js'
@@ -739,7 +739,8 @@ function equityDetail(a){
       `<div class="stretch"><strong>${esc(m.symbol)}</strong><small>${esc(m.instrument.issuer)} · ${esc(names[m.chain])}</small>
       <small>${uiText('每枚折合')} ${amount(m.instrument.ratio)} ${uiText('股')}</small></div><div class="right"><strong>${privateText(amount(m.qty))} ${uiText('枚')}</strong>
       <small>${money(m.price,true)} / ${uiText('枚')}</small></div>${icon('right',16)}`,m.id,'asset')).join('')+
-    note(uiText('等值股數依 YML 設定換算，預設每枚折合一股。所持資產仍是代幣，點選代幣可核對實際數量與交易。'))
+    note(uiText('等值股數依 YML 設定換算，預設每枚折合一股。所持資產仍是代幣，點選代幣可核對實際數量與交易。'))+
+    stockNews(a)
 }
 function searchField(text){
   return `<div class="search">${icon('search',20)}<input id="search" type="search" value="${esc(query)}" aria-label="${text}" placeholder="${text}" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false">
@@ -874,7 +875,7 @@ async function refreshIndices(force=false,history=false){
   }catch(e){fail(e)}
 }
 function pollBulletins(){
-  if($('#modal').hidden&&!document.hidden&&currentChain()&&notices)refreshBulletins()
+  if($('#modal').hidden&&!document.hidden&&currentBulletin())refreshBulletins()
 }
 setInterval(pollBulletins,30000)
 document.addEventListener('visibilitychange',pollBulletins)
@@ -943,7 +944,8 @@ function watchDetail(a){
   const name=mark(a)+`<span class="instrumentName">${esc(a.symbol)}<small>${esc(subtitle)}</small></span>`
   return header(name,true)+(a.equity?priceSwitch():'')+watchAccess([a])+graph(a,'price')+
     (a.equity?equityHint(a)+issuerPrices(a):note(personal()?'CoinGecko · '+esc(a.coingecko):uiText('示範帳戶使用模擬行情')))+
-    (a.members?.length?title(uiText('股票代幣'))+a.members.map(m=>row(m,'market')).join(''):'')
+    (a.members?.length?title(uiText('股票代幣'))+a.members.map(m=>row(m,'market')).join(''):'')+
+    stockNews(a)
 }
 async function saveWatch(patch){
   const next=watchSettings(watch,patch)
@@ -1236,27 +1238,33 @@ function instrumentTitle(a){
   const label=[company(a),a.equity?uiText('合併持倉'):a.instrument?.issuer||names[a.chain]].filter(Boolean)
   return mark(a)+`<span class="instrumentName">${esc(a.symbol)}<small>${esc(label.join(' · '))}</small></span>`
 }
-let notices
-const currentChain=()=>route().page==='chain'?route().id:
-  route().page==='asset'&&asset(route().id)?.mint==='@native'?asset(route().id).chain:null
-async function bulletinAccess(change=''){
-  const allowed=await call('bulletinAccess',change)==='yes'
-  const next=allowed?bulletinFeed(cache,key=>call('bulletin',key),()=>notices===next):null
-  notices=next
+const notices={chain:null,stock:null}
+const currentBulletin=()=>$('#bulletins')?.dataset.key
+const noticesFor=k=>isStockNews(k)?notices.stock:notices.chain
+async function bulletinAccess(kind,change=''){
+  const allowed=await call(kind==='stock'?'stockNewsAccess':'bulletinAccess',change)==='yes'
+  const next=allowed?bulletinFeed(cache,key=>call('bulletin',key),()=>notices[kind]===next):null
+  notices[kind]=next
 }
-function bulletinSettings(){
-  if(!notices)return confirmBox(uiText('開啟各鏈新聞與治理公告？'),'瀏覽鏈詳情時，會向 Google 新聞、GitHub、公開治理論壇、Snapshot 或各鏈公開節點查詢。服務可看到 IP 和鏈別，不會收到錢包地址、交易紀錄或持倉。',uiText('開啟並更新'),async()=>{
-    await bulletinAccess('yes')
+function bulletinSettings(kind){
+  const stock=kind==='stock',copy=stockNewsText()
+  if(!notices[kind])return confirmBox(stock?copy.enable:uiText('開啟各鏈新聞與治理公告？'),
+    stock?copy.consent+' '+uiText('不會傳送錢包地址、持有數量或交易紀錄。'):
+      uiText('瀏覽鏈詳情時，會向 Google 新聞、GitHub、公開治理論壇、Snapshot 或各鏈公開節點查詢。服務可看到 IP 和鏈別，不會收到錢包地址、交易紀錄或持倉。'),uiText('開啟並更新'),async()=>{
+    await bulletinAccess(kind,'yes')
     close();render();refreshBulletins(true)
   })
-  sheet(uiText('新聞與治理公告'),(currentChain()?actionRow('reloadNews','refresh',uiText('更新這條鏈的消息')):'')+
-    actionRow('stopNews','offline',uiText('停止查詢新聞與治理'),uiText('只保留本機快取'))+
-    note(uiText('新聞和社群討論僅供參考。請透過治理入口確認提案內容、投票資格與截止時間。')))
+  sheet(stock?copy.name:uiText('新聞與治理公告'),
+    (currentBulletin()?actionRow('reloadNews','refresh',stock?uiText('更新資料'):uiText('更新這條鏈的消息')):'')+
+    actionRow('stopNews','offline',stock?copy.disable:uiText('停止查詢新聞與治理'),uiText('只保留本機快取'),kind)+
+    note(stock?copy.consent:uiText('新聞和社群討論僅供參考。請透過治理入口確認提案內容、投票資格與截止時間。')))
 }
 function bulletinRows(k,section){
-  const {items,time,failed,loading}=notices.view(k,section)
+  const {items,time,failed,loading}=noticesFor(k).view(k,section)
   const votes=section==='votes',now=Date.now()
-  const head=section==='news'?title(uiText('最新消息'),ib('reloadNews','refresh',uiText('更新此鏈消息'))):
+  const head=isStockNews(k)?title(stockNewsText().name+' · '+esc(k.slice(6)),
+    '<div class="between">'+ib('reloadNews','refresh',uiText('更新資料'))+ib('newsSettings','sliders',uiText('新聞與公告設定'),'stock')+'</div>'):
+    section==='news'?title(uiText('最新消息'),ib('reloadNews','refresh',uiText('更新此鏈消息'))):
     section==='forum'?uiText('<h3>提案與討論</h3>'):section==='sgp'?uiText('<h3>Solana 治理提案</h3>'):''
   const unavailable=failed?(time?uiText('更新失敗 · 快取'):uiText('無法取得，請稍後再試')):loading?uiText('正在更新…'):''
   const status=[unavailable,time?uiText('更新於 ')+dt(time):''].filter(Boolean).join(' · ')
@@ -1270,30 +1278,35 @@ function bulletinRows(k,section){
   }).join('')+(status||!items.length?note((!items.length&&!unavailable&&time?none+' · ':'')+(status||uiText('正在更新…'))):'')
 }
 function bulletinContent(k){
+  if(isStockNews(k))return notices.stock?bulletinRows(k,'news'):
+    actionRow('newsSettings','list',stockNewsText().enable,k.slice(6)+' · '+uiText('Google 新聞'),'stock')
   const tip=k==='ethereum'?uiText('Ethereum 協議透過社群共識決策，沒有全體 ETH 持有人的投票入口。'):
     k==='solana'?uiText('提案文件不代表正在表決。請到官方投票頁確認期限與質押者或驗證者資格。'):
     k==='arbitrum'?uiText('此處列出 Snapshot 表決。請另到鏈上投票頁確認正式提案。'):uiText('使用 Keplr 參與治理，或開啟提案查看詳情。')
-  return title(uiText('治理投票'),notices?ib('newsSettings','sliders',uiText('新聞與公告設定')):'')+
+  return title(uiText('治理投票'),notices.chain?ib('newsSettings','sliders',uiText('新聞與公告設定')):'')+
     `<div class="portals">${portals(k).map(([text,url])=>btn('publicLink',text+icon('arrowRight',15),url,'pill')).join('')}</div>`+note(tip)+
-    (notices?notices.sections(k).map(s=>bulletinRows(k,s)).join(''):
+    (notices.chain?notices.chain.sections(k).map(s=>bulletinRows(k,s)).join(''):
       actionRow('newsSettings','list',uiText('開啟新聞與治理公告'),uiText('查看最新消息、公開提案與投票期限')))
 }
-const bulletins=k=>`<section id="bulletins">${bulletinContent(k)}</section>`
-function paintBulletins(){
-  const k=currentChain(),section=$('#bulletins')
-  if(k&&section)section.innerHTML=bulletinContent(k)
+const bulletins=k=>`<section id="bulletins" data-key="${esc(k)}">${bulletinContent(k)}</section>`
+function stockNews(a){
+  const k='stock:'+(a.equity?a.symbol:a.instrument?.ticker)
+  return isStockNews(k)?bulletins(k):''
 }
 async function refreshBulletins(force=false){
-  const k=currentChain(),f=notices
+  const k=currentBulletin(),f=noticesFor(k)
   if(!k||!f||document.hidden)return
+  const paintBulletins=()=>{
+    if(currentBulletin()===k)$('#bulletins').innerHTML=bulletinContent(k)
+  }
   try{
     const task=f.refresh(k,force,paintBulletins)
     paintBulletins()
-    if(await task&&f===notices){
+    if(await task&&f===noticesFor(k)){
       // A bulletin may finish alongside a service checkpoint in the same
       // encrypted file. Write only after adopting the service's last prices.
       while(activeQuotes)await activeQuotes.task
-      if(f===notices)await call('prices',JSON.stringify(cache))
+      if(f===noticesFor(k))await call('prices',JSON.stringify(cache))
     }
   }catch(e){fail(e)}
 }
@@ -1495,7 +1508,8 @@ function detail(a){
     title(uiText('我的持倉'),personal()?link('quantity',uiText('編輯'),a.id):'')+
     `<div class="stats double">${stat(uiText('持倉市值'),money(a.value))}${stat(uiText('持有數量'),amount(a.qty))}
     ${holdingCost(a)}</div>`+
-    (a.mint==='@native'?chainSection(a.chain):a.chain==='osmosis'&&personal()?
+    (a.mint==='@native'?chainSection(a.chain):stockNews(a))+
+    (a.mint!=='@native'&&a.chain==='osmosis'&&personal()?
       actionRow('orders','list',uiText('Osmosis 掛單'),uiText('查看鎖定金額與成交待領明細')):'')+
     (personal()?title(marketCopy().sources,a.mint==='@native'?'':link('assetToken',tokenLabel(),a.id))+tokenSource(a):'')+
     stockStatus(a,trades.length>0)+
@@ -1647,7 +1661,8 @@ function wallet(){
     actionRow('report','history',uiText('最近同步紀錄'),uiText('查看各鏈進度與節點事件'))+
     actionRow('refresh','sliders',uiText('更新設定'),state.rows.length+uiText(' 筆本機交易 · 管理同步提示'))+
     actionRow('prices','market',uiText('公開行情'),state.online?uiText('已開啟 · 可查詢歷史走勢'):uiText('已關閉 · 僅使用本機價格'))+
-    actionRow('newsSettings','list',uiText('新聞與治理公告'),notices?uiText('已開啟 · 瀏覽時更新'):uiText('已關閉'))+
+    actionRow('newsSettings','list',uiText('新聞與治理公告'),notices.chain?uiText('已開啟 · 瀏覽時更新'):uiText('已關閉'))+
+    actionRow('newsSettings','list',stockNewsText().name,notices.stock?uiText('已開啟 · 瀏覽時更新'):uiText('已關閉'),'stock')+
     actionRow('indexSettings','trend',uiText('美股指數'),feed?uiText('已開啟 · Yahoo Finance'):uiText('已關閉 · 七大指數'))+
     resourceRows()+
     title(uiText('本機資料'))+`<div class="fileActions">${files}</div>`+
@@ -1659,7 +1674,6 @@ function render(enter=false){
   const {page,id}=route()
   if($('#stockReport'))$('#stockReport').innerHTML=stockReport()
   if(enter&&!indexScreen())stopIndexStream()
-  if(enter&&notices&&currentChain())queueMicrotask(()=>refreshBulletins())
   const searchResults=page==='holdings'?()=>holdingsRows(true):page==='tokens'?tokenRows:marketRows
   if(!enter&&['market','holdings','tokens'].includes(page)&&document.activeElement===$('#search')){
     $('#results').innerHTML=searchResults()
@@ -1684,6 +1698,7 @@ function render(enter=false){
   const tabs=$('.watchTabs'),tabLeft=tabs?.scrollLeft,tabFocus=tabs?.contains(document.activeElement)
   $('#main').dataset.page=page
   $('#main').innerHTML=`<div class="${enter?'enter':''}">${html}</div>`
+  if(enter&&currentBulletin())queueMicrotask(()=>refreshBulletins())
   if(rail&&$('.rail'))$('.rail').scrollLeft=rail
   if(page==='market'&&watch.current)bindWatchTabs($('.watchTabs'),moveWatchTab,tabLeft,tabFocus)
   const current=stack[0].page
@@ -1844,7 +1859,8 @@ async function fileAction(key){
     await call('prices',JSON.stringify(next))
     cache=next
     if(feed)await indexAccess()
-    if(notices)await bulletinAccess()
+    if(notices.chain)await bulletinAccess('chain')
+    if(notices.stock)await bulletinAccess('stock')
     derive();render();close()
     notify(`${uiText('已匯入')} ${count} ${uiText('項價格')}`)
   }
@@ -2805,7 +2821,7 @@ function finishAction(){
 pullToRefresh($('#main'),$('#pull'),
   ()=>state&&!busy&&!updating()&&$('#modal').hidden&&!['wallet','tokens'].includes(route().page),
   ()=>{
-    if(notices&&currentChain()){
+    if(currentBulletin()&&noticesFor(currentBulletin())){
       const task=refreshBulletins(true)
       if(!personal()||!state.online||route().page==='chain')return task
     }
@@ -3154,8 +3170,8 @@ async function action(key,id){
   if(navs.some(([k])=>k===key))return navigate(key,'',true)
   if(['cache','trades','pricefile','folder','rescan','import'].includes(key))return fileAction(key)
   switch(key){
-    case 'newsSettings':return bulletinSettings()
-    case 'stopNews':await bulletinAccess('no');close();render();break
+    case 'newsSettings':return bulletinSettings(id||'chain')
+    case 'stopNews':await bulletinAccess(id,'no');close();render();break
     case 'reloadNews':close();refreshBulletins(true);break
     case 'publicLink':return openPublic(id)
     case 'orders':return navigate(key)
@@ -3314,7 +3330,7 @@ async function action(key,id){
     case 'disableStocks':return changeView({equityLive:false,equityApproved:false})
     case 'disable':await stopQuotes();++refreshEpoch;await call('allow','no');await save({online:false,equityLive:false,equityApproved:false,chainQuotes:false});close();notify(uiText('公開行情已關閉'));break
     case 'clear':return confirmBox(uiText('清除本機資料？'),uiText('將永久刪除設定、持倉、交易紀錄和價格快取。已匯出的檔案不受影響。'),uiText('永久清除'),async()=>{
-      stopIndexStream();stopStockStream();await stopQuotes();++refreshEpoch;await call('syncForget');feed=null;notices=null;await call('clear');setCompareEnabled(false);clearDock();state=empty('');cache={};derive();navigate('home','',true)
+      stopIndexStream();stopStockStream();await stopQuotes();++refreshEpoch;await call('syncForget');feed=null;notices.chain=notices.stock=null;await call('clear');setCompareEnabled(false);clearDock();state=empty('');cache={};derive();navigate('home','',true)
     },'danger')
   }
 }
@@ -3356,7 +3372,8 @@ async function init(){
     cache=JSON.parse(await call('read','prices')||'{}')
     if(personal())setCompareEnabled(await call('compareKey').catch(()=>'no')==='yes')
     await indexAccess()
-    await bulletinAccess()
+    await bulletinAccess('chain')
+    await bulletinAccess('stock')
     derive()
     await allowPrices()
     const session=await call('syncWatch')
