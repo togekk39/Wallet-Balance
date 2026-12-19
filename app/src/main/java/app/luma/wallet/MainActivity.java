@@ -56,6 +56,7 @@ public final class MainActivity extends Activity {
     private volatile boolean stocksAllowed;
     private volatile boolean indicesAllowed;
     private volatile boolean bulletinsAllowed;
+    private volatile boolean stockNewsAllowed;
     private Consumer<String> watch, quoteWatch;
 
     @Override public void onCreate(Bundle state) {
@@ -81,6 +82,7 @@ public final class MainActivity extends Activity {
             pricesAllowed = false;
             indicesAllowed = false;
             bulletinsAllowed = false;
+            stockNewsAllowed = false;
             disposeWeb();
             TextView fallback=new TextView(MainActivity.this);
             fallback.setGravity(Gravity.CENTER);
@@ -185,6 +187,7 @@ public final class MainActivity extends Activity {
         pricesAllowed = false;
         indicesAllowed = false;
         bulletinsAllowed = false;
+        stockNewsAllowed = false;
         disposeWeb();
         downloads.shutdownNow();
         artwork.shutdownNow();
@@ -438,7 +441,7 @@ public final class MainActivity extends Activity {
             }
             if ("bulletin".equals(op)) {
                 downloads.execute(() -> {
-                    try { reply(id,true,Bulletins.read(value,bulletinsAllowed)); }
+                    try { reply(id,true,Bulletins.read(value,bulletinsAllowed,stockNewsAllowed)); }
                     catch(Exception e) { reply(id,false,"無法取得公開消息"); }
                 });
                 return;
@@ -511,9 +514,11 @@ public final class MainActivity extends Activity {
                             out=Markets.validKey(vault.read(slot))?"yes":"no";
                             break;
                         case "bulletinAccess":
+                        case "stockNewsAccess":
                         case "indexAccess":
                             boolean index="indexAccess".equals(op);
-                            String setting=index?"indices":"bulletins";
+                            boolean stockNews="stockNewsAccess".equals(op);
+                            String setting=index?"indices":stockNews?"stockNews":"bulletins";
                             if (!value.isEmpty()) {
                                 if (!"yes".equals(value) && !"no".equals(value)) throw new IOException();
                                 if (!getPreferences(MODE_PRIVATE).edit().putBoolean(setting,"yes".equals(value)).commit())
@@ -524,6 +529,7 @@ public final class MainActivity extends Activity {
                                 indicesAllowed=enabled;
                                 if (!enabled) indexChannel.close();
                             }
+                            else if (stockNews) stockNewsAllowed=enabled;
                             else bulletinsAllowed=enabled;
                             out=enabled?"yes":"no";
                             break;
@@ -544,8 +550,8 @@ public final class MainActivity extends Activity {
                             pricesAllowed=false; stocksAllowed=false; indicesAllowed=false; marketGrant=Markets.Grant.NONE;
                             stockChannel.close();
                             indexChannel.close();
-                            bulletinsAllowed=false;
-                            if (!getPreferences(MODE_PRIVATE).edit().remove("indices").remove("bulletins").commit()) throw new IOException();
+                            bulletinsAllowed=false; stockNewsAllowed=false;
+                            if (!getPreferences(MODE_PRIVATE).edit().remove("indices").remove("bulletins").remove("stockNews").commit()) throw new IOException();
                             releaseFolders("");
                             vault.clear();
                             break;
