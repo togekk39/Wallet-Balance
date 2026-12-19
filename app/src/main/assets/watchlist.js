@@ -1,6 +1,8 @@
 import {canonicalId,tokenSymbols,getQuote} from './quotes.js'
 import {compareIssuers,instrument,tickerPattern,stockQuote} from './equities.js'
 import {directory,findListings} from './market-directory.js'
+import {confirmedAsset,identity,spotKey} from './price-assets.js'
+import stockTokens from './vendor/stock-tokens.js'
 
 // Wallet tokens use their full chain/mint identity. A public quote has no
 // account, balance, mint or transaction history and never enters the portfolio.
@@ -182,4 +184,33 @@ export function watchTargets(items,detail=false,requested=false){
   const history=detail?[...new Map(candidates.filter(a=>canonicalId(a.coingecko))
     .map(a=>[canonicalId(a.coingecko),a])).values()]:[]
   return {candidates,tickers,history,stocks:stocks.length>0,basket:!detail}
+}
+
+// All stock tabs participate, even in token mode. Keep the expanded issuer
+// set local to notifications. It must never change holdings or issuer averages.
+export function liquidityTargets(watch){
+  const stocks=new Set(watch.lists.flatMap(list=>list.stock))
+  const tokens=new Map(),covered=new Set()
+  function add(token){
+    tokens.set(spotKey(token,'USD'),token)
+    covered.add(token.instrument.ticker)
+  }
+  for(const id of stocks){
+    const stock=watch.catalog.stock.get(id)
+    if(!stock)continue
+    const ticker=stock.symbol
+    for(const [suffix,solana,ethereum,arbitrum] of stockTokens[ticker]||[]){
+      const instrument={ticker,issuer:suffix==='x'?'xStocks':'Ondo'}
+      const symbol=ticker.replace('-','.')+suffix
+      add({chain:'solana',mint:solana,symbol,instrument})
+      add({chain:'ethereum',mint:ethereum,symbol,instrument})
+      if(arbitrum)add({chain:'arbitrum',mint:ethereum,symbol,instrument})
+    }
+    for(const token of stock.members){
+      if(!['solana','ethereum','arbitrum'].includes(token.chain)||token.mint==='@native'||
+          !confirmedAsset(token))continue
+      add({chain:token.chain,mint:token.mint,symbol:token.symbol,instrument:token.instrument})
+    }
+  }
+  return {tokens,stocks:stocks.size,covered:covered.size,assets:[...tokens.values()].map(identity)}
 }

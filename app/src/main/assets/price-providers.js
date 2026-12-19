@@ -14,13 +14,29 @@ export class JupiterPriceProvider {
   name='Jupiter'
   bucket='jupiter'
   limit=50
-  async fetch(ids,get){
+  async fetch(ids,get,liquidityOverrides){
     const data=await get('https://api.jup.ag/price/v3?ids='+ids.join(','))
+    if(!data||typeof data!=='object'||Array.isArray(data)||data.error||data.message||data.status)throw new SyntaxError('Jupiter')
     const result=new Map()
     for(const id of ids){
-      const q=data?.[id]
-      if(!usd(q?.usdPrice)||q.liquidity!=null&&!positive(q.liquidity))continue
-      if(q.blockId!=null&&(!Number.isSafeInteger(q.blockId)||q.blockId<=0))continue
+      const q=data[id]
+      // A mint absent from a successful response has no trading quote.
+      // Preserve an explicit zero's block for ordering without pricing it.
+      // Incomplete observations cannot establish a liquidity baseline.
+      if(q===undefined)continue
+      if(q?.blockId!=null&&(!Number.isSafeInteger(q.blockId)||q.blockId<=0)){
+        liquidityOverrides?.set(id,{reason:'block'})
+        continue
+      }
+      if(q?.liquidity===0){
+        liquidityOverrides?.set(id,{liquidity:0,blockId:q.blockId})
+        continue
+      }
+      if(!usd(q?.usdPrice)||q.liquidity!=null&&!positive(q.liquidity)){
+        liquidityOverrides?.set(id,{reason:!usd(q?.usdPrice)?'price':'liquidity'})
+        continue
+      }
+      if(q.liquidity==null)liquidityOverrides?.set(id,{reason:'liquidity'})
       // Jupiter's usdPrice already prices one displayed Token-2022 unit.
       // Never apply the mint multiplier twice or substitute the underlying
       // stockData.price, its timestamp, or scaledUiConfig.usdPricePrescaled.
@@ -55,18 +71,23 @@ export class DexScreenerPriceProvider {
     this.chain=chain
     this.name='DEX Screener · '+(chain==='ethereum'?'Ethereum':'Arbitrum')
   }
-  async fetch(ids,get){
+  async fetch(ids,get,liquidityOverrides){
     const chain=this.chain
     const data=await get('https://api.dexscreener.com/tokens/v1/'+chain+'/'+ids.join(','))
+    if(!Array.isArray(data)||data.length&&!data.some(pair=>pair?.chainId===chain))throw new SyntaxError('DEX Screener')
     const pools=new Map(ids.map(id=>[id,new Map()]))
-    for(const pair of Array.isArray(data)?data:[]){
+    for(const pair of data){
       if(pair?.chainId!==chain)continue
       const base=pair.baseToken?.address,quote=pair.quoteToken?.address
       if(!evmId(base)||!evmId(quote)||!evmId(pair.pairAddress))continue
       const id=base.toLowerCase(),other=quote.toLowerCase()
       if(!pools.has(id)||id===other||!stable[chain].has(other)&&other!==wrapped[chain])continue
       const price=decimal(pair.priceUsd),liquidity=pair.liquidity?.usd
-      if(!usd(price)||!positive(liquidity)||liquidity<10000)continue
+      if(liquidity===0||positive(liquidity)&&liquidity<10000)continue
+      if(!usd(price)||!positive(liquidity)){
+        liquidityOverrides?.set(id,{reason:!positive(liquidity)?'liquidity':'price'})
+        continue
+      }
       if(stable[chain].has(id)&&(price<0.7||price>1.3))continue
       if(stable[chain].has(other)&&pair.priceNative!=null){
         const ratio=price/decimal(pair.priceNative)
@@ -76,6 +97,8 @@ export class DexScreenerPriceProvider {
     }
     const result=new Map()
     for(const [id,group] of pools){
+      // A valid pool for this contract supersedes incomplete sibling pairs.
+      if(group.size)liquidityOverrides?.delete(id)
       const best=reliablePool([...group.values()])
       if(best)result.set(id,best)
     }

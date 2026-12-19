@@ -1,5 +1,6 @@
 import {canonicalId,saveSpot,refreshPrices,tokenUnit,referenceRate} from './quotes.js'
 import {confirmedAsset,identity,providerId,spotKey} from './price-assets.js'
+import {liquidityCheck} from './liquidity.js'
 import {JupiterPriceProvider,DexScreenerPriceProvider,OsmosisPriceProvider,CoinGeckoPriceProvider} from './price-providers.js'
 
 const providers={
@@ -84,7 +85,7 @@ export class PriceRouter {
     if(!this.valid()||!/^[A-Z]{3,5}$/.test(unit))return Promise.resolve(0)
     const {cache}=this
     const pending=inflight.get(cache)||new Map()
-    const key=JSON.stringify([unit,force,targets.assets,targets.ids])
+    const key=JSON.stringify([unit,force,targets.assets,targets.ids,targets.liquidity])
     const prior=pending.get(key)
     if(prior&&prior.valid())return prior.task
     const task=this.run(targets,unit,force).finally(()=>{
@@ -140,7 +141,7 @@ export class PriceRouter {
     }
   }
 
-  async run({assets=[],ids=[]},unit,force){
+  async run({assets=[],ids=[],liquidity=[]},unit,force){
     const {cache,valid,now,progress}=this
     const groups=new Map(),missing=new Map()
     let hits=0
@@ -150,15 +151,21 @@ export class PriceRouter {
     cache.priceLimits??={}
     cache.priceCursor??={}
     const start=now()
-    for(const d of assets){
+    // Share each provider batch with wallet prices. Watch-only identifiers
+    // need neither FX nor a fallback price and never enter the valuation cache.
+    const observe=liquidity.length?liquidityCheck(cache,liquidity):null
+    function include(d,check){
       const id=providerId(d)
-      if(!id)continue
+      if(!id)return
       const provider=providers[d.chain]||sqs
       if(!groups.has(provider))groups.set(provider,new Map())
       const group=groups.get(provider)
-      if(!group.has(id))group.set(id,[])
-      group.get(id).push(d)
+      if(!group.has(id))group.set(id,{prices:[]})
+      if(check)group.get(id).check=d
+      else group.get(id).prices.push(d)
     }
+    for(const d of assets)include(d,false)
+    for(const d of liquidity)include(d,true)
     // An FX lookup may already have returned a missing stablecoin's price.
     const lookups=new Map()
     const gecko=url=>{
@@ -200,17 +207,30 @@ export class PriceRouter {
         const batch=list.slice(pos,pos+provider.limit)
         cache.priceCursor[provider.name]=(pos/provider.limit+1)%batches
         limit.last=now()
-        let result
-        try{result=await provider.fetch(batch,url=>this.request(provider.bucket,url))}
-        catch{result=new Map()}
+        let result,issue
+        const liquidityOverrides=observe?new Map():null
+        try{result=await provider.fetch(batch,url=>this.request(provider.bucket,url),liquidityOverrides)}
+        catch(error){
+          result=new Map()
+          // Transport failures and requests held for cooldown share the same
+          // retry deadline. A provider can also reject a successful response.
+          issue=cache.priceLimits[provider.bucket]?.issue||
+            {reason:error instanceof SyntaxError?'format':'network'}
+        }
         if(!valid())return
         const fetchedAt=now()
-        const fx=result.size&&(provider===sqs||unit!=='USD')?await rates():null
+        const needsRate=(provider===sqs||unit!=='USD')&&batch.some(id=>items.get(id).prices.length&&result.has(id))
+        const fx=needsRate?await rates():null
         if(!valid())return
         let changed=false
         for(const id of batch){
           const q=result.get(id)
-          for(const d of items.get(id)){
+          const {prices,check}=items.get(id)
+          if(check){
+            observe(check,liquidityOverrides.get(id)??q,issue,fetchedAt)
+            changed=true
+          }
+          for(const d of prices){
             if(!q){
               fail(d,provider,cache.priceLimits[provider.bucket]?.issue)
               continue
@@ -269,7 +289,7 @@ export class PriceRouter {
 
 export function refreshTokens(targets,unit,cache,get,force=false,options={}){
   if(options.valid&&!options.valid())return Promise.resolve(0)
-  if(!targets.assets?.length&&!options.routed)return refreshPrices(targets.ids.map(coingecko=>({coingecko})),unit,cache,
+  if(!targets.assets?.length&&!targets.liquidity?.length&&!options.routed)return refreshPrices(targets.ids.map(coingecko=>({coingecko})),unit,cache,
     url=>options.valid&&!options.valid()?Promise.reject(Error('cancel')):get(url),force)
   return new PriceRouter(cache,get,options).refresh(targets,unit,force)
 }

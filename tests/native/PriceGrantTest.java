@@ -76,6 +76,23 @@ final class PriceGrantTest {
         assert session.grant.permits(new URI(jup+usdc));
         assert !session.grant.permits(new URI(jup+sol));
         assert !session.snapshot().contains(usdc);
+        String check=new JSONObject(plan).put("liquidity",new JSONArray().put(asset("ethereum",contract))).toString();
+        QuoteSession combined=new QuoteSession(check,true,false,false,grant);
+        assert combined.grant.permits(new URI(jup+usdc));
+        assert combined.grant.permits(new URI(dex+"ethereum/"+contract));
+        assert !combined.grant.permits(new URI(jup+sol));
+        assert !combined.snapshot().contains(contract);
+        JSONObject only=new JSONObject(check);
+        only.remove("assets");
+        QuoteSession watch=new QuoteSession(only.toString(),true,false,false,grant);
+        assert !watch.grant.permits(new URI(jup+usdc));
+        assert watch.grant.permits(new URI(dex+"ethereum/"+contract));
+        rejected(()->new QuoteSession(check,false,false,false,grant));
+        rejected(()->new QuoteSession(check,true,false,false,Markets.Grant.NONE));
+        rejected(()->new QuoteSession(check,true,false,false,Markets.Grant.from(new JSONArray().put(asset("solana",usdc)))));
+        for(JSONObject item:new JSONObject[]{asset("solana","@native"),asset("solana",usdc).put("quantity",1),
+                asset("solana",usdc).put("coingecko","apple-xstock"),asset("osmosis",factory),asset("arbitrum",contract)})
+            rejected(()->new QuoteSession(new JSONObject(plan).put("liquidity",new JSONArray().put(item)).toString(),true,false,false,grant));
         String automatic=new JSONObject(plan).put("automatic",true)
             .put("tickers",new JSONArray().put("SPCX")).toString();
         rejected(()->new QuoteSession(new JSONObject(plan).put("automatic",usdc).toString(),true,true,false,grant));
