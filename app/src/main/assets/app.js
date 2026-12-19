@@ -956,9 +956,10 @@ function browseRows(){
   const target=list&&{name:listName(list),members:saved}
   // Membership can also change from a detail page during selection.
   const count=batch&&target?[...batch].filter(([id,checked])=>saved.has(id)!==checked).length:batch?.size
-  // Keep removed custom entries available for undo and include newly saved directory hits.
-  const catalog=direct?new Map([...direct.catalog,...watch.catalog[mode]]):watch.catalog[mode]
-  const {items,manual,more}=searchWatch(catalog,mode,query,{saved,limit,extra:matches})
+  // Only the controls use live membership. Keep directory hits on their original
+  // page and removed items in place until the user opens the editor again.
+  const catalog=direct?.catalog??watch.catalog[mode]
+  const {items,manual,more}=searchWatch(catalog,mode,query,{saved:direct?.pinned??saved,limit,extra:matches})
   if(manual)items.push(manual)
   const actions=`<div class="between browseActions">
     ${btn('watchBatch',batch?icon('close',17)+uiText('關閉'):copy.multi,'','textbtn')}
@@ -3346,9 +3347,10 @@ async function action(key,id){
     case 'stopIndices':await indexAccess('no');close();render();break
     case 'start':return start()
     case 'watchAdd':{
-      // "Show more" passes a mode. Both list editors use the list they opened from.
-      const direct=!id&&watch.current?{listId:watch.current.id,catalog:watch.catalog[watch.mode]}:null
-      return navigate('browse',id||watch.mode,false,{direct})
+      // "Show more" passes a mode and has no fixed destination or ordering.
+      const {current,mode,catalog}=watch
+      const direct=!id&&current?{listId:current.id,catalog:catalog[mode],pinned:new Set(current[mode])}:null
+      return navigate('browse',id||mode,false,{direct})
     }
     case 'watchChoose':return chooseWatchLists([id])
     case 'watchMore':
