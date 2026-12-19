@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {addToLists,customQuote,newList,searchWatch,watchlist,watchQuote,watchSettings,watchTargets} from '../app/src/main/assets/watchlist.js'
+import {customQuote,newList,searchWatch,updateMemberships,watchlist,watchQuote,watchSettings,watchTargets} from '../app/src/main/assets/watchlist.js'
 import {directory,marketName} from '../app/src/main/assets/market-directory.js'
 import {quotePlan,runQuoteUpdate} from '../app/src/main/assets/quote-update.js'
 import {demo} from '../app/src/main/assets/demo.js'
@@ -19,13 +19,39 @@ test('multi-list additions append missing items once without changing the active
   const second={...newList([first],'US'),stock:['stock:TSM']}
   const last=newList([first,second],'Other')
   const lists=[first,second,last],saved=structuredClone(lists)
-  const selected=new Set([first.id,second.id])
-  const edited=addToLists(lists,selected,'stock',['stock:TSM','stock:AMD','stock:AMD'])
+  const changes=new Map([[first.id,true],[second.id,true]])
+  const edited=updateMemberships(lists,'stock',['stock:TSM','stock:AMD','stock:AMD'],changes)
   assert.deepEqual(edited.map(l=>l.stock),[['stock:AMD','stock:NVDA','stock:TSM'],['stock:TSM','stock:AMD'],[]])
   assert.equal(edited[0].token,first.token)
   assert.equal(edited[2],last)
-  assert.equal(addToLists(edited,selected,'stock',['stock:AMD'])[0],edited[0])
+  assert.equal(updateMemberships(edited,'stock',['stock:AMD'],changes)[0],edited[0])
   assert.deepEqual(lists,saved)
+})
+
+test('membership spans all lists and distinguishes tickers, issuer tokens and same-symbol chains',()=>{
+  const a=newList([],'Active'),b={...newList([a],'Other'),token:['solana:one','arbitrum:@native']}
+  const board=watchlist(wallet,{active:a.id,mode:'stock',lists:[a,b]})
+  assert.deepEqual(board.savedIds,new Set(['solana:one','arbitrum:@native']))
+  assert(!board.savedIds.has('stock:NVDA'))
+  assert(!board.savedIds.has('ethereum:@native'))
+  const lists=updateMemberships(board.lists,'token',['solana:one'],new Map([[b.id,false]]))
+  const next=watchlist(wallet,watchSettings(board,{lists}))
+  assert.deepEqual(next.savedIds,new Set(['arbitrum:@native']))
+  assert.deepEqual(next.current,a)
+  assert.deepEqual(board.lists,[a,b])
+})
+
+test('batch edits preserve unmodified partial lists and the order of remaining entries',()=>{
+  const a={...newList([],'First'),token:['coin:bitcoin'],stock:['stock:TSM','stock:AMD','stock:NVDA','stock:COST']}
+  const b={...newList([a],'Second'),stock:['stock:AMD']}
+  const c={...newList([a,b],'Third'),stock:['stock:COST']}
+  const ids=['stock:AMD','stock:COST']
+  const edits=new Map([[a.id,false],[b.id,true]])
+  const lists=updateMemberships([a,b,c],'stock',ids,edits)
+  assert.deepEqual(lists.map(l=>l.stock),[['stock:TSM','stock:NVDA'],['stock:AMD','stock:COST'],['stock:COST']])
+  assert.equal(lists[0].token,a.token)
+  assert.equal(lists[2],c)
+  assert.equal(updateMemberships(lists,'stock',ids,edits)[0],lists[0])
 })
 
 test('seed configured tokens by chain, including zero balances, and one stock per underlying',()=>{

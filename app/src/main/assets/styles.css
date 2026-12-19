@@ -634,9 +634,10 @@ html:not(:lang(zh)) .walletStatus{flex-wrap:wrap}
 .destination strong{display:block;text-align:start;font-size:16px}
 .destination small{margin-top:3px}
 .destination input{flex:none;width:21px;height:21px;accent-color:var(--accent);margin:0 5px}
-.destination:has(input:checked:enabled){color:var(--blue)}
-.destination:has(input:checked:enabled) .tile{background:var(--accent);color:white}
-.destination:has(input:disabled){color:var(--muted);cursor:default}
+.destination:has(input:checked){color:var(--blue)}
+.destination:has(input:checked) .tile{background:var(--accent);color:white}
+.destination.removing small,.destination.removing .tile{color:var(--red)}
+.destination.removing .tile{background:var(--loss)}
 .watchChoice{gap:5px;min-height:66px;padding:8px 0;width:100%;text-align:start}
 .watchChoice+.watchChoice{border-top:1px solid var(--line)}
 .watchChoice .stretch{margin-inline-start:6px}
@@ -647,10 +648,10 @@ html:not(:lang(zh)) .walletStatus{flex-wrap:wrap}
 .watchChoice button:disabled,.destinations .primary:disabled,.browseActions .pill:disabled{opacity:.4}
 .browseActions{position:sticky;top:0;z-index:1;padding:4px 0;background:var(--bg);gap:8px}
 .marketResult{gap:8px}
-.marketResult .added{color:var(--green);max-width:28%}
 .marketResult :is(.spark,.nospark){display:none}
 .pickAction,.batchPick{flex:none;width:44px;min-height:44px;color:var(--blue)}
 .pickAction svg{background:var(--wash);padding:8px;width:36px;height:36px;border-radius:50%}
+.pickAction[aria-pressed=true] svg{background:var(--accent);color:white;stroke-width:2.4}
 header .pickAction{margin-inline-end:-4px}
 header .pickAction svg{width:40px;height:40px;padding:9px}
 .batchPick svg{height:22px;width:22px;padding:2px;border-radius:50%;border:1px solid var(--muted);stroke:transparent}

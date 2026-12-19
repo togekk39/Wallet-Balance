@@ -84,12 +84,16 @@ export function newList(lists,name){
   while(used.has('list'+n))n++
   return {id:'list'+n,name,token:[],stock:[]}
 }
-// Keep untouched arrays by reference so saving another list won't restart
-// the active price stream. Append each missing ID in selection order.
-export function addToLists(lists,selected,mode,ids){
+// Only explicit changes apply, including for batches with partial membership.
+// Preserve untouched arrays so other lists don't restart the active price stream.
+export function updateMemberships(lists,mode,ids,changes){
   return lists.map(list=>{
-    if(!selected.has(list.id))return list
-    const next=new Set([...list[mode],...ids])
+    if(!changes.has(list.id))return list
+    const next=new Set(list[mode]),add=changes.get(list.id)
+    for(const id of ids){
+      if(add)next.add(id)
+      else next.delete(id)
+    }
     return next.size===list[mode].length?list:{...list,[mode]:[...next]}
   })
 }
@@ -140,7 +144,8 @@ export function watchlist(assets,saved,demo=false){
     stock:[...new Set(stock)].filter(id=>catalog.stock.has(id))
   }))
   const current=lists.find(l=>l.id===saved?.active)||lists[0]
-  return {catalog,mode,lists,current}
+  const savedIds=new Set(lists.flatMap(l=>[...l.token,...l.stock]))
+  return {catalog,mode,lists,current,savedIds}
 }
 
 export function watchQuote(a,unit,cache,example,requested=false){

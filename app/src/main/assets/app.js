@@ -4,7 +4,7 @@ import {orderView} from './order-view.js'
 import {pullToRefresh} from './pull.js'
 import {portals,bulletinFeed} from './bulletins.js'
 import {benchmarks,indexFeed} from './indices.js'
-import {addToLists,companies,customQuote,newList,searchWatch,watchlist,watchQuote,watchSettings,watchTargets} from './watchlist.js'
+import {companies,customQuote,newList,searchWatch,updateMemberships,watchlist,watchQuote,watchSettings,watchTargets} from './watchlist.js'
 import {marketName} from './market-directory.js'
 import {bindWatchTabs} from './watch-tabs.js'
 import {bindWatchRows} from './watch-rows.js'
@@ -910,15 +910,16 @@ function watchIdentity(a,{manual=false,download=false}={}){
   return mark(a,download)+`<span class="stretch"><strong dir="auto">${esc(a.symbol)}</strong><small dir="auto">${esc(detail)}</small></span>`
 }
 const watchLabel=mode=>mode==='stock'?uiText('股票'):uiText('代幣')
+const watchGlyph=saved=>icon(saved?'check':'plus',20)
 function watchButton(a,copy=watchText()){
   // Portfolio equities share the public ticker. Tokens keep their chain or CoinGecko ID.
   const id=a.equity?'stock:'+a.symbol:a.id
+  const saved=watch.savedIds.has(id)
   return `<button type="button" class="pickAction" ${attr('watchChoose',id)} aria-haspopup="dialog"
-    aria-label="${esc(copy.addTo+' · '+a.symbol)}">${icon('plus',20)}</button>`
+    aria-pressed="${saved}" aria-label="${esc(copy.title+' · '+a.symbol)}">${watchGlyph(saved)}</button>`
 }
-function marketResult(a,copy,{quoted=false,manual=false,download=false,saved=false}={}){
-  const detail=quoted?row(a,'market'):btn(a.publicQuote?'watch':'asset',
-    watchIdentity(a,{manual,download})+(saved?`<small class="added">${copy.added}</small>`:''),a.id,'watchChoice')
+function marketResult(a,copy,{quoted=false,manual=false,download=false}={}){
+  const detail=quoted?row(a,'market'):btn(a.publicQuote?'watch':'asset',watchIdentity(a,{manual,download}),a.id,'watchChoice')
   const batch=route().batch
   const pick=batch?`<button type="button" class="batchPick" ${attr('watchPick',a.id)} aria-pressed="${batch.has(a.id)}"
     aria-label="${esc(copy.multi+' · '+a.symbol)}">${icon('check',16)}</button>`:''
@@ -928,18 +929,18 @@ function marketSearch(copy){
   const groups=[watch.mode,watchStock()?'token':'stock'].map(mode=>{
     const saved=new Set(watch.current?.[mode])
     const hits=searchWatch(watch.catalog[mode],mode,query,{saved,hideSaved:mode===watch.mode,limit:4,extra:matches})
-    return {...hits,saved,mode}
+    return {...hits,mode}
   })
   const selected=groups[0].matches
   const fallback=!selected.size&&!matchingIndices().length&&!groups.some(g=>g.items.length)
   const limit=groups.every(g=>g.items.length)?2:4
-  const html=groups.sort((a,b)=>a.rank-b.rank).map(({items,more,mode,saved,manual})=>{
+  const html=groups.sort((a,b)=>a.rank-b.rank).map(({items,more,mode,manual})=>{
     const choices=fallback&&manual?[manual]:items.slice(0,limit)
     if(!choices.length)return ''
     const expand=more||items.length>limit?btn('watchAdd',uiText('顯示更多')+icon('right',16),
       mode,'textbtn',uiText('顯示更多')+' · '+watchLabel(mode)):''
     return `<section class="marketChoices">${title(watchLabel(mode),expand)}`+choices.map(a=>
-      marketResult(a,copy,{manual:a===manual,saved:saved.has(a.id)})).join('')+'</section>'
+      marketResult(a,copy,{manual:a===manual})).join('')+'</section>'
   }).join('')
   return {selected,html}
 }
@@ -951,7 +952,7 @@ function browseRows(){
   const actions=`<div class="between browseActions">
     ${btn('watchBatch',batch?icon('close',17)+uiText('關閉'):copy.multi,'','textbtn')}
     ${batch?`<button type="button" ${attr('watchBatchAdd')} class="pill" ${batch.size?'':'disabled'}>${copy.add} (${batch.size})</button>`:''}</div>`
-  const choices=items.map(a=>marketResult(a,copy,{manual:a===manual,saved:saved.has(a.id),
+  const choices=items.map(a=>marketResult(a,copy,{manual:a===manual,
     download:!query.trim()&&catalog.has(a.id)})).join('')
   return actions+(choices||noMatches(uiText('標的')))+(more?btn('watchMore',uiText('顯示更多'),'','soft'):'')
 }
@@ -1033,8 +1034,14 @@ async function saveWatch(patch,{keepSearch=false,clearBatch=false}={}){
     next.lists.find(l=>l.id===next.active)?.[next.mode]!==watch.current?.[next.mode]
   await save({watchlist:next},false)
   watch=watchlist(model.assets,next,!personal())
-  // List membership doesn't change the open instrument, chart or live subscription.
-  if(['watch','asset','equity'].includes(route().page))return close()
+  // Update just the detail button, preserving focus, chart and live subscription.
+  const button=$('header [data-action=watchChoose]')
+  if(button){
+    const saved=watch.savedIds.has(button.dataset.id)
+    button.setAttribute('aria-pressed',saved)
+    button.innerHTML=watchGlyph(saved)
+    return close()
+  }
   if(clearBatch)delete route().batch
   if(watchRows.editing)watchRows.reset()
   if(changed){
@@ -1125,31 +1132,47 @@ function moveItem(draft,{id,action}){
 function chooseWatchLists(ids,clearBatch=false){
   const copy=watchText(),items=ids.map(watchEntry),mode=items[0].equity?'stock':'token'
   const subject=items.length===1?watchIdentity(items[0]):esc(items.map(a=>a.symbol).join(' · '))
+  const editing=ids.some(id=>watch.savedIds.has(id))
+  const action=editing?uiText('儲存'):copy.add
+  const changes=new Map()
   const options=watch.lists.map(list=>{
-    const added=ids.every(id=>list[mode].includes(id))
+    const members=new Set(list[mode]),count=ids.filter(id=>members.has(id)).length
+    const added=count===ids.length
+    const status=added?copy.added:count?copy.added+' '+count+' / '+ids.length:listCounts(list)
     return `<label class="destination">
       <span class="tile">${icon('list',20)}</span>
-      <span class="stretch"><strong dir="auto">${esc(listName(list))}</strong><small>${added?copy.added:listCounts(list)}</small></span>
-      <input type="checkbox" value="${esc(list.id)}" ${added?'checked disabled':''}></label>`
+      <span class="stretch"><strong dir="auto">${esc(listName(list))}</strong><small>${status}</small></span>
+      <input type="checkbox" value="${esc(list.id)}" ${added?'checked':count?'data-partial':''}></label>`
   }).join('')
-  sheet(copy.addTo,`<div class="watchChoice subject">${subject}</div>${options}
+  sheet(editing?copy.title:copy.addTo,`<div class="watchChoice subject">${subject}</div>${options}
     <button type="button" class="textbtn" id="createDestination" ${options?'':'hidden'}>${icon('plus',18)}${copy.create}</button>
     <label ${options?'hidden':''}>${copy.create}<input id="destinationName" maxlength="48" autocomplete="off" enterkeyhint="done"></label>`,
-    copy.add,async()=>{
-      const name=input.value.trim(),selected=checked()
+    action,async()=>{
+      const name=input.value.trim(),updates=new Map(changes)
       let lists=watch.lists
       if(name){
         if(lists.some(l=>listName(l).toLowerCase()===name.toLowerCase()))throw Error(copy.duplicate)
         const list=newList(lists,name)
         lists=[...lists,list]
-        selected.add(list.id)
+        updates.set(list.id,true)
       }
-      if(!selected.size)return
-      await saveWatch({lists:addToLists(lists,selected,mode,ids)},{keepSearch:true,clearBatch})
+      if(!updates.size)return
+      await saveWatch({lists:updateMemberships(lists,mode,ids,updates)},{keepSearch:true,clearBatch})
       notify(uiText('已儲存變更'))
     },'destinations')
   const input=$('#destinationName'),ok=$('#modal [data-action=ok]'),create=$('#createDestination')
-  const checked=()=>new Set([...document.querySelectorAll('.destination input:checked:enabled')].map(el=>el.value))
+  for(const box of document.querySelectorAll('.destination input')){
+    const label=box.closest('label'),status=label.querySelector('small'),original=status.textContent
+    const partial=box.hasAttribute('data-partial')
+    box.indeterminate=partial
+    box.oninput=()=>{
+      const changed=partial||box.checked!==box.defaultChecked
+      if(changed)changes.set(box.value,box.checked)
+      else changes.delete(box.value)
+      label.classList.toggle('removing',changed&&!box.checked)
+      status.textContent=changed?(box.checked?copy.add:copy.remove):original
+    }
+  }
   create.onclick=()=>{
     create.hidden=true
     input.parentElement.hidden=false
@@ -1158,9 +1181,9 @@ function chooseWatchLists(ids,clearBatch=false){
   input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)ok.click()}
   function update(){
     $('#error').hidden=true
-    const count=checked().size+Number(!!input.value.trim())
+    const count=changes.size+Number(!!input.value.trim())
     ok.disabled=!count
-    ok.textContent=count?copy.add+' ('+count+')':copy.add
+    ok.textContent=count?action+' ('+count+')':action
   }
   $('.destinations .body').oninput=update
   update()
