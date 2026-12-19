@@ -165,8 +165,9 @@ function sheet(name,content,ok='',action=null,style=''){
   $('#modal').hidden=false
   $('#modal .sheet').focus({preventScroll:true})
 }
+const canDismissSheet=()=>!busy||!!$('.destinations')
 document.addEventListener('keydown',e=>{
-  if(e.key==='Escape'&&!$('#modal').hidden&&!busy){e.preventDefault();close()}
+  if(e.key==='Escape'&&!$('#modal').hidden&&canDismissSheet()){e.preventDefault();close()}
   else if(e.key==='Escape'&&watchRows.editing&&!busy){e.preventDefault();cancelWatchEdit()}
 })
 function confirmBox(name,text,ok,action,style=''){
@@ -1027,7 +1028,7 @@ function watchDetail(a){
     (a.equity?equityHint(a)+issuerPrices(a):note(personal()?'CoinGecko · '+esc(a.coingecko):uiText('示範帳戶使用模擬行情')))+
     (a.members?.length?title(uiText('股票代幣'))+a.members.map(m=>row(m,'market')).join(''):'')
 }
-async function saveWatch(patch,{keepSearch=false,clearBatch=false}={}){
+async function saveWatch(patch,{picker=false,clearBatch=false}={}){
   const next=watchSettings(watch,patch)
   const switched=watch.mode!==next.mode
   const changed=switched||next.active!==watch.current?.id||
@@ -1040,18 +1041,19 @@ async function saveWatch(patch,{keepSearch=false,clearBatch=false}={}){
     const saved=watch.savedIds.has(button.dataset.id)
     button.setAttribute('aria-pressed',saved)
     button.innerHTML=watchGlyph(saved)
-    return close()
+    return
   }
+  if(picker&&!['market','browse'].includes(route().page))return
   if(clearBatch)delete route().batch
   if(watchRows.editing)watchRows.reset()
   if(changed){
     // A ticker may have been removed while the first stream frame was pending.
     ++refreshEpoch
     stopStockStream()
-    if(!keepSearch)query=''
+    if(!picker)query=''
   }
   if(switched&&stockAccess()&&state.equityLive&&!state.stockView)await allowPrices()
-  close()
+  if(!picker)close()
   render()
   if(changed&&route().page==='market')lazyHistory()
 }
@@ -1132,61 +1134,90 @@ function moveItem(draft,{id,action}){
 function chooseWatchLists(ids,clearBatch=false){
   const copy=watchText(),items=ids.map(watchEntry),mode=items[0].equity?'stock':'token'
   const subject=items.length===1?watchIdentity(items[0]):esc(items.map(a=>a.symbol).join(' · '))
-  const editing=ids.some(id=>watch.savedIds.has(id))
-  const action=editing?uiText('儲存'):copy.add
-  const changes=new Map()
-  const options=watch.lists.map(list=>{
-    const members=new Set(list[mode]),count=ids.filter(id=>members.has(id)).length
-    const added=count===ids.length
-    const status=added?copy.added:count?copy.added+' '+count+' / '+ids.length:listCounts(list)
-    return `<label class="destination">
-      <span class="tile">${icon('list',20)}</span>
-      <span class="stretch"><strong dir="auto">${esc(listName(list))}</strong><small>${status}</small></span>
-      <input type="checkbox" value="${esc(list.id)}" ${added?'checked':count?'data-partial':''}></label>`
-  }).join('')
-  sheet(editing?copy.title:copy.addTo,`<div class="watchChoice subject">${subject}</div>${options}
-    <button type="button" class="textbtn" id="createDestination" ${options?'':'hidden'}>${icon('plus',18)}${copy.create}</button>
-    <label ${options?'hidden':''}>${copy.create}<input id="destinationName" maxlength="48" autocomplete="off" enterkeyhint="done"></label>`,
-    action,async()=>{
-      const name=input.value.trim(),updates=new Map(changes)
-      let lists=watch.lists
-      if(name){
-        if(lists.some(l=>listName(l).toLowerCase()===name.toLowerCase()))throw Error(copy.duplicate)
-        const list=newList(lists,name)
-        lists=[...lists,list]
-        updates.set(list.id,true)
-      }
-      if(!updates.size)return
-      await saveWatch({lists:updateMemberships(lists,mode,ids,updates)},{keepSearch:true,clearBatch})
-      notify(uiText('已儲存變更'))
-    },'destinations')
-  const input=$('#destinationName'),ok=$('#modal [data-action=ok]'),create=$('#createDestination')
-  for(const box of document.querySelectorAll('.destination input')){
-    const label=box.closest('label'),status=label.querySelector('small'),original=status.textContent
-    const partial=box.hasAttribute('data-partial')
-    box.indeterminate=partial
-    box.oninput=()=>{
-      const changed=partial||box.checked!==box.defaultChecked
-      if(changed)changes.set(box.value,box.checked)
-      else changes.delete(box.value)
-      label.classList.toggle('removing',changed&&!box.checked)
-      status.textContent=changed?(box.checked?copy.add:copy.remove):original
-    }
+  sheet(copy.title,`<div class="watchChoice subject">${subject}</div>
+    <div id="destinations"></div>
+    <button type="button" class="textbtn" id="createDestination">${icon('plus',18)}${copy.create}</button>
+    <form hidden>
+      <label>${uiText('名稱')}<input id="destinationName" maxlength="48" autocomplete="off" enterkeyhint="done"></label>
+      <button type="submit" class="primary" disabled>${copy.create}</button>
+    </form>`,'',null,'destinations')
+  const options=$('#destinations'),create=$('#createDestination'),input=$('#destinationName')
+  const form=input.form,submit=form.querySelector('button'),error=$('#error')
+  const apply=lists=>saveWatch({lists},{picker:true,clearBatch})
+  // Build each edit from the last successful write, even after a quick tap or dismissal.
+  let pending=Promise.resolve()
+  function enqueue(edit){
+    error.hidden=true
+    pending=pending.then(()=>runAction(edit))
   }
+  function addOption(list){
+    const label=document.createElement('label')
+    label.className='destination'
+    label.innerHTML=`<span class="tile">${icon('list',20)}</span>
+      <span class="stretch"><strong dir="auto">${esc(listName(list))}</strong><small></small></span>
+      <input type="checkbox" value="${esc(list.id)}">`
+    const box=label.querySelector('input'),status=label.querySelector('small')
+    function showMembership(current){
+      const members=new Set(current[mode]),count=ids.filter(id=>members.has(id)).length
+      box.checked=count===ids.length
+      box.indeterminate=count>0&&!box.checked
+      status.textContent=box.checked?copy.added:count?copy.added+' '+count+' / '+ids.length:listCounts(current)
+    }
+    let queued=0
+    box.onchange=()=>{
+      const checked=box.checked
+      queued++
+      label.setAttribute('aria-busy','true')
+      enqueue(async()=>{
+        try{
+          await apply(updateMemberships(watch.lists,mode,ids,new Map([[list.id,checked]])))
+        }finally{
+          // Roll back a failed write without overriding a newer tap on this row.
+          queued--
+          if(!queued){
+            showMembership(watch.lists.find(l=>l.id===list.id))
+            label.removeAttribute('aria-busy')
+          }
+        }
+      })
+    }
+    showMembership(list)
+    options.append(label)
+  }
+  watch.lists.forEach(addOption)
+  create.hidden=!watch.lists.length
+  form.hidden=!create.hidden
   create.onclick=()=>{
     create.hidden=true
-    input.parentElement.hidden=false
+    form.hidden=false
     input.focus()
   }
-  input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)ok.click()}
-  function update(){
-    $('#error').hidden=true
-    const count=changes.size+Number(!!input.value.trim())
-    ok.disabled=!count
-    ok.textContent=count?action+' ('+count+')':action
+  input.oninput=()=>{
+    error.hidden=true
+    submit.disabled=!input.value.trim()
   }
-  $('.destinations .body').oninput=update
-  update()
+  form.onsubmit=e=>{
+    e.preventDefault()
+    const name=input.value.trim()
+    if(!name||submit.disabled)return
+    input.readOnly=true
+    submit.disabled=true
+    enqueue(async()=>{
+      try{
+        if(watch.lists.some(l=>listName(l).toLowerCase()===name.toLowerCase()))throw Error(copy.duplicate)
+        const list={...newList(watch.lists,name),[mode]:ids}
+        await apply([...watch.lists,list])
+        addOption(list)
+        input.value=''
+        form.hidden=true
+        create.hidden=false
+        create.focus()
+      }finally{
+        input.readOnly=false
+        submit.disabled=!input.value.trim()
+      }
+    })
+  }
 }
 function cancelWatchEdit(){
   watchRows.reset()
@@ -3447,7 +3478,7 @@ async function action(key,id){
   }
 }
 document.addEventListener('click',async e=>{
-  if(e.target===$('#modal')&&!busy)return close()
+  if(e.target===$('#modal')&&canDismissSheet())return close()
   const button=e.target.closest('button[data-action]')
   if(!button)return
   const key=button.dataset.action
