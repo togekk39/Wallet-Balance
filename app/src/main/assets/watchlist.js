@@ -84,17 +84,24 @@ export function newList(lists,name){
   while(used.has('list'+n))n++
   return {id:'list'+n,name,token:[],stock:[]}
 }
-// Only explicit changes apply, including for batches with partial membership.
+// Apply only explicit selections. A removal and an addition can leave the
+// length unchanged, so compare membership instead of the final count.
+export function editListMembers(list,mode,edits){
+  const next=new Set(list[mode])
+  let changed=false
+  for(const [id,include] of edits){
+    if(next.has(id)===include)continue
+    if(include)next.add(id)
+    else next.delete(id)
+    changed=true
+  }
+  return changed?{...list,[mode]:[...next]}:list
+}
 // Preserve untouched arrays so other lists don't restart the active price stream.
 export function updateMemberships(lists,mode,ids,changes){
   return lists.map(list=>{
     if(!changes.has(list.id))return list
-    const next=new Set(list[mode]),add=changes.get(list.id)
-    for(const id of ids){
-      if(add)next.add(id)
-      else next.delete(id)
-    }
-    return next.size===list[mode].length?list:{...list,[mode]:[...next]}
+    return editListMembers(list,mode,ids.map(id=>[id,changes.get(list.id)]))
   })
 }
 export function watchSettings(watch,{lists=watch.lists,mode=watch.mode,active=watch.current?.id}={}){

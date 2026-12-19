@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {customQuote,newList,searchWatch,updateMemberships,watchlist,watchQuote,watchSettings,watchTargets} from '../app/src/main/assets/watchlist.js'
+import {customQuote,editListMembers,newList,searchWatch,updateMemberships,watchlist,watchQuote,watchSettings,watchTargets} from '../app/src/main/assets/watchlist.js'
 import {directory,marketName} from '../app/src/main/assets/market-directory.js'
 import {quotePlan,runQuoteUpdate} from '../app/src/main/assets/quote-update.js'
 import {demo} from '../app/src/main/assets/demo.js'
@@ -26,6 +26,16 @@ test('multi-list additions append missing items once without changing the active
   assert.equal(edited[2],last)
   assert.equal(updateMemberships(edited,'stock',['stock:AMD'],changes)[0],edited[0])
   assert.deepEqual(lists,saved)
+})
+
+test('stock edits preserve order and token membership even when replacing as many as they remove',()=>{
+  const list={...newList([],'Tech'),token:['coin:bitcoin'],stock:['stock:TSM','stock:NVDA','stock:AMD']}
+  const edits=new Map([['stock:NVDA',false],['stock:COST',true]])
+  const next=editListMembers(list,'stock',edits)
+  assert.deepEqual(next.stock,['stock:TSM','stock:AMD','stock:COST'])
+  assert.equal(next.token,list.token)
+  assert.equal(editListMembers(next,'stock',edits),next)
+  assert.deepEqual(list.stock,['stock:TSM','stock:NVDA','stock:AMD'])
 })
 
 test('membership spans all lists and distinguishes tickers, issuer tokens and same-symbol chains',()=>{

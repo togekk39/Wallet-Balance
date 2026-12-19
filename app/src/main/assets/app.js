@@ -4,7 +4,7 @@ import {orderView} from './order-view.js'
 import {pullToRefresh} from './pull.js'
 import {portals,bulletinFeed} from './bulletins.js'
 import {benchmarks,indexFeed} from './indices.js'
-import {companies,customQuote,newList,searchWatch,updateMemberships,watchlist,watchQuote,watchSettings,watchTargets} from './watchlist.js'
+import {companies,customQuote,editListMembers,newList,searchWatch,updateMemberships,watchlist,watchQuote,watchSettings,watchTargets} from './watchlist.js'
 import {marketName} from './market-directory.js'
 import {bindWatchTabs} from './watch-tabs.js'
 import {bindWatchRows} from './watch-rows.js'
@@ -911,20 +911,21 @@ function watchIdentity(a,{manual=false,download=false}={}){
   return mark(a,download)+`<span class="stretch"><strong dir="auto">${esc(a.symbol)}</strong><small dir="auto">${esc(detail)}</small></span>`
 }
 const watchLabel=mode=>mode==='stock'?uiText('股票'):uiText('代幣')
+const editWatchLabel=mode=>uiText('編輯')+(locale.startsWith('zh')?'':' ')+watchLabel(mode)
 const watchGlyph=saved=>icon(saved?'check':'plus',20)
 function watchButton(a,copy=watchText(),target){
   // Portfolio equities share the public ticker. Tokens keep their chain or CoinGecko ID.
   const id=a.equity?'stock:'+a.symbol:a.id
   const saved=(target?.members||watch.savedIds).has(id)
-  const label=target?(saved?copy.added:copy.add)+' · '+target.name:copy.title
-  const behavior=target?(saved?'disabled':''):'aria-haspopup="dialog"'
+  const label=target?(saved?copy.remove:copy.add)+' · '+target.name:copy.title
+  const behavior=target?'':'aria-haspopup="dialog"'
   return `<button type="button" class="pickAction" ${attr('watchChoose',id)} ${behavior}
     aria-pressed="${saved}" aria-label="${esc(label+' · '+a.symbol)}">${watchGlyph(saved)}</button>`
 }
 function marketResult(a,copy,{quoted=false,manual=false,download=false,target}={}){
   const detail=quoted?row(a,'market'):btn(a.publicQuote?'watch':'asset',watchIdentity(a,{manual,download}),a.id,'watchChoice')
-  const batch=route().batch,added=target?.members.has(a.id)
-  const pick=batch?`<button type="button" class="batchPick" ${attr('watchPick',a.id)} aria-pressed="${added||batch.has(a.id)}" ${added?'disabled':''}
+  const batch=route().batch,checked=batch?.get(a.id)??target?.members.has(a.id)??false
+  const pick=batch?`<button type="button" class="batchPick" ${attr('watchPick',a.id)} aria-pressed="${checked}"
     aria-label="${esc(copy.multi+' · '+a.symbol)}">${icon('check',16)}</button>`:''
   return `<div class="marketResult">${pick}${detail}${batch&&target?'':watchButton(a,copy,target)}</div>`
 }
@@ -952,15 +953,15 @@ function browseRows(){
   const {id:mode,limit=40,batch,direct}=route(),copy=watchText()
   const list=browseList(),saved=new Set((list||watch.current)?.[mode])
   const target=list&&{name:listName(list),members:saved}
-  // A selected stock may already have been added from its detail page.
-  const count=batch&&target?[...batch].filter(id=>!saved.has(id)).length:batch?.size
+  // A stock's membership can also change from its detail page during selection.
+  const count=batch&&target?[...batch].filter(([id,checked])=>saved.has(id)!==checked).length:batch?.size
   // Keep suggestions in place as the user adds successive stocks.
   const catalog=direct?.catalog||watch.catalog[mode]
   const {items,manual,more}=searchWatch(catalog,mode,query,{saved:direct?.initial||saved,limit,extra:matches})
   if(manual)items.push(manual)
   const actions=`<div class="between browseActions">
     ${btn('watchBatch',batch?icon('close',17)+uiText('關閉'):copy.multi,'','textbtn')}
-    ${batch?`<button type="button" ${attr('watchBatchAdd')} class="pill" ${count?'':'disabled'}>${copy.add} (${count})</button>`:''}</div>`
+    ${batch?`<button type="button" ${attr('watchBatchAdd')} class="pill" ${count?'':'disabled'}>${target?uiText('完成'):uiText('編輯')} (${count})</button>`:''}</div>`
   const choices=items.map(a=>marketResult(a,copy,{target,manual:a===manual,
     download:!query.trim()&&catalog.has(a.id)})).join('')
   return actions+(choices||noMatches(uiText('標的')))+(more?btn('watchMore',uiText('顯示更多'),'','soft'):'')
@@ -968,7 +969,7 @@ function browseRows(){
 function browse(){
   const mode=route().id,list=browseList()
   const placeholder=mode==='stock'?watchText().ticker:uiText('名稱')+' / '+uiText('代號')+' / CoinGecko ID'
-  const name=list?`<span class="instrumentName">${watchText().add} ${watchLabel(mode)}<small dir="auto">${esc(listName(list))}</small></span>`:watchLabel(mode)
+  const name=list?`<span class="instrumentName">${editWatchLabel(mode)}<small dir="auto">${esc(listName(list))}</small></span>`:watchLabel(mode)
   return header(name,true)+searchField(placeholder)+`<div id="results">${browseRows()}</div>`
 }
 function watchAccess(items){
@@ -986,7 +987,7 @@ function marketRows(){
   const results=items.filter(a=>!search||search.selected.has(a.id)).map(a=>watchItem(a.id))
   if(!results.length){
     if(search)return search.html||(matchingIndices().length?'':noMatches(uiText('標的')))
-    return emptyView(icon('list',24)+copy.empty,btn('watchAdd',icon('plus',17)+copy.add+' '+watchLabel(watch.mode),'','soft'))
+    return emptyView(icon('list',24)+copy.empty,btn('watchAdd',icon('pen',17)+editWatchLabel(watch.mode),'','soft'))
   }
   const quote=stock&&state.equityLive
   const change=quote?copy.close:'24h '+uiText('漲跌')
@@ -1020,7 +1021,7 @@ function watchHeader(copy){
     </div>
     <div class="watchTools">
       <button type="button" ${attr('watchLists')} aria-haspopup="dialog" class="quiet">${icon('list',18)}${copy.manage}</button>
-      ${btn('watchAdd',icon('plus',17)+copy.add,'','pill')}
+      ${btn('watchAdd',icon('pen',17)+uiText('編輯'),'','pill')}
     </div>
   </div>`
 }
@@ -1143,7 +1144,11 @@ function moveItem(draft,{id,action}){
 function chooseWatchLists(ids,clearBatch=false){
   const apply=lists=>saveWatch({lists},{keepView:true,clearBatch})
   const list=browseList()
-  if(list)return apply(updateMemberships(watch.lists,route().id,ids,new Map([[list.id,true]])))
+  if(list){
+    const {id:mode,batch}=route()
+    const edits=clearBatch?batch:[[ids[0],!list[mode].includes(ids[0])]]
+    return apply(watch.lists.map(l=>l===list?editListMembers(list,mode,edits):l))
+  }
   const copy=watchText(),items=ids.map(watchEntry),mode=items[0].equity?'stock':'token'
   const subject=items.length===1?watchIdentity(items[0]):esc(items.map(a=>a.symbol).join(' · '))
   sheet(copy.title,`<div class="watchChoice subject">${subject}</div>
@@ -3325,7 +3330,7 @@ async function action(key,id){
     case 'stopIndices':await indexAccess('no');close();render();break
     case 'start':return start()
     case 'watchAdd':{
-      // "Show more" passes a mode. Only the list's own Add button has a destination.
+      // "Show more" passes a mode. Only the stock list editor has a fixed destination.
       const direct=!id&&watch.mode==='stock'&&watch.current?
         {listId:watch.current.id,catalog:watch.catalog.stock,initial:new Set(watch.current.stock)}:null
       return navigate('browse',id||watch.mode,false,{direct})
@@ -3336,17 +3341,19 @@ async function action(key,id){
       $('#results').innerHTML=browseRows()
       break
     case 'watchBatch':
-      route().batch=route().batch?null:new Set()
+      route().batch=route().batch?null:new Map()
       $('#results').innerHTML=browseRows()
       break
     case 'watchPick':{
-      const batch=route().batch
-      if(batch.has(id))batch.delete(id)
-      else batch.add(id)
+      const {batch,id:mode}=route()
+      const member=browseList()?.[mode].includes(id)??false
+      const checked=batch.get(id)??member
+      if(checked===member)batch.set(id,!checked)
+      else batch.delete(id)
       $('#results').innerHTML=browseRows()
       break
     }
-    case 'watchBatchAdd':return chooseWatchLists([...route().batch],true)
+    case 'watchBatchAdd':return chooseWatchLists([...route().batch.keys()],true)
     case 'watchCancel':return cancelWatchEdit()
     case 'watchDone':return saveWatchOrder()
     case 'watchLists':return watchLists()
