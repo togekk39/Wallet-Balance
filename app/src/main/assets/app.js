@@ -212,8 +212,9 @@ window.goBack=()=>{
   return false
 }
 
+const refreshButton=()=>ib('refresh','sliders',uiText('更新資料與設定'))
 function header(name='',sub=false,extra=''){
-  const badge=personal()?ib('refresh','sliders',uiText('更新資料與設定')):
+  const badge=personal()?refreshButton():
     sub?'':btn('add',icon('plus',16)+uiText('新增地址'),'','pill')
   const logo=`<span class="brand">${brand}Luma</span>${personal()?'':btn('start',uiText('示範'),'','sample',uiText('示範帳戶'))}`
   return `<header>${sub?ib('back','back',uiText('返回')):''}<div class="stretch">${name?`<h1>${name}</h1>`:logo}</div>
@@ -232,7 +233,7 @@ function summary(current,initial,t,kind,shortRange=false,end=current,zoomed=fals
   return `${headline(text)}
     <div class="gain">${!price&&concealed?'':diff}<span>${diff?label:t?dt(t):uiText('尚無足夠歷史資料')}</span></div>`
 }
-const chartKey=()=>JSON.stringify([route().page,route().id,cur,span,watchScreen()?watch.mode:state.stockView,state.equityLive,watchScreen()?watch.current?.id:null,
+const chartKey=()=>JSON.stringify([route().page,route().id,cur,span,watchScreen()?watch.mode:state.stockView,state.equityLive,route().page==='market'?watch.current?.id:null,
   ['asset','equity'].includes(route().page)?metric:'value'])
 const requestedDays=()=>route().zoom?.key===chartKey()?route().zoom.days:span
 const customWindow=()=>route().zoom?.key===chartKey()&&!!chartDetail?.viewport.base
@@ -740,7 +741,7 @@ function equityHint(a){
 }
 function equityDetail(a){
   const modes=[['price',uiText('價格')],['value',uiText('持倉市值')],['qty',uiText('股數')]]
-  return header(instrumentTitle(a),true)+priceSwitch()+
+  return instrumentHeader(a)+priceSwitch()+
     metricSwitch(modes)+graph(a,metric)+equityHint(a)+title(uiText('合併持倉'))+
     `<div class="stats double">${stat(uiText('持倉市值'),money(a.value))}${stat(uiText('等值股數'),amount(a.qty))}${holdingCost(a)}</div>`+
     issuerPrices(a)+
@@ -909,15 +910,19 @@ function watchIdentity(a,{manual=false,download=false}={}){
   return mark(a,download)+`<span class="stretch"><strong dir="auto">${esc(a.symbol)}</strong><small dir="auto">${esc(detail)}</small></span>`
 }
 const watchLabel=mode=>mode==='stock'?uiText('股票'):uiText('代幣')
+function watchButton(a,copy=watchText()){
+  // Portfolio equities share the public ticker. Tokens keep their chain or CoinGecko ID.
+  const id=a.equity?'stock:'+a.symbol:a.id
+  return `<button type="button" class="pickAction" ${attr('watchChoose',id)} aria-haspopup="dialog"
+    aria-label="${esc(copy.addTo+' · '+a.symbol)}">${icon('plus',20)}</button>`
+}
 function marketResult(a,copy,{quoted=false,manual=false,download=false,saved=false}={}){
   const detail=quoted?row(a,'market'):btn(a.publicQuote?'watch':'asset',
     watchIdentity(a,{manual,download})+(saved?`<small class="added">${copy.added}</small>`:''),a.id,'watchChoice')
   const batch=route().batch
   const pick=batch?`<button type="button" class="batchPick" ${attr('watchPick',a.id)} aria-pressed="${batch.has(a.id)}"
     aria-label="${esc(copy.multi+' · '+a.symbol)}">${icon('check',16)}</button>`:''
-  return `<div class="marketResult">${pick}${detail}
-    <button type="button" class="pickAction" ${attr('watchChoose',a.id)} aria-haspopup="dialog"
-      aria-label="${esc(copy.addTo+' · '+a.symbol)}">${icon('plus',20)}</button></div>`
+  return `<div class="marketResult">${pick}${detail}${watchButton(a,copy)}</div>`
 }
 function marketSearch(copy){
   const groups=[watch.mode,watchStock()?'token':'stock'].map(mode=>{
@@ -1011,15 +1016,13 @@ function watchHeader(copy){
 function market(){
   const copy=watchText(),current=watch.current
   const panel=current?`role="tabpanel" aria-labelledby="watchTab-${esc(current.id)}"`:''
-  return '<div class="marketHead">'+header(uiText('行情'),false,btn('chains',icon('layers',17)+uiText('區塊鏈'),'','pill')+ib('refresh','sliders',uiText('更新資料與設定')))+
+  return '<div class="marketHead">'+header(uiText('行情'),false,btn('chains',icon('layers',17)+uiText('區塊鏈'),'','pill')+refreshButton())+
     searchField(uiText('搜尋股票、代幣或發行商'))+
     `<section id="indices">${indexPanel()}</section>`+viewSwitch()+
     (current?watchHeader(copy):'')+`</div><div id="results" ${panel}>${marketRows()}</div>`
 }
 function watchDetail(a){
-  const subtitle=a.equity?watchDescription(a):a.coingecko
-  const name=mark(a)+`<span class="instrumentName">${esc(a.symbol)}<small>${esc(subtitle)}</small></span>`
-  return header(name,true)+(a.equity?priceSwitch():'')+watchAccess([a])+graph(a,'price')+
+  return instrumentHeader(a)+(a.equity?priceSwitch():'')+watchAccess([a])+graph(a,'price')+
     (a.equity?equityHint(a)+issuerPrices(a):note(personal()?'CoinGecko · '+esc(a.coingecko):uiText('示範帳戶使用模擬行情')))+
     (a.members?.length?title(uiText('股票代幣'))+a.members.map(m=>row(m,'market')).join(''):'')
 }
@@ -1029,6 +1032,9 @@ async function saveWatch(patch,{keepSearch=false,clearBatch=false}={}){
   const changed=switched||next.active!==watch.current?.id||
     next.lists.find(l=>l.id===next.active)?.[next.mode]!==watch.current?.[next.mode]
   await save({watchlist:next},false)
+  watch=watchlist(model.assets,next,!personal())
+  // List membership doesn't change the open instrument, chart or live subscription.
+  if(['watch','asset','equity'].includes(route().page))return close()
   if(clearBatch)delete route().batch
   if(watchRows.editing)watchRows.reset()
   if(changed){
@@ -1037,7 +1043,6 @@ async function saveWatch(patch,{keepSearch=false,clearBatch=false}={}){
     stopStockStream()
     if(!keepSearch)query=''
   }
-  watch=watchlist(model.assets,next,!personal())
   if(switched&&stockAccess()&&state.equityLive&&!state.stockView)await allowPrices()
   close()
   render()
@@ -1307,9 +1312,11 @@ function tradeSheet(mint,signature){
     approve('solana',undefined,{review:{signature,mint}}).catch(fail)
   }
 }
-function instrumentTitle(a){
-  const label=[company(a),a.equity?uiText('合併持倉'):a.instrument?.issuer||names[a.chain]].filter(Boolean)
-  return mark(a)+`<span class="instrumentName">${esc(a.symbol)}<small>${esc(label.join(' · '))}</small></span>`
+function instrumentHeader(a){
+  const subtitle=a.publicQuote?(a.equity?watchDescription(a):a.coingecko):
+    [company(a),a.equity?uiText('合併持倉'):a.instrument?.issuer||names[a.chain]].filter(Boolean).join(' · ')
+  const name=mark(a)+`<span class="instrumentName">${esc(a.symbol)}<small>${esc(subtitle)}</small></span>`
+  return header(name,true,(personal()?refreshButton():'')+watchButton(a))
 }
 let notices
 const currentChain=()=>route().page==='chain'?route().id:
@@ -1565,7 +1572,7 @@ function editCost(a){
 function detail(a){
   const trades=a.chain==='solana'?tokenMovements(personal()?state.rows:example.rows,a.mint):[]
   const modes=[['price',uiText('價格')],['value',uiText('持倉市值')],['qty',uiText('數量')]]
-  return header(instrumentTitle(a),true)+
+  return instrumentHeader(a)+
     metricSwitch(modes)+graph(a,metric)+
     title(uiText('我的持倉'),personal()?link('quantity',uiText('編輯'),a.id):'')+
     `<div class="stats double">${stat(uiText('持倉市值'),money(a.value))}${stat(uiText('持有數量'),amount(a.qty))}

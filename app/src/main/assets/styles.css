@@ -368,6 +368,8 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 @media(max-width:374px){
  .label{gap:3px}.big{letter-spacing:-1.35px}
  .instrumentName{font-size:17px}
+ header:has(.pickAction) h1{gap:5px}
+ header:has(.pickAction) .mark{width:32px;height:32px}
  header{gap:5px;height:60px}header .iconbtn{width:38px;height:38px}
  header>.stretch{gap:5px}.sample{padding:0 2px;white-space:nowrap}
  .tabs.compact button{min-width:45px}
@@ -647,8 +649,10 @@ html:not(:lang(zh)) .walletStatus{flex-wrap:wrap}
 .marketResult{gap:8px}
 .marketResult .added{color:var(--green);max-width:28%}
 .marketResult :is(.spark,.nospark){display:none}
-.marketResult .pickAction,.batchPick{flex:none;width:44px;min-height:44px;color:var(--blue)}
+.pickAction,.batchPick{flex:none;width:44px;min-height:44px;color:var(--blue)}
 .pickAction svg{background:var(--wash);padding:8px;width:36px;height:36px;border-radius:50%}
+header .pickAction{margin-inline-end:-4px}
+header .pickAction svg{width:40px;height:40px;padding:9px}
 .batchPick svg{height:22px;width:22px;padding:2px;border-radius:50%;border:1px solid var(--muted);stroke:transparent}
 .batchPick[aria-pressed=true] svg{background:var(--accent);border-color:var(--accent);stroke:white}
 .marketChoices .heading{margin:10px 0 0;min-height:35px}

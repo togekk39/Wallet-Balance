@@ -77,6 +77,12 @@ async function run(){
         assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0,code+' market search')
         await click('clearQuery')
         assert.deepEqual(requests,[],code+' searching must not download logo packs')
+        await page.locator('.watchRow [data-action=watch][data-id="stock:NVDA"]').click()
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0,code+' stock detail')
+        await page.locator('header [data-action=watchChoose]').click()
+        assert(await page.isChecked('.destination input:disabled'),code+' stock already added')
+        await click('close')
+        await click('back')
         await click('watchLists')
         const fits=()=>page.locator('.sheet').evaluate(sheet=>sheet.scrollWidth<=sheet.clientWidth&&
           sheet.querySelector('.body').scrollWidth<=sheet.querySelector('.body').clientWidth)
