@@ -1,6 +1,7 @@
 import {tickerPattern} from './equities.js'
 import {canonicalId,tokenSymbols} from './quotes.js'
 import {usesDirectPrice} from './price-assets.js'
+import {osmosisKey,osmosisMarkets,osmosisDepth} from './osmosis-book.js'
 
 // Never infer a pair from a display symbol or use the underlying stock's
 // liquidity for a token. Only the canonical public symbol leaves the screen.
@@ -10,6 +11,13 @@ export function bookKey(asset){
   const symbol=tokenSymbols.get(canonicalId(asset.coingecko))
   if(!symbol||symbol.endsWith('on')||asset.instrument&&!symbol.endsWith('x'))return ''
   return 'token:'+symbol
+}
+
+// Osmosis holdings and public OSMO open on their on-chain book. Other
+// instruments keep their usual USD venue unless the user switches markets.
+export function bookMarkets(asset){
+  const usd=bookKey(asset),osmo=osmosisKey(asset)
+  return (asset.chain==='osmosis'||osmo==='osmo:uosmo'?[osmo,usd]:[usd,osmo]).filter(Boolean)
 }
 
 function decimal(value){
@@ -73,13 +81,42 @@ export function parseBook(key,packet){
 // for the same symbol opened again. Backoff is shared across a venue.
 export function bookFeed(request,changed){
   const cooldown=new Map()
-  let current,timer
+  let current,timer,markets,expires=0
+  async function osmosis(view){
+    if(!markets||Date.now()>=expires){
+      const rows=await request('osmo:markets')
+      if(view!==current)return null
+      markets=osmosisMarkets(rows)
+      expires=Date.now()+600000
+    }
+    const market=markets.get(view.key.slice(5))
+    if(!market)return null
+    // Only the public numeric pool ID crosses the bridge, never the local key.
+    const packet=await request('osmo:'+market.id)
+    return osmosisDepth(market,packet)
+  }
+  async function download(view,stock){
+    if(view.key.startsWith('osmo:'))return osmosis(view)
+    let packet
+    try{
+      packet=await request(view.source)
+    }catch(error){
+      // A refused BZX request switches only this view to Nasdaq L1.
+      // Never start a second request after leaving, or during Retry-After.
+      if(view!==current||!stock||view.source!==view.key||error.status!==403||error.retryAfterMs>0)throw error
+      view.book=null
+      view.source='nasdaq:'+view.key.slice(6)
+      changed()
+      packet=await request(view.source)
+    }
+    view.reload=stock&&Number.isSafeInteger(packet?.reload)?packet.reload:0
+    return parseBook(view.source,packet)
+  }
   async function refresh(){
     const view=current
     if(!view||view.loading)return
     clearTimeout(timer)
-    const stock=view.key.startsWith('stock:')
-    const venue=stock?'stock':'token'
+    const venue=view.key.split(':')[0]
     let delay=5000
     const until=cooldown.get(venue)||0
     if(until>Date.now()){
@@ -95,29 +132,19 @@ export function bookFeed(request,changed){
     view.error=''
     changed()
     try{
-      let packet
-      try{
-        packet=await request(view.source)
-      }catch(error){
-        // A refused BZX request switches only this view to Nasdaq L1.
-        // Never start a second request after leaving, or during Retry-After.
-        if(view!==current||!stock||view.source!==view.key||error.status!==403||error.retryAfterMs>0)throw error
-        view.book=null
-        view.source='nasdaq:'+view.key.slice(6)
-        changed()
-        packet=await request(view.source)
-      }
-      const book=parseBook(view.source,packet)
+      const book=await download(view,venue==='stock')
+      if(view!==current)return
       view.time=Date.now()
       view.book=book
       view.error=book?'':'unsupported'
       if(!book)return
       if(!book.bids.length&&!book.asks.length)delay=30000
-      if(stock&&Number.isSafeInteger(packet.reload))delay=Math.min(300000,Math.max(delay,packet.reload))
+      if(view.reload)delay=Math.min(300000,Math.max(delay,view.reload))
     }catch(error){
       view.book=null
       view.status=error.status
       view.error=error.status===404?'unsupported':'failed'
+      if(venue==='osmo'&&error.status===404)markets=null
       if(error.status===429||error.retryAfterMs>0){
         delay=Math.min(2147483647,Math.max(5000,error.retryAfterMs||60000))
         view.retry=Date.now()+delay

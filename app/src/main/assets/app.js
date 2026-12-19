@@ -1,7 +1,7 @@
 import {uiText,watchText,bookText,cancelQuoteLabel,locale,packs,languages,launchLabel,launchQuotesLabel,returnQuotesLabel,launchHintText,costWarning,applyLanguage,receiptText,stockText,stockNewsText,streamNotice} from './language.js'
 import {observeLogos} from './lazy-logos.js'
 import {orderView} from './order-view.js'
-import {bookKey,bookFeed} from './order-book.js'
+import {bookKey,bookMarkets,bookFeed} from './order-book.js'
 import {bookView} from './order-book-view.js'
 import {pullToRefresh} from './pull.js'
 import {portals,bulletinFeed,isStockNews} from './bulletins.js'
@@ -33,7 +33,7 @@ const ticker={...companies,SOL:'Solana',ETH:'Ethereum',BTC:'Bitcoin'}
 const $=s=>document.querySelector(s)
 const day=86400000, spans={1:'1日',7:'1週',30:'1月',90:'3月',365:'1年',999:'全部'}
 const blank='fiat: [USD, TWD, EUR]\ninclude_sol_stake: false\ninclude_spl: true\nsolana:\n  addresses: []\n  tokens: {}\n'
-const empty=raw=>({raw,solanaNodes:[],solanaAuto:null,solanaDirectory:[],approvals:{},cooldowns:{},rows:[],costExclusions:[],review:null,splChecked:0,holdings:{},nativeDetails:{},supplement:{},costs:{},sync:{},dates:{},receipts:{},folder:'',watchlist:null,online:false,chainQuotes:false,orderBooks:false,stockView:false,equityLive:false,equityApproved:false})
+const empty=raw=>({raw,solanaNodes:[],solanaAuto:null,solanaDirectory:[],approvals:{},cooldowns:{},rows:[],costExclusions:[],review:null,splChecked:0,holdings:{},nativeDetails:{},supplement:{},costs:{},sync:{},dates:{},receipts:{},folder:'',watchlist:null,online:false,chainQuotes:false,orderBooks:false,osmosisBooks:false,stockView:false,equityLive:false,equityApproved:false})
 const known=Number.isFinite
 let state, cache, cfg, model, watch, example, cur, stack=[{page:'home'}], span=30, metric='price', sort='value', query='', concealed=false
 let sheetAction, busy=false, activeSync, syncResult, timer, scrubbing, refreshEpoch=0, pendingPrice=null
@@ -59,7 +59,7 @@ const allowPrices=()=>{
   const stocks=stockPermission()
   if(!chainMode()&&!booksOn())return call('allow',stocks?'stocks':'yes')
   const assets=chainMode()?priceTargets(model.assets,true).assets||[]:undefined
-  return call('allow',JSON.stringify({stocks,assets,orderBooks:booksOn()}))
+  return call('allow',JSON.stringify({stocks,assets,orderBooks:booksOn(),osmosisBooks:booksOn()&&state.osmosisBooks===true}))
 }
 const fmt=(v,min=2,max=min)=>known(v)?v.toLocaleString('en-US',{minimumFractionDigits:min,maximumFractionDigits:max}):'—'
 const amount=v=>known(v)&&v!==0&&Math.abs(v)<1e-8?v.toLocaleString('en-US',{maximumSignificantDigits:6}):fmt(v,0,9)
@@ -116,7 +116,7 @@ async function save(patch,repaint=true){
     stopStockStream()
     await stopQuotes()
   }
-  const preferencesOnly=Object.keys(patch).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','orderBooks','costExclusions','watchlist'].includes(k))
+  const preferencesOnly=Object.keys(patch).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','orderBooks','osmosisBooks','costExclusions','watchlist'].includes(k))
   if(activeSync&&preferencesOnly){
     // Patch the latest encrypted snapshot without writing stale wallet data.
     await call('display',JSON.stringify(patch))
@@ -748,14 +748,25 @@ function equityHint(a){
 const books=bookFeed(async key=>JSON.parse(await call('orderBook',key)),paintBook)
 function bookPanel(a){
   if(route().page!=='watch'&&metric!=='price')return ''
-  const key=bookKey(a)
-  if(key&&booksOn())return `<section class="orderBook" data-book="${esc(key)}"></section>`
-  const view=personal()?{disabled:true}:{demo:true,book:example.book(a)}
-  return `<section class="orderBook">${bookView(key,view)}</section>`
+  if(!personal())return `<section class="orderBook">${bookView(bookKey(a),{demo:true,book:example.book(a)})}</section>`
+  const markets=bookMarkets(a)
+  const key=markets.find(k=>k.startsWith(route().bookVenue+':'))||markets[0]||''
+  if(!key||!booksOn())return `<section class="orderBook">${bookView(key,{disabled:true})}</section>`
+  // Older previews only asked for the USD venues. Require confirmation
+  // before sending a request to the new host, even when those books are on.
+  const ask=key.startsWith('osmo:')&&state.osmosisBooks!==true
+  const target=ask?'':` data-book="${esc(key)}"`
+  const intro=ask?bookView(key,{disabled:true},markets.length>1):''
+  if(markets.length===1)return `<section class="orderBook"${target}>${intro}</section>`
+  const label=bookText().title
+  const tabs=markets.map(k=>toggle('bookVenue',k.split(':')[0],k.startsWith('osmo:')?'Osmosis':'Kraken',key===k)).join('')
+  return `<section class="orderBook"><div class="heading"><h2>${label}</h2>
+    <div class="tabs compact" role="group" aria-label="${label}">${tabs}</div></div>
+    <div class="bookMarket"${target}>${intro}</div></section>`
 }
 function paintBook(){
   const node=$('[data-book]')
-  if(node)node.innerHTML=bookView(node.dataset.book,books.snapshot||{offline:true})
+  if(node)node.innerHTML=bookView(node.dataset.book,books.snapshot||{offline:true},node.classList.contains('bookMarket'))
 }
 function syncBook(){
   const key=$('[data-book]')?.dataset.book
@@ -766,12 +777,14 @@ function syncBook(){
 window.addEventListener('online',syncBook)
 window.addEventListener('offline',syncBook)
 document.addEventListener('visibilitychange',syncBook)
-function bookSettings(){
+function bookSettings(venue){
   if(!personal())return
-  const copy=bookText(),enabled=booksOn()
+  const copy=bookText(),enabled=booksOn()&&(venue!=='osmo'||state.osmosisBooks===true)
   const apply=async()=>{
     const opening=!state.online
-    await save(opening?{online:true,orderBooks:true}:{orderBooks:!enabled},false)
+    const settings={orderBooks:!enabled,osmosisBooks:!enabled}
+    if(opening)settings.online=true
+    await save(settings,false)
     if(opening)derive()
     await allowPrices()
     close()
@@ -2784,7 +2797,7 @@ function prices(){
     actionRow('legacyPrices','market',copy.legacy,copy.only,'',!routed?icon('check'):'')+
     (routed?actionRow('jupiterKey','sliders',copy.key):'')+
     actionRow('compareKey','sliders',copy.compareKey,keyStatus)+
-    actionRow('bookSettings','list',bookText().title,uiText(booksOn()?'已開啟':'已關閉')+' · Cboe BZX / Nasdaq / Kraken')+
+    actionRow('bookSettings','list',bookText().title,uiText(booksOn()?'已開啟':'已關閉')+' · Cboe BZX / Nasdaq / Kraken / Osmosis')+
     actionRow('sourceReport','info',copy.sources)+
     (state.equityApproved?actionRow('disableStocks','offline',uiText('撤回股票報價授權'),uiText('改用各發行商的代幣均價')):'')+
     actionRow('disable','offline',uiText('關閉公開行情'),uiText('保留本機價格與走勢'))+
@@ -3554,7 +3567,8 @@ async function action(key,id){
     case 'syncAll':return approve()
     case 'syncOne':return chooseChain()
     case 'prices':return prices()
-    case 'bookSettings':return bookSettings()
+    case 'bookSettings':return bookSettings(id)
+    case 'bookVenue':route().bookVenue=id;render();break
     case 'refreshBook':books.refresh();break
     case 'routePrices':return selectProvider(true)
     case 'legacyPrices':return selectProvider(false)
@@ -3562,7 +3576,7 @@ async function action(key,id){
     case 'sourceReport':return sheet(marketCopy().sources,sourceReport())
     case 'fetch':close();updateMarkets();break
     case 'disableStocks':return changeView({equityLive:false,equityApproved:false})
-    case 'disable':await stopQuotes();++refreshEpoch;await call('allow','no');await save({online:false,equityLive:false,equityApproved:false,chainQuotes:false,orderBooks:false});close();notify(uiText('公開行情已關閉'));break
+    case 'disable':await stopQuotes();++refreshEpoch;await call('allow','no');await save({online:false,equityLive:false,equityApproved:false,chainQuotes:false,orderBooks:false,osmosisBooks:false});close();notify(uiText('公開行情已關閉'));break
     case 'clear':return confirmBox(uiText('清除本機資料？'),uiText('將永久刪除設定、持倉、交易紀錄和價格快取。已匯出的檔案不受影響。'),uiText('永久清除'),async()=>{
       stopIndexStream();stopStockStream();await stopQuotes();++refreshEpoch;await call('syncForget');feed=null;notices.chain=notices.stock=null;await call('clear');setCompareEnabled(false);clearDock();state=empty('');cache={};derive();navigate('home','',true)
     },'danger')

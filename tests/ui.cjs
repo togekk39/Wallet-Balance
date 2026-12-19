@@ -56,6 +56,7 @@ async function run(){
    if(op==='orderBook'){
      const grant=records.findLast(([name])=>name==='allow')[1]
      assert.equal(JSON.parse(grant).orderBooks,true)
+     if(v.startsWith('osmo:'))assert.equal(JSON.parse(grant).osmosisBooks,true)
      const reply=await bookReply(v)
      return reply.status?reply:JSON.stringify(reply)
    }
@@ -243,7 +244,7 @@ async function run(){
    if(op==='display'){
      assert(session)
      display={...display,...JSON.parse(value)}
-     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','orderBooks','costExclusions','watchlist'].includes(k)))
+     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','orderBooks','osmosisBooks','costExclusions','watchlist'].includes(k)))
      store.profile=JSON.stringify({...JSON.parse(store.profile),...display})
      return ''
    }
@@ -2160,7 +2161,7 @@ solana:
    await load()
    await click('asset','solana:'+mint)
    await click('bookSettings')
-   assert.match(await p.innerText('#modal'),/Cboe BZX.*Kraken.*Nasdaq.*IP.*CoinGecko/)
+   assert.match(await p.innerText('#modal'),/Cboe BZX.*Kraken.*Osmosis.*Nasdaq.*IP.*CoinGecko/)
    await click('close')
    assert.deepEqual(calls,[])
    await click('bookSettings');await click('ok')
@@ -2198,11 +2199,59 @@ solana:
    assert.equal(calls.length,7)
    await click('wallet');await click('prices');await click('bookSettings');await click('ok')
    assert.equal(JSON.parse(store.profile).orderBooks,false)
+   assert.equal(JSON.parse(store.profile).osmosisBooks,false)
    await load();await click('market');await click('watch','stock:NVDA')
    assert.equal(calls.length,7)
    assert.deepEqual(errors,[])
    Object.assign(store,saved)
    console.log('PASS: consent, revocation, token and equity books, watch details, unsupported asset, failure and cache isolation')
+ }
+ {
+   const saved={...store},calls=[],personalOrders=count('orders')
+   const {usdcDenoms}=await import('../app/src/main/assets/price-assets.js')
+   const tick=(tick_id,bid,ask)=>({tick_id,tick_state:{
+     bid_values:{total_amount_of_liquidity:bid},ask_values:{total_amount_of_liquidity:ask}}})
+   bookReply=key=>{
+     calls.push(key)
+     if(key==='osmo:markets')return [{base:'uosmo',quote:usdcDenoms[0],pool_id:999}]
+     if(key==='osmo:999')return {ticks:[tick(-9000000,'350000','0'),tick(-8000000,'0','1234567'),tick(-7000000,'0','5300000')]}
+     if(key==='token:OSMO')return {error:[],result:{OSMOUSD:{bids:[['0.15','2']],asks:[]}}}
+     throw Error(key)
+   }
+   // A profile from the previous preview has not approved SQS market data.
+   const profile={...eqProfile,online:true,orderBooks:true,holdings:{osmosis:{'@native':27}},
+     raw:'fiat: [USD]\nosmosis:\n  addresses: [osmo1'+'q'.repeat(38)+']\n',
+     watchlist:{token:['coin:osmosis'],stock:[]}}
+   store.profile=JSON.stringify(profile)
+   store.prices='{}'
+   await load();await click('asset','osmosis:@native')
+   await click('bookSettings','osmo')
+   assert.match(await p.innerText('#modal'),/Osmosis.*allUSDC.*IP/)
+   assert.deepEqual(calls,[])
+   await click('close');await click('bookVenue','token')
+   assert.deepEqual(calls,['token:OSMO'])
+   await click('bookVenue','osmo');await click('bookSettings','osmo')
+   assert.deepEqual(calls,['token:OSMO'])
+   await click('ok');await p.waitForSelector('.bookDepth')
+   assert.deepEqual(calls,['token:OSMO','osmo:markets','osmo:999'])
+   assert.match(await p.innerText('.orderBook'),/OSMO \/ allUSDC/)
+   assert.deepEqual(await p.locator('.bookDepth td').allTextContents(),['3.5','0.10','0.20','1.234567','—','—','0.30','5.3'])
+   assert.match(await p.innerText('.bookSpread'),/0\.10 allUSDC/)
+   await screen('osmosis-book')
+   await click('bookVenue','token')
+   assert.match(await p.innerText('.orderBook'),/OSMO \/ USD/)
+   await click('span','1')
+   assert.deepEqual(calls,['token:OSMO','osmo:markets','osmo:999','token:OSMO'])
+   await click('market');await click('watch','coin:osmosis')
+   await p.waitForSelector('.bookDepth')
+   assert.equal(calls.at(-1),'osmo:999')
+   assert.equal(calls.filter(key=>key==='osmo:markets').length,1)
+   assert.equal(count('orders'),personalOrders)
+   assert.deepEqual(JSON.parse(store.profile).holdings,profile.holdings)
+   assert(!store.prices.includes('1.234567'))
+   assert.deepEqual(errors,[])
+   Object.assign(store,saved)
+   console.log('PASS: Osmosis real ticks, independent consent, venue switch, holdings and public search identity')
  }
 
  // Stock and currency responses can fail independently. Start each failure

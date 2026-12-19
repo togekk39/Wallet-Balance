@@ -146,7 +146,10 @@ h1 .mark{width:36px;height:36px}
  linear-gradient(to right,var(--loss) var(--ask),transparent var(--ask)) right center;background-size:calc(50% - 2px) 100%;background-repeat:no-repeat}
 .bookSpread{font-size:13px;font-weight:550;margin:6px 0 3px;color:var(--secondary)}
 .bookSpread bdi{color:var(--ink);margin-inline-start:4px}
-.orderBook>small{font-size:12px;line-height:1.65}
+.orderBook>small,.bookMarket>small{font-size:12px;line-height:1.65}
+.orderBook .bookMarket .heading{margin-bottom:0}
+.orderBook .bookMarket .iconbtn{margin-inline-start:auto}
+.orderBook .tabs.compact button{min-width:80px;padding-inline:10px;white-space:nowrap}
 @media(max-width:370px){
  .orderBook td,.orderBook th{padding-inline:2px}
  .orderBook :is(td,th):nth-child(2){padding-right:6px}
