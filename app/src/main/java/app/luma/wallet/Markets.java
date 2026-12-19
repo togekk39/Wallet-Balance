@@ -91,7 +91,7 @@ final class Markets {
         private static final String MINT="[1-9A-HJ-NP-Za-km-z]{32,44}";
         private static final String CONTRACT="0x[0-9a-f]{40}";
         private static final String DENOM="(?:uosmo|uion|ibc/[A-F0-9]{64}|factory/osmo1[a-z0-9]{38,64}/[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)";
-        private static boolean mint(String id) {
+        static boolean mint(String id) {
             if (!id.matches(MINT)) return false;
             String alphabet="123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
             java.math.BigInteger n=java.math.BigInteger.ZERO;
@@ -237,6 +237,13 @@ final class Markets {
         pace(uri.getRawAuthority(),valid);
         if (!valid.getAsBoolean()) throw new IOException();
         return fetch(uri,"");
+    }
+    // Share the Jupiter quota, but keep the optional Price V3 key and the
+    // background worker's asset grant out of the stock directory.
+    static String stockMarket(String path,BooleanSupplier valid) throws Exception {
+        pace("api.jup.ag",valid);
+        if (!valid.getAsBoolean()) throw new IOException();
+        return fetch(new URI("https://api.jup.ag/"+path),"");
     }
     static boolean validKey(String key) {
         return key!=null && key.matches("[A-Za-z0-9._~-]{8,256}");

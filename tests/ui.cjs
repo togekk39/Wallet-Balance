@@ -5,7 +5,7 @@ const root=path.join(__dirname,'..')
 const text=p=>fs.readFileSync(path.join(root,p),'utf-8')
 const store={},records=[]
 const consent={}
-let indexReply,bulletinReply,ordersReply,bookReply
+let indexReply,bulletinReply,ordersReply,bookReply,stockTokenReply
 const owner='A'.repeat(44), mint='M'.repeat(44),sig='B'.repeat(88)
 let batch=null,directoryData="",marketReply=null
 let picker='',saved='',now=Date.now(),calls=0,photo=process.env.SCREENS
@@ -35,6 +35,7 @@ async function run(){
  }
  const native=async(op,v)=>{
    records.push([op,v])
+   if(op==='stockTokens'||op==='stockTokenRoute')return stockTokenReply(op,v)
    if(op==='compareKey'){
      if(v)consent.compareKey=v==='delete'?'no':'yes'
      return consent.compareKey||'no'
@@ -2946,6 +2947,69 @@ solana:
    console.log('PASS: routing opt-in, scoped worker, unknown mint exclusion, sources and revocation')
  }
 
+
+ // Discovery is limited to the open stock, including unheld watchlist stocks.
+ {
+   const {NVDA,AAPL}=JSON.parse(text('app/src/main/assets/stock-mints.json')).tickers
+   const start=count('stockTokens')
+   const seen=[]
+   let liquid=true
+   stockTokenReply=(op,key)=>{
+     seen.push([op,key])
+     if(op==='stockTokenRoute')return key===NVDA.ondo?'no':'yes'
+     if(!key)return ''
+     if(!liquid)return '[]'
+     if(key==='AAPL')return JSON.stringify([{mint:AAPL.xstocks,symbol:'AAPLx',issuer:'xStocks',price:225,liquidity:501000}])
+     assert.equal(key,'NVDA')
+     return JSON.stringify([
+       {mint:NVDA.ondo,symbol:'NVDAon',issuer:'Ondo',price:145,liquidity:2400},
+       {mint:NVDA.backpack,symbol:'NVDA',issuer:'Backpack Securities',price:144,liquidity:1200000},
+       {mint:NVDA.xstocks,symbol:'NVDAx',issuer:'xStocks',price:144.25,liquidity:2650000}])
+   }
+   store.profile=JSON.stringify({...eqProfile,stockView:true,watchlist:{mode:'stock',stock:['stock:AAPL']}})
+   store.prices='{}'
+   marketReply=url=>url.includes('market_chart')?{prices:[]}:
+     {'nvidia-xstock':{usd:100},'nvidia-ondo-tokenized-stock':{usd:110}}
+   await p.setViewportSize({width:320,height:680})
+   await load()
+   await click('equity','equity:NVDA')
+   assert.equal(count('stockTokens'),start)
+   await click('routePrices')
+   assert.match(await p.innerText('#modal'),/Jupiter.*1 USDC/s)
+   assert.equal(count('stockTokens'),start)
+   await click('ok')
+   await p.waitForSelector('#stockTokens .stockToken')
+   await p.locator('.meanLine').filter({hasText:'105.00'}).waitFor()
+   await p.waitForSelector('#quoteDock',{state:'hidden'})
+   assert.deepEqual(await p.locator('#stockTokens .stretch small').allTextContents(),['xStocks','Backpack Securities'])
+   assert.deepEqual(seen,[['stockTokens','NVDA'],...['xstocks','backpack','ondo'].map(tag=>['stockTokenRoute',NVDA[tag]])])
+   assert.match(await p.innerText('#stockTokens'),/2,650,000.00/)
+   assert.doesNotMatch(await p.innerText('#stockTokens'),/NVDAon/)
+   assert.match(await p.innerText('.meanLine'),/105.00/)
+   assert.equal(await p.locator('[data-action=asset]').count(),2)
+   await p.locator('#stockTokens').evaluate(panel=>panel.scrollIntoView({block:'center'}))
+   await screen('verified-stock-tokens')
+   await click('stockTokenInfo',NVDA.xstocks)
+   assert.equal(await p.innerText('.tokenMint code'),NVDA.xstocks)
+   assert.match(await p.innerText('#modal'),/xStocks[\s\S]*144.25/)
+   await screen('verified-stock-mint')
+   await click('close')
+   assert(!JSON.stringify(store).includes(NVDA.backpack))
+   await click('market')
+   await click('watch','stock:AAPL')
+   await p.waitForSelector('#stockTokens .stockToken')
+   assert.match(await p.innerText('#stockTokens'),/AAPLx/)
+   assert.doesNotMatch(await p.innerText('#stockTokens'),/NVDA/)
+   liquid=false
+   await click('refreshStockTokens')
+   assert.match(await p.innerText('#stockTokens'),/目前沒有已驗證/)
+   assert.equal(await p.locator('#stockTokens .stockToken').count(),0)
+   await click('wallet')
+   await p.setViewportSize({width:400,height:860})
+   marketReply=null
+   stockTokenReply=null
+   console.log('PASS: verified stock tokens, route filtering, issuer and mint details, stock and watchlist separation')
+ }
 
  // Public indices and bulletin feeds have independent consent and never use wallet queries.
  const baseRequests=count('query'),basePrices=count('price'),baseIndices=count('indexPrice')

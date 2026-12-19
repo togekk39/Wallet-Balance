@@ -13,6 +13,7 @@ import {bindWatchRows} from './watch-rows.js'
 import {call} from './bridge.js'
 import {quotePlan,addedQuotes} from './quote-update.js'
 import {stockStream,indexStream,updateStocks,updateIndices} from './stock-stream.js'
+import {stockTokenFeed,routeLifetime} from './stock-tokens.js'
 import {priceTargets,refreshTokens} from './price-router.js'
 import {buildPortfolio, chartHoldings, tokenMovements, receiptExclusions} from './portfolio.js'
 import {stockQuote,stockIssues,refreshStocks,spreadLimit,quoteAgeDays} from './equities.js'
@@ -736,6 +737,79 @@ function issuerPrices(a){
     `<div class="observation meanLine"><span>${uiText('算術平均')}</span><strong>${money(a.average,true)}</strong></div>`+
     note(uiText('每家取一份最新有效報價，依換股比例換算。價差或相對股價偏離達 ')+spreadLimit+uiText('% 會提醒。'))
 }
+const stockTokens=stockTokenFeed(call,paintStockTokens)
+let tokenExpiry
+const tokenText=walletText
+const tokenTitle=()=>tokenText('可交易股票代幣','可交易股票代币','Tradable stock tokens')
+const liquidityLabel=()=>tokenText('流動性','流动性','Liquidity')+' (USD)'
+const tokenBasis=()=>tokenText(
+  '僅列出 mint 與發行商相符、通過 Jupiter 驗證且有流動性的代幣。以 1 USDC 試算買入及賣回，實際成交條件可能改變。',
+  '仅列出 mint 与发行商相符、通过 Jupiter 验证且有流动性的代币。以 1 USDC 试算买入及卖回，实际成交条件可能变化。',
+  'Only liquid, Jupiter-verified tokens with a matching issuer and mint. Both directions are quoted using 1 USDC. Execution terms can change.')
+const usdValue=value=>value<.01?'<0.01':fmt(value)
+function tokenPanel(ticker){
+  const section=title(tokenTitle())
+  if(!personal())return section+note(tokenText('示範帳戶不查詢交易路徑。請在個人錢包開啟分鏈報價。','示范账户不查询交易路径。请在个人钱包开启分链报价。','Route checks are off in the demo. Enable chain pricing in a personal wallet.'))
+  if(!chainMode())return section+btn('routePrices',icon('shield',18)+
+    tokenText('開啟分鏈報價以查詢已驗證代幣','开启分链报价以查询已验证代币','Enable chain pricing to check verified tokens'),'','watchAccess')
+  const market=stockTokens.view(ticker)
+  const refresh=ib('refreshStockTokens','refresh',tokenText('重新查詢股票代幣','重新查询股票代币','Refresh stock tokens'))
+  const head=title(tokenTitle(),'<span class="tokenNetwork">'+icon('shield',15)+'Solana'+(market?.loading?'':refresh)+'</span>')
+  if(navigator.onLine===false)return head+note(uiText('網路中斷或逾時'))
+  const rows=market?.rows||[]
+  const status=!market||market.expired?tokenText('請重新查詢以確認買賣路徑。','请重新查询以确认买卖路径。','Refresh to check buy and sell routes.'):
+    market.loading?tokenText('正在確認買賣路徑…','正在确认买卖路径…','Checking buy and sell routes…'):
+    market.retry>Date.now()?stampFull(market.retry)+' '+uiText('後可重試'):
+    market.retry?tokenText('可重新查詢買賣路徑。','可重新查询买卖路径。','You can check routes again.'):
+    market.failed?tokenText('部分資料無法驗證，請稍後重試。','部分数据无法验证，请稍后重试。','Some checks failed. Try again later.'):
+    !rows.length?tokenText('目前沒有已驗證且可雙向交易的代幣。','目前没有已验证且可双向交易的代币。','No verified tokens with two-way quotes right now.'):''
+  const columns='<div class="between tokenColumns"><span>'+tokenText('代幣 / 發行商','代币 / 发行商','Token / issuer')+
+    '</span><span>'+liquidityLabel()+'</span></div>'
+  return head+columns+rows.map(r=>btn('stockTokenInfo',mark({symbol:r.symbol,instrument:{ticker,issuer:r.issuer}})+
+    `<div class="stretch"><strong>${esc(r.symbol)} ${icon('check',15)}</strong><small>${esc(r.issuer)}</small></div>
+    <div class="right"><strong>${esc(usdValue(r.liquidity))}</strong></div>${icon('right',16)}`,r.mint,'asset stockToken')).join('')+
+    (status?`<p class="note" role="status">${status}</p>`:'')+
+    (rows.length?note(tokenText('Jupiter 已驗證 · 1 USDC 雙向報價','Jupiter 已验证 · 1 USDC 双向报价','Verified by Jupiter · 1 USDC two-way quotes')+
+      ' · '+new Date(rows[0].checked).toLocaleTimeString(locale,{hour:'2-digit',minute:'2-digit',hour12:false})):'')
+}
+function tradableTokens(a){
+  return `<section id="stockTokens" data-ticker="${esc(a.symbol)}">${tokenPanel(a.symbol)}</section>`
+}
+function paintStockTokens(){
+  clearTimeout(tokenExpiry)
+  const panel=$('#stockTokens')
+  if(!panel)return
+  const ticker=panel.dataset.ticker
+  panel.innerHTML=tokenPanel(ticker)
+  const market=stockTokens.view(ticker)
+  if(market&&!market.expired){
+    const now=Date.now(),expires=market.start+routeLifetime
+    const next=market.retry>now?Math.min(expires,market.retry):expires
+    tokenExpiry=setTimeout(paintStockTokens,Math.max(0,next-now))
+  }
+}
+function refreshStockTokens(force=false){
+  const panel=$('#stockTokens')
+  if(!panel||!chainMode()||document.hidden||navigator.onLine===false||window.Luma?.quoteReturnPending?.()){
+    clearTimeout(tokenExpiry)
+    stockTokens.stop()
+    if(panel&&!document.hidden)paintStockTokens()
+    return
+  }
+  stockTokens.refresh(panel.dataset.ticker,force)
+}
+window.addEventListener('offline',()=>refreshStockTokens())
+window.addEventListener('online',()=>refreshStockTokens())
+function stockTokenInfo(mint){
+  const ticker=$('#stockTokens')?.dataset.ticker
+  const token=stockTokens.view(ticker)?.rows.find(r=>r.mint===mint)
+  if(!token||!chainMode())return paintStockTokens()
+  sheet(esc(token.symbol),`<div class="observation"><span>${tokenText('發行商','发行商','Issuer')}</span><b>${esc(token.issuer)}</b></div>
+    <div class="observation"><span>${uiText('代幣價格')} (USD)</span><b>${fmt(token.price,2,token.price<1?8:2)}</b></div>
+    <div class="observation"><span>${liquidityLabel()}</span><b>${esc(usdValue(token.liquidity))}</b></div>
+    <div class="tokenMint"><small>Solana mint</small><code dir="ltr">${esc(mint)}</code></div>`+
+    note('Jupiter · '+stampFull(token.checked))+note(tokenBasis()))
+}
 function equityHint(a){
   const hint=a.source==='fallback'?uiText('未取得近期股價或匯率，暫用代幣均價。'):
     a.source==='stock'?personal()?uiText('使用 Yahoo Finance 最近成交價，行情可能延遲。'):uiText('此頁使用模擬股價。'):
@@ -800,7 +874,7 @@ function equityDetail(a){
   return instrumentHeader(a)+priceSwitch()+
     metricSwitch(modes)+graph(a,metric)+equityHint(a)+bookPanel(a)+title(uiText('合併持倉'))+
     `<div class="stats double">${stat(uiText('持倉市值'),money(a.value))}${stat(uiText('等值股數'),amount(a.qty))}${holdingCost(a)}</div>`+
-    issuerPrices(a)+
+    tradableTokens(a)+issuerPrices(a)+
     title(uiText('代幣明細'))+a.members.map(m=>btn('asset',mark(m)+
       `<div class="stretch"><strong>${esc(m.symbol)}</strong><small>${esc(m.instrument.issuer)} · ${esc(names[m.chain])}</small>
       <small>${uiText('每枚折合')} ${amount(m.instrument.ratio)} ${uiText('股')}</small></div><div class="right"><strong>${privateText(amount(m.qty))} ${uiText('枚')}</strong>
@@ -1093,8 +1167,8 @@ function market(){
 function watchDetail(a){
   return instrumentHeader(a)+(a.equity?priceSwitch():'')+watchAccess([a])+graph(a,'price')+
     (a.equity?equityHint(a):note(personal()?'CoinGecko · '+esc(a.coingecko):uiText('示範帳戶使用模擬行情')))+
-    bookPanel(a)+(a.equity?issuerPrices(a):'')+
-    (a.members?.length?title(uiText('股票代幣'))+a.members.map(m=>row(m,'market')).join(''):'')+
+    bookPanel(a)+(a.equity?tradableTokens(a)+issuerPrices(a):'')+
+    (a.members?.length?title(tokenText('估值用代幣','估值用代币','Tokens used for valuation'))+a.members.map(m=>row(m,'market')).join(''):'')+
     stockNews(a)
 }
 async function saveWatch(patch,{keepView=false,clearBatch=false}={}){
@@ -1911,6 +1985,7 @@ function render(enter=false){
   $('#main').innerHTML=`<div class="${enter?'enter':''}">${html}</div>`
   syncBook()
   if(enter&&currentBulletin())queueMicrotask(()=>refreshBulletins())
+  if(enter)refreshStockTokens()
   if(rail&&$('.rail'))$('.rail').scrollLeft=rail
   if(page==='market'&&watch.current)bindWatchTabs($('.watchTabs'),moveWatchTab,tabLeft,tabFocus)
   const current=stack[0].page
@@ -2735,19 +2810,20 @@ function sourceReport(){
   return model.assets.filter(a=>a.quoteInfo||a.qty||a.coingecko).map(tokenSource).join('')||note(uiText('尚無報價'))
 }
 async function selectProvider(chainQuotes){
-  if(!state.online||!personal())return
-  if(chainQuotes===!!state.chainQuotes)return prices()
+  if(!personal())return
+  if(chainQuotes===chainMode())return prices()
   const apply=async()=>{
     ++refreshEpoch
     await stopQuotes()
     await call('allow','no')
-    await save({chainQuotes})
+    await save({online:true,chainQuotes})
     await allowPrices()
     close()
+    refreshStockTokens()
     updateMarkets()
   }
   const copy=marketCopy()
-  if(chainQuotes)return confirmBox(copy.ask,copy.consent,copy.enable,apply)
+  if(chainQuotes)return confirmBox(copy.ask,(state.online?'':copy.also+' ')+copy.consent+' '+tokenBasis(),copy.enable,apply)
   return apply()
 }
 async function providerKey(op){
@@ -3020,7 +3096,7 @@ let deferredReturn=false
 function onQuoteReturn(){
   // The native event stays pending until both the Activity and the WebView
   // are visible. Let an outstanding action (e.g. a file import) finish first.
-  if(document.hidden){stopIndexStream();stopStockStream();return}
+  if(document.hidden){stopIndexStream();stopStockStream();refreshStockTokens();return}
   if(busy){deferredReturn=true;return}
   // Consume a disabled return too, so it cannot run when the switch is enabled later.
   if(window.Luma?.takeQuoteReturn?.()){
@@ -3028,8 +3104,10 @@ function onQuoteReturn(){
     if(launchSettings.returnQuotes){
       automaticQuotes()
       if(indexScreen())lazyHistory()
+      if($('#stockTokens'))refreshStockTokens()
     }
   }
+  if($('#stockTokens')&&!stockTokens.view($('#stockTokens').dataset.ticker))paintStockTokens()
 }
 function finishAction(){
   busy=false
@@ -3039,6 +3117,7 @@ const watchRows=bindWatchRows($('#main'),()=>!busy&&$('#modal').hidden)
 pullToRefresh($('#main'),$('#pull'),
   ()=>state&&!busy&&!updating()&&!watchRows.editing&&$('#modal').hidden&&!['wallet','tokens','browse'].includes(route().page),
   ()=>{
+    if($('#stockTokens')&&chainMode())refreshStockTokens(true)
     if(currentBulletin()&&noticesFor(currentBulletin())){
       const task=refreshBulletins(true)
       if(!personal()||!state.online||route().page==='chain')return task
@@ -3495,6 +3574,8 @@ async function action(key,id){
     case 'quoteMenu':return quoteMenu()
     case 'quoteStatus':return sheet(uiText('報價狀態'),`<div id="quoteReport" aria-live="polite">${chartDetail.report}</div>`)
     case 'stockErrors':return sheet(stockText(quoteAgeDays).details,`<div id="stockReport" aria-live="polite">${stockReport()}</div>`)
+    case 'refreshStockTokens':return refreshStockTokens(true)
+    case 'stockTokenInfo':return stockTokenInfo(id)
     case 'priceSource':close();return priceSource(id)
     case 'alerts':return priceWarnings()
     case 'quantity':return editQty(asset(id))
@@ -3576,7 +3657,7 @@ async function action(key,id){
     case 'sourceReport':return sheet(marketCopy().sources,sourceReport())
     case 'fetch':close();updateMarkets();break
     case 'disableStocks':return changeView({equityLive:false,equityApproved:false})
-    case 'disable':await stopQuotes();++refreshEpoch;await call('allow','no');await save({online:false,equityLive:false,equityApproved:false,chainQuotes:false,orderBooks:false,osmosisBooks:false});close();notify(uiText('公開行情已關閉'));break
+    case 'disable':stockTokens.stop();await stopQuotes();++refreshEpoch;await call('allow','no');await save({online:false,equityLive:false,equityApproved:false,chainQuotes:false,orderBooks:false,osmosisBooks:false});close();notify(uiText('公開行情已關閉'));break
     case 'clear':return confirmBox(uiText('清除本機資料？'),uiText('將永久刪除設定、持倉、交易紀錄和價格快取。已匯出的檔案不受影響。'),uiText('永久清除'),async()=>{
       stopIndexStream();stopStockStream();await stopQuotes();++refreshEpoch;await call('syncForget');feed=null;notices.chain=notices.stock=null;await call('clear');setCompareEnabled(false);clearDock();state=empty('');cache={};derive();navigate('home','',true)
     },'danger')
