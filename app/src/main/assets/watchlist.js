@@ -33,8 +33,18 @@ export function customQuote(mode,text){
 const quoteKey=a=>a.equity?a.symbol:canonicalId(a.coingecko)
 export function searchWatch(catalog,mode,text,{saved=new Set(),hideSaved=false,limit=40,extra=()=>false}={}){
   const term=text.trim()
+  // The saved set follows the user's drag order. Promote matching members before
+  // pagination, keeping the remaining catalog and public directory in rank order.
+  function savedFirst(entries,matches){
+    if(!saved.size||hideSaved||matches?.size===0)return entries
+    const first=[]
+    for(const id of saved){
+      if(catalog.has(id)&&(!matches||matches.has(id)))first.push(catalog.get(id))
+    }
+    return first.concat(entries.filter(a=>typeof a==='string'||!saved.has(a.id)))
+  }
   if(!term){
-    const items=[...catalog.values()].sort((a,b)=>Number(saved.has(a.id))-Number(saved.has(b.id)))
+    const items=savedFirst([...catalog.values()])
     const covered=new Set(items.filter(a=>!a.pegged).map(quoteKey))
     // Keep existing suggestions at the top, then page through the directory.
     for(const key of directory(mode).keys()){
@@ -68,7 +78,7 @@ export function searchWatch(catalog,mode,text,{saved=new Set(),hideSaved=false,l
   }
   for(const [key,rank] of hits)if(!covered.has(key))groups[rank].push(key)
   const rank=groups.findIndex(group=>group.length)
-  const found=groups.flat()
+  const found=savedFirst(groups.flat(),matches)
   const items=found.slice(0,limit).map(hit=>typeof hit==='string'?customQuote(mode,hit):hit)
   // Keep explicit manual input for newly listed IDs separate from results.
   const custom=customQuote(mode,term)

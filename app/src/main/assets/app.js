@@ -951,13 +951,13 @@ function marketSearch(copy){
 const browseList=()=>route().direct&&watch.lists.find(l=>l.id===route().direct.listId)
 function browseRows(){
   const {id:mode,limit=40,batch,direct}=route(),copy=watchText()
-  const list=browseList(),saved=new Set((list||watch.current)?.[mode])
+  const list=browseList(),saved=list?new Set(list[mode]):watch.savedIds
   const target=list&&{name:listName(list),members:saved}
-  // A stock's membership can also change from its detail page during selection.
+  // Membership can also change from a detail page during selection.
   const count=batch&&target?[...batch].filter(([id,checked])=>saved.has(id)!==checked).length:batch?.size
-  // Keep suggestions in place as the user adds successive stocks.
-  const catalog=direct?.catalog||watch.catalog[mode]
-  const {items,manual,more}=searchWatch(catalog,mode,query,{saved:direct?.initial||saved,limit,extra:matches})
+  // Keep removed custom entries available for undo and include newly saved directory hits.
+  const catalog=direct?new Map([...direct.catalog,...watch.catalog[mode]]):watch.catalog[mode]
+  const {items,manual,more}=searchWatch(catalog,mode,query,{saved,limit,extra:matches})
   if(manual)items.push(manual)
   const actions=`<div class="between browseActions">
     ${btn('watchBatch',batch?icon('close',17)+uiText('關閉'):copy.multi,'','textbtn')}
@@ -3330,9 +3330,8 @@ async function action(key,id){
     case 'stopIndices':await indexAccess('no');close();render();break
     case 'start':return start()
     case 'watchAdd':{
-      // "Show more" passes a mode. Only the stock list editor has a fixed destination.
-      const direct=!id&&watch.mode==='stock'&&watch.current?
-        {listId:watch.current.id,catalog:watch.catalog.stock,initial:new Set(watch.current.stock)}:null
+      // "Show more" passes a mode. Both list editors use the list they opened from.
+      const direct=!id&&watch.current?{listId:watch.current.id,catalog:watch.catalog[watch.mode]}:null
       return navigate('browse',id||watch.mode,false,{direct})
     }
     case 'watchChoose':return chooseWatchLists([id])

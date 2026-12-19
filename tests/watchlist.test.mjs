@@ -144,6 +144,28 @@ test('search finds unheld symbols, IDs, companies, ETFs and aliases without seed
   assert.deepEqual(watch,snapshot)
 })
 
+test('editors put saved tokens and stocks first in list order before filtering pages',()=>{
+  const savedLists={token:['coin:hype-3','coin:hyperliquid','arbitrum:@native'],stock:['stock:TSLA','stock:AMD','stock:NVDA']}
+  const {catalog,current}=watchlist(wallet,savedLists)
+  for(const [mode,term] of [['token','HYPE'],['stock','a']]){
+    const saved=new Set(current[mode])
+    const ids=result=>result.items.map(a=>a.id)
+    const all=ids(searchWatch(catalog[mode],mode,'',{saved}))
+    assert.deepEqual(all.slice(0,3),savedLists[mode])
+    assert.equal(new Set(all).size,all.length)
+    const hits=searchWatch(catalog[mode],mode,term,{saved,limit:1})
+    assert.deepEqual(ids(hits),[savedLists[mode][0]])
+    assert(hits.more)
+    const expanded=ids(searchWatch(catalog[mode],mode,term,{saved,limit:20}))
+    assert.deepEqual(expanded.slice(0,2),savedLists[mode].slice(0,2))
+    assert.equal(new Set(expanded).size,expanded.length)
+  }
+  const eth=searchWatch(catalog.token,'token','ETH',{saved:new Set(current.token)})
+  assert.equal(eth.items[0].id,'arbitrum:@native')
+  assert(eth.items.some(a=>a.id==='ethereum:@native'))
+  assert(!eth.items.some(a=>a.id==='coin:hype-3'))
+})
+
 test('duplicate symbols keep separate CoinGecko IDs, chain entries stay distinct and saved hits are excluded',()=>{
   const {catalog}=watchlist(wallet)
   const hype=searchWatch(catalog.token,'token','HYPE',{limit:2})
