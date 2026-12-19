@@ -768,6 +768,14 @@ header .pickAction svg{width:40px;height:40px;padding:9px}
 .liquidityStatus{margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap}
 .liquidityStatus b{color:var(--green);background:var(--profit);border-radius:12px;padding:3px 9px;font-size:12px}
 .liquidityStatus b:before{content:"";display:inline-block;width:6px;height:6px;margin-inline-end:6px;border-radius:50%;background:currentColor}
+.liquidityError{margin-bottom:12px;padding:12px 14px;border-radius:15px;background:var(--panel);font-size:14px;line-height:1.5;overflow-wrap:anywhere}
+.liquidityError .between{margin:0;gap:2px 10px;flex-wrap:wrap}
+.liquidityError time{font-size:12px;color:var(--muted)}
+.liquidityReason{display:flex;align-items:flex-start;gap:6px;color:var(--red);font-weight:550;margin:6px 0 4px}
+.liquidityReason svg{flex:none;margin-top:2px;transform:rotate(180deg)}
+.liquiditySymbols,.liquidityError small{font-size:13px;color:var(--secondary)}
+.liquiditySymbols summary{cursor:pointer;color:var(--blue);font-weight:550;padding:7px 0}
+.liquidityError small{margin-top:4px}
 .liquidityItem .right{max-width:47%}
 .liquidityItem>svg{color:var(--muted)}
 .liquidityItem .right strong{color:var(--green)}

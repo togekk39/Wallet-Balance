@@ -2,8 +2,8 @@
 
 ## 股票代幣流動性通知（2026-12-19 UTC）
 
-- [流動性測試](../tests/liquidity.test.mjs)核對名錄的合約格式與唯一性、跨清單去重、未持有股票、自訂代幣、共用報價批次和跨鏈同址。另測首次檢查不通知、原本沒有流動性的代幣首次可交易、恢復或重新加入不重複通知、備援價格、過期、缺少欄位、故障和區塊倒退。完整 Node 測試在 UTC 和 Asia/Taipei 各通過 369 項。
-- [Chromium 操作測試](../tests/ui.cjs)以兩份自選清單模擬 Android 啟動。初次檢查已有流動性的 SPCXx 不顯示，NVDAx 與 NVDAon 在下次啟動首次可交易時出現[兩則通知](screens/liquidity-notifications.png)。另測授權、已讀、明細、手動重查、限流、停用啟動報價與刪除清單。[原生測試](../tests/native/PriceGrantTest.java)驗證通知專用及合併報價工作只能查詢授權範圍內的公開代幣。
+- [流動性測試](../tests/liquidity.test.mjs)核對名錄的合約格式與唯一性、跨清單去重、未持有股票、自訂代幣、共用報價批次和跨鏈同址。另測首次檢查不通知、原本沒有流動性的代幣首次可交易、恢復或重新加入不重複通知、備援價格、過期、缺少欄位、故障和區塊倒退。完整 Node 測試在 UTC 和 Asia/Taipei 各通過 371 項。
+- [Chromium 操作測試](../tests/ui.cjs)以兩份自選清單模擬 Android 啟動。初次檢查已有流動性的 SPCXx 不顯示，NVDAx 與 NVDAon 在下次啟動首次可交易時出現[兩則通知](screens/liquidity-notifications.png)。另測[部分查詢失敗](screens/liquidity-partial.png)時保留有效通知、HTTP 429 限流與重試時間、三條鏈全部失敗、重啟後保留錯誤及成功後清除。也驗證了授權、已讀、明細、手動重查、停用啟動報價與刪除清單。[原生測試](../tests/native/PriceGrantTest.java)驗證通知專用及合併報價工作只能查詢授權範圍內的公開代幣。
 - 透過 curl 把 Jupiter 對 NVDA、AAPL 和 SPCX 的正式回應交給 App 的報價流程。六個 Solana 上的 xStocks、Ondo 代幣都取得有效美元價格和正流動性。初次檢查和重播相同回應都產生 0 則通知。Ethereum 和 Arbitrum 使用模擬交易池。未在實體 Android 手機測試或送出交易。
 - 用兩份相同的清單模擬檢查全部 1,089 個股票與 ETF 代號。每輪查詢 3,407 個不重複的鏈上合約。首輪已有流動性的合約不通知，下一輪 2,085 個合約首次符合條件，收到 2,085 則通知。全部流動性消失再恢復後沒有重複通知。
 

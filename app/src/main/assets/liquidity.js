@@ -16,11 +16,14 @@ export function liquidityCheck(cache,targets){
     const key=spotKey(d,'USD')
     if(previous[key])records[key]=previous[key]
   }
-  return (d,q,failed,now)=>{
+  return (d,q,issue,now)=>{
     const key=spotKey(d,'USD'),old=previous[key]
     const block=Math.max(old?.blockId||0,cache.spots?.[key]?.blockId||0)
-    if(failed||q?.blockId&&q.blockId<block){
-      records[key]={...old,failed:true}
+    const reason=issue?.reason||q?.reason||(q?.blockId&&q.blockId<block?'older':null)
+    if(reason){
+      // Never persist the request URL, raw response or exception message.
+      const error={reason,at:now,status:issue?.status??null,retry:issue?.retry??null}
+      records[key]={...old,failed:true,error}
       return
     }
     const live=positive(q?.price)&&positive(q.liquidity)
@@ -49,12 +52,23 @@ export function mergeLiquidityReads(previous,next){
 }
 
 export function liquidityInbox(targets,cache,now=Date.now()){
-  const rows=[]
+  const rows=[],errors=new Map()
   let failed=0,checked=0,latest=0,unread=0
   for(const [key,token] of targets.tokens){
     const row=cache.liquidity?.[key]
     if(!row)continue
-    if(row.failed){failed++;continue}
+    if(row.failed){
+      failed++
+      // Older caches only have a failed flag. Group by chain as a single
+      // provider may fail on one network while succeeding on another.
+      const {reason,status,retry,at}=row.error||{}
+      const id=[token.chain,reason,status,retry].join(':')
+      if(!errors.has(id))errors.set(id,{chain:token.chain,reason,status,retry,at:0,tokens:[]})
+      const group=errors.get(id)
+      if(positive(at))group.at=Math.max(group.at,at)
+      group.tokens.push(token)
+      continue
+    }
     if(!positive(row.checkedAt)||row.checkedAt>now+60000)continue
     checked++
     latest=Math.max(latest,row.checkedAt)
@@ -64,5 +78,5 @@ export function liquidityInbox(targets,cache,now=Date.now()){
     rows.push({...row,key,token,stale})
   }
   rows.sort((a,b)=>a.stale-b.stale||b.notifiedAt-a.notifiedAt||b.liquidity-a.liquidity)
-  return {rows,latest,failed,checked,unread}
+  return {rows,latest,failed,checked,unread,errors:[...errors.values()]}
 }

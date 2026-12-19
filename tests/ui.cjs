@@ -4104,10 +4104,11 @@ solana:
    store.prices='{}'
    // SPCX already trades. NVDAx has zero liquidity, NVDAon has no quote.
    let response={[spcx]:quotes[spcx],[nvda]:{...quotes[nvda],liquidity:0}}
+   let pools=[]
    marketReply=url=>{
      urls.push(url)
      if(url.includes('jup.ag'))return response
-     if(url.includes('dexscreener.com'))return []
+     if(url.includes('dexscreener.com'))return pools
      throw Error('Unexpected price '+url)
    }
    await p.evaluate(()=>{localStorage.launchQuotes='on';localStorage.theme='light'})
@@ -4170,14 +4171,22 @@ solana:
    assert.equal(await p.locator('.liquidityItem').count(),1)
    await p.setViewportSize({width:320,height:740})
    await screen('liquidity-narrow')
-   response={}
    // The dock is hidden briefly while the native service starts. The
    // refresh button only returns when the inbox has applied the result.
    const recheck=async()=>{
      await click('liquidityRefresh')
      await p.waitForSelector('[data-action=liquidityRefresh]')
    }
+   response={...quotes,[ondo]:{usdPrice:105}}
    await recheck()
+   assert.match(await p.innerText('.liquidityStatus'),/部分查詢失敗.*1\/10/)
+   assert.match(await p.innerText('.liquidityError'),/Solana.*Jupiter[\s\S]*缺少有效的流動性資料[\s\S]*NVDAon/)
+   assert.doesNotMatch(await p.innerText('.liquidityError'),/NVDAx|SPCX/)
+   assert.match(await p.innerText('.liquidityItem'),/NVDAx/)
+   await screen('liquidity-partial')
+   response={}
+   await recheck()
+   assert.equal(await p.locator('.liquidityError').count(),0)
    assert.match(await p.innerText('#main'),/目前沒有新通知/)
    assert.equal(await p.locator('.liquidityItem').count(),0)
    response=quotes
@@ -4185,15 +4194,31 @@ solana:
    assert.equal(await p.locator('.liquidityItem').count(),0)
    response={status:429,retryAfterMs:60000}
    await recheck()
-   assert.match(await p.innerText('.liquidityStatus'),/部分查詢失敗/)
+   assert.match(await p.innerText('.liquidityStatus'),/部分查詢失敗.*4\/10/)
+   assert.equal(await p.locator('.liquidityError').count(),1)
+   assert.match(await p.innerText('.liquidityError'),/HTTP 429.*限制查詢[\s\S]*後可重試/)
+   assert.equal(await p.locator('.liquiditySymbols bdi').count(),4)
    assert.match(await p.innerText('#main'),/已完成的查詢/)
+   await screen('liquidity-retry')
+   pools={error:'unexpected payload'}
+   await recheck()
+   assert.match(await p.innerText('.liquidityStatus'),/全部查詢失敗.*10\/10/)
+   assert.equal(await p.locator('.liquidityError').count(),3)
+   for(const chain of ['Ethereum','Arbitrum']){
+     const group=p.locator('.liquidityError').filter({hasText:chain})
+     assert.match(await group.innerText(),/DEX Screener[\s\S]*回應格式錯誤/)
+   }
+   assert.doesNotMatch(await p.innerText('#main'),/unexpected payload|沒有新通知/)
+   await screen('liquidity-errors')
    await click('back')
    assert(!await p.isVisible('.bell b'))
    const starts=quoteStarts
    await p.evaluate(()=>{localStorage.launchQuotes='off'})
    await launch()
    assert.equal(quoteStarts,starts)
-   await click('notifications');await click('launchQuotes')
+   await click('notifications')
+   assert.equal(await p.locator('.liquidityError').count(),3)
+   await click('launchQuotes')
    assert.match(await p.innerText('.liquiditySchedule'),/每次啟動/)
    store.profile=JSON.stringify({...JSON.parse(store.profile),watchlist:{mode:'token',lists:[],active:''}})
    await launch();await click('notifications')
@@ -4201,7 +4226,7 @@ solana:
    assert.match(await p.innerText('#main'),/將股票加入自選清單/)
    assert.deepEqual(errors,[])
    assert.equal(count('query'),rpc)
-   console.log('PASS: liquidity consent, silent baseline, multiple lists, one-time alerts on launch, read state, refresh and empty lists')
+   console.log('PASS: liquidity consent, silent baseline, multiple lists, one-time alerts, partial and full errors, retries and empty lists')
  }
  {
  // 14:35 Taipei. A price just before the cutoff, a midnight price, and

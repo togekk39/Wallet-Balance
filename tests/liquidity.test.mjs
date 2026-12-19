@@ -122,6 +122,61 @@ test('network failures and incomplete data cannot make an already liquid token e
   }
 })
 
+test('a failed batch shares safe error details and its original retry deadline until recovery',async()=>{
+  const cache={}
+  let time=Date.now(),calls=0
+  const scan=async()=>{
+    await new PriceRouter(cache,async()=>{
+      if(!calls++)throw Object.assign(Error('private URL and credential'),{status:429,retryAfterMs:90000})
+      return {[nvda]:tick(),[ondo]:tick()}
+    },{now:()=>time}).refresh({liquidity:sol},'USD',true)
+    return liquidityInbox(targets,JSON.parse(JSON.stringify(cache)),time)
+  }
+  const first=await scan()
+  assert.equal(first.failed,2)
+  assert.equal(first.unread,0)
+  assert.equal(first.errors.length,1)
+  const [{chain,reason,status,at,retry,tokens}]=first.errors
+  assert.deepEqual({chain,reason,status,at,retry},{chain:'solana',reason:'http',status:429,at:time,retry:time+90000})
+  assert.deepEqual(tokens.map(t=>t.mint).sort(),[nvda,ondo].sort())
+  assert.doesNotMatch(JSON.stringify(cache),/private URL|credential/)
+  time+=10000
+  assert.equal((await scan()).errors[0].retry,retry)
+  assert.equal(calls,1)
+  time=retry+1
+  const recovered=await scan()
+  assert.equal(recovered.checked,2)
+  assert.deepEqual(recovered.errors,[])
+  assert.deepEqual(recovered.rows,[])
+})
+
+test('only affected tokens show an error, and a good response clears it without re-arming an alert',async()=>{
+  const cache={}
+  let time=Date.now()
+  async function scan(data){
+    time+=10000
+    await new PriceRouter(cache,async()=>data,{now:()=>time}).refresh({liquidity:sol},'USD',true)
+    return liquidityInbox(targets,cache,time)
+  }
+  await scan({})
+  for(const [invalid,reason] of [[{usdPrice:150},'liquidity'],[tick(0),'price'],[tick(99,1000,-2),'block']]){
+    const result=await scan({[nvda]:tick(),[ondo]:invalid})
+    assert.equal(result.failed,1)
+    assert.equal(result.checked,1)
+    assert.equal(result.errors[0].reason,reason)
+    assert.deepEqual(result.errors[0].tokens.map(t=>t.mint),[ondo])
+    assert.deepEqual(result.rows.map(r=>r.token.mint),[nvda])
+    cache.liquidity[result.rows[0].key].read=true
+  }
+  const recovered=await scan({[nvda]:tick(),[ondo]:tick()})
+  assert.deepEqual(recovered.errors,[])
+  assert.equal(recovered.unread,1)
+  assert.deepEqual(recovered.rows.filter(r=>!r.read).map(r=>r.token.mint),[ondo])
+  const legacy=liquidityInbox(targets,{liquidity:{['USD:solana:'+nvda]:{failed:true}}},time)
+  assert.equal(legacy.errors[0].tokens[0].mint,nvda)
+  assert.equal(legacy.unread,0)
+})
+
 test('only the first dry-to-liquid transition alerts, preserving read state across outages and old blocks',async()=>{
   const cache={}
   let now=Date.now()
@@ -137,9 +192,12 @@ test('only the first dry-to-liquid transition alerts, preserving read state acro
   const baseline=await scan({[nvda]:tick(99,0),[ondo]:tick()})
   assert.equal(baseline.checked,2)
   assert.deepEqual(baseline.rows,[])
-  assert.equal((await scan(Error('network'))).failed,2)
+  const offline=await scan(Error('network'))
+  assert.equal(offline.failed,2)
+  assert.equal(offline.errors[0].reason,'network')
   const older=await scan({[nvda]:tick(99,40000,4)})
   assert.equal(older.failed,1)
+  assert.equal(older.errors[0].reason,'older')
   assert.deepEqual(older.rows,[])
   const first=await scan({[nvda]:tick(),[ondo]:tick()})
   assert.equal(first.unread,1)
@@ -182,8 +240,14 @@ test('DEX liquidity uses the existing trusted-pair and depth checks separately f
     {now:()=>time,wait:async ms=>{time+=ms}}).refresh({liquidity:[eth,token]},'USD',true)
   await scan([price(token,30000),price(eth,20000)])
   assert.deepEqual(liquidityInbox(targets,cache,time).rows,[])
-  await scan([price(eth,30000),price(token,30000)])
-  const {rows}=liquidityInbox(targets,cache,time)
+  await scan([price(eth,undefined),price(token,30000)])
+  const {errors}=liquidityInbox(targets,cache,time)
+  assert.equal(errors.length,1)
+  assert.equal(errors[0].reason,'liquidity')
+  assert.equal(errors[0].chain,'ethereum')
+  await scan([price(eth,30000),price(eth,undefined),price(token,30000)])
+  const {rows,failed}=liquidityInbox(targets,cache,time)
+  assert.equal(failed,0)
   assert.deepEqual(rows.map(r=>r.key),[spotKey(eth,'USD')])
   assert.equal(rows[0].liquidity,30000)
 })

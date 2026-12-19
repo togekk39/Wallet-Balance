@@ -207,10 +207,16 @@ export class PriceRouter {
         const batch=list.slice(pos,pos+provider.limit)
         cache.priceCursor[provider.name]=(pos/provider.limit+1)%batches
         limit.last=now()
-        let result,failed=false
+        let result,issue
         const liquidityOverrides=observe?new Map():null
         try{result=await provider.fetch(batch,url=>this.request(provider.bucket,url),liquidityOverrides)}
-        catch{result=new Map();failed=true}
+        catch(error){
+          result=new Map()
+          // Transport failures and requests held for cooldown share the same
+          // retry deadline. A provider can also reject a successful response.
+          issue=cache.priceLimits[provider.bucket]?.issue||
+            {reason:error instanceof SyntaxError?'format':'network'}
+        }
         if(!valid())return
         const fetchedAt=now()
         const needsRate=(provider===sqs||unit!=='USD')&&batch.some(id=>items.get(id).prices.length&&result.has(id))
@@ -221,8 +227,7 @@ export class PriceRouter {
           const q=result.get(id)
           const {prices,check}=items.get(id)
           if(check){
-            const sample=liquidityOverrides.has(id)?liquidityOverrides.get(id):q
-            observe(check,sample,failed||sample===null,fetchedAt)
+            observe(check,liquidityOverrides.get(id)??q,issue,fetchedAt)
             changed=true
           }
           for(const d of prices){
