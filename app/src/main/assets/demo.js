@@ -53,6 +53,14 @@ export function demo(now) {
   return {
     cfg:{solana:{tokens:{},addresses:[],portfolios},ethereum:{addresses:[]},fiat:['USD']},
     holdings,rows,quote:a=>quotes[a.coingecko],
+    book(a){
+      const price=(a.equity?this.stock(a.symbol):this.quote(a))?.price
+      if(!price)return null
+      const side=(direction,sizes)=>sizes.map((size,i)=>[
+        (Math.round(price*100)+direction*(i+1))/100,a.equity?size:size/100
+      ])
+      return {bids:side(-1,[320,850,415,630,160]),asks:side(1,[250,485,960,325,510])}
+    },
     stock(symbol){
       const id=meta.find(row=>row[0]===symbol+'x')?.[1]
       const q=quotes[id]

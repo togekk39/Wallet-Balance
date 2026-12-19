@@ -153,6 +153,36 @@ const streamLabels={
   yo:'Nígbà tí ohun èlò bá wà lójú àwòrán, WebSocket ń fi iye ránṣẹ́. A máa ń lo HTTPS fún àwòrán àti iye tí kò sí.',
 }
 export const streamNotice=()=>streamLabels[locale]||streamLabels.en
+
+// Keep the market and consent labels available with older offline packs.
+const bookLabels={
+  'zh-TW':['委託簿','買量','買價','賣價','賣量','價差','目前沒有掛單','此標的暫無委託簿','瀏覽詳情時，約每 5 秒向 Cboe BZX 查詢美股或 ETF，向 Kraken 查詢代幣，顯示美元買賣各五檔。若 Cboe 拒絕連線，改向 Nasdaq 查詢最佳買賣價和數量。服務會看到 IP 和查詢代號。'],
+  'zh-CN':['订单簿','买量','买价','卖价','卖量','价差','暂无挂单','暂不支持此标的','浏览详情时，约每 5 秒向 Cboe BZX 查询美股或 ETF，向 Kraken 查询代币，显示美元买卖各五档。若 Cboe 拒绝连接，改向 Nasdaq 查询最优买卖价和数量。服务可见 IP 和查询代码。'],
+  en:['Order book','Bid size','Bid','Ask','Ask size','Spread','No open orders','No book for this asset','While viewing details, Luma requests up to five USD levels from Cboe BZX for US stocks and ETFs or Kraken for tokens about every 5 seconds. If Cboe denies access, Luma checks Nasdaq for the best bid and ask only. Each provider sees your IP and the symbol.'],
+  ja:['板情報','買数量','買値','売値','売数量','スプレッド','注文なし','この銘柄の板情報はありません','詳細画面では約5秒ごとに米国株・ETFは Cboe BZX / Nasdaq、トークンは Kraken に照会します。各取引所に IP と銘柄が送信され、その取引所の米ドル建ての売買注文を各5本まで表示します。'],
+  ko:['호가창','매수량','매수호가','매도호가','매도량','스프레드','주문 없음','호가창 미지원','상세 화면에서 약 5초마다 미국 주식과 ETF는 Cboe BZX / Nasdaq, 토큰은 Kraken에 조회합니다. 각 거래소는 IP와 종목 코드를 볼 수 있습니다. 해당 거래소의 달러 호가를 매수와 매도 각 5단계까지 표시합니다.'],
+  es:['Libro de órdenes','Vol. compra','Compra','Venta','Vol. venta','Diferencial','Sin órdenes','Sin libro para este activo','Al ver los detalles se consulta Cboe BZX / Nasdaq para acciones de EE. UU. y ETF o Kraken para tokens cada 5 s aprox. Cada mercado ve tu IP y el símbolo. Solo se muestran sus cinco mejores niveles en USD por lado.'],
+  fr:['Carnet d’ordres','Qté achat','Achat','Vente','Qté vente','Écart','Aucun ordre','Carnet indisponible pour cet actif','Sur la fiche, Luma interroge Cboe BZX / Nasdaq pour les actions et ETF américains ou Kraken pour les jetons toutes les 5 s environ. Chaque place voit votre IP et le symbole. Seuls ses cinq meilleurs niveaux en USD de chaque côté sont affichés.'],
+  de:['Orderbuch','Kaufmenge','Geld','Brief','Verkaufsmenge','Spanne','Keine Orders','Kein Orderbuch verfügbar','In der Detailansicht fragt Luma etwa alle 5 s US-Aktien und ETFs bei Cboe BZX / Nasdaq oder Token bei Kraken ab. Die jeweilige Börse sieht IP und Symbol. Angezeigt werden nur ihre fünf besten USD-Preise je Seite.'],
+  it:['Libro ordini','Qtà denaro','Denaro','Lettera','Qtà lettera','Spread','Nessun ordine','Libro non disponibile','Nei dettagli Luma consulta Cboe BZX / Nasdaq per azioni ed ETF USA o Kraken per token ogni 5 s circa. Ogni mercato vede IP e simbolo. Sono mostrati solo i suoi cinque livelli migliori in USD per lato.'],
+  pt:['Livro de ordens','Qtd. compra','Compra','Venda','Qtd. venda','Diferença','Sem ordens','Livro indisponível','Nos detalhes, a Luma consulta a Cboe BZX / Nasdaq para ações e ETF dos EUA ou a Kraken para tokens a cada 5 s. Cada mercado vê o IP e o símbolo. Só aparecem os seus cinco melhores níveis em USD de cada lado.'],
+  nl:['Orderboek','Aantal koop','Bied','Laat','Aantal verkoop','Spread','Geen orders','Geen orderboek','Bij details vraagt Luma ongeveer elke 5 s Amerikaanse aandelen en ETF’s op bij Cboe BZX / Nasdaq of tokens bij Kraken. Elke beurs ziet je IP en het symbool. Alleen de vijf beste USD-niveaus per kant van die beurs worden getoond.'],
+  pl:['Arkusz zleceń','Ilość kupna','Kupno','Sprzedaż','Ilość sprzedaży','Spread','Brak zleceń','Brak arkusza','W szczegółach Luma co ok. 5 s pyta Cboe BZX / Nasdaq o akcje i ETF z USA lub Kraken o tokeny. Giełda widzi IP i symbol. Widać tylko jej pięć najlepszych poziomów w USD po każdej stronie.'],
+  ru:['Стакан','Объём покупки','Покупка','Продажа','Объём продажи','Спред','Нет заявок','Стакан недоступен','На экране актива Luma раз в 5 с запрашивает акции и ETF США у Cboe BZX / Nasdaq, а токены у Kraken. Биржа видит IP и тикер. Показаны только её пять лучших уровней в USD с каждой стороны.'],
+  tr:['Emir defteri','Alış miktarı','Alış','Satış','Satış miktarı','Fark','Emir yok','Emir defteri yok','Ayrıntılarda Luma yaklaşık 5 saniyede bir ABD hisseleri ve ETF’ler için Cboe BZX / Nasdaq’e veya tokenler için Kraken’a bağlanır. Borsa IP ve sembolü görür. Yalnızca o borsanın her iki taraftaki en iyi beş USD seviyesi gösterilir.'],
+  hi:['ऑर्डर बुक','खरीद मात्रा','खरीद','बिक्री','बिक्री मात्रा','अंतर','कोई ऑर्डर नहीं','ऑर्डर बुक उपलब्ध नहीं','विवरण देखते समय लगभग हर 5 सेकंड में अमेरिकी शेयर और ETF के लिए Cboe BZX / Nasdaq या टोकन के लिए Kraken से भाव लिए जाते हैं। एक्सचेंज को आपका IP और प्रतीक दिखता है। हर तरफ उसी एक्सचेंज के पाँच सर्वोत्तम USD स्तर दिखते हैं।'],
+  id:['Buku pesanan','Jml. beli','Beli','Jual','Jml. jual','Selisih','Tanpa pesanan','Buku tidak tersedia','Di halaman detail, Luma memeriksa Cboe BZX / Nasdaq untuk saham dan ETF AS atau Kraken untuk token setiap sekitar 5 detik. Bursa melihat IP dan simbol. Hanya lima tingkat USD terbaik per sisi di bursa tersebut yang tampil.'],
+  vi:['Sổ lệnh','KL mua','Giá mua','Giá bán','KL bán','Chênh lệch','Không có lệnh','Không có sổ lệnh','Khi xem chi tiết, cứ khoảng 5 giây Luma hỏi Cboe BZX / Nasdaq về cổ phiếu và ETF Mỹ hoặc Kraken về token. Sàn thấy IP và mã. Chỉ hiển thị tối đa năm mức giá USD tốt nhất mỗi bên tại sàn đó.'],
+  th:['สมุดคำสั่ง','จำนวนซื้อ','ซื้อ','ขาย','จำนวนขาย','ส่วนต่าง','ไม่มีคำสั่ง','ไม่มีสมุดคำสั่ง','ขณะดูรายละเอียด Luma จะสอบถาม Cboe BZX / Nasdaq สำหรับหุ้นและ ETF สหรัฐฯ หรือ Kraken สำหรับโทเคนทุกประมาณ 5 วินาที ตลาดจะเห็น IP และสัญลักษณ์ โดยแสดงเฉพาะราคา USD ที่ดีที่สุด 5 ระดับของแต่ละฝั่งในตลาดนั้น'],
+  ar:['دفتر الأوامر','كمية الشراء','الشراء','البيع','كمية البيع','الفارق','لا توجد أوامر','الدفتر غير متاح','أثناء عرض التفاصيل يستعلم التطبيق كل 5 ثوانٍ تقريبًا من Cboe BZX / Nasdaq للأسهم والصناديق الأمريكية أو Kraken للرموز. ترى المنصة عنوان IP والرمز. تُعرض أفضل خمسة مستويات بالدولار لكل جانب في تلك المنصة فقط.'],
+  sw:['Daftari la oda','Kiasi nunua','Nunua','Uza','Kiasi uza','Tofauti','Hakuna oda','Daftari halipatikani','Unapotazama maelezo, Luma huuliza Cboe BZX / Nasdaq kuhusu hisa na ETF za Marekani au Kraken kuhusu tokeni kila sekunde 5 hivi. Soko huona IP na alama. Viwango vitano bora vya USD kila upande vya soko hilo pekee huonyeshwa.'],
+  af:['Orderboek','Koopvolume','Bod','Aanbod','Verkoopvolume','Verskil','Geen orders','Geen orderboek','By besonderhede vra Luma elke 5 s vir Amerikaanse aandele en ETF’s by Cboe BZX / Nasdaq of vir tokens by Kraken. Elke beurs sien jou IP en simbool. Slegs dié beurs se vyf beste USD-vlakke per kant word gewys.'],
+  yo:['Ìwé àṣẹ','Iye rírà','Rà','Tà','Iye títà','Ìyàtọ̀','Kò sí àṣẹ','Ìwé àṣẹ kò sí','Ní ojú ìsọfúnni, Luma ń béèrè lọ́wọ́ Cboe BZX / Nasdaq fún ọjà àti ETF Amẹ́ríkà tàbí Kraken fún tókẹ̀nì ní gbogbo ìṣẹ́jú àáyá márùn-ún. Ọjà náà rí IP àti àmì. Ipele USD márùn-ún tó dára jù ní ẹ̀gbẹ́ kọ̀ọ̀kan nìkan ni a fi hàn.']
+}
+export function bookText(){
+  const [title,bidSize,bid,ask,askSize,spread,empty,unsupported,consent]=bookLabels[locale==='es-419'?'es':locale]||bookLabels.en
+  return {title,bidSize,bid,ask,askSize,spread,empty,unsupported,consent}
+}
 const stockLabels={
   'zh-TW':['錯誤詳情','報價已超過 # 天','報價時間晚於裝置時間','休市或延遲時會標示最近成交時間，缺少有效股價或匯率才暫用代幣均價。'],
   'zh-CN':['错误详情','报价已超过 # 天','报价时间晚于设备时间','休市或延迟时会标明最近成交时间，缺少有效股价或汇率才暂用代币均价。'],

@@ -124,6 +124,34 @@ h1 .mark{width:36px;height:36px}
 .stats small{font-size:13px;color:var(--secondary)}
 .stats b{display:block;margin-top:5px;overflow-wrap:anywhere;font-size:15px}
 .stats.double b{font-size:17px;letter-spacing:-.25px}
+.orderBook{margin:18px 0;overflow-wrap:anywhere}
+.orderBook .heading{gap:8px;flex-wrap:wrap;margin:0 0 6px}
+.orderBook .heading bdi{font-size:12px;font-weight:600;background:var(--panel);color:var(--secondary);border-radius:8px;padding:4px 7px}
+.orderBook .heading small{margin-inline-start:auto}
+.orderBook .iconbtn{width:40px;height:40px;color:var(--blue);margin-inline-start:-6px}
+.orderBook .iconbtn:disabled{color:var(--muted)}
+.bookIntro{width:100%;text-align:start;border-radius:16px;background:var(--panel);color:var(--blue);font-size:14px;font-weight:550;padding:12px 14px;gap:6px}
+.bookIntro strong{color:var(--ink);font-size:16px}
+.bookIntro small{margin-top:3px}
+.bookDepth{overflow-x:auto}
+.orderBook table{width:100%;border-spacing:0 3px;font-size:clamp(12px,3.55vw,15px);font-variant-numeric:tabular-nums}
+.orderBook th{color:var(--muted);font-size:12px;font-weight:500;vertical-align:bottom}
+.orderBook td{font-family:Roboto,Arial,sans-serif;white-space:nowrap;width:25%}
+.orderBook td,.orderBook th{height:28px;padding:3px 4px;line-height:1.35;text-align:left}
+.orderBook :is(td,th):nth-child(2),.orderBook :is(td,th):last-child{text-align:right}
+.orderBook :is(td,th):nth-child(2){padding-right:9px}
+.orderBook :is(td,th):nth-child(3){padding-left:9px}
+.orderBook :is(td,th):nth-child(2),.orderBook :is(td,th):nth-child(3){font-weight:650}
+.orderBook tbody tr{background:linear-gradient(to left,var(--profit) var(--bid),transparent var(--bid)) left center,
+ linear-gradient(to right,var(--loss) var(--ask),transparent var(--ask)) right center;background-size:calc(50% - 2px) 100%;background-repeat:no-repeat}
+.bookSpread{font-size:13px;font-weight:550;margin:6px 0 3px;color:var(--secondary)}
+.bookSpread bdi{color:var(--ink);margin-inline-start:4px}
+.orderBook>small{font-size:12px;line-height:1.65}
+@media(max-width:370px){
+ .orderBook td,.orderBook th{padding-inline:2px}
+ .orderBook :is(td,th):nth-child(2){padding-right:6px}
+ .orderBook :is(td,th):nth-child(3){padding-left:6px}
+}
 .tabs{padding:3px;border-radius:15px;background:var(--panel);margin:9px 0 13px;gap:3px}
 .tabs button{flex:1;min-height:40px;border-radius:12px}
 .tabs button.on{background:var(--bg);box-shadow:0 1px 5px #1e2e4d18;color:var(--blue);font-weight:650}

@@ -54,6 +54,7 @@ public final class MainActivity extends Activity {
     private volatile boolean pricesAllowed;
     private volatile Markets.Grant marketGrant=Markets.Grant.NONE;
     private volatile boolean stocksAllowed;
+    private volatile boolean booksAllowed;
     private volatile boolean indicesAllowed;
     private volatile boolean bulletinsAllowed;
     private volatile boolean stockNewsAllowed;
@@ -196,6 +197,7 @@ public final class MainActivity extends Activity {
     }
     private void disposeWeb() {
         stocksAllowed=false;
+        booksAllowed=false;
         stockChannel.close();
         indexChannel.close();
         SyncService.detach(watch);
@@ -446,12 +448,17 @@ public final class MainActivity extends Activity {
                 });
                 return;
             }
-            if ("price".equals(op) || "indexPrice".equals(op)) {
+            if ("price".equals(op) || "indexPrice".equals(op) || "orderBook".equals(op)) {
                 final Markets.Grant grant=marketGrant;
                 downloads.execute(() -> {
                     try {
                         if ("indexPrice".equals(op)) {
                             reply(id,true,Markets.downloadIndex(value,indicesAllowed));
+                            return;
+                        }
+                        if ("orderBook".equals(op)) {
+                            reply(id,true,Markets.downloadBook(value,
+                                ()->pricesAllowed && booksAllowed && !quoteReturn.pending()));
                             return;
                         }
                         if (!pricesAllowed) throw new IOException();
@@ -490,12 +497,16 @@ public final class MainActivity extends Activity {
                         case "allow":
                             try {
                                 JSONObject options=value.startsWith("{")?new JSONObject(value):null;
-                                marketGrant=options==null?Markets.Grant.NONE:Markets.Grant.from(options.getJSONArray("assets"));
+                                boolean books=options!=null && Boolean.TRUE.equals(options.opt("orderBooks"));
+                                marketGrant=options==null || (books && !options.has("assets")) ?
+                                    Markets.Grant.NONE:Markets.Grant.from(options.getJSONArray("assets"));
                                 stocksAllowed=options==null?"stocks".equals(value):options.getBoolean("stocks");
+                                booksAllowed=books;
                                 pricesAllowed=options!=null || stocksAllowed || "yes".equals(value);
                             } catch (JSONException invalid) {
                                 pricesAllowed=false;
                                 stocksAllowed=false;
+                                booksAllowed=false;
                                 marketGrant=Markets.Grant.NONE;
                                 throw invalid;
                             } finally {
@@ -547,7 +558,7 @@ public final class MainActivity extends Activity {
                             break;
                         case "retain": releaseFolders(value); break;
                         case "clear":
-                            pricesAllowed=false; stocksAllowed=false; indicesAllowed=false; marketGrant=Markets.Grant.NONE;
+                            pricesAllowed=false; stocksAllowed=false; booksAllowed=false; indicesAllowed=false; marketGrant=Markets.Grant.NONE;
                             stockChannel.close();
                             indexChannel.close();
                             bulletinsAllowed=false; stockNewsAllowed=false;

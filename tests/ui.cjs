@@ -5,7 +5,7 @@ const root=path.join(__dirname,'..')
 const text=p=>fs.readFileSync(path.join(root,p),'utf-8')
 const store={},records=[]
 const consent={}
-let indexReply,bulletinReply,ordersReply
+let indexReply,bulletinReply,ordersReply,bookReply
 const owner='A'.repeat(44), mint='M'.repeat(44),sig='B'.repeat(88)
 let batch=null,directoryData="",marketReply=null
 let picker='',saved='',now=Date.now(),calls=0,photo=process.env.SCREENS
@@ -53,6 +53,12 @@ async function run(){
    }
    if(op==='openPublic')return ''
    if(op==='orders')return JSON.stringify(ordersReply(v))
+   if(op==='orderBook'){
+     const grant=records.findLast(([name])=>name==='allow')[1]
+     assert.equal(JSON.parse(grant).orderBooks,true)
+     const reply=await bookReply(v)
+     return reply.status?reply:JSON.stringify(reply)
+   }
    if(op==='solanaDirectory')return directoryData
    if(op==='read')return store[v]||''
    if(op==='pick')return picker
@@ -237,7 +243,7 @@ async function run(){
    if(op==='display'){
      assert(session)
      display={...display,...JSON.parse(value)}
-     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','costExclusions','watchlist'].includes(k)))
+     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','orderBooks','costExclusions','watchlist'].includes(k)))
      store.profile=JSON.stringify({...JSON.parse(store.profile),...display})
      return ''
    }
@@ -511,6 +517,9 @@ async function run(){
  assert((await chartRange())[0]<groupWindow[0])
  await click('asset','solana:demo0')
  await screen('stock')
+ assert.equal(await p.locator('.orderBook tbody tr').count(),5)
+ assert.match(await p.innerText('.orderBook'),/示範/)
+ assert.equal(count('orderBook'),0)
  const tokenWindow=await chartRange()
  await click('chartZoom','out')
  assert((await chartRange())[0]<tokenWindow[0])
@@ -2131,6 +2140,70 @@ solana:
  await p.setViewportSize({width:320,height:740})
  await screen('stock-oled')
  assert.deepEqual(JSON.parse(store.profile).holdings,eqProfile.holdings)
+
+ // Orders are independent of both the chart price and any wallet orders.
+ {
+   const saved={...store}
+   const calls=[]
+   let blocked=false
+   bookReply=key=>{
+     calls.push(key)
+     if(key==='nasdaq:NVDA'&&blocked==='bzx')return {data:{symbol:'NVDA',primaryData:{
+       bidPrice:'$139.99',askPrice:'$140.02',bidSize:'100',askSize:'1,000'}}}
+     if(blocked)return {status:403}
+     if(key==='stock:NVDA')return {success:true,data:{symbol:'NVDA',bids:[[300,140]],asks:[[150,140.05]]}}
+     const symbol=key==='token:NVDAx'?'NVDAxUSD':'XXBTZUSD'
+     return {error:[],result:{[symbol]:{bids:[['113.05','2.014',1]],asks:[['113.09','3.52',1]]}}}
+   }
+   store.profile=JSON.stringify({...eqProfile,currency:'TWD',watchlist:{token:['coin:bitcoin'],stock:['stock:NVDA']}})
+   store.prices='{}'
+   await load()
+   await click('asset','solana:'+mint)
+   await click('bookSettings')
+   assert.match(await p.innerText('#modal'),/Cboe BZX.*Kraken.*Nasdaq.*IP.*CoinGecko/)
+   await click('close')
+   assert.deepEqual(calls,[])
+   await click('bookSettings');await click('ok')
+   await p.waitForSelector('.bookDepth')
+   assert.deepEqual(calls,['token:NVDAx'])
+   assert.equal(JSON.parse(store.profile).equityApproved,undefined)
+   assert.match(await p.innerText('.orderBook'),/NVDAx \/ USD/)
+   assert.deepEqual(await p.locator('.bookDepth td').allTextContents(),['2.014','113.05','113.09','3.52'])
+   await click('span','1')
+   assert.equal(calls.length,1)
+   await click('metric','qty')
+   assert.equal(await p.locator('.orderBook').count(),0)
+   await click('back')
+   await click('asset','solana:'+secondaryMint)
+   assert.match(await p.innerText('.orderBook'),/此標的暫無委託簿/)
+   assert.equal(calls.length,1)
+   await click('back');await click('viewMode','stock');await click('equity','equity:NVDA')
+   assert.deepEqual(await p.locator('.bookDepth td').allTextContents(),['300','140.00','140.05','150'])
+   assert.match(await p.innerText('.bookSpread'),/0\.05 USD/)
+   await screen('equity-book')
+   await click('market');await click('watch','coin:bitcoin')
+   assert.match(await p.innerText('.orderBook'),/BTC \/ USD/)
+   await click('back');await click('viewMode','stock');await click('watch','stock:NVDA')
+   assert.deepEqual(calls,['token:NVDAx','stock:NVDA','token:BTC','stock:NVDA'])
+   blocked='bzx'
+   await click('refreshBook')
+   await p.locator('.orderBook').filter({hasText:'Nasdaq'}).waitFor()
+   assert.deepEqual(calls.slice(-2),['stock:NVDA','nasdaq:NVDA'])
+   assert.deepEqual(await p.locator('.bookDepth td').allTextContents(),['100','139.99','140.02','1000'])
+   blocked=true
+   await click('refreshBook')
+   assert.match(await p.innerText('.orderBook'),/HTTP 403/)
+   assert.equal(await p.locator('.bookDepth').count(),0)
+   assert(!store.prices.includes('140.05'))
+   assert.equal(calls.length,7)
+   await click('wallet');await click('prices');await click('bookSettings');await click('ok')
+   assert.equal(JSON.parse(store.profile).orderBooks,false)
+   await load();await click('market');await click('watch','stock:NVDA')
+   assert.equal(calls.length,7)
+   assert.deepEqual(errors,[])
+   Object.assign(store,saved)
+   console.log('PASS: consent, revocation, token and equity books, watch details, unsupported asset, failure and cache isolation')
+ }
 
  // Stock and currency responses can fail independently. Start each failure
  // without a valid cached trade, then recover with a real last-trade timestamp.
