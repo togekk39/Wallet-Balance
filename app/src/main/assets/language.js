@@ -183,6 +183,38 @@ export function stockText(days){
   return {details,expired:expired.replace('#',days),future,consent:streamNotice()+' '+consent}
 }
 
+// Stock tickers were outside the original chain news consent. Keep this
+// prompt available even when the installed language pack predates it.
+const stockNewsLabels={
+  'zh-TW':['股票新聞','開啟股票新聞','關閉股票新聞','查看個股或股票代幣詳情時，Google 新聞會收到你的 IP 位址和該檔股票的代號。'],
+  'zh-CN':['股票新闻','开启股票新闻','关闭股票新闻','查看个股或股票代币详情时，Google 新闻会收到你的 IP 地址和该股票的代码。'],
+  en:['Stock news','Enable stock news','Disable stock news','When you view a stock or tokenized share, Google News receives your IP address and the stock ticker.'],
+  es:['Noticias bursátiles','Activar noticias bursátiles','Desactivar noticias bursátiles','Al consultar una acción o una acción tokenizada, Google Noticias recibe tu dirección IP y el símbolo bursátil.'],
+  'es-419':['Noticias de acciones','Activar noticias de acciones','Desactivar noticias de acciones','Cuando ves una acción o una acción tokenizada, Google Noticias recibe tu dirección IP y el símbolo bursátil.'],
+  fr:['Actualités boursières','Activer les actualités boursières','Désactiver les actualités boursières','Lorsque vous consultez une action ou une action tokenisée, Google Actualités reçoit votre adresse IP et le symbole boursier.'],
+  de:['Aktiennachrichten','Aktiennachrichten aktivieren','Aktiennachrichten deaktivieren','Beim Aufrufen einer Aktie oder einer tokenisierten Aktie erhält Google News deine IP-Adresse und das Börsenkürzel.'],
+  it:['Notizie sui titoli','Attiva notizie sui titoli','Disattiva notizie sui titoli','Quando visualizzi un’azione o un’azione tokenizzata, Google News riceve il tuo indirizzo IP e il simbolo del titolo.'],
+  pt:['Notícias de ações','Ativar notícias de ações','Desativar notícias de ações','Ao consultar uma ação ou ação tokenizada, o Google Notícias recebe seu endereço IP e o código da ação.'],
+  nl:['Aandelennieuws','Aandelennieuws inschakelen','Aandelennieuws uitschakelen','Wanneer je een aandeel of aandelentoken bekijkt, ontvangt Google Nieuws je IP-adres en het beurssymbool.'],
+  pl:['Wiadomości giełdowe','Włącz wiadomości giełdowe','Wyłącz wiadomości giełdowe','Gdy przeglądasz akcję lub jej token, Wiadomości Google otrzymują Twój adres IP i symbol giełdowy akcji.'],
+  ru:['Новости акций','Включить новости акций','Отключить новости акций','При просмотре акции или её токена Google Новости получают ваш IP-адрес и тикер акции.'],
+  tr:['Hisse haberleri','Hisse haberlerini aç','Hisse haberlerini kapat','Bir hisseyi veya hisse tokenini görüntülediğinizde Google Haberler IP adresinizi ve hisse kodunu alır.'],
+  ja:['株式ニュース','株式ニュースを有効にする','株式ニュースを無効にする','株式や株式トークンの詳細を表示すると、IP アドレスと銘柄コードが Google ニュースに送信されます。'],
+  ko:['주식 뉴스','주식 뉴스 켜기','주식 뉴스 끄기','주식 또는 주식 토큰의 상세 정보를 볼 때 IP 주소와 주식 종목 코드가 Google 뉴스에 전송됩니다.'],
+  hi:['शेयर समाचार','शेयर समाचार चालू करें','शेयर समाचार बंद करें','शेयर या उसका टोकन देखते समय Google News को आपका आईपी पता और शेयर का टिकर मिलता है।'],
+  id:['Berita saham','Aktifkan berita saham','Nonaktifkan berita saham','Saat Anda melihat saham atau token saham, Google Berita menerima alamat IP Anda dan kode saham.'],
+  vi:['Tin cổ phiếu','Bật tin cổ phiếu','Tắt tin cổ phiếu','Khi bạn xem cổ phiếu hoặc token cổ phiếu, Google Tin tức nhận địa chỉ IP của bạn và mã cổ phiếu.'],
+  th:['ข่าวหุ้น','เปิดข่าวหุ้น','ปิดข่าวหุ้น','เมื่อคุณดูหุ้นหรือโทเคนหุ้น Google ข่าวสารจะได้รับที่อยู่ IP ของคุณและชื่อย่อหุ้น'],
+  ar:['أخبار الأسهم','تفعيل أخبار الأسهم','إيقاف أخبار الأسهم','عند عرض تفاصيل سهم أو رمز يمثّله، تتلقى أخبار Google عنوان IP الخاص بك ورمز السهم.'],
+  sw:['Habari za hisa','Washa habari za hisa','Zima habari za hisa','Unapotazama hisa au tokeni ya hisa, Google News hupokea anwani yako ya IP na msimbo wa hisa.'],
+  af:['Aandelenuus','Skakel aandelenuus aan','Skakel aandelenuus af','Wanneer jy ’n aandeel of aandeelbewys op die blokketting bekyk, ontvang Google Nuus jou IP-adres en die aandeel se beurskode.'],
+  yo:['Ìròyìn ọjà ìpín','Tan ìròyìn ọjà ìpín','Pa ìròyìn ọjà ìpín','Tí o bá wo ìpín ilé iṣẹ́ tàbí tókẹ̀nì rẹ̀, Google News yóò gba àdírẹ́sì IP rẹ àti àmì ìpín náà.']
+}
+export function stockNewsText(){
+  const [name,enable,disable,consent]=stockNewsLabels[locale]||stockNewsLabels.en
+  return {name,enable,disable,consent}
+}
+
 // The confirmation must also work offline with an older verified language pack.
 const receiptLabels={
   'zh-TW':['不計入成本與損益','恢復計入成本與損益','已排除','僅套用於這筆入帳的剩餘數量。持倉、市值和交易紀錄不變，可隨時在此撤銷。'],

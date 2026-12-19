@@ -39,7 +39,7 @@ async function run(){
      if(v)consent.compareKey=v==='delete'?'no':'yes'
      return consent.compareKey||'no'
    }
-   if(op==='indexAccess'||op==='bulletinAccess'){
+   if(op==='indexAccess'||op==='bulletinAccess'||op==='stockNewsAccess'){
      if(v)consent[op]=v
      return consent[op]||'no'
    }
@@ -48,7 +48,7 @@ async function run(){
      return JSON.stringify(indexReply(v))
    }
    if(op==='bulletin'){
-     assert.equal(consent.bulletinAccess,'yes')
+     assert.equal(consent[v.startsWith('stock:')?'stockNewsAccess':'bulletinAccess'],'yes')
      return bulletinReply(v)
    }
    if(op==='openPublic')return ''
@@ -2934,6 +2934,74 @@ solana:
  assert.equal(count('bulletin'),sent)
  assert.equal(count('query'),baseRequests)
  assert.equal(count('price'),basePrices)
+ // Chain consent from an earlier installation must never disclose a ticker.
+ {
+   consent.bulletinAccess='yes'
+   store.profile=JSON.stringify({...profile,stockView:true,
+     raw:`fiat: [USD]\ninclude_spl: true\nsolana:\n  addresses: [${owner}]\n  tokens:\n    ${mint}: {symbol: NVDAx, coingecko: nvidia-xstock}\n`,
+     holdings:{solana:{[mint]:2}},watchlist:{mode:'stock',stock:['stock:NVDA','stock:BRK-B','stock:AAPL'],token:['coin:bitcoin']}})
+   const requests=[]
+   let late
+   bulletinReply=key=>{
+     requests.push(key)
+     if(key==='stock:AAPL:news')return new Promise(resolve=>late=resolve)
+     if(key==='stock:BRK-B:news')return '<rss><channel/></rss>'
+     assert.equal(key,'stock:NVDA:news')
+     if(requests.length===2)return '<invalid/>'
+     return `<rss><channel><item><title>NVDA 公布財報 - 測試新聞</title><pubDate>${new Date().toUTCString()}</pubDate><source>測試新聞</source><link>https://news.google.com/rss/articles/CBM-testlink?oc=5</link></item><item><title>偽造連結</title><link>https://evil.test/</link><pubDate>${new Date().toUTCString()}</pubDate></item></channel></rss>`
+   }
+   await p.setViewportSize({width:320,height:740})
+   await load()
+   await click('equity','equity:NVDA')
+   assert.match(await p.innerText('#bulletins'),/開啟股票新聞/)
+   await click('newsSettings','stock')
+   assert.match(await p.innerText('#modal'),/Google 新聞.*IP.*代號/)
+   assert.deepEqual(requests,[])
+   await click('ok')
+   await p.waitForSelector('#bulletins .headline')
+   assert.match(await p.innerText('#bulletins'),/股票新聞 · NVDA/)
+   assert.doesNotMatch(await p.innerText('#bulletins'),/治理|提案|投票|偽造連結/)
+   assert.equal(await p.innerText('.headline b'),'NVDA 公布財報')
+   await click('publicLink','https://news.google.com/rss/articles/CBM-testlink?oc=5')
+   assert.match(await p.innerText('#modal'),/news.google.com/)
+   await click('close')
+   await click('asset','solana:'+mint)
+   assert.equal(await p.innerText('#bulletins .headline b'),'NVDA 公布財報')
+   await click('market')
+   await click('watch','stock:NVDA')
+   assert.equal(await p.innerText('#bulletins .headline b'),'NVDA 公布財報')
+   assert.deepEqual(requests,['stock:NVDA:news'])
+   await p.locator('#bulletins').scrollIntoViewIfNeeded()
+   await screen('stock-news')
+   await click('reloadNews')
+   assert.match(await p.innerText('#bulletins'),/更新失敗 · 快取/)
+   assert.equal(await p.innerText('.headline b'),'NVDA 公布財報')
+   await p.evaluate(()=>scrollTo(0,0))
+   await pull(112,'',38)
+   assert.deepEqual(requests,Array(3).fill('stock:NVDA:news'))
+   assert.doesNotMatch(await p.innerText('#bulletins'),/更新失敗/)
+   await click('back');await click('watch','stock:AAPL')
+   assert.match(await p.innerText('#bulletins'),/正在更新/)
+   await click('back');await click('watch','stock:BRK-B')
+   late('<invalid/>')
+   await p.waitForSelector('#bulletins .note:text("暫無消息")')
+   assert.match(await p.innerText('#bulletins'),/股票新聞 · BRK-B/)
+   await click('back');await click('viewMode','token');await click('watch','coin:bitcoin')
+   assert.equal(await p.locator('#bulletins').count(),0)
+   await click('back');await click('viewMode','stock')
+   assert.deepEqual(requests.slice(3),['stock:AAPL:news','stock:BRK-B:news'])
+   await click('wallet');await click('newsSettings','stock');await click('stopNews','stock')
+   assert.equal(consent.stockNewsAccess,'no')
+   assert.equal(consent.bulletinAccess,'yes')
+   await click('market');await click('watch','stock:AAPL')
+   assert.match(await p.innerText('#bulletins'),/開啟股票新聞/)
+   assert.equal(requests.length,5)
+   assert.equal(count('query'),baseRequests)
+   assert.equal(count('price'),basePrices)
+   consent.bulletinAccess='no'
+   await p.setViewportSize({width:400,height:860})
+   console.log('PASS: independent stock news, issuer and watchlist cache, ticker isolation and refresh')
+ }
  // Independent Osmosis order consent, gated worker, list, drilldown and offline snapshots.
  const orderOwner='osmo1'+'q'.repeat(38),book='osmo1'+'p'.repeat(58)
  const usdDenom='ibc/231FD77ECCB2DB916D314019DA30FE013202833386B1908A191D16989AD80B5A'

@@ -1,6 +1,7 @@
 package app.luma.wallet;
 import java.io.IOException;
 import java.net.URL;
+import java.net.URLDecoder;
 import java.util.Arrays;
 class BulletinsTest {
  public static void main(String[] args) throws Exception {
@@ -13,10 +14,21 @@ class BulletinsTest {
       count++;
     }
   }
-  for(String key:new String[]{"bad:news","ethereum:votes","solana:news?token=a","sei:votes/1","arbitrum:news:abc","https://evil.test/"}){
+  for(String ticker:new String[]{"NVDA","BRK-B","QQQ","A","ON","ABCDEF-A"}){
+    URL u=new URL(Bulletins.source("stock:"+ticker+":news"));
+    assert "https".equals(u.getProtocol()) && "news.google.com".equals(u.getAuthority());
+    assert "/rss/search".equals(u.getPath()) && u.getRef()==null;
+    String query=URLDecoder.decode(u.getQuery(),"UTF-8");
+    assert query.startsWith("q=\""+ticker) && query.endsWith("&hl=zh-TW&gl=TW&ceid=TW:zh-Hant");
+    count+=3;
+  }
+  for(String key:new String[]{"bad:news","ethereum:votes","solana:news?token=a","sei:votes/1","arbitrum:news:abc","https://evil.test/",
+      "stock::news","stock:NVDA","stock:NVDA:forum","stock:AAPL:releases","stock:AAPL:votes","stock:BRK.B:news",
+      "stock:nvda:news","stock:ABCDEFG:news","stock:NVDA&key=x:news","stock:NVDA:news:x","stock:^DJI:news"}){
     try{Bulletins.source(key);throw new AssertionError(key);}catch(IOException expected){count++;}
   }
-  try{Bulletins.read("sei:news",false);throw new AssertionError();}catch(IOException expected){count++;}
+  try{Bulletins.read("sei:news",false,true);throw new AssertionError();}catch(IOException expected){count++;}
+  try{Bulletins.read("stock:AAPL:news",true,false);throw new AssertionError();}catch(IOException expected){count++;}
   for(String path:Arrays.asList("www.mintscan.io/osmosis/proposals/49","wallet.keplr.app/chains/umee?tab=governance",
     "vote.arbitrum.foundation/","snapshot.box/#/s:arbitrumfoundation.eth/proposal/0x"+"a".repeat(64),
     "governance.solana.com/proposals","docs.governance.solana.com/",

@@ -6,12 +6,25 @@ import java.net.URLEncoder;
 import javax.net.ssl.HttpsURLConnection;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
-/** Only public network names and source IDs enter this transport. No custom URLs,
+/** Only public network names, stock tickers and source IDs enter this transport. No custom URLs,
  * search terms, request bodies, wallet settings or credentials are accepted. */
 final class Bulletins {
     private static final String SNAPSHOT = "{\"query\":\"{ proposals(first: 12, orderBy: \\\"created\\\", orderDirection: desc, where: {space: \\\"arbitrumfoundation.eth\\\", state: \\\"active\\\"}) { id title start end } }\"}";
+    private static String news(String label) throws IOException {
+        return "https://news.google.com/rss/search?q="+URLEncoder.encode(label,"UTF-8")+
+            "&hl=zh-TW&gl=TW&ceid=TW:zh-Hant";
+    }
+
     static String source(String key) throws IOException {
         String[] keys=key.split(":",-1);
+        if (keys.length==3 && "stock".equals(keys[0]) && "news".equals(keys[2]) &&
+                keys[1].matches("[A-Z]{1,6}(-[A-Z])?")) {
+            String ticker=keys[1];
+            // Short symbols such as A and ON also match ordinary words.
+            if (ticker.length()<=2)
+                return news("\""+ticker+"-US\" OR \"NYSE:"+ticker+"\" OR \"NASDAQ:"+ticker+"\"");
+            return news("\""+ticker+"\" (美股 OR 股價 OR 財報 OR ETF)");
+        }
         if (keys.length!=2) throw new IOException();
         String label, node=null, forum=null, project, proposals=null;
         switch(keys[0]) {
@@ -34,9 +47,7 @@ final class Bulletins {
             default: throw new IOException();
         }
         switch(keys[1]) {
-            case "news":
-                return "https://news.google.com/rss/search?q="+URLEncoder.encode(label,"UTF-8")+
-                    "&hl=zh-TW&gl=TW&ceid=TW:zh-Hant";
+            case "news": return news(label);
             case "releases": return "https://api.github.com/repos/"+project+"/releases?per_page=5";
             case "sgp":
                 if ("solana".equals(keys[0]))
@@ -57,8 +68,8 @@ final class Bulletins {
         throw new IOException();
     }
 
-    static String read(String key, boolean allowed) throws Exception {
-        if (!allowed) throw new IOException();
+    static String read(String key, boolean chainsAllowed, boolean stockNewsAllowed) throws Exception {
+        if (!(key.startsWith("stock:") ? stockNewsAllowed : chainsAllowed)) throw new IOException();
         HttpsURLConnection c=(HttpsURLConnection)new URL(source(key)).openConnection();
         try {
             c.setInstanceFollowRedirects(false);

@@ -89,6 +89,11 @@ async function run(){
           assert(fits,code+' '+action)
           await click('close')
         }
+        await page.locator('[data-action=watch][data-id="stock:NVDA"]').click()
+        await click('newsSettings')
+        assert(await fits(),code+' stock news consent')
+        assert.match(await page.innerText('#modal'),/Google/)
+        await click('close')
       }
       if(process.env.SCREENS && ['en','es-419','ja','ar','de'].includes(code)&&['wallet','home'].includes(tab))
         await page.screenshot({path:path.join(process.env.SCREENS,code+tab+'.png')})
