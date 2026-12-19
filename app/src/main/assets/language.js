@@ -300,9 +300,34 @@ const listLabels={
   af:['Bestuur lyste','Nuwe lys','Hernoem','Skrap lys','Daar is reeds ’n lys met hierdie naam.'],
   yo:['Ṣàkóso àwọn àkójọ','Àkójọ tuntun','Yí orúkọ padà','Pa àkójọ rẹ́','Àkójọ kan ti ní orúkọ yìí.']
 }
+const watchActions={
+  'zh-TW':['加入自選清單','多選','長按標的可拖曳排序或移除。'],
+  'zh-CN':['添加到自选列表','多选','长按标的可拖动排序或移除。'],
+  en:['Add to watchlists','Select multiple','Press and hold an item to reorder or remove it.'],
+  ja:['リストに追加','複数選択','銘柄を長押しして並べ替えや削除ができます。'],
+  ko:['관심 목록에 추가','여러 개 선택','종목을 길게 눌러 순서를 바꾸거나 삭제하세요.'],
+  es:['Añadir a listas','Selección múltiple','Mantén pulsado un elemento para reordenarlo o quitarlo.'],
+  fr:['Ajouter aux listes','Sélection multiple','Appuyez longuement sur un élément pour le déplacer ou le retirer.'],
+  de:['Zu Watchlists hinzufügen','Mehrfachauswahl','Eintrag gedrückt halten, um ihn zu verschieben oder zu entfernen.'],
+  it:['Aggiungi alle liste','Selezione multipla','Tieni premuto un elemento per spostarlo o rimuoverlo.'],
+  pt:['Adicionar às listas','Seleção múltipla','Mantenha um item pressionado para o mover ou remover.'],
+  nl:['Toevoegen aan volglijsten','Meerdere selecteren','Houd een item ingedrukt om het te verplaatsen of te verwijderen.'],
+  pl:['Dodaj do list','Wybierz wiele','Przytrzymaj pozycję, aby ją przesunąć lub usunąć.'],
+  ru:['Добавить в списки','Выбрать несколько','Нажмите и удерживайте элемент, чтобы переместить или удалить его.'],
+  tr:['Listelere ekle','Çoklu seçim','Taşımak veya kaldırmak için öğeye basılı tutun.'],
+  hi:['वॉचलिस्ट में जोड़ें','एक से ज़्यादा चुनें','क्रम बदलने या हटाने के लिए आइटम को दबाकर रखें।'],
+  id:['Tambahkan ke daftar','Pilih beberapa','Tekan lama item untuk memindahkan atau menghapusnya.'],
+  vi:['Thêm vào danh sách','Chọn nhiều','Nhấn giữ một mục để đổi vị trí hoặc xóa.'],
+  th:['เพิ่มในรายการติดตาม','เลือกหลายรายการ','แตะค้างเพื่อย้ายหรือนำออก'],
+  ar:['إضافة إلى قوائم المتابعة','تحديد متعدد','اضغط مطولاً على عنصر لنقله أو إزالته.'],
+  sw:['Ongeza kwenye orodha','Chagua kadhaa','Bonyeza na ushikilie kipengee ili kukihamisha au kukiondoa.'],
+  af:['Voeg by dophoulyste','Kies verskeie','Druk en hou ’n item in om dit te skuif of te verwyder.'],
+  yo:['Fi kún àwọn àtòjọ','Yan púpọ̀','Tẹ ohun kan mọ́lẹ̀ láti yí ipò rẹ̀ padà tàbí láti yọ ọ́.']
+}
 export function watchText(){
   const code=locale==='es-419'?'es':locale
   const [title,add,remove,up,down,empty,added,close,ticker,hint]=watchLabels[code]||watchLabels.en
   const [manage,create,rename,deleteList,duplicate]=listLabels[code]||listLabels.en
-  return {title,add,remove,up,down,empty,added,close,ticker,hint,manage,create,rename,deleteList,duplicate}
+  const [addTo,multi,hold]=watchActions[code]||watchActions.en
+  return {title,add,remove,up,down,empty,added,close,ticker,hint,manage,create,rename,deleteList,duplicate,addTo,multi,hold}
 }

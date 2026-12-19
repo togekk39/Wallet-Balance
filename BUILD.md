@@ -12,6 +12,10 @@
 
 Windows 使用 `gradlew.bat assembleDebug`。APK 位於 `build/outputs/apk/debug/Luma-debug.apk`。開發版允許除錯，請用測試資料。最低版本為 Android 8.0（API 26），目標版本為 Android 15（API 35）。
 
+## 更新行情搜尋目錄
+
+在儲存庫根目錄執行 `python3 scripts/index-markets.py` 可更新 `app/src/main/assets/vendor/markets.js`。腳本下載 CoinGecko 的代幣清單、用於同代號排序的市值排名，以及美國交易所的上市名錄，只保留搜尋需要的代號、名稱與識別碼。更新後執行 `node --test tests/watchlist.test.mjs` 核對識別碼和搜尋行為。一般建置直接使用已提交的目錄。
+
 ## 連線檢查計價幣別
 
 可選用 Node.js 22 以上版本執行 `node tests/live-quotes.mjs`。這項測試會連線至 CoinGecko，逐筆核對 NVDAx 以 EUR、TIA、SOL、ATOM、OSMO 計價的現價與近一個月走勢，並檢查圖表是否缺少一段資料。只使用公開行情代號，不讀取錢包或金鑰。為配合公開 API 的請求限制，執行約需數分鐘，遇到 HTTP 429 會延後重試。一般離線測試 `node --test tests/*.test.mjs` 不會啟動這項連線檢查。

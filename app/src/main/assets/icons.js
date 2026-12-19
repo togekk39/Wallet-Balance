@@ -23,6 +23,7 @@ const paths={
   hide:'M3 3l18 18M9 5.5q8-2.2 13 6.5-1.1 2.4-3 4M6 7a15 15 0 0 0-4 5q5.3 9.3 14.4 6.1M10 10a3 3 0 0 0 4 4',
   right:'m9.5 6 6 6-6 6',down:'m6 9 6 6 6-6',back:'M20 12H4m7-7-7 7 7 7',
   sort:'M7 20V4m-4 4 4-4 4 4m6-4v16m-4-4 4 4 4-4',
+  grip:'M4 7h16M4 12h16M4 17h16',
   up:'M5.5 18.5 18.5 5.5m-11 0h11v11',fall:'M5.5 5.5l13 13m-11 0h11v-11',
   close:'M5.5 5.5l13 13m-13 0 13-13',more:'M5 12h.25M12 12h.25M19 12h.25',
   minus:'M5 12h14',
@@ -74,7 +75,7 @@ export function logoKey(asset){
   if(['STRC','STRD','STRF','STRK'].includes(ticker))ticker='MSTR'
   return 'S-'+ticker
 }
-export function mark(asset){
+export function mark(asset,download=true){
   const key=logoKey(asset)
   const symbol=typeof asset==='string'?asset:asset.symbol
   const id=String(asset.coingecko||'').toLowerCase()
@@ -86,7 +87,7 @@ export function mark(asset){
   let hash=0
   for(let i=0;i<symbol.length;i++)hash=(hash*31+symbol.charCodeAt(i))>>>0
   const body=src?'<img alt="" src="'+src+'">':'<span>'+esc(Array.from(symbol).slice(0,3).join(''))+'</span>'
-  const lazy=index[key]?' data-logo="'+esc(key)+'"':''
+  const lazy=download&&index[key]?' data-logo="'+esc(key)+'"':''
   return '<span class="mark'+(src?' hasLogo':'')+'" aria-hidden="true"'+lazy+
     ' style="--monogram:'+palette[hash%palette.length]+'">'+body+badge+'</span>'
 }
