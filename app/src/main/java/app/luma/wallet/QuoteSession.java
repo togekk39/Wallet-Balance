@@ -11,7 +11,7 @@ import org.json.*;
  * The plan stays in memory, only an opaque ID is sent through Android IPC. */
 final class QuoteSession {
     private static final List<String> PLAN_FIELDS=Arrays.asList(
-        "unit","ids","assets","charts","tickers","basket","days","indices","window","automatic");
+        "unit","ids","assets","liquidity","charts","tickers","basket","days","indices","window","automatic");
     final String id=UUID.randomUUID().toString();
     final String plan;
     final boolean prices, stocks, indices, automatic;
@@ -37,9 +37,21 @@ final class QuoteSession {
         prices=request.has("unit");
         stocks=request.has("tickers") && request.getJSONArray("tickers").length()>0;
         indices=request.getJSONArray("indices").length()>0;
-        if (request.has("assets") && (!prices || !pricesAllowed || !(request.opt("assets") instanceof JSONArray)))
-            throw new JSONException("Missing market permission");
-        grant=allowed.subset(request.optJSONArray("assets"));
+        JSONArray assets=request.has("assets")?request.getJSONArray("assets"):null;
+        if (request.has("liquidity")) {
+            // Share the exact chain grant with spot prices, including when
+            // only a watchlist is checked. Never accept symbols or wallet data.
+            JSONArray checks=request.getJSONArray("liquidity");
+            if (assets==null) assets=new JSONArray();
+            for (int i=0;i<checks.length();i++) {
+                JSONObject item=checks.getJSONObject(i);
+                if (item.length()!=2 || !item.getString("chain").matches("solana|ethereum|arbitrum") ||
+                        "@native".equals(item.getString("assetId"))) throw new JSONException("Invalid stock token");
+                assets.put(item);
+            }
+        }
+        if (assets!=null && (!prices || !pricesAllowed)) throw new JSONException("Missing market permission");
+        grant=allowed.subset(assets);
         if ((!prices && !indices) || (prices && !pricesAllowed) ||
             (stocks && (!prices || !stocksAllowed)) || (indices && !indicesAllowed))
             throw new JSONException("Market permission required");

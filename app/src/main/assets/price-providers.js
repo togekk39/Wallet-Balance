@@ -14,13 +14,29 @@ export class JupiterPriceProvider {
   name='Jupiter'
   bucket='jupiter'
   limit=50
-  async fetch(ids,get){
+  async fetch(ids,get,liquidityOverrides){
     const data=await get('https://api.jup.ag/price/v3?ids='+ids.join(','))
+    if(!data||typeof data!=='object'||Array.isArray(data)||data.error||data.message||data.status)throw new SyntaxError('Jupiter')
     const result=new Map()
     for(const id of ids){
-      const q=data?.[id]
-      if(!usd(q?.usdPrice)||q.liquidity!=null&&!positive(q.liquidity))continue
-      if(q.blockId!=null&&(!Number.isSafeInteger(q.blockId)||q.blockId<=0))continue
+      const q=data[id]
+      // A mint absent from a successful response has no trading quote.
+      // Preserve an explicit zero's block for ordering without pricing it.
+      // Null means the response cannot establish a liquidity baseline.
+      if(q===undefined)continue
+      if(q?.blockId!=null&&(!Number.isSafeInteger(q.blockId)||q.blockId<=0)){
+        liquidityOverrides?.set(id,null)
+        continue
+      }
+      if(q?.liquidity===0){
+        liquidityOverrides?.set(id,{liquidity:0,blockId:q.blockId})
+        continue
+      }
+      if(!usd(q?.usdPrice)||q.liquidity!=null&&!positive(q.liquidity)){
+        liquidityOverrides?.set(id,null)
+        continue
+      }
+      if(q.liquidity==null)liquidityOverrides?.set(id,null)
       // Jupiter's usdPrice already prices one displayed Token-2022 unit.
       // Never apply the mint multiplier twice or substitute the underlying
       // stockData.price, its timestamp, or scaledUiConfig.usdPricePrescaled.
@@ -58,8 +74,9 @@ export class DexScreenerPriceProvider {
   async fetch(ids,get){
     const chain=this.chain
     const data=await get('https://api.dexscreener.com/tokens/v1/'+chain+'/'+ids.join(','))
+    if(!Array.isArray(data)||data.length&&!data.some(pair=>pair?.chainId===chain))throw new SyntaxError('DEX Screener')
     const pools=new Map(ids.map(id=>[id,new Map()]))
-    for(const pair of Array.isArray(data)?data:[]){
+    for(const pair of data){
       if(pair?.chainId!==chain)continue
       const base=pair.baseToken?.address,quote=pair.quoteToken?.address
       if(!evmId(base)||!evmId(quote)||!evmId(pair.pairAddress))continue

@@ -63,7 +63,7 @@ export async function runQuoteUpdate(plan,cache,{get:request,save,report,stream,
     }finally{stream?.stop()}
   }
   async function tokens(){
-    if(!ids.length&&!plan.assets?.length)return
+    if(!ids.length&&!plan.assets?.length&&!plan.liquidity?.length)return
     let published=0
     const n=await refreshTokens(plan,unit,cache,get,true,{valid,progress:async count=>{
       hits+=count-published

@@ -6,8 +6,10 @@ import {bookView} from './order-book-view.js'
 import {pullToRefresh} from './pull.js'
 import {portals,bulletinFeed,isStockNews} from './bulletins.js'
 import {benchmarks,indexFeed} from './indices.js'
-import {companies,customQuote,editListMembers,newList,searchWatch,updateMemberships,watchlist,watchQuote,watchSettings,watchTargets} from './watchlist.js'
+import {companies,customQuote,editListMembers,newList,searchWatch,updateMemberships,watchlist,watchQuote,watchSettings,watchTargets,liquidityTargets} from './watchlist.js'
 import {marketName} from './market-directory.js'
+import {liquidityInbox,mergeLiquidityReads} from './liquidity.js'
+import {bell,notificationPage,liquidityDetail} from './liquidity-view.js'
 import {bindWatchTabs} from './watch-tabs.js'
 import {bindWatchRows} from './watch-rows.js'
 import {call} from './bridge.js'
@@ -55,11 +57,11 @@ const liveStocks=(page=route().page)=>stockAccess()&&state.equityLive&&(watchScr
 const chainMode=()=>personal()&&state.online&&state.chainQuotes===true
 const stockPermission=()=>!!(stockAccess()&&state.equityLive&&(state.stockView||watch.mode==='stock'||watchStock()))
 const booksOn=()=>personal()&&state.online&&state.orderBooks===true
-const allowPrices=()=>{
+const allowPrices=(liquidity=[])=>{
   if(!state.online)return call('allow','no')
   const stocks=stockPermission()
   if(!chainMode()&&!booksOn())return call('allow',stocks?'stocks':'yes')
-  const assets=chainMode()?priceTargets(model.assets,true).assets||[]:undefined
+  const assets=chainMode()?(priceTargets(model.assets,true).assets||[]).concat(liquidity):undefined
   return call('allow',JSON.stringify({stocks,assets,orderBooks:booksOn(),osmosisBooks:booksOn()&&state.osmosisBooks===true}))
 }
 const fmt=(v,min=2,max=min)=>known(v)?v.toLocaleString('en-US',{minimumFractionDigits:min,maximumFractionDigits:max}):'—'
@@ -218,13 +220,32 @@ window.goBack=()=>{
 }
 
 const refreshButton=()=>ib('refresh','sliders',uiText('更新資料與設定'))
+function liquidityButton(){
+  const count=chainMode()?liquidityInbox(liquidityTargets(watch),cache).unread:0
+  return bell(count,btn)
+}
+function notifications(){
+  const targets=liquidityTargets(watch),inbox=liquidityInbox(targets,cache)
+  const fresh=route().fresh??=new Set()
+  if(chainMode()&&inbox.unread&&!document.hidden){
+    for(const {key,read,stale} of inbox.rows)if(!read&&!stale){
+      fresh.add(key)
+      cache.liquidity[key].read=true
+    }
+    quoteDirty=true
+    flushQuoteCache()
+  }
+  return notificationPage(targets,inbox,{personal:personal(),enabled:chainMode(),automatic:launchSettings.launchQuotes,
+    running:!!activeQuotes?.plan?.liquidity,offline:navigator.onLine===false,fresh,names,btn,ib,emptyView,note,dt})
+}
 function header(name='',sub=false,extra=''){
   const badge=personal()?refreshButton():
     sub?'':btn('add',icon('plus',16)+uiText('新增地址'),'','pill')
   const logo=`<span class="brand">${brand}Luma</span>${personal()?'':btn('start',uiText('示範'),'','sample',uiText('示範帳戶'))}`
   return `<header>${sub?ib('back','back',uiText('返回')):''}<div class="stretch">${name?`<h1>${name}</h1>`:logo}</div>
   ${!name&&personal()?privacyButton(true):''}
-  ${!name?ib('quickSearch','search',uiText('搜尋行情')):''}${sub&&personal()&&route().page!=='index'?btn('currency',cur+icon('down',14),'','currency'):''}${extra||badge}</header>`
+  ${!name?ib('quickSearch','search',uiText('搜尋行情')):''}${!name||route().page==='market'?liquidityButton():''}
+  ${sub&&personal()&&route().page!=='index'?btn('currency',cur+icon('down',14),'','currency'):''}${extra||badge}</header>`
 }
 const headline=text=>`<div class="big" data-length="${text.length>15?'long':text.length>11?'medium':'short'}">${text}</div>`
 function summary(current,initial,t,kind,shortRange=false,end=current,zoomed=false){
@@ -743,9 +764,9 @@ const tokenText=walletText
 const tokenTitle=()=>tokenText('可交易股票代幣','可交易股票代币','Tradable stock tokens')
 const liquidityLabel=()=>tokenText('流動性','流动性','Liquidity')+' (USD)'
 const tokenBasis=()=>tokenText(
-  '僅列出 mint 與發行商相符、通過 Jupiter 驗證且有流動性的代幣。以 1 USDC 試算買入及賣回，實際成交條件可能改變。',
-  '仅列出 mint 与发行商相符、通过 Jupiter 验证且有流动性的代币。以 1 USDC 试算买入及卖回，实际成交条件可能变化。',
-  'Only liquid, Jupiter-verified tokens with a matching issuer and mint. Both directions are quoted using 1 USDC. Execution terms can change.')
+  '股票詳情頁僅列出 mint 與發行商相符、通過 Jupiter 驗證且有流動性的代幣。以 1 USDC 試算買入及賣回，實際成交條件可能改變。',
+  '股票详情页仅列出 mint 与发行商相符、通过 Jupiter 验证且有流动性的代币。以 1 USDC 试算买入及卖回，实际成交条件可能变化。',
+  'Stock details show only liquid, Jupiter-verified tokens with a matching issuer and mint. Both directions are quoted using 1 USDC. Execution terms can change.')
 const usdValue=value=>value<.01?'<0.01':fmt(value)
 function tokenPanel(ticker){
   const section=title(tokenTitle())
@@ -1978,7 +1999,7 @@ function render(enter=false){
   else if(page==='watch')html=watchDetail(watchItem(id))
   else if(page==='equity'&&equity(id))html=equityDetail(equity(id))
   else if(page==='group'&&group(id))html=overview(group(id))
-  else html=({market,browse,pie:pies,wallet,holdings,tokens})[page]?.()??home()
+  else html=({market,browse,pie:pies,wallet,holdings,tokens,notifications})[page]?.()??home()
   const rail=enter?route().rail:$('.rail')?.scrollLeft
   const tabs=$('.watchTabs'),tabLeft=tabs?.scrollLeft,tabFocus=tabs?.contains(document.activeElement)
   $('#main').dataset.page=page
@@ -2202,6 +2223,7 @@ async function toggleLaunch(key){
   await call(key,next?'on':'off')
   launchSettings[key]=next
   dismissLaunch()
+  if(route().page==='notifications')render()
   document.querySelectorAll('.launchSetting[data-action="'+key+'"]').forEach(el=>el.setAttribute('aria-checked',String(next)))
 }
 function refreshSheet(){
@@ -2820,10 +2842,14 @@ async function selectProvider(chainQuotes){
     await allowPrices()
     close()
     refreshStockTokens()
-    updateMarkets()
+    if(route().page==='notifications')return checkLiquidity()
+    updateMarkets('wallet',{checkLiquidity:chainQuotes})
   }
   const copy=marketCopy()
-  if(chainQuotes)return confirmBox(copy.ask,(state.online?'':copy.also+' ')+copy.consent+' '+tokenBasis(),copy.enable,apply)
+  if(chainQuotes)return confirmBox(copy.ask,(state.online?'':copy.also+' ')+copy.consent+' '+tokenBasis()+
+    walletText('啟動時會依報價和流動性檢查所有自選清單的股票代幣，僅在原本沒有流動性的代幣首次可交易時通知一次。',
+      '启动时会根据报价和流动性检查所有自选清单的股票代币，仅在原本没有流动性的代币首次可交易时通知一次。',
+      ' Startup checks use price and liquidity across all watchlists. Only stock tokens initially without liquidity can trigger an alert, once, when trading becomes available.'),copy.enable,apply)
   return apply()
 }
 async function providerKey(op){
@@ -2990,8 +3016,13 @@ function followQuotes(start,plan){
           const next=JSON.parse(await call('read','prices')||'{}')
           // Keep feed references stable and preserve news received by the screen.
           if(cache.bulletins)next.bulletins=cache.bulletins
+          // The user can read new notifications while the worker is still
+          // fetching other chains or charts from its earlier snapshot.
+          mergeLiquidityReads(cache.liquidity,next.liquidity)
           for(const key of Object.keys(cache))delete cache[key]
           Object.assign(cache,next)
+          // The market board normally repaints only its rows.
+          if(route().page==='market'&&(!plan||plan.liquidity))$('.bell').outerHTML=liquidityButton()
           if(stream?.merge(cache))quoteDirty=true
           if(indexSocket?.merge(cache))quoteDirty=true
           checkpoint=s.checkpoint
@@ -3024,6 +3055,7 @@ function followQuotes(start,plan){
         s?.reason==='timeout'?'已達 Android 背景同步時限。請回到 App 重新開始。':'暫時無法取得行情'
       return notify(uiText(message),5000)
     }
+    if(plan?.liquidity&&!plan.assets?.length&&!plan.ids.length&&!plan.tickers.length)return
     if(s.automatic&&!expanded&&(s.hits||s.charts))return
     notify(s.hits||s.charts?uiText('已取得')+' '+s.hits+' '+uiText('項報價')+'、'+s.charts+' '+uiText('組走勢，其餘保留快取'):
       uiText('行情未更新，已保留快取。請檢查網路與代幣識別碼'))
@@ -3031,7 +3063,17 @@ function followQuotes(start,plan){
   run.task=follow().catch(fail)
   return start.catch(()=>{})
 }
-function updateMarkets(scope='wallet',automatic=false){
+function checkLiquidity(){
+  if(activeQuotes)return window.showQuotes()
+  if(!chainMode())return
+  if(navigator.onLine===false)return notify(uiText('網路中斷或逾時'))
+  const liquidity=liquidityTargets(watch).assets
+  if(!liquidity.length)return
+  const task=startQuotePlan({unit:'USD',days:0,ids:[],indices:[],tickers:[],charts:[],liquidity,automatic:true})
+  if(route().page==='notifications')render()
+  return task
+}
+function updateMarkets(scope='wallet',{automatic=false,checkLiquidity=false}={}){
   if(activeQuotes)return window.showQuotes()
   if(navigator.onLine===false){
     if(!automatic)notify(uiText('網路中斷或逾時'))
@@ -3048,7 +3090,11 @@ function updateMarkets(scope='wallet',automatic=false){
   const assets=watchScreen()&&targets?targets.candidates:model.assets
   const days=route().page==='market'?0:requestedDays()
   const plan=quotePlan(assets,cur,targets,days,indices,customWindow()?chartDetail.viewport:null,chainMode())
-  if(!indices.length&&!plan.assets?.length&&!plan.ids.length&&!plan.tickers.length)return
+  if(checkLiquidity&&chainMode()){
+    const liquidity=liquidityTargets(watch).assets
+    if(liquidity.length)plan.liquidity=liquidity
+  }
+  if(!indices.length&&!plan.assets?.length&&!plan.liquidity&&!plan.ids.length&&!plan.tickers.length)return
   if(automatic){
     plan.automatic=true
   }
@@ -3062,7 +3108,7 @@ function startQuotePlan(plan,watch=plan.tickers){
   // Register the run synchronously, even while the native bridge checks
   // the current asset grant. A concurrent sync must see this same run.
   const start=()=>call('quoteStart',JSON.stringify(plan))
-  return followQuotes(plan.assets?.length?allowPrices().then(start):start(),plan)
+  return followQuotes(plan.assets?.length||plan.liquidity?allowPrices(plan.liquidity).then(start):start(),plan)
 }
 // Compare the same overview before and after sync, even if the user has
 // navigated elsewhere. Only public quote descriptors cross the bridge.
@@ -3087,10 +3133,17 @@ async function reconcileStartup({plan,run,stocks,routed}){
   // Keep existing stream subscriptions while the worker fills just the gaps.
   if(extra)return startQuotePlan(extra,watchScreen()?[]:current.tickers)
 }
-function automaticQuotes(){
+function automaticQuotes(launch=false){
   if(!personal()||!state.online)return
-  if(!activeQuotes)updateMarkets('wallet',true)
-  else if(liveStocks())stream?.watch(quoteTargets(true,true).tickers,cur)
+  if(!activeQuotes)return updateMarkets('wallet',{automatic:true,checkLiquidity:launch})
+  if(liveStocks())stream?.watch(quoteTargets(true,true).tickers,cur)
+  if(launch&&chainMode()){
+    const run=activeQuotes
+    run.task.then(()=>{
+      if(!run.cancelled&&!run.snapshot?.reason&&!activeQuotes&&launchSettings.launchQuotes&&
+          navigator.onLine!==false)checkLiquidity()
+    }).catch(fail)
+  }
 }
 let deferredReturn=false
 function onQuoteReturn(){
@@ -3117,6 +3170,7 @@ const watchRows=bindWatchRows($('#main'),()=>!busy&&$('#modal').hidden)
 pullToRefresh($('#main'),$('#pull'),
   ()=>state&&!busy&&!updating()&&!watchRows.editing&&$('#modal').hidden&&!['wallet','tokens','browse'].includes(route().page),
   ()=>{
+    if(route().page==='notifications')return checkLiquidity()
     if($('#stockTokens')&&chainMode())refreshStockTokens(true)
     if(currentBulletin()&&noticesFor(currentBulletin())){
       const task=refreshBulletins(true)
@@ -3168,6 +3222,7 @@ function renderMarket(){
 function rollChartClock(){
   const range=chartDetail?.viewport
   if(document.hidden||!$('#modal').hidden)return
+  if(route().page==='notifications')return render()
   if(indexSocket?.status&&route().page==='market')paintIndices()
   if(stream?.status&&stockScreen())derive()
   if(range&&!range.base&&
@@ -3175,6 +3230,9 @@ function rollChartClock(){
 }
 setInterval(rollChartClock,60000)
 document.addEventListener('visibilitychange',rollChartClock)
+for(const event of ['online','offline'])window.addEventListener(event,()=>{
+  if(route().page==='notifications')render()
+})
 
 // Read the newest viewport once per frame. Unlike a trailing debounce,
 // continuous motion cannot postpone the first request. At most one batch
@@ -3487,6 +3545,13 @@ async function action(key,id){
     case 'refreshIndices':close();updateMarkets('indices');break
     case 'stopIndices':await indexAccess('no');close();render();break
     case 'start':return start()
+    case 'notifications':return navigate(key)
+    case 'liquidityRefresh':return checkLiquidity()
+    case 'liquidityDetail':{
+      const row=liquidityInbox(liquidityTargets(watch),cache).rows.find(r=>r.key===id)
+      if(row)return sheet(row.token.symbol,liquidityDetail(row,{names,stampFull,note}))
+      break
+    }
     case 'watchAdd':{
       // "Show more" passes a mode and has no fixed destination or ordering.
       const {current,mode,catalog}=watch
@@ -3682,7 +3747,7 @@ document.addEventListener('click',async e=>{
   }
   if(key==='dismissResult')return clearDock()
   if(key==='syncShow'&&syncResult)return showSavedResult()
-  if(busy&&!['back','home','pie','wallet','market','asset','group','watch','eye','span','metric','more','close'].includes(key)){
+  if(busy&&!['back','home','pie','wallet','market','asset','group','watch','notifications','eye','span','metric','more','close'].includes(key)){
     notify(uiText('正在處理，請稍候'));return
   }
   await runAction(()=>action(key,button.dataset.id))
@@ -3715,7 +3780,7 @@ async function init(){
     document.addEventListener('visibilitychange',onQuoteReturn)
     const returning=window.Luma?.quoteReturnPending?.()
     if(returning)onQuoteReturn()
-    else if(freshLaunch&&launchSettings.launchQuotes)automaticQuotes()
+    else if(freshLaunch&&launchSettings.launchQuotes)automaticQuotes(true)
     if(session)return await followSync(JSON.parse(session),!!window.Luma?.openSync?.())
     if(!freshLaunch&&!returning){
       if(!quotes)lazyHistory()

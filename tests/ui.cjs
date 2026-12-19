@@ -1186,6 +1186,7 @@ arbitrum:
      marketReply=async url=>{
        urls.push(url)
        if(url.includes('jup.ag'))return {So11111111111111111111111111111111111111112:{usdPrice:80,blockId:1,liquidity:50000}}
+       if(url.includes('dexscreener.com'))return []
        if(url.includes('/simple/price')){
          await delayPrices
          return {solana:{usd:80},'spacex-xstocks':{usd:10},'nvidia-xstock':{usd:20}}
@@ -4088,6 +4089,119 @@ solana:
    assert.equal(count('query'),rpc)
    assert.deepEqual(errors,[])
    console.log('PASS: named watchlists, migration, rename, ordering, independent contents, cancel, deletion and restart')
+ }
+ // Liquidity notifications use every stock list, even on a token-mode launch
+ // with an empty wallet and no consent to send equity tickers.
+ {
+   const rpc=count('query'),initial=quoteStarts,urls=[]
+   const quotes=JSON.parse(text('tests/fixtures/jupiter-stock.json'))
+   const [spcx,nvda,ondo]=Object.keys(quotes)
+   const lists=[{id:'one',name:'First',token:[],stock:['stock:SPCX']},
+     {id:'two',name:'Private',token:[],stock:['stock:NVDA','stock:SPCX']}]
+   const profile={raw:'fiat: [TWD]\nsolana:\n  addresses: []\n  tokens: {}\n',rows:[],holdings:{},approvals:{},costs:{},
+     sync:{},dates:{},online:false,watchlist:{mode:'token',active:'one',lists}}
+   store.profile=JSON.stringify(profile)
+   store.prices='{}'
+   // SPCX already trades. NVDAx has zero liquidity, NVDAon has no quote.
+   let response={[spcx]:quotes[spcx],[nvda]:{...quotes[nvda],liquidity:0}}
+   marketReply=url=>{
+     urls.push(url)
+     if(url.includes('jup.ag'))return response
+     if(url.includes('dexscreener.com'))return []
+     throw Error('Unexpected price '+url)
+   }
+   await p.evaluate(()=>{localStorage.launchQuotes='on';localStorage.theme='light'})
+   await p.setViewportSize({width:360,height:800})
+   const idle=async()=>p.waitForSelector('#quoteDock',{state:'hidden'})
+   await launch()
+   await click('notifications')
+   await click('routePrices')
+   assert.match(await p.innerText('#modal'),/Jupiter[\s\S]*自選清單/)
+   await click('close')
+   assert.equal(quoteStarts,initial)
+   await click('routePrices');await click('ok')
+   await p.waitForSelector('[data-action=liquidityRefresh]')
+   await idle()
+   assert.equal(await p.locator('.liquidityItem').count(),0)
+   assert.match(await p.innerText('#main'),/原本沒有流動性的代幣首次可交易時通知一次/)
+   assert.match(await p.innerText('#main'),/目前沒有新通知/)
+   await screen('liquidity-baseline')
+   assert.equal(urls.length,3)
+   const ids=new URL(urls.find(u=>u.includes('jup.ag'))).searchParams.get('ids').split(',')
+   assert(ids.includes(spcx)&&ids.includes(nvda)&&ids.includes(ondo))
+   assert.equal(ids.length,new Set(ids).size)
+   assert(!urls.some(u=>/Private|NVDA|SPCX|yahoo|coingecko/.test(u)))
+   await click('back')
+   assert(!await p.isVisible('.bell b'))
+   response=quotes
+   await launch();await idle()
+   assert.equal(quoteStarts,initial+2)
+   assert.equal(await p.innerText('.bell b'),'2')
+   await screen('liquidity-bell')
+   await click('market')
+   assert.equal(await p.innerText('.bell b'),'2')
+   await click('notifications')
+   assert.equal(await p.locator('.liquidityTag').count(),2)
+   assert.equal(await p.locator('.liquidityItem').count(),2)
+   assert(!await p.isVisible('[data-id="USD:solana:'+spcx+'"]'))
+   await screen('liquidity-notifications')
+   await click('liquidityDetail','USD:solana:'+nvda)
+   assert((await p.innerText('#modal')).includes(nvda))
+   assert.match(await p.innerText('#modal'),/NVDA[\s\S]*xStocks[\s\S]*2,670,602.27[\s\S]*136.45[\s\S]*Jupiter/)
+   await screen('liquidity-detail')
+   await click('close');await click('back')
+   assert(!await p.isVisible('.bell b'))
+   assert(JSON.parse(store.prices).liquidity['USD:solana:'+nvda].read)
+   // Neither an existing market nor a previously alerted one can re-arm.
+   await launch();await idle()
+   assert.equal(quoteStarts,initial+3)
+   assert(!await p.isVisible('.bell b'))
+   response={[nvda]:quotes[nvda],[ondo]:{usdPrice:10,liquidity:0}}
+   await launch();await idle()
+   await click('notifications')
+   assert.equal(await p.locator('.liquidityItem').count(),1)
+   response=quotes
+   await launch();await idle()
+   assert(!await p.isVisible('.bell b'))
+   await click('market')
+   assert(!await p.isVisible('.bell b'))
+   await click('notifications')
+   assert.equal(await p.locator('.liquidityTag').count(),0)
+   assert.equal(await p.locator('.liquidityItem').count(),1)
+   await p.setViewportSize({width:320,height:740})
+   await screen('liquidity-narrow')
+   response={}
+   // The dock is hidden briefly while the native service starts. The
+   // refresh button only returns when the inbox has applied the result.
+   const recheck=async()=>{
+     await click('liquidityRefresh')
+     await p.waitForSelector('[data-action=liquidityRefresh]')
+   }
+   await recheck()
+   assert.match(await p.innerText('#main'),/目前沒有新通知/)
+   assert.equal(await p.locator('.liquidityItem').count(),0)
+   response=quotes
+   await recheck()
+   assert.equal(await p.locator('.liquidityItem').count(),0)
+   response={status:429,retryAfterMs:60000}
+   await recheck()
+   assert.match(await p.innerText('.liquidityStatus'),/部分查詢失敗/)
+   assert.match(await p.innerText('#main'),/已完成的查詢/)
+   await click('back')
+   assert(!await p.isVisible('.bell b'))
+   const starts=quoteStarts
+   await p.evaluate(()=>{localStorage.launchQuotes='off'})
+   await launch()
+   assert.equal(quoteStarts,starts)
+   await click('notifications');await click('launchQuotes')
+   assert.match(await p.innerText('.liquiditySchedule'),/每次啟動/)
+   store.profile=JSON.stringify({...JSON.parse(store.profile),watchlist:{mode:'token',lists:[],active:''}})
+   await launch();await click('notifications')
+   assert.equal(quoteStarts,starts)
+   assert.match(await p.innerText('#main'),/將股票加入自選清單/)
+   assert.deepEqual(errors,[])
+   assert.equal(count('query'),rpc)
+   console.log('PASS: liquidity consent, silent baseline, multiple lists, one-time alerts on launch, read state, refresh and empty lists')
  }
  {
  // 14:35 Taipei. A price just before the cutoff, a midnight price, and
