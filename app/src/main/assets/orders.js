@@ -41,6 +41,16 @@ export function tickPrice(tick){
   return steps===0?base:base+BigInt(steps)*10n**BigInt(12+exponent-(tick<0?1:0))
 }
 
+// Sumtree stores resting bids in quote units and asks in base units.
+// Keep both the price and the remaining liquidity fixed-point until display.
+export function tickDepth({tick_id,tick_state},baseDigits,quoteDigits){
+  const p=tickPrice(tick_id)
+  const bid=decimal(tick_state.bid_values.total_amount_of_liquidity)
+  const ask=decimal(tick_state.ask_values.total_amount_of_liquidity)
+  return {price:units(p,18+quoteDigits-baseDigits),
+    bid:units(bid*scale/p,18+baseDigits),ask:units(ask,18+baseDigits)}
+}
+
 function parse(row,owner,cfg){
   const {order_direction:side,order_id:id,tick_id:tick,orderbookAddress:book}=row
   const bid=side==='bid'

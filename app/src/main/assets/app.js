@@ -1,6 +1,8 @@
-import {uiText,watchText,cancelQuoteLabel,locale,packs,languages,launchLabel,launchQuotesLabel,returnQuotesLabel,launchHintText,costWarning,applyLanguage,receiptText,stockText,stockNewsText,streamNotice} from './language.js'
+import {uiText,watchText,bookText,cancelQuoteLabel,locale,packs,languages,launchLabel,launchQuotesLabel,returnQuotesLabel,launchHintText,costWarning,applyLanguage,receiptText,stockText,stockNewsText,streamNotice} from './language.js'
 import {observeLogos} from './lazy-logos.js'
 import {orderView} from './order-view.js'
+import {bookKey,bookMarkets,bookFeed} from './order-book.js'
+import {bookView} from './order-book-view.js'
 import {pullToRefresh} from './pull.js'
 import {portals,bulletinFeed,isStockNews} from './bulletins.js'
 import {benchmarks,indexFeed} from './indices.js'
@@ -31,7 +33,7 @@ const ticker={...companies,SOL:'Solana',ETH:'Ethereum',BTC:'Bitcoin'}
 const $=s=>document.querySelector(s)
 const day=86400000, spans={1:'1日',7:'1週',30:'1月',90:'3月',365:'1年',999:'全部'}
 const blank='fiat: [USD, TWD, EUR]\ninclude_sol_stake: false\ninclude_spl: true\nsolana:\n  addresses: []\n  tokens: {}\n'
-const empty=raw=>({raw,solanaNodes:[],solanaAuto:null,solanaDirectory:[],approvals:{},cooldowns:{},rows:[],costExclusions:[],review:null,splChecked:0,holdings:{},nativeDetails:{},supplement:{},costs:{},sync:{},dates:{},receipts:{},folder:'',watchlist:null,online:false,chainQuotes:false,stockView:false,equityLive:false,equityApproved:false})
+const empty=raw=>({raw,solanaNodes:[],solanaAuto:null,solanaDirectory:[],approvals:{},cooldowns:{},rows:[],costExclusions:[],review:null,splChecked:0,holdings:{},nativeDetails:{},supplement:{},costs:{},sync:{},dates:{},receipts:{},folder:'',watchlist:null,online:false,chainQuotes:false,orderBooks:false,osmosisBooks:false,stockView:false,equityLive:false,equityApproved:false})
 const known=Number.isFinite
 let state, cache, cfg, model, watch, example, cur, stack=[{page:'home'}], span=30, metric='price', sort='value', query='', concealed=false
 let sheetAction, busy=false, activeSync, syncResult, timer, scrubbing, refreshEpoch=0, pendingPrice=null
@@ -51,12 +53,13 @@ const stockAccess=()=>state.online&&state.equityApproved&&personal()
 const liveStocks=(page=route().page)=>stockAccess()&&state.equityLive&&(watchScreen(page)?watchStock(page):state.stockView)
 const chainMode=()=>personal()&&state.online&&state.chainQuotes===true
 const stockPermission=()=>!!(stockAccess()&&state.equityLive&&(state.stockView||watch.mode==='stock'||watchStock()))
+const booksOn=()=>personal()&&state.online&&state.orderBooks===true
 const allowPrices=()=>{
   if(!state.online)return call('allow','no')
   const stocks=stockPermission()
-  if(!chainMode())return call('allow',stocks?'stocks':'yes')
-  const assets=priceTargets(model.assets,true).assets||[]
-  return call('allow',JSON.stringify({stocks,assets}))
+  if(!chainMode()&&!booksOn())return call('allow',stocks?'stocks':'yes')
+  const assets=chainMode()?priceTargets(model.assets,true).assets||[]:undefined
+  return call('allow',JSON.stringify({stocks,assets,orderBooks:booksOn(),osmosisBooks:booksOn()&&state.osmosisBooks===true}))
 }
 const fmt=(v,min=2,max=min)=>known(v)?v.toLocaleString('en-US',{minimumFractionDigits:min,maximumFractionDigits:max}):'—'
 const amount=v=>known(v)&&v!==0&&Math.abs(v)<1e-8?v.toLocaleString('en-US',{maximumSignificantDigits:6}):fmt(v,0,9)
@@ -113,7 +116,7 @@ async function save(patch,repaint=true){
     stopStockStream()
     await stopQuotes()
   }
-  const preferencesOnly=Object.keys(patch).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','costExclusions','watchlist'].includes(k))
+  const preferencesOnly=Object.keys(patch).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','orderBooks','osmosisBooks','costExclusions','watchlist'].includes(k))
   if(activeSync&&preferencesOnly){
     // Patch the latest encrypted snapshot without writing stale wallet data.
     await call('display',JSON.stringify(patch))
@@ -740,10 +743,62 @@ function equityHint(a){
     a.source==='average'?uiText('採各發行商可用報價的算術平均。'):uiText('目前沒有可用報價。')
   return (a.warning?`<div class="priceAlert" role="status"><b>!</b><span>${warningText(a)}</span></div>`:'')+note(hint)
 }
+// Only the active price screen owns the book. Its updates never rebuild
+// the chart, affect portfolio valuation or enter the persistent price cache.
+const books=bookFeed(async key=>JSON.parse(await call('orderBook',key)),paintBook)
+function bookPanel(a){
+  if(route().page!=='watch'&&metric!=='price')return ''
+  if(!personal())return `<section class="orderBook">${bookView(bookKey(a),{demo:true,book:example.book(a)})}</section>`
+  const markets=bookMarkets(a)
+  const key=markets.find(k=>k.startsWith(route().bookVenue+':'))||markets[0]||''
+  if(!key||!booksOn())return `<section class="orderBook">${bookView(key,{disabled:true})}</section>`
+  // Older previews only asked for the USD venues. Require confirmation
+  // before sending a request to the new host, even when those books are on.
+  const ask=key.startsWith('osmo:')&&state.osmosisBooks!==true
+  const target=ask?'':` data-book="${esc(key)}"`
+  const intro=ask?bookView(key,{disabled:true},markets.length>1):''
+  if(markets.length===1)return `<section class="orderBook"${target}>${intro}</section>`
+  const label=bookText().title
+  const tabs=markets.map(k=>toggle('bookVenue',k.split(':')[0],k.startsWith('osmo:')?'Osmosis':'Kraken',key===k)).join('')
+  return `<section class="orderBook"><div class="heading"><h2>${label}</h2>
+    <div class="tabs compact" role="group" aria-label="${label}">${tabs}</div></div>
+    <div class="bookMarket"${target}>${intro}</div></section>`
+}
+function paintBook(){
+  const node=$('[data-book]')
+  if(node)node.innerHTML=bookView(node.dataset.book,books.snapshot||{offline:true},node.classList.contains('bookMarket'))
+}
+function syncBook(){
+  const key=$('[data-book]')?.dataset.book
+  const visible=key&&booksOn()&&!document.hidden&&navigator.onLine!==false&&!window.Luma?.quoteReturnPending?.()
+  books.watch(visible?key:null)
+  if(key)paintBook()
+}
+window.addEventListener('online',syncBook)
+window.addEventListener('offline',syncBook)
+document.addEventListener('visibilitychange',syncBook)
+function bookSettings(venue){
+  if(!personal())return
+  const copy=bookText(),enabled=booksOn()&&(venue!=='osmo'||state.osmosisBooks===true)
+  const apply=async()=>{
+    const opening=!state.online
+    const settings={orderBooks:!enabled,osmosisBooks:!enabled}
+    if(opening)settings.online=true
+    await save(settings,false)
+    if(opening)derive()
+    await allowPrices()
+    close()
+    render()
+    if(opening)lazyHistory()
+  }
+  const notice=copy.consent+' '+(!state.online?marketCopy().also:'')+uiText('不會傳送錢包地址、持有數量或交易紀錄。')
+  const disable=walletText('關閉委託簿','关闭订单簿','Disable order book')
+  return confirmBox(copy.title,notice,enabled?disable:uiText('開啟並更新'),apply)
+}
 function equityDetail(a){
   const modes=[['price',uiText('價格')],['value',uiText('持倉市值')],['qty',uiText('股數')]]
   return instrumentHeader(a)+priceSwitch()+
-    metricSwitch(modes)+graph(a,metric)+equityHint(a)+title(uiText('合併持倉'))+
+    metricSwitch(modes)+graph(a,metric)+equityHint(a)+bookPanel(a)+title(uiText('合併持倉'))+
     `<div class="stats double">${stat(uiText('持倉市值'),money(a.value))}${stat(uiText('等值股數'),amount(a.qty))}${holdingCost(a)}</div>`+
     issuerPrices(a)+
     title(uiText('代幣明細'))+a.members.map(m=>btn('asset',mark(m)+
@@ -1037,7 +1092,8 @@ function market(){
 }
 function watchDetail(a){
   return instrumentHeader(a)+(a.equity?priceSwitch():'')+watchAccess([a])+graph(a,'price')+
-    (a.equity?equityHint(a)+issuerPrices(a):note(personal()?'CoinGecko · '+esc(a.coingecko):uiText('示範帳戶使用模擬行情')))+
+    (a.equity?equityHint(a):note(personal()?'CoinGecko · '+esc(a.coingecko):uiText('示範帳戶使用模擬行情')))+
+    bookPanel(a)+(a.equity?issuerPrices(a):'')+
     (a.members?.length?title(uiText('股票代幣'))+a.members.map(m=>row(m,'market')).join(''):'')+
     stockNews(a)
 }
@@ -1657,7 +1713,7 @@ function detail(a){
   const trades=a.chain==='solana'?tokenMovements(personal()?state.rows:example.rows,a.mint):[]
   const modes=[['price',uiText('價格')],['value',uiText('持倉市值')],['qty',uiText('數量')]]
   return instrumentHeader(a)+
-    metricSwitch(modes)+graph(a,metric)+
+    metricSwitch(modes)+graph(a,metric)+bookPanel(a)+
     title(uiText('我的持倉'),personal()?link('quantity',uiText('編輯'),a.id):'')+
     `<div class="stats double">${stat(uiText('持倉市值'),money(a.value))}${stat(uiText('持有數量'),amount(a.qty))}
     ${holdingCost(a)}</div>`+
@@ -1853,6 +1909,7 @@ function render(enter=false){
   const tabs=$('.watchTabs'),tabLeft=tabs?.scrollLeft,tabFocus=tabs?.contains(document.activeElement)
   $('#main').dataset.page=page
   $('#main').innerHTML=`<div class="${enter?'enter':''}">${html}</div>`
+  syncBook()
   if(enter&&currentBulletin())queueMicrotask(()=>refreshBulletins())
   if(rail&&$('.rail'))$('.rail').scrollLeft=rail
   if(page==='market'&&watch.current)bindWatchTabs($('.watchTabs'),moveWatchTab,tabLeft,tabFocus)
@@ -2740,6 +2797,7 @@ function prices(){
     actionRow('legacyPrices','market',copy.legacy,copy.only,'',!routed?icon('check'):'')+
     (routed?actionRow('jupiterKey','sliders',copy.key):'')+
     actionRow('compareKey','sliders',copy.compareKey,keyStatus)+
+    actionRow('bookSettings','list',bookText().title,uiText(booksOn()?'已開啟':'已關閉')+' · Cboe BZX / Nasdaq / Kraken / Osmosis')+
     actionRow('sourceReport','info',copy.sources)+
     (state.equityApproved?actionRow('disableStocks','offline',uiText('撤回股票報價授權'),uiText('改用各發行商的代幣均價')):'')+
     actionRow('disable','offline',uiText('關閉公開行情'),uiText('保留本機價格與走勢'))+
@@ -2965,9 +3023,12 @@ function onQuoteReturn(){
   if(document.hidden){stopIndexStream();stopStockStream();return}
   if(busy){deferredReturn=true;return}
   // Consume a disabled return too, so it cannot run when the switch is enabled later.
-  if(window.Luma?.takeQuoteReturn?.()&&launchSettings.returnQuotes){
-    automaticQuotes()
-    if(indexScreen())lazyHistory()
+  if(window.Luma?.takeQuoteReturn?.()){
+    syncBook()
+    if(launchSettings.returnQuotes){
+      automaticQuotes()
+      if(indexScreen())lazyHistory()
+    }
   }
 }
 function finishAction(){
@@ -2985,6 +3046,7 @@ pullToRefresh($('#main'),$('#pull'),
     if(feed&&route().page==='index')return updateMarkets('indices')
     if(feed&&route().page==='market')return updateMarkets(personal()&&state.online?'both':'indices')
     if(!personal())return notify(uiText('示範帳戶使用模擬行情'))
+    books.refresh()
     if(watchStock()&&state.equityLive&&!stockAccess())return approveStocks()
     if(!state.online)return prices()
     return updateMarkets()
@@ -3505,13 +3567,16 @@ async function action(key,id){
     case 'syncAll':return approve()
     case 'syncOne':return chooseChain()
     case 'prices':return prices()
+    case 'bookSettings':return bookSettings(id)
+    case 'bookVenue':route().bookVenue=id;render();break
+    case 'refreshBook':books.refresh();break
     case 'routePrices':return selectProvider(true)
     case 'legacyPrices':return selectProvider(false)
     case 'jupiterKey':case 'compareKey':return providerKey(key)
     case 'sourceReport':return sheet(marketCopy().sources,sourceReport())
     case 'fetch':close();updateMarkets();break
     case 'disableStocks':return changeView({equityLive:false,equityApproved:false})
-    case 'disable':await stopQuotes();++refreshEpoch;await call('allow','no');await save({online:false,equityLive:false,equityApproved:false,chainQuotes:false});close();notify(uiText('公開行情已關閉'));break
+    case 'disable':await stopQuotes();++refreshEpoch;await call('allow','no');await save({online:false,equityLive:false,equityApproved:false,chainQuotes:false,orderBooks:false,osmosisBooks:false});close();notify(uiText('公開行情已關閉'));break
     case 'clear':return confirmBox(uiText('清除本機資料？'),uiText('將永久刪除設定、持倉、交易紀錄和價格快取。已匯出的檔案不受影響。'),uiText('永久清除'),async()=>{
       stopIndexStream();stopStockStream();await stopQuotes();++refreshEpoch;await call('syncForget');feed=null;notices.chain=notices.stock=null;await call('clear');setCompareEnabled(false);clearDock();state=empty('');cache={};derive();navigate('home','',true)
     },'danger')

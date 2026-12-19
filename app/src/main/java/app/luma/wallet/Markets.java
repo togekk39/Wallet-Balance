@@ -211,6 +211,33 @@ final class Markets {
         if (!indexAllowed || !allowedIndex(u)) throw new IOException();
         return fetch(u,"");
     }
+    // Screen only. The WebView supplies a public instrument, never a URL,
+    // wallet identifier, price, quantity or key. These endpoints are deliberately
+    // absent from the general price and background-worker allowlists.
+    static String downloadBook(String instrument,BooleanSupplier valid) throws Exception {
+        if (!valid.getAsBoolean() || instrument==null || instrument.length()>16) throw new IOException();
+        URI uri;
+        if (instrument.matches("stock:[A-Z]{1,6}(-[A-Z])?")) {
+            String symbol=instrument.substring(6).replace('-','.');
+            uri=new URI("https://www.cboe.com/json/bzx/book/"+symbol);
+        } else if (instrument.matches("nasdaq:[A-Z]{1,6}(-[A-Z])?")) {
+            String symbol=instrument.substring(7).replace('-','.');
+            String type=symbol.matches("SPY|QQQ|GLD|SMH|VOO")?"etf":"stocks";
+            uri=new URI("https://api.nasdaq.com/api/quote/"+symbol+"/info?assetclass="+type);
+        } else if (instrument.equals("osmo:markets")) {
+            uri=new URI("https://sqs.osmosis.zone/pools/canonical-orderbooks");
+        } else if (instrument.matches("osmo:[1-9][0-9]{0,9}")) {
+            uri=new URI("https://sqs.osmosis.zone/passthrough/orderbook-ticks?poolID="+instrument.substring(5));
+        } else if (instrument.matches("token:("+CC+"|[A-Z]{1,6}x)")) {
+            String symbol=instrument.substring(6);
+            String pair=symbol.equals("BTC")?"XBT":symbol.equals("DOGE")?"XDG":symbol;
+            uri=new URI("https://api.kraken.com/0/public/Depth?pair="+pair+"USD&count=5"+
+                (symbol.endsWith("x")?"&asset_class=tokenized_asset":""));
+        } else throw new IOException();
+        pace(uri.getRawAuthority(),valid);
+        if (!valid.getAsBoolean()) throw new IOException();
+        return fetch(uri,"");
+    }
     static boolean validKey(String key) {
         return key!=null && key.matches("[A-Za-z0-9._~-]{8,256}");
     }

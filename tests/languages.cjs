@@ -122,6 +122,8 @@ async function run(){
         assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0,code+' reorder')
         await click('watchCancel')
         await page.locator('[data-action=watch][data-id="stock:NVDA"]').click()
+        assert.equal(await page.locator('.orderBook tbody tr').count(),5)
+        assert(await page.locator('.orderBook').evaluate(el=>el.scrollWidth<=el.clientWidth),code+' order book')
         await click('newsSettings')
         assert(await fits(),code+' stock news consent')
         assert.match(await page.innerText('#modal'),/Google/)
