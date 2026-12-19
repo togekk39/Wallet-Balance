@@ -53,6 +53,8 @@ public final class MainActivity extends Activity {
     private String exportText;
     private volatile boolean pricesAllowed;
     private volatile Markets.Grant marketGrant=Markets.Grant.NONE;
+    private volatile StockTokens tokenSearch;
+    private JSONObject stockDirectory;
     private volatile boolean stocksAllowed;
     private volatile boolean booksAllowed;
     private volatile boolean osmosisBooksAllowed;
@@ -137,6 +139,7 @@ public final class MainActivity extends Activity {
     }
     private void leaveQuotes() {
         quoteReturn.leave();
+        tokenSearch=null;
         stockChannel.close();
         indexChannel.close();
     }
@@ -197,6 +200,7 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
     private void disposeWeb() {
+        tokenSearch=null;
         stocksAllowed=false;
         booksAllowed=false;
         osmosisBooksAllowed=false;
@@ -368,6 +372,30 @@ public final class MainActivity extends Activity {
         }
         journal.clear();
     }
+    private synchronized JSONObject stockDirectory() throws Exception {
+        if (stockDirectory==null)
+            stockDirectory=new JSONObject(text(getAssets().open("stock-mints.json"),512*1024));
+        return stockDirectory;
+    }
+    private void stockTokens(int id,boolean search,String value) {
+        if (search) tokenSearch=value.isEmpty()?null:new StockTokens();
+        StockTokens current=tokenSearch;
+        if (search && current==null) { reply(id,true,""); return; }
+        java.util.function.BooleanSupplier valid=()->current!=null && current==tokenSearch &&
+            pricesAllowed && marketGrant!=Markets.Grant.NONE && !quoteReturn.pending();
+        downloads.execute(()->{
+            try {
+                if (!valid.getAsBoolean()) throw new IOException();
+                StockTokens.Reader read=path->Markets.stockMarket(path,valid);
+                String result=search?current.search(stockDirectory(),value,read).toString():
+                    current.tradable(value,read)?"yes":"no";
+                if (!valid.getAsBoolean()) throw new IOException();
+                reply(id,true,result);
+            } catch (Markets.HttpError e) {
+                reply(id,false,"行情服務回應 "+e.status,e.status,e.retryAfterMs);
+            } catch (Exception e) { reply(id,false,"暫時無法取得行情"); }
+        });
+    }
     private final class Bridge implements LocalWeb.Bridge {
         @JavascriptInterface public boolean streamStocks(int token,String symbols) {
             return stockChannel.subscribe(token,symbols,()->pricesAllowed && stocksAllowed && !quoteReturn.pending());
@@ -450,6 +478,10 @@ public final class MainActivity extends Activity {
                 });
                 return;
             }
+            if ("stockTokens".equals(op) || "stockTokenRoute".equals(op)) {
+                stockTokens(id,"stockTokens".equals(op),value);
+                return;
+            }
             if ("price".equals(op) || "indexPrice".equals(op) || "orderBook".equals(op)) {
                 final Markets.Grant grant=marketGrant;
                 downloads.execute(() -> {
@@ -516,6 +548,7 @@ public final class MainActivity extends Activity {
                                 throw invalid;
                             } finally {
                                 if (!stocksAllowed) stockChannel.close();
+                                if (marketGrant==Markets.Grant.NONE) tokenSearch=null;
                             }
                             break;
                         case "compareKey": case "jupiterKey":
@@ -563,6 +596,7 @@ public final class MainActivity extends Activity {
                             break;
                         case "retain": releaseFolders(value); break;
                         case "clear":
+                            tokenSearch=null;
                             pricesAllowed=false; stocksAllowed=false; booksAllowed=false; osmosisBooksAllowed=false; indicesAllowed=false; marketGrant=Markets.Grant.NONE;
                             stockChannel.close();
                             indexChannel.close();

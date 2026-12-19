@@ -6,10 +6,12 @@ cd "$(dirname "$0")"
 work="$(mktemp -d)"
 code=../../app/src/main/java/app/luma/wallet
 javac -cp "$ANDROID_JSON_JAR" -d "$work" MainActivity.java "$code/QuoteReturn.java" QuoteReturnTest.java \
+  "$code/StockTokens.java" StockTokensTest.java \
   "$code/YahooTick.java" YahooTickTest.java "$code/QuoteSession.java" QuoteSessionTest.java "$code/Markets.java" "$code/NodeReader.java" "$code/Bulletins.java" "$code/SyncProgress.java" "$code/SyncRecord.java" SyncRecordTest.java MarketsTest.java PriceGrantTest.java NodeSpec.java SyncProgressTest.java BulletinsTest.java
 java -ea -cp "$work:$ANDROID_JSON_JAR" app.luma.wallet.QuoteReturnTest
 java -ea -cp "$work:$ANDROID_JSON_JAR" app.luma.wallet.NodeSpec
 java -ea -cp "$work:$ANDROID_JSON_JAR" app.luma.wallet.MarketsTest
+java -ea -cp "$work:$ANDROID_JSON_JAR" app.luma.wallet.StockTokensTest
 java -ea -cp "$work:$ANDROID_JSON_JAR" app.luma.wallet.YahooTickTest
 java -ea -cp "$work:$ANDROID_JSON_JAR" app.luma.wallet.PriceGrantTest
 java -ea -cp "$work:$ANDROID_JSON_JAR" app.luma.wallet.QuoteSessionTest
