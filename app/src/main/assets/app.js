@@ -173,7 +173,7 @@ document.addEventListener('keydown',e=>{
 function confirmBox(name,text,ok,action,style=''){
   sheet(name,note(text),ok,action,style)
 }
-function navigate(page,id='',root=false){
+function navigate(page,id='',root=false,options){
   showLaunchHint=false
   const current=route(),stocks=stockPermission()
   if(watchScreen()||watchScreen(page))stopStockStream()
@@ -181,7 +181,7 @@ function navigate(page,id='',root=false){
   $('#status').hidden=true
   if(root) stack=[]
   if(current.page==='index')span=current.previousSpan
-  stack.push({page,id,previousSpan:span})
+  stack.push({page,id,previousSpan:span,...options})
   // An approved stock can be previewed directly from a token search.
   if(stocks!==stockPermission())allowPrices().catch(fail)
   if(page==='index')span=1
@@ -912,19 +912,21 @@ function watchIdentity(a,{manual=false,download=false}={}){
 }
 const watchLabel=mode=>mode==='stock'?uiText('股票'):uiText('代幣')
 const watchGlyph=saved=>icon(saved?'check':'plus',20)
-function watchButton(a,copy=watchText()){
+function watchButton(a,copy=watchText(),target){
   // Portfolio equities share the public ticker. Tokens keep their chain or CoinGecko ID.
   const id=a.equity?'stock:'+a.symbol:a.id
-  const saved=watch.savedIds.has(id)
-  return `<button type="button" class="pickAction" ${attr('watchChoose',id)} aria-haspopup="dialog"
-    aria-pressed="${saved}" aria-label="${esc(copy.title+' · '+a.symbol)}">${watchGlyph(saved)}</button>`
+  const saved=(target?.members||watch.savedIds).has(id)
+  const label=target?(saved?copy.added:copy.add)+' · '+target.name:copy.title
+  const behavior=target?(saved?'disabled':''):'aria-haspopup="dialog"'
+  return `<button type="button" class="pickAction" ${attr('watchChoose',id)} ${behavior}
+    aria-pressed="${saved}" aria-label="${esc(label+' · '+a.symbol)}">${watchGlyph(saved)}</button>`
 }
-function marketResult(a,copy,{quoted=false,manual=false,download=false}={}){
+function marketResult(a,copy,{quoted=false,manual=false,download=false,target}={}){
   const detail=quoted?row(a,'market'):btn(a.publicQuote?'watch':'asset',watchIdentity(a,{manual,download}),a.id,'watchChoice')
-  const batch=route().batch
-  const pick=batch?`<button type="button" class="batchPick" ${attr('watchPick',a.id)} aria-pressed="${batch.has(a.id)}"
+  const batch=route().batch,added=target?.members.has(a.id)
+  const pick=batch?`<button type="button" class="batchPick" ${attr('watchPick',a.id)} aria-pressed="${added||batch.has(a.id)}" ${added?'disabled':''}
     aria-label="${esc(copy.multi+' · '+a.symbol)}">${icon('check',16)}</button>`:''
-  return `<div class="marketResult">${pick}${detail}${watchButton(a,copy)}</div>`
+  return `<div class="marketResult">${pick}${detail}${batch&&target?'':watchButton(a,copy,target)}</div>`
 }
 function marketSearch(copy){
   const groups=[watch.mode,watchStock()?'token':'stock'].map(mode=>{
@@ -945,22 +947,29 @@ function marketSearch(copy){
   }).join('')
   return {selected,html}
 }
+const browseList=()=>route().direct&&watch.lists.find(l=>l.id===route().direct.listId)
 function browseRows(){
-  const {id:mode,limit=40,batch}=route(),copy=watchText()
-  const catalog=watch.catalog[mode],saved=new Set(watch.current?.[mode])
-  const {items,manual,more}=searchWatch(catalog,mode,query,{saved,limit,extra:matches})
+  const {id:mode,limit=40,batch,direct}=route(),copy=watchText()
+  const list=browseList(),saved=new Set((list||watch.current)?.[mode])
+  const target=list&&{name:listName(list),members:saved}
+  // A selected stock may already have been added from its detail page.
+  const count=batch&&target?[...batch].filter(id=>!saved.has(id)).length:batch?.size
+  // Keep suggestions in place as the user adds successive stocks.
+  const catalog=direct?.catalog||watch.catalog[mode]
+  const {items,manual,more}=searchWatch(catalog,mode,query,{saved:direct?.initial||saved,limit,extra:matches})
   if(manual)items.push(manual)
   const actions=`<div class="between browseActions">
     ${btn('watchBatch',batch?icon('close',17)+uiText('關閉'):copy.multi,'','textbtn')}
-    ${batch?`<button type="button" ${attr('watchBatchAdd')} class="pill" ${batch.size?'':'disabled'}>${copy.add} (${batch.size})</button>`:''}</div>`
-  const choices=items.map(a=>marketResult(a,copy,{manual:a===manual,
+    ${batch?`<button type="button" ${attr('watchBatchAdd')} class="pill" ${count?'':'disabled'}>${copy.add} (${count})</button>`:''}</div>`
+  const choices=items.map(a=>marketResult(a,copy,{target,manual:a===manual,
     download:!query.trim()&&catalog.has(a.id)})).join('')
   return actions+(choices||noMatches(uiText('標的')))+(more?btn('watchMore',uiText('顯示更多'),'','soft'):'')
 }
 function browse(){
-  const mode=route().id
+  const mode=route().id,list=browseList()
   const placeholder=mode==='stock'?watchText().ticker:uiText('名稱')+' / '+uiText('代號')+' / CoinGecko ID'
-  return header(watchLabel(mode),true)+searchField(placeholder)+`<div id="results">${browseRows()}</div>`
+  const name=list?`<span class="instrumentName">${watchText().add} ${watchLabel(mode)}<small dir="auto">${esc(listName(list))}</small></span>`:watchLabel(mode)
+  return header(name,true)+searchField(placeholder)+`<div id="results">${browseRows()}</div>`
 }
 function watchAccess(items){
   if(!personal())return ''
@@ -1028,7 +1037,7 @@ function watchDetail(a){
     (a.equity?equityHint(a)+issuerPrices(a):note(personal()?'CoinGecko · '+esc(a.coingecko):uiText('示範帳戶使用模擬行情')))+
     (a.members?.length?title(uiText('股票代幣'))+a.members.map(m=>row(m,'market')).join(''):'')
 }
-async function saveWatch(patch,{picker=false,clearBatch=false}={}){
+async function saveWatch(patch,{keepView=false,clearBatch=false}={}){
   const next=watchSettings(watch,patch)
   const switched=watch.mode!==next.mode
   const changed=switched||next.active!==watch.current?.id||
@@ -1043,17 +1052,17 @@ async function saveWatch(patch,{picker=false,clearBatch=false}={}){
     button.innerHTML=watchGlyph(saved)
     return
   }
-  if(picker&&!['market','browse'].includes(route().page))return
+  if(keepView&&!['market','browse'].includes(route().page))return
   if(clearBatch)delete route().batch
   if(watchRows.editing)watchRows.reset()
   if(changed){
     // A ticker may have been removed while the first stream frame was pending.
     ++refreshEpoch
     stopStockStream()
-    if(!picker)query=''
+    if(!keepView)query=''
   }
   if(switched&&stockAccess()&&state.equityLive&&!state.stockView)await allowPrices()
-  if(!picker)close()
+  if(!keepView)close()
   render()
   if(changed&&route().page==='market')lazyHistory()
 }
@@ -1132,6 +1141,9 @@ function moveItem(draft,{id,action}){
   draft.splice(action==='watchUp'?i-1:i+1,0,item)
 }
 function chooseWatchLists(ids,clearBatch=false){
+  const apply=lists=>saveWatch({lists},{keepView:true,clearBatch})
+  const list=browseList()
+  if(list)return apply(updateMemberships(watch.lists,route().id,ids,new Map([[list.id,true]])))
   const copy=watchText(),items=ids.map(watchEntry),mode=items[0].equity?'stock':'token'
   const subject=items.length===1?watchIdentity(items[0]):esc(items.map(a=>a.symbol).join(' · '))
   sheet(copy.title,`<div class="watchChoice subject">${subject}</div>
@@ -1143,7 +1155,6 @@ function chooseWatchLists(ids,clearBatch=false){
     </form>`,'',null,'destinations')
   const options=$('#destinations'),create=$('#createDestination'),input=$('#destinationName')
   const form=input.form,submit=form.querySelector('button'),error=$('#error')
-  const apply=lists=>saveWatch({lists},{picker:true,clearBatch})
   // Build each edit from the last successful write, even after a quick tap or dismissal.
   let pending=Promise.resolve()
   function enqueue(edit){
@@ -3313,7 +3324,12 @@ async function action(key,id){
     case 'refreshIndices':close();updateMarkets('indices');break
     case 'stopIndices':await indexAccess('no');close();render();break
     case 'start':return start()
-    case 'watchAdd':return navigate('browse',id||watch.mode)
+    case 'watchAdd':{
+      // "Show more" passes a mode. Only the list's own Add button has a destination.
+      const direct=!id&&watch.mode==='stock'&&watch.current?
+        {listId:watch.current.id,catalog:watch.catalog.stock,initial:new Set(watch.current.stock)}:null
+      return navigate('browse',id||watch.mode,false,{direct})
+    }
     case 'watchChoose':return chooseWatchLists([id])
     case 'watchMore':
       route().limit=(route().limit||40)+40

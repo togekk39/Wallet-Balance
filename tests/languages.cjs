@@ -103,6 +103,12 @@ async function run(){
         // AMD is the only visible suggestion outside the bundled logo set.
         await page.waitForSelector('[data-action=watch][data-id="stock:AMD"] img')
         assert.deepEqual(requests.splice(0),[['logos','marks-'+index['S-AMD']]])
+        const direct=page.locator('[data-action=watchChoose][data-id="stock:AMD"]')
+        assert(await page.isVisible('h1 small'),code+' destination name')
+        await direct.click()
+        await page.waitForSelector('[data-action=watchChoose][data-id="stock:AMD"]:disabled')
+        assert(await page.isHidden('#modal'),code+' direct addition')
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0,code+' add stock')
         await click('watchBatch')
         assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0,code+' browse')
         await click('back')
