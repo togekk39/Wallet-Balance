@@ -390,7 +390,7 @@ export class Jupiter {
       r.slippageBps,r.rentFeeLamports,r.lastValidBlockHeight,r.expireAt,terms.x?.bps])
     const expected=snapshot()
     let used=false
-    return {lines,till,async send(){
+    return {lines,till,minimum:terms.minimum,async send(){
       check(!used)
       used=true
       wallet.valid()
@@ -415,11 +415,11 @@ export class Jupiter {
       catch(e){
         const first=Object.values(getTransactionDecoder().decode(base64.decode(signed)).signatures)[0]
         if(first)return {id:base58.encode(first),chain:SOL,pending:true}
-        throw Error(e.message+' '+t('送出結果未知，請先查訂單及鏈上紀錄，切勿重複送出。','Unknown result. Check orders and chain before retrying.'))
+        throw Object.assign(Error(t('送出結果未知，請先查訂單及鏈上紀錄，切勿重複送出。','Unknown result. Check orders and chain before retrying.')),{unknown:true})
       }
-      if(res.status==='Failed')return {id:res.signature||r.requestId,failed:true,chain:SOL}
-      if(res.status==='Success'&&safeId(res.signature))return {id:res.signature,chain:SOL}
-      check(uuid(res.id)&&safeId(res.txSignature),t('結果未知，請先查訂單再操作。','Unknown outcome. Check orders before retrying.'))
+      if(res?.status==='Failed')return {id:res.signature||r.requestId,failed:true,chain:SOL}
+      if(res?.status==='Success'&&safeId(res.signature))return {id:res.signature,chain:SOL}
+      if(!uuid(res?.id)||!safeId(res?.txSignature))throw Object.assign(Error(t('結果未知，請先查訂單再操作。','Unknown outcome. Check orders before retrying.')),{unknown:true})
       return {id:res.txSignature,order:res.id,pending:res.depositConfirmed!==true,chain:SOL}
     }}
   }

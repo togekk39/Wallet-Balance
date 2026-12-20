@@ -95,3 +95,54 @@ body:has(.deskShade){overflow:hidden}
 .deskPrivacy summary{color:var(--blue);font-weight:600;cursor:pointer}
 .deskNotice{color:var(--blue);background:var(--wash);padding:10px 12px;border-radius:12px;margin-bottom:12px;font-size:13px;font-weight:600}
 .deskSheet .deskWait{position:static}
+
+/* Portfolio allocation editor and per-order progress */
+.basketHead,.basketActions,.basketTools>div,.basketRow,.basketList,.basketWeight{display:flex;align-items:center}
+.basketHead{gap:15px;margin-bottom:14px}
+#basketRing{display:grid;place-items:center;flex:none}
+#basketRing>*{grid-area:1 / 1}
+#basketRing b{font-size:13px;letter-spacing:-.25px}
+.desk .basketTitle{font-size:21px;letter-spacing:-.4px;text-align:left;justify-content:start;max-width:100%;gap:7px}
+.basketTitle svg{color:var(--secondary);flex:none}
+.basketActions,.basketTools>div{gap:16px}
+.basketActions button,.basketTools .textbtn{font-size:13px;gap:5px}
+.basketModes{background:var(--panel);border-radius:15px;padding:4px;gap:4px}
+.basketModes .on{color:white;background:var(--accent)}
+.desk .basketTiming{grid-template-columns:minmax(0,1fr) minmax(0,2.4fr)}
+.desk .basketTiming label.deskField .deskBox input{font-size:14px}
+.basketTools{margin-top:10px;padding-bottom:4px}
+.basketRow{gap:10px;padding:10px 0;border-bottom:1px solid var(--line);font-size:14px;min-height:62px}
+.basketRow .mark{width:34px;height:34px;flex:none;font-size:10px}
+.basketRow i:first-child{width:4px;align-self:stretch;max-height:32px;border-radius:4px;flex:none;margin-block:auto;height:32px}
+.basketRow .stretch small{font-size:11px}
+.basketRow .stretch b,.basketRow .stretch small{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.basketRow>.right{max-width:54%}
+.basketRow button{width:34px;margin-inline:-4px -6px;flex:none}
+.basketShareValue{font-size:13px;font-weight:600;max-width:29%;text-align:right}
+.desk .basketWeight{background:var(--panel);color:var(--secondary);border:1px solid var(--line);border-radius:11px;margin:0;gap:3px;padding-right:7px;width:82px;flex:none}
+.desk .basketWeight:focus-within{border-color:var(--blue)}
+.desk label.basketWeight input:not([type=checkbox]){font-weight:600;text-align:right;border:none;outline:none;color:var(--ink);padding:7px 0 7px 3px;margin:0;font-size:15px}
+#basketHint:not(:empty){font-size:14px;color:var(--blue);font-weight:600;line-height:1.5;margin:12px 0}
+.basketList .deskOption{flex:1;gap:12px}
+.basketList .deskOption small{font-family:inherit;word-break:normal}
+.basketReceipt{font-size:13px;padding:9px 0;color:var(--secondary)}
+.basketReceipt summary{cursor:pointer;color:var(--blue)}
+@media(max-width:420px){
+  .basketRow{gap:7px}
+  .basketRow .mark{width:29px;height:29px}
+  .desk .basketWeight{width:75px;padding-right:5px}
+  .basketRow button{width:29px}
+  .basketActions,.basketTools>div{gap:13px}
+  .deskSections{gap:16px}
+  .deskSections button{font-size:15px}
+}
+@media(max-width:369px){
+  .basketHead{gap:10px}
+  .basketActions,.basketTools>div{gap:10px}
+  .basketActions button{font-size:12px}
+  .basketRow{gap:5px}
+  .basketShareValue{font-size:12px}
+  .basketRow .stretch small{font-size:10px}
+  .deskSections{gap:10px}
+  .deskSections button,.deskSections .deskOneKey{font-size:13px}
+}

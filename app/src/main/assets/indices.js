@@ -1,7 +1,7 @@
 import {uiText} from './language.js'
 // The native bridge has the same fixed list. No ticker, URL or currency from
 // a wallet is accepted by this feed. Values are index points in every locale.
-import {provider, chartPeriod, barSeries, mergeBars} from './equities.js'
+import {chartReader, chartPeriod, barSeries, mergeBars, previousClose} from './equities.js'
 
 export const benchmarks=[
   ['GSPC','S&P 500','標普 500','標準普爾 sp500 spx'],
@@ -18,6 +18,27 @@ const codes=new Set(benchmarks.map(b=>b.id))
 const minute=60_000, day=1440*minute
 const positive=n=>Number.isFinite(n)&&n>0
 const timestamp=n=>positive(n)?n*1000:0
+
+export const indexSymbols=ids=>[...new Set(ids)].filter(id=>codes.has(id)).sort().map(id=>'^'+id)
+
+export function applyIndexTick(cache,tick,now=Date.now()){
+  const {code,time,price,previous}=tick
+  const id=code.slice(1)
+  if(code[0]!=='^'||!codes.has(id)||!positive(price)||!Number.isSafeInteger(time)||
+      time>now+minute||time<now-5*day)return false
+  const entries=cache.indices??={}
+  const old=entries[id]
+  if(old?.time>time&&old.time<=now+minute)return false
+  if(old?.streamed&&old.time===time&&old.price===price&&!cache.indexErrors?.[id+'1d'])return false
+  const same=old?.start>0&&old.start<=time&&time<=old.end
+  const next={time,price,checked:now,streamed:true,series:[[time,price]],fetched:old?.fetched,
+    previous:previousClose(old,time,previous),
+    start:same?old.start:0,end:same?old.end:0,delay:same?old.delay:null}
+  mergeBars(old,next,now)
+  entries[id]=next
+  if(cache.indexErrors)delete cache.indexErrors[id+'1d']
+  return true
+}
 
 export function parseIndex(data,id,days,now=Date.now(),singleSession=days===1){
   const row=data?.chart?.result?.[0],meta=row?.meta
@@ -43,24 +64,28 @@ export function indexStatus(q,failed=false,now=Date.now()){
   if(session&&(now<q.start||now>=q.end))return uiText('休市')
   if(q.delay>0||now-q.time>2*minute)return uiText('延遲')
   // An unknown exchange delay is common. Do not advertise a real-time feed
-  // based only on the device clock or how often we poll.
+  // based only on the device clock or the arrival of a stream frame.
   if(session&&q.time>=q.start&&q.time<=now&&q.delay===0)return uiText('即時')
   return session?uiText('盤中'):uiText('最新報價')
 }
 
 export function indexFeed(cache,get,enabled,clock=Date.now){
-  const pending=new Map(),errors=new Set()
+  // A service update can finish with no screen attached. Share only the
+  // failed fixed code/range flags, never exception messages or responses.
+  const pending=new Map()
+  const failed=key=>!!cache.indexErrors?.[key]
   const value=id=>codes.has(id)?cache.indices?.[id]:null
   const blocked=()=>cache.indexRetry>clock()
+  const readChart=chartReader(get,()=>enabled()&&!blocked(),clock)
   function quote(id){
     const q=value(id)
     const change=q?.previous?(q.price/q.previous-1)*100:null
-    const status=indexStatus(q,errors.has(id+'1d')||blocked(),clock())
+    const status=indexStatus(q,failed(id+'1d')||blocked()&&!q?.streamed,clock())
     return {...q,id,change,status,series:q?.series||[]}
   }
   async function load(id,days,range,interval,key){
     try{
-      const data=await get(provider+'%5E'+id+'?interval='+interval+'&range='+range)
+      const data=await readChart('%5E'+id,interval,range)
       if(!enabled())return false
       const now=clock()
       const next=parseIndex(data,id,days,now,range==='1d')
@@ -68,14 +93,20 @@ export function indexFeed(cache,get,enabled,clock=Date.now){
       const old=value(id)
       // An older, slower history response may add bars, never roll back the
       // displayed level or carry yesterday's reference into a new session.
-      const useOld=old&&(old.time>next.time||range!=='1d'&&old.time===next.time)
+      const useOld=old&&(old.time>next.time||(old.streamed||range!=='1d')&&old.time===next.time)
       const latest=useOld?{...old}:next
+      if(useOld&&old.streamed&&next.start<=old.time&&old.time<=next.end){
+        latest.start=next.start
+        latest.end=next.end
+        latest.delay=next.delay
+        latest.previous??=next.previous
+      }
       if(!latest.previous&&old?.start&&old.start===next.start)latest.previous=old.previous
       mergeBars(useOld?next:old,latest,now)
       latest.fetched={...old?.fetched,[range]:now}
       cache.indices??={}
       cache.indices[id]=latest
-      errors.delete(key)
+      if(cache.indexErrors)delete cache.indexErrors[key]
       return true
     }catch(error){
       if(enabled()){
@@ -83,7 +114,8 @@ export function indexFeed(cache,get,enabled,clock=Date.now){
           cache.indexRetry=clock()+Math.max(minute,error.retryAfterMs||0)
           cache.indexStatus=error.status
         }
-        errors.add(key)
+        cache.indexErrors??={}
+        cache.indexErrors[key]=true
       }
       return false
     }
@@ -97,7 +129,7 @@ export function indexFeed(cache,get,enabled,clock=Date.now){
     const elapsed=now-current?.fetched?.[range]
     const closed=indexStatus(current,false,now)===uiText('休市')
     const ttl=days!==0?15*minute:closed?5*minute:25_000
-    if(!force&&!errors.has(key)&&elapsed>=0&&elapsed<ttl)return false
+    if(!force&&!failed(key)&&elapsed>=0&&elapsed<ttl)return false
     const task=load(id,days,range,interval,key).finally(()=>pending.delete(key))
     pending.set(key,task)
     return task
@@ -119,5 +151,5 @@ export function indexFeed(cache,get,enabled,clock=Date.now){
   }
   return {quote,refresh,blocked,
     loading:id=>[...pending.keys()].some(k=>!id||k.startsWith(id)),
-    failed:(id,days)=>blocked()||errors.has(id+chartPeriod(days)[0])}
+    failed:(id,days)=>blocked()||failed(id+chartPeriod(days)[0])}
 }

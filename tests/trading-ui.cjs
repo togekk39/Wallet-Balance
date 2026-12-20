@@ -5,7 +5,7 @@ const dir=path.join(__dirname,'../app/src/main/assets')
 const origin='https://appassets.androidplatform.net'
 const web='https://togekk39.github.io',site=web+'/Wallet-Balance/'
 async function run(){
-  const {base58,base64,ed25519,hex,sha256,bech32,ripemd160,secp256k1,SignDoc,getTransactionDecoder}=await import('../app/src/main/assets/vendor/protocol.js')
+  const {base58,base64,ed25519,hex,sha256,bech32,ripemd160,secp256k1,SignDoc,getTransactionDecoder,getProgramDerivedAddress}=await import('../app/src/main/assets/vendor/protocol.js')
   const {mints,coins}=await import('../app/src/main/assets/trade-core.js')
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM})
   try{
@@ -35,39 +35,102 @@ async function run(){
       return route.fulfill({headers,json:result})
     })
     const owner=base58.encode(ed25519.getPublicKey(new Uint8Array(32).fill(7)))
-    const transaction=base64.encode(new Uint8Array([1,...new Uint8Array(64),1,0,1,2,...base58.decode(owner),
-      ...base58.decode('JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4'),...new Uint8Array(32),1,1,1,0,5,2,32,161,7,0]))
+    const swapTx=n=>base64.encode(new Uint8Array([1,...new Uint8Array(64),1,0,1,2,...base58.decode(owner),
+      ...base58.decode('JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4'),...new Uint8Array(32).fill(n),1,1,1,0,5,2,32,161,7,0]))
     const id='124182b5-c000-45a8-b74e-3e1d6fca9bfa'
+    // One WBTC = 100 USDC, one JUP = 1 USDC. Both pairs exchange 1:1 in
+    // atomic units. Keep signed trades separate from indicative quotes.
+    const [,usdc,,jup,wbtc,nvda]=mints
+    const balances=new Map([[usdc.id,500000000n],[wbtc.id,100000000n],[jup.id,20000000n]])
+    const fills=[],deposits=[],signatures=[]
+    let swap
+    const spl='TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
+    globalThis.isSecureContext=true // Solana Kit browser build, for the Node fixture only
+    const [source]=await getProgramDerivedAddress({programAddress:'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
+      seeds:[owner,spl,usdc.id].map(k=>base58.decode(k))})
+    const deposit=base58.encode(new Uint8Array(32).fill(27))
+    const keys=[owner,source,deposit,usdc.id,spl].flatMap(k=>[...base58.decode(k)])
+    const transfer=new Uint8Array(10)
+    transfer[0]=12 // SPL TransferChecked for the 4 × 25 USDC DCA leg
+    new DataView(transfer.buffer).setBigUint64(1,100000000n,true)
+    transfer[9]=usdc.d
+    const depositTx=base64.encode(new Uint8Array([1,...new Uint8Array(64),1,0,2,5,...keys,
+      ...new Uint8Array(32),1,4,4,1,3,2,0,10,...transfer]))
+    const depositSignature=base58.encode(new Uint8Array(64).fill(15))
     const mock=({service,path:route,body,patch,token})=>{
       calls.push(route)
       const b=body&&JSON.parse(body)
       if(service==='solana'){
         if(b.method==='simulateTransaction'){
           assert.equal(b.params[1].sigVerify,false)
-          const balance=(i,amount)=>({owner,mint:mints[i].id,uiTokenAmount:{amount}})
+          const balance=(mint,amount)=>({owner,mint,uiTokenAmount:{amount}})
+          assert.equal(b.params[0],swap.transaction)
           return {id:1,result:{value:{err:null,preBalances:[12000],postBalances:[7000],
-            preTokenBalances:[balance(1,'150000000')],postTokenBalances:[balance(5,'125000000')],innerInstructions:[]}}}
+            preTokenBalances:[balance(swap.inputMint,swap.inAmount)],postTokenBalances:[balance(swap.outputMint,swap.outAmount)],innerInstructions:[]}}}
         }
-        const value=b.method==='getAccountInfo'?{owner:'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
-          data:{parsed:{type:'mint',info:{isInitialized:true,decimals:b.params[0]===mints[5].id?8:6}}}}:
-          b.method==='getTokenAccountsByOwner'?[{account:{data:{parsed:{info:{owner,state:'initialized',mint:b.params[1].mint,tokenAmount:{amount:'500000000',decimals:6}}}}}}]:5000
+        if(b.method==='getSignatureStatuses'){
+          assert.deepEqual(b.params[0],[depositSignature])
+          return {id:1,result:{value:[{confirmationStatus:'confirmed',err:null}]}}
+        }
+        const mint=b.method==='getTokenAccountsByOwner'?b.params[1].mint:b.params[0]
+        const decimals=mints.find(a=>a.id===mint)?.d
+        const value=b.method==='getAccountInfo'?{owner:spl,data:{parsed:{type:'mint',info:{isInitialized:true,decimals}}}}:
+          b.method==='getTokenAccountsByOwner'?[{account:{data:{parsed:{info:{owner,state:'initialized',mint,tokenAmount:{amount:String(balances.get(mint)),decimals}}}}}}]:5000
         return {result:{value},id:1}
       }
       if(route.startsWith('/swap/v2/order?')){
         const q=new URL(route,origin).searchParams
-        assert.equal(q.get('inputMint'),mints[1].id)
-        assert.equal(q.get('outputMint'),mints[5].id)
-        return {swapMode:'ExactIn',taker:q.get('taker'),inAmount:q.get('amount'),inputMint:mints[1].id,outputMint:mints[5].id,
-          transaction,requestId:'local',outAmount:'125000000',otherAmountThreshold:'124375000',slippageBps:50,router:'metis'}
+        const inputMint=q.get('inputMint'),outputMint=q.get('outputMint'),inAmount=q.get('amount')
+        if(outputMint===nvda.id){
+          assert.equal(inputMint,usdc.id)
+          assert.equal(inAmount,'150000000')
+        }else{
+          assert(balances.has(inputMint)&&balances.has(outputMint))
+          assert.notEqual(inputMint===usdc.id,outputMint===usdc.id)
+        }
+        const outAmount=outputMint===nvda.id?'125000000':inAmount
+        const quote={swapMode:'ExactIn',inputMint,outputMint,inAmount,outAmount,
+          otherAmountThreshold:String(BigInt(outAmount)*995n/1000n),slippageBps:50,router:'metis'}
+        if(!q.has('taker'))return quote
+        assert.equal(q.get('taker'),owner)
+        swap={...quote,taker:owner,transaction:swapTx(broadcasts),requestId:'local-'+broadcasts}
+        return swap
       }
       if(route==='/swap/v2/execute'){
-        assert.notEqual(b.signedTransaction,transaction)
+        assert.notEqual(b.signedTransaction,swap.transaction)
+        assert.equal(b.requestId,swap.requestId)
         broadcasts++
+        if(swap.outputMint!==nvda.id){
+          const {inputMint,outputMint,inAmount,outAmount}=swap
+          fills.push([inputMint,outputMint,inAmount])
+          balances.set(inputMint,balances.get(inputMint)-BigInt(inAmount))
+          balances.set(outputMint,balances.get(outputMint)+BigInt(outAmount))
+          return {status:'Success',signature:'fill-'+fills.length}
+        }
         return {status:'Success',signature:'test-transaction'}
       }
       if(route==='/trigger/v2/auth/challenge')return {type:'message',challenge:'Sign this message to authenticate with Jupiter that you are the owner of '+owner+'.\n\nThis challenge expires at 2027-10-10T00:00:00.000Z with the nonce of '+id+'.'}
       if(route==='/trigger/v2/auth/verify')return {accessToken:'example-jupiter-access-token',refreshToken:'refresh',expiresAt:new Date(Date.now()+120000).toISOString()}
       if(route==='/trigger/v2/auth/logout')return {}
+      if(route==='/trigger/v2/vault')return {userPubkey:owner,vaultPubkey:mints[2].id}
+      if(route==='/trigger/v2/deposit/craft'){
+        assert.equal(token,'example-jupiter-access-token')
+        assert.equal(b.orderType,'dca')
+        assert.equal(b.inputMint,usdc.id)
+        assert.equal(b.amount,'100000000')
+        return {transaction:depositTx,inputTokenAccount:deposit,requestId:id,tokenDecimals:6,
+          amount:b.amount,mint:b.inputMint,receiverAddress:mints[2].id}
+      }
+      if(route==='/trigger/v2/orders/dca'){
+        assert.equal(token,'example-jupiter-access-token')
+        assert.equal(b.orderType,'time_based')
+        assert.equal(b.userPubkey,owner)
+        assert.equal(b.depositRequestId,id)
+        assert.notEqual(b.depositSignedTx,depositTx)
+        deposits.push([b.inputMint,b.outputMint,b.inputAmount,b.orderCount,b.intervalSeconds])
+        if(deposits.length===2)return {status:'Success',signature:depositSignature}
+        return {id,txSignature:depositSignature,depositConfirmed:false}
+      }
       if(route.startsWith('/trigger/v2/orders/history?'))return {orders:[{id,userPubkey:owner,orderState:'open',orderType:'single',
         triggerCondition:'below',inputMint:mints[1].id,outputMint:mints[5].id,triggerMint:mints[5].id,
         triggerPriceUsd:115.50,initialInputAmount:'150000000',remainingInputAmount:'150000000'}]}
@@ -134,11 +197,17 @@ async function run(){
     const desk=id=>p.locator('[data-desk="'+id+'"]').first()
     const click=id=>desk(id).click()
     const type=(k,text)=>p.locator('[data-field="'+k+'"]').fill(text)
-    const start=async()=>{await p.goto(origin+'/index.html');await p.locator('nav [data-action=trade]').click();await desk('pick:base').waitFor()}
+    const start=async()=>{
+      await p.goto(origin+'/index.html')
+      await p.locator('nav [data-action=trade]').click()
+      await desk('basketMode:invest').waitFor()
+      await click('section:ticket')
+      await desk('pick:base').waitFor()
+    }
     const shot=async name=>{
       assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0)
       assert.equal(await p.locator('.deskError').count(),0)
-      if(process.env.SCREENS)await p.screenshot({path:path.join(process.env.SCREENS,name+'.png')})
+      if(process.env.SCREENS)await p.screenshot({path:path.join(process.env.SCREENS,name+'.png'),fullPage:name.startsWith('basket-')})
     }
     await start()
     assert.equal(calls.length,0)
@@ -217,6 +286,7 @@ async function run(){
       options[kind]='installed'
     }
     options.gem='mwa'
+    await click('section:ticket')
     await type('amount','55')
     await click('connect');await click('wallet:gem')
     await p.getByText('等待錢包授權').waitFor()
@@ -263,6 +333,7 @@ async function run(){
     const secret=new Uint8Array(32).fill(7),key=secp256k1.getPublicKey(secret)
     const osmo=bech32.encode('osmo',bech32.toWords(ripemd160(sha256(key))))
     const sign=(type,data)=>{
+      signatures.push(type)
       if(type==='cosmos'){
         const bytes=SignDoc.encode(SignDoc.fromPartial({...data,accountNumber:BigInt(data.accountNumber),
           bodyBytes:new Uint8Array(data.bodyBytes),authInfoBytes:new Uint8Array(data.authInfoBytes)})).finish()
@@ -296,6 +367,8 @@ async function run(){
     }
     await p.reload()
     assert.equal(await p.evaluate(()=>Boolean(window.Luma)),false)
+    await desk('basketMode:invest').waitFor()
+    await click('section:ticket')
     await desk('pick:base').waitFor()
     await shot('onekey-web')
     await click('pick:base');await type('search','NVDAx');await click('choose:0')
@@ -385,6 +458,100 @@ async function run(){
     await click('accounts');await click('disconnect')
     await desk('connect').waitFor()
     assert.equal(broadcasts,2)
+
+    // Exercise the portfolio as a connected user, including partial execution.
+    await p.setViewportSize({width:393,height:880})
+    await p.reload()
+    await desk('basketMode:invest').waitFor()
+    await shot('basket-home')
+    await click('basketRemove:0')
+    await click('basketEqual')
+    await click('connect');await click('wallet:onekey');await desk('accounts').waitFor()
+    signatures.length=0
+    await type('basketAmount','501')
+    await click('basketPreview')
+    await p.locator('.deskError').filter({hasText:'USDC'}).waitFor()
+    assert.equal(await desk('basketNext').count(),0)
+    await type('basketAmount','100')
+    await click('basketPreview')
+    await desk('basketNext').waitFor()
+    await shot('basket-invest')
+    await click('basketNext')
+    await desk('sign').waitFor()
+    await click('return')
+    assert.deepEqual(signatures,[])
+    assert.deepEqual(fills,[])
+    const approveSwap=async(input,output,amount)=>{
+      const count=fills.length
+      await click('basketNext')
+      await desk('sign').waitFor()
+      assert.equal(signatures.length,count)
+      assert.equal(fills.length,count)
+      assert.deepEqual([swap.inputMint,swap.outputMint,swap.inAmount],[input.id,output.id,amount])
+      await click('sign')
+      await p.locator('.desk:not([inert])').waitFor()
+      assert.equal(signatures.length,count+1)
+      assert.equal(fills.length,count+1)
+      assert.deepEqual(fills.at(-1),[input.id,output.id,amount])
+    }
+    await approveSwap(usdc,wbtc,'50000000')
+    await shot('basket-partial')
+    await approveSwap(usdc,jup,'50000000')
+    assert.equal(await desk('basketNext').count(),0)
+    await click('return')
+    assert.equal(await p.inputValue('[data-field=basketAmount]'),'')
+
+    // Holdings now worth 150/70 USDC. Sell the excess first, then spend at
+    // most the reviewed 39.8 minimum. The original USDC must stay intact.
+    await click('basketMode:rebalance')
+    await click('basketPreview')
+    await desk('basketNext').waitFor()
+    await shot('basket-rebalance')
+    await approveSwap(wbtc,usdc,'40000000')
+    balances.set(usdc.id,400000000n) // the RPC hasn't reflected the sale yet
+    await click('basketNext')
+    await p.locator('.deskError').filter({hasText:'USDC'}).waitFor()
+    assert.equal(await desk('sign').count(),0)
+    assert.equal(fills.length,3)
+    balances.set(usdc.id,440000000n)
+    await approveSwap(usdc,jup,'39800000')
+    assert.equal(balances.get(usdc.id),400200000n)
+    assert.equal(await desk('basketNext').count(),0)
+    await click('return')
+
+    await click('basketMode:dca')
+    await type('basketAmount','50')
+    await type('basketCount','4')
+    await click('basketPreview')
+    await desk('basketNext').waitFor()
+    await shot('basket-dca')
+    await click('basketNext')
+    await desk('authenticate').waitFor()
+    assert.equal(signatures.length,4)
+    await click('authenticate')
+    await desk('sign').waitFor()
+    assert.deepEqual(signatures.slice(4),['message'])
+    assert.deepEqual(deposits,[])
+    await click('sign')
+    await desk('receipt:0').waitFor()
+    assert.deepEqual(signatures.slice(4),['message','transaction'])
+    assert.deepEqual(deposits,[[usdc.id,wbtc.id,'100000000',4,604800]])
+    assert.equal(await desk('basketNext').count(),0)
+    await click('receipt:0')
+    await desk('basketNext').waitFor()
+    assert.equal(deposits.length,1)
+    assert.equal(signatures.length,6)
+    await click('basketNext')
+    await click('sign')
+    await p.getByText(/未收到排程編號/).waitFor()
+    assert.equal(await desk('basketNext').count(),0)
+    assert.equal(deposits.length,2)
+    assert.equal(signatures.length,7)
+    await click('return')
+    await click('accounts');await click('disconnect')
+    await desk('connect').waitFor()
+    console.log('PASS: portfolio funding guard, two reviewed investments, proceeds-capped rebalance and pending DCA deposit without automatic retry')
+
     await p.addInitScript(()=>{if(window.Luma)window.Luma.language=()=>JSON.stringify({current:'en',mode:'en'})})
     await start()
     await p.setViewportSize({width:320,height:760})

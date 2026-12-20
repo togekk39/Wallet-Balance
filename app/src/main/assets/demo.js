@@ -9,7 +9,10 @@ export function demo(now) {
     ['TSLAx','tesla-xstock',284.67,8,-1.84,55],
     ['AMZNx','amazon-xstock',193.38,10,2.46,45],
     ['SOL','solana',145.82,28.5,3.62],
-    ['ETH','ethereum',2836.57,0.81,1.52]
+    ['ETH','ethereum',2836.57,0.81,1.52],
+    // Quotes available in the picker, without adding any demo holdings.
+    ['BTC','bitcoin',94650,null,1.87],
+    ['AMDx','amd-xstock',157.36,null,-1.26]
   ]
   const portfolios = [{name:uiText('科技龍頭'),tokens:{}},{name:uiText('未來生活'),tokens:{}}]
   const holdings = {solana:{},ethereum:{}}, rows = [], quotes = {}
@@ -39,7 +42,7 @@ export function demo(now) {
         rows.push({time:now-days*day,owner:'demo',signature:'sample-'+i+'-'+k,deltas:{[mint]:delta,[usdc]:-price*delta*(.72+k*.075)}})
         amount-=delta
       })
-    } else holdings[i===5?'solana':'ethereum']['@native']=qty
+    } else if(qty!=null)holdings[i===5?'solana':'ethereum']['@native']=qty
     const series=times.map((t,j)=>{
       const wave=.016*Math.sin(t*.65+i*2)+.007*Math.cos(t*1.7+i*2)+rand()*.009
       const factor=t>1?base[j]+wave:1-change/(100+change)*t+.0028*Math.sin(t*17+i)+rand()*.005
@@ -50,8 +53,16 @@ export function demo(now) {
   return {
     cfg:{solana:{tokens:{},addresses:[],portfolios},ethereum:{addresses:[]},fiat:['USD']},
     holdings,rows,quote:a=>quotes[a.coingecko],
+    book(a){
+      const price=(a.equity?this.stock(a.symbol):this.quote(a))?.price
+      if(!price)return null
+      const side=(direction,sizes)=>sizes.map((size,i)=>[
+        (Math.round(price*100)+direction*(i+1))/100,a.equity?size:size/100
+      ])
+      return {bids:side(-1,[320,850,415,630,160]),asks:side(1,[250,485,960,325,510])}
+    },
     stock(symbol){
-      const id=meta.slice(0,5).find(row=>row[0]===symbol+'x')?.[1]
+      const id=meta.find(row=>row[0]===symbol+'x')?.[1]
       const q=quotes[id]
       if(q)return {...q,sourceTime:now,price:q.price*1.005,series:q.series.map(([t,p])=>[t,p*1.005])}
     }

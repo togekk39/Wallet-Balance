@@ -3,6 +3,8 @@ package app.luma.wallet;
 import java.io.IOException;
 import java.net.*;
 import java.util.*;
+import java.util.function.BooleanSupplier;
+import org.json.*;
 import javax.net.ssl.HttpsURLConnection;
 
 /** Transport for public price data only. No RPCs, custom hosts, POSTs, cookies or redirects. */
@@ -18,7 +20,15 @@ final class Markets {
         }
     }
     private static final String ID = "(?!0x[0-9a-f]{20})(?![a-z0-9-]*[a-z0-9]{32})[a-z0-9][a-z0-9-]{0,79}";
-    private static final String EQUITY_HOST = "query1.finance.yahoo.com";
+    static final String INDEX_CODES="(GSPC|DJI|IXIC|NDX|RUT|SOX|VIX)";
+    static final String CRYPTO_PAIR="(?:TIA|SOL|ATOM|OSMO)-USD";
+    private static final String COMPARE_HOST = "min-api.cryptocompare.com";
+    private static boolean yahoo(URI u) {
+        return "query1.finance.yahoo.com".equals(u.getRawAuthority()) ||
+            "query2.finance.yahoo.com".equals(u.getRawAuthority());
+    }
+    // Same fixed set as ccSymbols in quotes.js. Never accept an equity ticker.
+    private static final String CC="(?:BTC|ETH|SOL|USDT|USDC|TIA|SEI|OSMO|SCRT|ATOM|SUI|XLM|DOT|ADA|XRP|LTC|BCH|ARB|DOGE|AVAX|LINK|DAI|UNI|BNB|TRX|AAVE|NEAR)";
     private static boolean chartPeriod(URI u) {
         return u.getRawQuery()!=null &&
             u.getRawQuery().matches("interval=(1m&range=(1d|5d)|5m&range=1mo|1h&range=(3mo|6mo)|1d&range=2y)");
@@ -26,15 +36,15 @@ final class Markets {
     // This independent permission cannot be used to price a wallet or a
     // user-supplied symbol. Only the fixed public US benchmarks are allowed.
     private static boolean allowedIndex(URI u) {
-        return "https".equals(u.getScheme()) && EQUITY_HOST.equals(u.getRawAuthority()) &&
+        return "https".equals(u.getScheme()) && yahoo(u) &&
             u.getRawFragment()==null && chartPeriod(u) &&
-            u.getRawPath().matches("/v8/finance/chart/%5E(GSPC|DJI|IXIC|NDX|RUT|SOX|VIX)");
+            u.getRawPath().matches("/v8/finance/chart/%5E"+INDEX_CODES);
     }
     private static boolean allowed(URI u) {
         if (!"https".equals(u.getScheme()) || u.getRawFragment()!=null || u.getRawQuery()==null) return false;
         String p = u.getRawPath();
-        if (EQUITY_HOST.equals(u.getRawAuthority())) {
-            return p.matches("/v8/finance/chart/([A-Z]{1,6}(-[A-Z])?|USD[A-Z]{3}=X)") && chartPeriod(u);
+        if (yahoo(u)) {
+            return p.matches("/v8/finance/chart/([A-Z]{1,6}(-[A-Z])?|USD[A-Z]{3}=X|"+CRYPTO_PAIR+")") && chartPeriod(u);
         }
         String q = u.getRawQuery().replace("%2C",",").replace("%2c",",");
         if (q.length()>2600 || !q.matches("[A-Za-z0-9_,=&-]+")) return false;
@@ -63,36 +73,198 @@ final class Markets {
             return p.matches("/api/v3/coins/"+ID+"/market_chart") && args.size()==2 &&
                 args.getOrDefault("days","").matches("[1-9][0-9]{0,2}");
         }
-        if (!"min-api.cryptocompare.com".equals(u.getRawAuthority())) return false;
+        if (!COMPARE_HOST.equals(u.getRawAuthority())) return false;
         if (p.equals("/data/pricemulti")) return args.size()==2 &&
-            args.getOrDefault("fsyms","").matches("[A-Z0-9]{1,10}(,[A-Z0-9]{1,10}){0,23}") &&
+            args.getOrDefault("fsyms","").matches(CC+"(,"+CC+"){0,23}") &&
             args.getOrDefault("tsyms","").matches("[A-Z]{3,5}");
         return p.matches("/data/v2/histo(hour|day)") && args.size()==4 &&
-            args.getOrDefault("fsym","").matches("[A-Z0-9]{1,10}") &&
+            args.getOrDefault("fsym","").matches(CC) &&
             args.getOrDefault("tsym","").matches("[A-Z]{3,5}") &&
             args.getOrDefault("limit","").matches("[0-9]{1,4}") &&
             args.getOrDefault("aggregate","").matches("[0-9]{1,2}");
     }
+    // A plan has no URL, API key, wallet address or balance. The screen
+    // grants specific identifiers, never general access to a provider.
+    static final class Grant {
+        static final Grant NONE=new Grant();
+        private final Set<String> assets=new HashSet<>();
+        private static final String MINT="[1-9A-HJ-NP-Za-km-z]{32,44}";
+        private static final String CONTRACT="0x[0-9a-f]{40}";
+        private static final String DENOM="(?:uosmo|uion|ibc/[A-F0-9]{64}|factory/osmo1[a-z0-9]{38,64}/[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)";
+        static boolean mint(String id) {
+            if (!id.matches(MINT)) return false;
+            String alphabet="123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+            java.math.BigInteger n=java.math.BigInteger.ZERO;
+            for (int i=0;i<id.length();i++) n=n.multiply(java.math.BigInteger.valueOf(58))
+                .add(java.math.BigInteger.valueOf(alphabet.indexOf(id.charAt(i))));
+            int zeros=0;
+            while (zeros<id.length() && id.charAt(zeros)=='1') zeros++;
+            return n.signum()>0 && zeros+(n.bitLength()+7)/8==32;
+        }
+        private static String token(String chain,String id) throws JSONException {
+            if ("@native".equals(id)) {
+                switch (chain) {
+                    case "solana": return "So11111111111111111111111111111111111111112";
+                    case "ethereum": return "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2";
+                    case "arbitrum": return "0x82af49447d8a07e3bd95bd0d56f35241523fbab1";
+                    case "osmosis": return "uosmo";
+                    case "tia": return "ibc/D79E7D83AB399BFFF93433E54FAA480C191248FC556924A2A8351AE2638B3877";
+                    case "cosmoshub": return "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2";
+                    case "sei": return "ibc/71F11BC0AF8E526B80E44172EBA9D3F0A8E03950BB882325435691EBC9450B1D";
+                    case "ux": return "ibc/67795E528DF67C5606FC20F824EA39A6EF55BA133F4DC79C90A8C47A0901E17C";
+                    default: break;
+                }
+            }
+            if ("solana".equals(chain) && mint(id)) return id;
+            if (("ethereum".equals(chain)||"arbitrum".equals(chain)) && id.matches(CONTRACT) && !id.matches("0x0+")) return id;
+            if ("osmosis".equals(chain) && id.length()<=192 && id.matches(DENOM)) return id;
+            throw new JSONException("identifier");
+        }
+        static Grant from(JSONArray list) throws JSONException {
+            if (list==null || list.length()>4096) throw new JSONException("assets");
+            Grant grant=new Grant();
+            for (int i=0;i<list.length();i++) {
+                JSONObject item=list.getJSONObject(i);
+                if (item.length()!=(item.has("coingecko")?3:2) ||
+                    item.has("coingecko") && !item.getString("coingecko").matches(ID)) throw new JSONException("asset");
+                String chain=item.getString("chain");
+                String id=token(chain,item.getString("assetId"));
+                String source=chain.matches("solana|ethereum|arbitrum")?chain:"osmosis";
+                grant.assets.add(source+":"+id);
+            }
+            return grant;
+        }
+        Grant subset(JSONArray list) throws JSONException {
+            if (list==null) return NONE;
+            Grant next=from(list);
+            if (this==NONE || !assets.containsAll(next.assets)) throw new JSONException("consent");
+            return next;
+        }
+        boolean permits(URI uri) {
+            if (!"https".equals(uri.getScheme()) || uri.getRawFragment()!=null || uri.getRawAuthority()==null) return false;
+            String path=uri.getRawPath(),query=uri.getRawQuery(),chain,list;
+            int limit;
+            switch (uri.getRawAuthority()) {
+                case "api.jup.ag":
+                    if (!"/price/v3".equals(path)||query==null||!query.startsWith("ids=")) return false;
+                    chain="solana"; limit=50; list=query.substring(4); break;
+                case "api.dexscreener.com":
+                    if (query!=null||!path.matches("/tokens/v1/(ethereum|arbitrum)/[^/]+")) return false;
+                    chain=path.split("/")[3]; limit=30; list=path.substring(path.lastIndexOf('/')+1); break;
+                case "sqs.osmosis.zone":
+                    if (!"/tokens/prices".equals(path)||query==null||!query.startsWith("base=")) return false;
+                    chain="osmosis"; limit=18; list=query.substring(5).replace("%2F","/"); break;
+                default: return false;
+            }
+            if (list.isEmpty()||list.length()>4096) return false;
+            String[] ids=list.split(",",-1);
+            if (ids.length>limit) return false;
+            Set<String> unique=new HashSet<>();
+            for (String id:ids) if (!unique.add(id)||!assets.contains(chain+":"+id)) return false;
+            return true;
+        }
+    }
+
+    // Share the keyless quota across both WebViews, even during a manual
+    // refresh that takes over from a pending screen update.
+    private static final Map<String,Long> nextRequest=new HashMap<>();
+    private static void pace(String host,BooleanSupplier valid) throws IOException {
+        long interval="api.jup.ag".equals(host)?2050:"api.dexscreener.com".equals(host)?250:1000;
+        while (valid.getAsBoolean()) {
+            long left;
+            synchronized (nextRequest) {
+                long now=System.nanoTime()/1000000L;
+                left=nextRequest.getOrDefault(host,now)-now;
+                if (left<=0) {nextRequest.put(host,now+interval);return;}
+            }
+            try { Thread.sleep(Math.min(left,200)); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException(); }
+        }
+        throw new IOException();
+    }
+    interface Key { String read(String slot) throws Exception; }
+    static String download(String url,boolean stocksAllowed,Grant grant,BooleanSupplier valid,Key key) throws Exception {
+        if (!valid.getAsBoolean()) throw new IOException();
+        URI uri=new URI(url);
+        String host=uri.getRawAuthority();
+        String secret="";
+        if (grant.permits(uri)) {
+            pace(host,valid);
+            if ("api.jup.ag".equals(host)) secret=key.read("jupiter");
+        } else {
+            if ((yahoo(uri) && !stocksAllowed) || !allowed(uri)) throw new IOException();
+            // Anonymous CryptoCompare requests require a key even for public
+            // history. Fail closed before opening a connection on either WebView.
+            if (COMPARE_HOST.equals(host)) {
+                secret=key.read("compare");
+                if (!validKey(secret)) throw new IOException();
+            }
+        }
+        if (!valid.getAsBoolean()) throw new IOException();
+        return fetch(uri,secret);
+    }
     static String download(String url, boolean stocksAllowed) throws Exception {
-        URI u = new URI(url);
-        boolean stock = EQUITY_HOST.equals(u.getRawAuthority());
-        if ((stock && !stocksAllowed) || !allowed(u)) throw new IOException();
-        return fetch(u,stock);
+        return download(url,stocksAllowed,Grant.NONE,()->true,slot->"");
     }
     static String downloadIndex(String url, boolean indexAllowed) throws Exception {
         URI u = new URI(url);
         if (!indexAllowed || !allowedIndex(u)) throw new IOException();
-        return fetch(u,true);
+        return fetch(u,"");
     }
-    private static String fetch(URI u, boolean stock) throws Exception {
+    // Screen only. The WebView supplies a public instrument, never a URL,
+    // wallet identifier, price, quantity or key. These endpoints are deliberately
+    // absent from the general price and background-worker allowlists.
+    static String downloadBook(String instrument,BooleanSupplier valid) throws Exception {
+        if (!valid.getAsBoolean() || instrument==null || instrument.length()>16) throw new IOException();
+        URI uri;
+        if (instrument.matches("stock:[A-Z]{1,6}(-[A-Z])?")) {
+            String symbol=instrument.substring(6).replace('-','.');
+            uri=new URI("https://www.cboe.com/json/bzx/book/"+symbol);
+        } else if (instrument.matches("nasdaq:[A-Z]{1,6}(-[A-Z])?")) {
+            String symbol=instrument.substring(7).replace('-','.');
+            String type=symbol.matches("SPY|QQQ|GLD|SMH|VOO")?"etf":"stocks";
+            uri=new URI("https://api.nasdaq.com/api/quote/"+symbol+"/info?assetclass="+type);
+        } else if (instrument.equals("osmo:markets")) {
+            uri=new URI("https://sqs.osmosis.zone/pools/canonical-orderbooks");
+        } else if (instrument.matches("osmo:[1-9][0-9]{0,9}")) {
+            uri=new URI("https://sqs.osmosis.zone/passthrough/orderbook-ticks?poolID="+instrument.substring(5));
+        } else if (instrument.matches("token:("+CC+"|[A-Z]{1,6}x)")) {
+            String symbol=instrument.substring(6);
+            String pair=symbol.equals("BTC")?"XBT":symbol.equals("DOGE")?"XDG":symbol;
+            uri=new URI("https://api.kraken.com/0/public/Depth?pair="+pair+"USD&count=5"+
+                (symbol.endsWith("x")?"&asset_class=tokenized_asset":""));
+        } else throw new IOException();
+        pace(uri.getRawAuthority(),valid);
+        if (!valid.getAsBoolean()) throw new IOException();
+        return fetch(uri,"");
+    }
+    // Share the Jupiter quota, but keep the optional Price V3 key and the
+    // background worker's asset grant out of the stock directory.
+    static String stockMarket(String path,BooleanSupplier valid) throws Exception {
+        pace("api.jup.ag",valid);
+        if (!valid.getAsBoolean()) throw new IOException();
+        return fetch(new URI("https://api.jup.ag/"+path),"");
+    }
+    static boolean validKey(String key) {
+        return key!=null && key.matches("[A-Za-z0-9._~-]{8,256}");
+    }
+    private static String fetch(URI u,String secret) throws Exception {
         HttpsURLConnection c = (HttpsURLConnection) u.toURL().openConnection();
         try {
-            c.setConnectTimeout(10000);
+            c.setRequestMethod("GET");
+            c.setRequestProperty("Cookie","");
+            if (!secret.isEmpty()) {
+                if (!validKey(secret)) throw new IOException();
+                if ("api.jup.ag".equals(u.getRawAuthority())) c.setRequestProperty("x-api-key",secret);
+                else if (COMPARE_HOST.equals(u.getRawAuthority())) c.setRequestProperty("Authorization","Apikey "+secret);
+                else throw new IOException();
+            }
+            c.setConnectTimeout(8000);
             c.setReadTimeout(16000);
             c.setUseCaches(false);
             c.setInstanceFollowRedirects(false);
             c.setRequestProperty("Accept", "application/json");
-            if (stock) c.setRequestProperty("User-Agent", "Luma/1.6.7 (Android; public quotes)");
+            if (yahoo(u)) c.setRequestProperty("User-Agent", "Luma/1.8.0 (Android; public quotes)");
             int status=c.getResponseCode(); if (status!=200) throw new HttpError(status,
                 NodeReader.retryAfterMs(c.getHeaderField("Retry-After"),System.currentTimeMillis()));
             return MainActivity.text(c.getInputStream(),4*1024*1024);

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { parseDocument } from '../app/src/main/assets/vendor/yaml.js'
-import { editConfig, parseConfig, upsertPortfolio, portableConfig } from '../app/src/main/assets/config.js'
+import { editConfig, editToken, parseConfig, upsertPortfolio, portableConfig } from '../app/src/main/assets/config.js'
 
 const sample = readFileSync(new URL('./fixtures/config.sample.yaml', import.meta.url), 'utf8')
 
@@ -89,6 +89,78 @@ solana:
   assert.equal(cfg.solana.tokens.portfolio, undefined)
   assert.equal(cfg.include_spl, false)
   assert.equal(cfg.include_sol_stake, false)
+})
+
+test('token changes target only the requested chain or portfolio, including list-style members', () => {
+  const cfg = parseConfig(sample)
+  const key = 'MINT_ADDR_INTCx'
+  const member = {chain:'solana',group:1,previous:key,mint:key}
+  assert.equal(editToken(sample, member), sample)
+  const changes = {target_pct:25,exclude_from_pnl:true,manual_cost:{amount:87.5,currency:'USD'}}
+  const updated = editToken(sample, {...member,changes})
+  Object.assign(cfg.solana.portfolios[1].tokens[key], changes)
+  assert.deepEqual(parseConfig(updated), cfg)
+  assert.equal(updated.match(/^  portfolio:/gm).length, 2)
+  assert.match(updated, /# Solana token rule/)
+  const removed = editToken(updated, {...member,remove:true})
+  delete cfg.solana.portfolios[1].tokens[key]
+  assert.deepEqual(parseConfig(removed), cfg)
+  const cleared = editToken(removed, {chain:'solana',previous:key,mint:key,changes:{manual_cost:null}})
+  delete cfg.solana.tokens[key].manual_cost
+  assert.deepEqual(parseConfig(cleared), cfg)
+})
+
+test('correcting a mint preserves legacy flags, unknown fields, comments and other groups', () => {
+  const raw = `solana:
+  tokens:
+    portfolio:
+      name: A
+      tokens: {old: {symbol: A, coingecko: a}}
+      name: B
+      tokens:
+        old:
+          symbol: B
+          coingecko: b
+          exclude_from_chain_summary: true
+          manual_cost: {amount: 1.25, currency: USD, note: keep}
+          custom: 1.1234567890123456789 # retained
+`
+  const updated = editToken(raw, {chain:'solana',group:1,previous:'old',mint:'new',changes:{
+    exclude_from_pnl:false,manual_cost:{amount:30,currency:'TWD'}
+  }})
+  const [a,b] = parseConfig(updated).solana.portfolios
+  assert.deepEqual(a.tokens,{old:{symbol:'A',coingecko:'a'}})
+  assert.deepEqual(b.tokens.new.manual_cost,{amount:30,currency:'TWD',note:'keep'})
+  assert.equal(b.tokens.old,undefined)
+  assert.equal(b.tokens.new.exclude_from_pnl,false)
+  assert.match(updated,/exclude_from_chain_summary: false/)
+  assert.match(updated,/1\.1234567890123456789 # retained/)
+})
+
+test('add and remove chain rules, including Cosmos pegs and EVM contract case checks', () => {
+  const contract = '0x'+'aB'.repeat(20)
+  const add = {chain:'ethereum',mint:contract,changes:{symbol:'USD',coingecko:'usd-coin',decimals:6}}
+  const raw = editToken('{}',add)
+  assert.deepEqual(parseConfig(raw).ethereum.tokens,{[contract]:add.changes})
+  assert.throws(()=>editToken(raw,{...add,mint:contract.toUpperCase()}))
+  const both = editToken(raw,{...add,chain:'arbitrum'})
+  const peg = {symbol:'stTIA',peg:{base:'TIA',ratio:1.25}}
+  const updated = editToken(both,{chain:'tia',mint:'stTIA',changes:peg})
+  assert.deepEqual(parseConfig(updated).tia.tokens.stTIA,peg)
+  const removed = parseConfig(editToken(updated,{chain:'ethereum',previous:contract,remove:true}))
+  assert.deepEqual(removed.ethereum.tokens,{})
+  assert.deepEqual(removed.arbitrum.tokens,{[contract]:add.changes})
+})
+
+test('token editor rejects unsafe identifiers, shared YAML nodes and invalid destinations', () => {
+  const raw = 'solana: {tokens: {A: &shared {symbol: A, coingecko: a}, B: *shared}}'
+  const add = {chain:'solana',mint:'C',changes:{symbol:'C',coingecko:'c'}}
+  for (const mint of ['__proto__','constructor','@native','portfolio','','A','x y'])
+    assert.throws(()=>editToken(raw,{...add,mint}))
+  for (const previous of ['A','B','missing'])
+    assert.throws(()=>editToken(raw,{...add,previous}))
+  for (const options of [{chain:'secret'},{group:9},{remove:true},{changes:{coingecko:null}}])
+    assert.throws(()=>editToken(raw,{...add,...options}))
 })
 
 test('Ethereum address, contract and all-digit base58 mint never become JS numbers', () => {

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {chartWindow,historyGap,historyPeriod,panRange,restoreRange,zoomRange} from '../app/src/main/assets/chart.js'
-import {backfillHistory,historyDepth,mergePriceFile,getQuote,refreshPrices} from '../app/src/main/assets/quotes.js'
+import {backfillHistory,historyDepth,mergePriceFile,getQuote,refreshPrices,setCompareEnabled} from '../app/src/main/assets/quotes.js'
 
 const hour=3600000,day=hour*24,now=Date.UTC(2026,9,8,6,35)
 const stock={coingecko:'nvdax'},coin={coingecko:'solana'}
@@ -110,6 +110,9 @@ test('rate limiting is respected across gestures and manual retries',async t=>{
 })
 test('extended daily history never sends an out-of-policy request to CoinGecko or looks up a token by stock ticker',async t=>{
   t.mock.method(Date,'now',()=>now)
+  assert.equal(historyDepth(coin),365)
+  setCompareEnabled(true)
+  t.after(()=>setCompareEnabled(false))
   assert.equal(historyDepth(stock),365)
   assert.equal(historyDepth(coin),730)
   const cache={},view={from:now-568*day,to:now-510*day}
@@ -168,4 +171,23 @@ test('a large missing span reads the public year as daily prices in one call',as
   const first=quote(cache).series[0][0]
   assert(first>=now-365*day&&first<now-364*day)
   assert(quote(cache).series.length>315)
+})
+
+test('panning a token-denominated chart shares the USD denominator for the exact range',async t=>{
+  t.mock.method(Date,'now',()=>now)
+  const cache={},view={from:now-13*day,to:now-9*day},urls=[]
+  const get=async url=>{
+    urls.push(url)
+    const u=new URL(url)
+    const from=Number(u.searchParams.get('from'))*1000,to=Number(u.searchParams.get('to'))*1000
+    const price=u.pathname.includes('/cosmos/')?4:20
+    return {prices:points(from,to).map(([time])=>[time,price])}
+  }
+  for(const asset of [stock,coin]){
+    assert(await backfillHistory(asset,'ATOM',cache,get,view))
+    assert.equal(getQuote(asset,'ATOM',cache).price,5)
+  }
+  assert.equal(urls.length,3)
+  assert.equal(urls.filter(url=>url.includes('/cosmos/')).length,1)
+  assert.ok(urls.every(url=>url.includes('/range?vs_currency=usd&')))
 })

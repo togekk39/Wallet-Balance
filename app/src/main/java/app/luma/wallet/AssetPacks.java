@@ -135,7 +135,10 @@ final class AssetPacks {
                 String result=new JSONObject().put("mode",value).put("current",code)
                     .put("system",system()).put("text",selected).toString();
                 if(!prefs.edit().putString("language",value).commit())throw new IOException();
-                new android.os.Handler(android.os.Looper.getMainLooper()).post(SyncService::refreshNotification);
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(()->{
+                    SyncService.refreshNotification();
+                    QuoteService.refreshNotification();
+                });
                 return result;
             case "logoAccess":
                 if(!value.equals("yes")&&!value.equals("no"))throw new IOException();

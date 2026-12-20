@@ -75,6 +75,7 @@ jobs:
         run: |
           export NODE_PATH="$PWD/trading/node_modules"
           export CHROMIUM="$(command -v google-chrome)"
+          node tests/basket-ui.cjs
           npm pack --ignore-scripts --silent --pack-destination "$RUNNER_TEMP" @onekeyfe/cross-inpage-provider-injected@2.2.79
           ONEKEY_TEST_ARCHIVE="$RUNNER_TEMP/onekeyfe-cross-inpage-provider-injected-2.2.79.tgz" node tests/trading-ui.cjs
       - uses: actions/upload-artifact@v6
@@ -167,6 +168,15 @@ jobs:
           cp build/outputs/apk/release/Luma-release-unsigned.apk "build/${{ matrix.sha }}.apk"
           python3 .github/check-direct.py "build/${{ matrix.sha }}.apk"
       - uses: actions/upload-artifact@v6
+        # The signer accepts only this repository's trusted builds.
+        if: >-
+          github.actor != 'dependabot[bot]' &&
+          ((github.event_name != 'pull_request' &&
+            (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/luma-android' ||
+             github.ref == 'refs/heads/codex/walletconnect-trading')) ||
+           (github.event_name == 'pull_request' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            github.event.pull_request.user.login != 'dependabot[bot]'))
         with:
           name: unsigned-beta-${{ matrix.sha }}
           path: build/${{ matrix.sha }}.apk
@@ -175,13 +185,15 @@ jobs:
 
   sign:
     needs: [plan, build]
-    # Only trusted branch pushes and manual runs can sign. A failed matrix job
-    # does not prevent independently tested commits from being released.
+    # A failed matrix job does not prevent releasing other tested commits.
     if: >-
-      !cancelled() && needs.plan.result == 'success' &&
-      github.event_name != 'pull_request' &&
-      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/luma-android' ||
-       github.ref == 'refs/heads/codex/walletconnect-trading')
+      !cancelled() && needs.plan.result == 'success' && github.actor != 'dependabot[bot]' &&
+      ((github.event_name != 'pull_request' &&
+        (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/luma-android' ||
+         github.ref == 'refs/heads/codex/walletconnect-trading')) ||
+       (github.event_name == 'pull_request' && needs.build.result == 'success' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.user.login != 'dependabot[bot]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -189,6 +201,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          # Never run signing scripts or install dependencies from a PR.
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@v7
         with:
@@ -209,13 +223,8 @@ jobs:
           TARGETS: ${{ needs.plan.outputs.targets }}
           LUMA_BETA_SIGNING_SEED: ${{ secrets.LUMA_BETA_SIGNING_SEED }}
         run: |
-          if [[ -z "$LUMA_BETA_SIGNING_SEED" ]]; then
-            echo "::warning::LUMA_BETA_SIGNING_SEED missing. Publication disabled. See BUILD.md."
-            echo "尚未設定固定簽章，已停止發布。請依 BUILD.md 操作後重新執行所有工作。" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
           mkdir -p build/outputs/apk/release build/signed
-          while read -r sha; do
+          while read -r sha expected; do
             input="build/unsigned/$sha.apk"
             if [[ ! -f "$input" ]]; then
               if [[ "$BUILD_RESULT" == success ]]; then
@@ -227,17 +236,48 @@ jobs:
             fi
             cp "$input" build/outputs/apk/release/Luma-release-unsigned.apk
             .github/sign-beta.sh
+            # Public certificate fingerprint of Luma Beta 1108.
+            identity=$(.github/check-update.sh build/beta/Luma-beta.apk)
+            if [[ "$identity" != "680c9ef2f02185dcb35084c7143451186dbcc655aaa4dfcb48768779b24d8c29 $expected" ]]; then
+              echo "::error::Unexpected beta certificate or version code."
+              exit 1
+            fi
             mv build/beta "build/signed/$sha"
-          done < <(jq -r '.[].sha' <<< "$TARGETS")
+          done < <(jq -r '.[] | [.sha, .code] | @tsv' <<< "$TARGETS")
           compgen -G 'build/signed/*/Luma-beta.apk' > /dev/null || exit 1
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v6
+        id: upload
         if: steps.sign.outputs.signed == 'true'
         with:
           name: signed-beta
           path: build/signed/
           if-no-files-found: error
           retention-days: 14
+
+      - name: Link signed APKs in run summary
+        env:
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: echo "[下載已簽署的 Luma Beta（ZIP）]($ARTIFACT_URL)" >> "$GITHUB_STEP_SUMMARY"
+
+  cleanup:
+    needs: [build, sign]
+    if: always() && needs.sign.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Remove temporary signing inputs even if signing failed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
+            --jq '.artifacts[] | select(.name | test("^unsigned-beta-[a-f0-9]{40}$")) | .id')
+          for id in $ids; do
+            [[ "$id" =~ ^[0-9]+$ ]]
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+          done
 
   publish:
     needs: [plan, sign]

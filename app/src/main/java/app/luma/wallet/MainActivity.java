@@ -4,6 +4,7 @@ import android.Manifest;
 import android.content.pm.PackageManager;
 import java.util.function.Consumer;
 import android.app.Activity;
+import android.app.KeyguardManager;
 import android.content.*;
 import android.database.Cursor;
 import android.net.Uri;
@@ -26,13 +27,25 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public final class MainActivity extends Activity {
     private static final int PICK = 20, EXPORT = 21, FOLDER = 22;
     private final ExecutorService disk = Executors.newSingleThreadExecutor();
-    private final ExecutorService downloads = Executors.newFixedThreadPool(3);
+    private final ExecutorService downloads = Executors.newFixedThreadPool(6);
     private final Map<String, Uri> journal = new HashMap<>();
     private WebView web;
     private FrameLayout frame;
     private volatile String appearance;
     private final java.util.concurrent.atomic.AtomicBoolean launcherStart =
         new java.util.concurrent.atomic.AtomicBoolean();
+    private final QuoteReturn quoteReturn=new QuoteReturn();
+    private final Consumer<String> sendQuote=script->
+        runOnUiThread(()->{if (web!=null && !isDestroyed()) web.evaluateJavascript(script,null);});
+    private final StockSocket.Channel stockChannel=StockSocket.INSTANCE.new Channel(false,sendQuote);
+    private final StockSocket.Channel indexChannel=StockSocket.INSTANCE.new Channel(true,sendQuote);
+    private boolean resumed;
+    private final BroadcastReceiver screen=new BroadcastReceiver() {
+        @Override public void onReceive(Context context,Intent intent) {
+            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) leaveQuotes();
+            else checkQuoteReturn(hasWindowFocus());
+        }
+    };
     private Vault vault;
     private AssetPacks packs;
     private final ExecutorService artwork = Executors.newFixedThreadPool(2);
@@ -40,24 +53,41 @@ public final class MainActivity extends Activity {
     private int pickerId = -1;
     private String exportText;
     private volatile boolean pricesAllowed;
+    private volatile Markets.Grant marketGrant=Markets.Grant.NONE;
+    private volatile StockTokens tokenSearch;
+    private JSONObject stockDirectory;
     private volatile boolean stocksAllowed;
+    private volatile boolean booksAllowed;
+    private volatile boolean osmosisBooksAllowed;
     private volatile boolean indicesAllowed;
     private volatile boolean bulletinsAllowed;
-    private Consumer<String> watch;
+    private volatile boolean stockNewsAllowed;
+    private Consumer<String> watch, quoteWatch;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        // Do not start a second sync on a notification tap, Activity restore,
-        // WebView reload (e.g. language change), or return from another app.
+        // Only a fresh launcher intent may start an automatic chain sync.
         launcherStart.set(state==null && Intent.ACTION_MAIN.equals(getIntent().getAction()));
+        if (state!=null && state.getBoolean("quoteReturn")) quoteReturn.leave();
+        IntentFilter filter=new IntentFilter(Intent.ACTION_SCREEN_OFF);
+        filter.addAction(Intent.ACTION_SCREEN_ON);
+        filter.addAction(Intent.ACTION_USER_PRESENT);
+        if (Build.VERSION.SDK_INT>=33) registerReceiver(screen,filter,RECEIVER_NOT_EXPORTED);
+        else registerReceiver(screen,filter);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         vault = Vault.shared(this);
         packs = new AssetPacks(this);
-        appearance = getPreferences(MODE_PRIVATE).getString("appearance", "light");
+        SharedPreferences prefs=getPreferences(MODE_PRIVATE);
+        // The previous release used launchQuotes for both events. Copy its
+        // value once, before either switch can be changed independently.
+        if (!prefs.contains("returnQuotes"))
+            prefs.edit().putBoolean("returnQuotes",prefs.getBoolean("launchQuotes",true)).apply();
+        appearance = prefs.getString("appearance", "light");
         web = LocalWeb.create(this, new Bridge(), () -> {
             pricesAllowed = false;
             indicesAllowed = false;
             bulletinsAllowed = false;
+            stockNewsAllowed = false;
             disposeWeb();
             TextView fallback=new TextView(MainActivity.this);
             fallback.setGravity(Gravity.CENTER);
@@ -79,6 +109,44 @@ public final class MainActivity extends Activity {
         setContentView(frame);
         applyAppearance();
         web.loadUrl(LocalWeb.ORIGIN + "index.html");
+    }
+
+    private void checkQuoteReturn(boolean focused) {
+        boolean ready=quoteReturn.update(resumed,focused,getSystemService(PowerManager.class).isInteractive(),
+            getSystemService(KeyguardManager.class).isKeyguardLocked());
+        if (ready && web!=null) web.evaluateJavascript("window.onQuoteReturn && window.onQuoteReturn()",null);
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        resumed=true;
+        checkQuoteReturn(hasWindowFocus());
+    }
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        checkQuoteReturn(focused);
+    }
+    @Override protected void onPause() {
+        resumed=false;
+        checkQuoteReturn(false);
+        super.onPause();
+    }
+    @Override protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        leaveQuotes();
+    }
+    @Override protected void onStop() {
+        leaveQuotes();
+        super.onStop();
+    }
+    private void leaveQuotes() {
+        quoteReturn.leave();
+        tokenSearch=null;
+        stockChannel.close();
+        indexChannel.close();
+    }
+    @Override protected void onSaveInstanceState(Bundle state) {
+        state.putBoolean("quoteReturn",quoteReturn.pending());
+        super.onSaveInstanceState(state);
     }
 
     private void applyAppearance() {
@@ -110,6 +178,8 @@ public final class MainActivity extends Activity {
         super.onNewIntent(intent);
         if (SyncService.SHOW_SYNC.equals(intent.getAction()) && web != null) {
             web.evaluateJavascript("window.showWalletSync && window.showWalletSync()",null);
+        } else if (QuoteService.SHOW_QUOTES.equals(intent.getAction()) && web != null) {
+            web.evaluateJavascript("window.showQuotes && window.showQuotes()",null);
         }
     }
     @Override public void onBackPressed() {
@@ -120,9 +190,11 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onDestroy() {
         mobile.destroy();
+        unregisterReceiver(screen);
         pricesAllowed = false;
         indicesAllowed = false;
         bulletinsAllowed = false;
+        stockNewsAllowed = false;
         disposeWeb();
         downloads.shutdownNow();
         artwork.shutdownNow();
@@ -131,8 +203,16 @@ public final class MainActivity extends Activity {
     }
     private void disposeWeb() {
         mobile.clear();
+        tokenSearch=null;
+        stocksAllowed=false;
+        booksAllowed=false;
+        osmosisBooksAllowed=false;
+        stockChannel.close();
+        indexChannel.close();
         SyncService.detach(watch);
         watch=null;
+        QuoteService.detach(quoteWatch);
+        quoteWatch=null;
         if (web!=null) {
             web.removeJavascriptInterface("Luma");
             ((ViewGroup)web.getParent()).removeView(web);
@@ -161,13 +241,27 @@ public final class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(code,permissions,grants);
-        if (code==23) SyncService.refreshNotification();
+        if (code==23) {
+            SyncService.refreshNotification();
+            QuoteService.refreshNotification();
+        }
     }
 
     private void syncCommand(int id, String op, String value) {
         if (isDestroyed() || web==null) return;
         try {
             switch (op) {
+                case "quoteStart":
+                    QuoteSession quotes=QuoteService.start(this,value,pricesAllowed,stocksAllowed,indicesAllowed,marketGrant);
+                    reply(id,true,quotes.snapshot());
+                    if (!quotes.automatic) askForNotifications();
+                    break;
+                case "quoteWatch":
+                    quoteWatch=result -> reply(id,true,result);
+                    QuoteService.watch(value,quoteWatch);
+                    break;
+                case "quoteCancel": QuoteService.cancel(value); reply(id,true,""); break;
+                case "quoteAck": QuoteService.acknowledge(value); reply(id,true,""); break;
                 case "syncStart":
                     String snapshot=SyncService.start(this,value);
                     reply(id,true,snapshot);
@@ -190,7 +284,7 @@ public final class MainActivity extends Activity {
                 default: throw new IOException();
             }
         } catch (Exception e) {
-            reply(id,false,"無法啟動同步，請回到 App 後再試。");
+            reply(id,false,op.startsWith("quote")?"Android 無法啟動背景服務。請回到 App 再試。":"無法啟動同步，請回到 App 後再試。");
         }
     }
 
@@ -282,14 +376,56 @@ public final class MainActivity extends Activity {
         }
         journal.clear();
     }
+    private synchronized JSONObject stockDirectory() throws Exception {
+        if (stockDirectory==null)
+            stockDirectory=new JSONObject(text(getAssets().open("stock-mints.json"),512*1024));
+        return stockDirectory;
+    }
+    private void stockTokens(int id,boolean search,String value) {
+        if (search) tokenSearch=value.isEmpty()?null:new StockTokens();
+        StockTokens current=tokenSearch;
+        if (search && current==null) { reply(id,true,""); return; }
+        java.util.function.BooleanSupplier valid=()->current!=null && current==tokenSearch &&
+            pricesAllowed && marketGrant!=Markets.Grant.NONE && !quoteReturn.pending();
+        downloads.execute(()->{
+            try {
+                if (!valid.getAsBoolean()) throw new IOException();
+                StockTokens.Reader read=path->Markets.stockMarket(path,valid);
+                String result=search?current.search(stockDirectory(),value,read).toString():
+                    current.tradable(value,read)?"yes":"no";
+                if (!valid.getAsBoolean()) throw new IOException();
+                reply(id,true,result);
+            } catch (Markets.HttpError e) {
+                reply(id,false,"行情服務回應 "+e.status,e.status,e.retryAfterMs);
+            } catch (Exception e) { reply(id,false,"暫時無法取得行情"); }
+        });
+    }
     private final class Bridge implements LocalWeb.Bridge {
-        @JavascriptInterface public String launchSync() {
-            boolean first=launcherStart.getAndSet(false);
-            if (!getPreferences(MODE_PRIVATE).getBoolean("launchSync",true)) return "off";
-            return first ? "start" : "on";
+        @JavascriptInterface public boolean streamStocks(int token,String symbols) {
+            return stockChannel.subscribe(token,symbols,()->pricesAllowed && stocksAllowed && !quoteReturn.pending());
+        }
+        @JavascriptInterface public boolean streamIndices(int token,String symbols) {
+            return indexChannel.subscribe(token,symbols,()->indicesAllowed && !quoteReturn.pending());
+        }
+        @JavascriptInterface public boolean takeLauncherStart() {
+            return launcherStart.getAndSet(false);
+        }
+        @JavascriptInterface public boolean quoteReturnPending() { return quoteReturn.pending(); }
+        @JavascriptInterface public boolean takeQuoteReturn() { return quoteReturn.take(); }
+        @JavascriptInterface public boolean launchSync() {
+            return getPreferences(MODE_PRIVATE).getBoolean("launchSync",true);
+        }
+        @JavascriptInterface public boolean launchQuotes() {
+            return getPreferences(MODE_PRIVATE).getBoolean("launchQuotes",true);
+        }
+        @JavascriptInterface public boolean returnQuotes() {
+            return getPreferences(MODE_PRIVATE).getBoolean("returnQuotes",true);
         }
         @JavascriptInterface public boolean openSync() {
             return SyncService.SHOW_SYNC.equals(getIntent().getAction());
+        }
+        @JavascriptInterface public boolean openQuotes() {
+            return QuoteService.SHOW_QUOTES.equals(getIntent().getAction());
         }
         @JavascriptInterface public boolean takeLaunchHint() {
             SharedPreferences prefs=getPreferences(MODE_PRIVATE);
@@ -299,13 +435,19 @@ public final class MainActivity extends Activity {
         }
         @JavascriptInterface public String language() { return packs.snapshot(); }
         @JavascriptInterface public String appearance() { return appearance; }
+        @JavascriptInterface public String appVersion() { return BuildConfig.VERSION_NAME; }
 
         @JavascriptInterface public void post(int id, String op, String value) {
             if ("pick".equals(op) || "folder".equals(op) || "export".equals(op)) {
                 runOnUiThread(() -> picker(id,op,value));
                 return;
             }
-            if (op.startsWith("sync")) {
+            if ("quoteStart".equals(op)) {
+                // Drain queued screen saves before handing the price cache to the service.
+                disk.execute(() -> runOnUiThread(() -> syncCommand(id,op,value)));
+                return;
+            }
+            if (op.startsWith("sync") || op.startsWith("quote")) {
                 runOnUiThread(() -> syncCommand(id,op,value));
                 return;
             }
@@ -359,20 +501,32 @@ public final class MainActivity extends Activity {
             }
             if ("bulletin".equals(op)) {
                 downloads.execute(() -> {
-                    try { reply(id,true,Bulletins.read(value,bulletinsAllowed)); }
+                    try { reply(id,true,Bulletins.read(value,bulletinsAllowed,stockNewsAllowed)); }
                     catch(Exception e) { reply(id,false,"無法取得公開消息"); }
                 });
                 return;
             }
-            if ("price".equals(op) || "indexPrice".equals(op)) {
+            if ("stockTokens".equals(op) || "stockTokenRoute".equals(op)) {
+                stockTokens(id,"stockTokens".equals(op),value);
+                return;
+            }
+            if ("price".equals(op) || "indexPrice".equals(op) || "orderBook".equals(op)) {
+                final Markets.Grant grant=marketGrant;
                 downloads.execute(() -> {
                     try {
                         if ("indexPrice".equals(op)) {
                             reply(id,true,Markets.downloadIndex(value,indicesAllowed));
                             return;
                         }
+                        if ("orderBook".equals(op)) {
+                            reply(id,true,Markets.downloadBook(value,
+                                ()->pricesAllowed && booksAllowed && !quoteReturn.pending() &&
+                                    (!value.startsWith("osmo:") || osmosisBooksAllowed)));
+                            return;
+                        }
                         if (!pricesAllowed) throw new IOException();
-                        reply(id,true,Markets.download(value,stocksAllowed));
+                        reply(id,true,Markets.download(value,stocksAllowed,grant,
+                            ()->pricesAllowed && grant==marketGrant && !QuoteService.hasSession(),vault::read));
                     } catch (Markets.HttpError e) {
                         reply(id,false,"行情服務回應 " + e.getMessage(),e.status,e.retryAfterMs);
                     } catch (Exception e) { reply(id,false,"暫時無法取得行情"); }
@@ -386,10 +540,14 @@ public final class MainActivity extends Activity {
                         reply(id,false,"同步中，請等本機資料更新完成");
                         return;
                     }
+                    if (("prices".equals(op) || "clear".equals(op)) && QuoteService.hasSession()) {
+                        reply(id,false,"正在更新公開行情…");
+                        return;
+                    }
                     switch(op) {
-                        case "launchSync":
+                        case "launchSync": case "launchQuotes": case "returnQuotes":
                             if (!"on".equals(value) && !"off".equals(value)) throw new IOException();
-                            if (!getPreferences(MODE_PRIVATE).edit().putBoolean("launchSync","on".equals(value)).commit())
+                            if (!getPreferences(MODE_PRIVATE).edit().putBoolean(op,"on".equals(value)).commit())
                                 throw new IOException();
                             break;
                         case "appearance":
@@ -400,20 +558,55 @@ public final class MainActivity extends Activity {
                             runOnUiThread(MainActivity.this::applyAppearance);
                             break;
                         case "allow":
-                            stocksAllowed="stocks".equals(value);
-                            pricesAllowed=stocksAllowed || "yes".equals(value);
+                            try {
+                                JSONObject options=value.startsWith("{")?new JSONObject(value):null;
+                                boolean books=options!=null && Boolean.TRUE.equals(options.opt("orderBooks"));
+                                marketGrant=options==null || (books && !options.has("assets")) ?
+                                    Markets.Grant.NONE:Markets.Grant.from(options.getJSONArray("assets"));
+                                stocksAllowed=options==null?"stocks".equals(value):options.getBoolean("stocks");
+                                booksAllowed=books;
+                                osmosisBooksAllowed=books && Boolean.TRUE.equals(options.opt("osmosisBooks"));
+                                pricesAllowed=options!=null || stocksAllowed || "yes".equals(value);
+                            } catch (JSONException invalid) {
+                                pricesAllowed=false;
+                                stocksAllowed=false;
+                                booksAllowed=false;
+                                osmosisBooksAllowed=false;
+                                marketGrant=Markets.Grant.NONE;
+                                throw invalid;
+                            } finally {
+                                if (!stocksAllowed) stockChannel.close();
+                                if (marketGrant==Markets.Grant.NONE) tokenSearch=null;
+                            }
+                            break;
+                        case "compareKey": case "jupiterKey":
+                            boolean jupiter="jupiterKey".equals(op);
+                            String slot=jupiter?"jupiter":"compare";
+                            if ("delete".equals(value)) vault.write(slot,"");
+                            else if (!value.isEmpty()) {
+                                if (!pricesAllowed || (jupiter && marketGrant==Markets.Grant.NONE) || !Markets.validKey(value))
+                                    throw new IOException();
+                                vault.write(slot,value);
+                            }
+                            out=Markets.validKey(vault.read(slot))?"yes":"no";
                             break;
                         case "bulletinAccess":
+                        case "stockNewsAccess":
                         case "indexAccess":
                             boolean index="indexAccess".equals(op);
-                            String setting=index?"indices":"bulletins";
+                            boolean stockNews="stockNewsAccess".equals(op);
+                            String setting=index?"indices":stockNews?"stockNews":"bulletins";
                             if (!value.isEmpty()) {
                                 if (!"yes".equals(value) && !"no".equals(value)) throw new IOException();
                                 if (!getPreferences(MODE_PRIVATE).edit().putBoolean(setting,"yes".equals(value)).commit())
                                     throw new IOException();
                             }
                             boolean enabled=getPreferences(MODE_PRIVATE).getBoolean(setting,false);
-                            if (index) indicesAllowed=enabled;
+                            if (index) {
+                                indicesAllowed=enabled;
+                                if (!enabled) indexChannel.close();
+                            }
+                            else if (stockNews) stockNewsAllowed=enabled;
                             else bulletinsAllowed=enabled;
                             out=enabled?"yes":"no";
                             break;
@@ -427,10 +620,15 @@ public final class MainActivity extends Activity {
                             out=Trading.configuration(config);
                             break;
                         case "read":
-                            if ("sync".equals(value) || "trading".equals(value)) throw new IOException();
+                            if (!"prices".equals(value) && !"profile".equals(value) && !"baskets".equals(value))
+                                throw new IOException();
                             out=vault.read(value);
                             break;
                         case "display": vault.updateDisplay(value); break;
+                        case "baskets":
+                            if (value.length()>32768) throw new IOException();
+                            vault.write(op,value);
+                            break;
                         case "profile": case "prices": vault.write(op,value); break;
                         case "list": out=listFolder(value); break;
                         case "file":
@@ -440,9 +638,12 @@ public final class MainActivity extends Activity {
                             break;
                         case "retain": releaseFolders(value); break;
                         case "clear":
-                            pricesAllowed=false; stocksAllowed=false; indicesAllowed=false;
-                            bulletinsAllowed=false;
-                            if (!getPreferences(MODE_PRIVATE).edit().remove("indices").remove("bulletins").commit()) throw new IOException();
+                            tokenSearch=null;
+                            pricesAllowed=false; stocksAllowed=false; booksAllowed=false; osmosisBooksAllowed=false; indicesAllowed=false; marketGrant=Markets.Grant.NONE;
+                            stockChannel.close();
+                            indexChannel.close();
+                            bulletinsAllowed=false; stockNewsAllowed=false;
+                            if (!getPreferences(MODE_PRIVATE).edit().remove("indices").remove("bulletins").remove("stockNews").commit()) throw new IOException();
                             releaseFolders("");
                             vault.clear();
                             break;

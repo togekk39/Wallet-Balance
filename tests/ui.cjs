@@ -5,7 +5,7 @@ const root=path.join(__dirname,'..')
 const text=p=>fs.readFileSync(path.join(root,p),'utf-8')
 const store={},records=[]
 const consent={}
-let indexReply,bulletinReply,ordersReply
+let indexReply,bulletinReply,ordersReply,bookReply,stockTokenReply
 const owner='A'.repeat(44), mint='M'.repeat(44),sig='B'.repeat(88)
 let batch=null,directoryData="",marketReply=null
 let picker='',saved='',now=Date.now(),calls=0,photo=process.env.SCREENS
@@ -35,7 +35,12 @@ async function run(){
  }
  const native=async(op,v)=>{
    records.push([op,v])
-   if(op==='indexAccess'||op==='bulletinAccess'){
+   if(op==='stockTokens'||op==='stockTokenRoute')return stockTokenReply(op,v)
+   if(op==='compareKey'){
+     if(v)consent.compareKey=v==='delete'?'no':'yes'
+     return consent.compareKey||'no'
+   }
+   if(op==='indexAccess'||op==='bulletinAccess'||op==='stockNewsAccess'){
      if(v)consent[op]=v
      return consent[op]||'no'
    }
@@ -44,11 +49,18 @@ async function run(){
      return JSON.stringify(indexReply(v))
    }
    if(op==='bulletin'){
-     assert.equal(consent.bulletinAccess,'yes')
+     assert.equal(consent[v.startsWith('stock:')?'stockNewsAccess':'bulletinAccess'],'yes')
      return bulletinReply(v)
    }
    if(op==='openPublic')return ''
    if(op==='orders')return JSON.stringify(ordersReply(v))
+   if(op==='orderBook'){
+     const grant=records.findLast(([name])=>name==='allow')[1]
+     assert.equal(JSON.parse(grant).orderBooks,true)
+     if(v.startsWith('osmo:'))assert.equal(JSON.parse(grant).osmosisBooks,true)
+     const reply=await bookReply(v)
+     return reply.status?reply:JSON.stringify(reply)
+   }
    if(op==='solanaDirectory')return directoryData
    if(op==='read')return store[v]||''
    if(op==='pick')return picker
@@ -134,8 +146,83 @@ async function run(){
      progress:(...args)=>window.workerEvent(...args)
    }
  })
+ // The quote service owns its own WebView and price cache even when the
+ // screen and chain worker are busy. Key availability is read-only here.
+ const quotesPage=await browser.newPage()
+ await quotesPage.route('**/*',assets)
+ quotesPage.on('pageerror',e=>errors.push(e.message))
+ let quoteRun,quoteListener,quoteSerial=0,quoteStarts=0,quoteHides=0
+ const publishQuotes=patch=>{
+   Object.assign(quoteRun,patch,{token:String(++quoteSerial)})
+   const reply=quoteListener
+   quoteListener=null
+   reply?.(JSON.stringify(quoteRun))
+ }
+ await quotesPage.exposeFunction('quoteCall',async(id,op,value)=>{
+   const current=quoteRun
+   if(current?.id!==id||current.finished)return null
+   if(op==='plan')return current.plan
+   if(op==='cache')return store.prices||''
+   if(op==='compareKey'){
+     assert.equal(value,'')
+     assert(JSON.parse(current.plan).unit)
+     return native(op,value)
+   }
+   if(op==='save'){
+     store.prices=value
+     current.checkpoint++
+     return ''
+   }
+   assert(['price','indexPrice'].includes(op),op)
+   const result=await native(op,value)
+   return current===quoteRun&&!current.finished?result:null
+ })
+ await quotesPage.exposeFunction('quoteEvent',(id,patch)=>{
+   if(quoteRun?.id===id&&!quoteRun.finished)publishQuotes(patch)
+ })
+ await quotesPage.addInitScript(()=>{
+   const task=location.hash.slice(1)
+   window.Luma={
+     post:async(id,op,value)=>{
+       const data=await window.quoteCall(task,op,value)
+       if(data==null)return
+       if(data.status)window.receive(id,false,btoa('HTTP '+data.status),data.status,data.retryAfterMs)
+       else window.receive(id,true,btoa(unescape(encodeURIComponent(data))))
+     },
+     progress:(hits,charts,done,total)=>window.quoteEvent(task,{hits,charts,done,total}),
+     finish:ok=>window.quoteEvent(task,{finished:true,reason:ok?'':'worker'})
+   }
+ })
  await p.exposeFunction('native',async(op,value)=>{
    assert(!['node','query','delay','orders'].includes(op),'only the foreground service may issue RPCs')
+   if(op==='quoteStart'){
+     assert(!quoteRun,'only one market update')
+     assert(!value.includes(owner)&&!value.includes(mint)&&!value.includes('https://'))
+     const id=String(++quoteSerial)
+     quoteStarts++
+     quoteRun={id,plan:value,automatic:!!JSON.parse(value).automatic,checkpoint:0,hits:0,charts:0,total:0,done:0,visible,finished:false}
+     publishQuotes({})
+     const snapshot=JSON.stringify(quoteRun)
+     await quotesPage.goto('https://appassets.androidplatform.net/quote-worker.html?task='+id+'#'+id)
+     return snapshot
+   }
+   if(op==='quoteWatch'){
+     if(!quoteRun)return ''
+     if(quoteRun.finished||quoteRun.token!==value)return JSON.stringify(quoteRun)
+     return new Promise(resolve=>quoteListener=resolve)
+   }
+   if(op==='quoteCancel'){
+     assert.equal(value,quoteRun.id)
+     publishQuotes({finished:true,reason:'cancel'})
+     return ''
+   }
+   if(op==='quoteAck'){
+     assert.equal(value,quoteRun.id)
+     assert(quoteRun.finished)
+     quoteRun=null
+     return ''
+   }
+   if(op==='prices'||op==='clear')assert(!quoteRun,'service owns market cache')
    if(op==='syncStart'){
      assert(!session)
      session={id:String(++serial),plan:value,visible}
@@ -154,11 +241,11 @@ async function run(){
    if(op==='syncAck'){assert.equal(session.id,value);assert(session.finished);session=null;return ''}
    if(op==='syncLast')return last?JSON.stringify(last):''
    if(op==='syncForget'){last=null;return ''}
-   if(op==='syncHide')return ''
+   if(op==='syncHide'){if(quoteRun)quoteHides++;return ''}
    if(op==='display'){
      assert(session)
      display={...display,...JSON.parse(value)}
-     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','costExclusions'].includes(k)))
+     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','orderBooks','osmosisBooks','costExclusions','watchlist'].includes(k)))
      store.profile=JSON.stringify({...JSON.parse(store.profile),...display})
      return ''
    }
@@ -168,24 +255,39 @@ async function run(){
    }
    return native(op,value)
  })
- await p.addInitScript(()=>{window.Luma={appearance:()=>localStorage.theme||'light',
+ const betaVersion=text('build.gradle').match(/versionName = '([^']+)'/)[1]+'-beta.1234'
+ await p.addInitScript(version=>{window.Luma={appVersion:()=>version,appearance:()=>localStorage.theme||'light',
+    ...(location.protocol==='https:'&&sessionStorage.mockSocket==='yes'?{
+      streamStocks:(token,symbols)=>{(window.stockRequests??=[]).push({token,symbols});return true},
+      streamIndices:(token,symbols)=>{(window.indexRequests??=[]).push({token,symbols});return true}
+    }:{}),
     takeLaunchHint:()=>{
       if(localStorage.launchHintShown)return false
       localStorage.launchHintShown='yes'
       return true
     },
     openSync:()=>sessionStorage.notification==='yes',
-    launchSync:()=>{
+    openQuotes:()=>sessionStorage.notification==='quotes',
+    launchSync:()=>localStorage.launchSync!=='off',
+    launchQuotes:()=>localStorage.launchQuotes!=='off',
+    returnQuotes:()=>localStorage.returnQuotes!=='off',
+    quoteReturnPending:()=>!!sessionStorage.quoteReturn,
+    takeQuoteReturn:()=>{
+      if(sessionStorage.quoteReturn!=='ready')return false
+      delete sessionStorage.quoteReturn
+      return true
+    },
+    takeLauncherStart:()=>{
       const first=sessionStorage.fresh==='yes'
       delete sessionStorage.fresh
-      return localStorage.launchSync==='off'?'off':first?'start':'on'
+      return first
     },post:async(id,op,v)=>{
-    if(op==='launchSync')localStorage.launchSync=v
+    if(['launchSync','launchQuotes','returnQuotes'].includes(op))localStorage[op]=v
     if(op==='appearance')localStorage.theme=v
     const data=await window.native(op,v)
     if(data.status)window.receive(id,false,btoa('HTTP '+data.status),data.status,data.retryAfterMs)
     else window.receive(id,true,btoa(unescape(encodeURIComponent(data))))
- }}})
+ }}},betaVersion)
  const click=async(action,id)=>{const selector='[data-action="'+action+'"]'+(id===undefined?'':'[data-id="'+id+'"]')
     await p.locator(selector).filter({visible:true}).first().click()
     await p.waitForTimeout(60)
@@ -203,9 +305,25 @@ async function run(){
    for(let i=1;i<=5;i++)await touch('touchMove',180,y+Math.round(distance*i/5))
    if(photoName)await screen(photoName)
    await touch('touchEnd')
+   // Wait for the gesture to hand off the request even on a slow worker.
+   // Some tests keep that worker running to exercise its progress controls.
+   await p.locator('#pull').waitFor({state:'hidden'})
    await p.waitForTimeout(120)
  }
  const count=op=>records.filter(r=>r[0]===op).length
+ // The gesture can end before the separate quote WebView is ready. Check
+ // actual bridge calls, including for the test that deliberately blocks one.
+ const waitForRequests=async(op,expected,finished=true)=>{
+   for(let i=0;i<80&&(count(op)<expected||finished&&quoteRun);i++)await p.waitForTimeout(50)
+   assert(count(op)>=expected,op+' did not reach the worker')
+   if(finished)assert(!quoteRun,'quote worker did not finish')
+ }
+ const returnToApp=()=>p.evaluate(()=>{
+   sessionStorage.quoteReturn='ready'
+   window.onQuoteReturn()
+   document.dispatchEvent(new Event('visibilitychange'))
+   window.onQuoteReturn()
+ })
  const background=selector=>p.locator(selector).evaluate(el=>getComputedStyle(el).backgroundColor)
  await load()
  await screen('home')
@@ -361,6 +479,10 @@ async function run(){
  await p.fill('#search','NVIDIA')
  assert.equal(await p.locator('#results .asset').count(),1)
  await p.locator('#results .asset').first().click()
+ // A held stock token retains its chain ID.
+ await click('watchChoose','solana:demo0')
+ assert(await p.isChecked('.destination input:enabled'))
+ await click('close')
  await click('back')
  assert.equal(await p.inputValue('#search'),'NVIDIA')
  await click('clearQuery')
@@ -397,6 +519,9 @@ async function run(){
  assert((await chartRange())[0]<groupWindow[0])
  await click('asset','solana:demo0')
  await screen('stock')
+ assert.equal(await p.locator('.orderBook tbody tr').count(),5)
+ assert.match(await p.innerText('.orderBook'),/示範/)
+ assert.equal(count('orderBook'),0)
  const tokenWindow=await chartRange()
  await click('chartZoom','out')
  assert((await chartRange())[0]<tokenWindow[0])
@@ -422,6 +547,115 @@ async function run(){
  assert(await p.isVisible('.composition'))
  await click('wallet')
  await screen('start')
+ assert((await p.innerText('#main')).includes('Luma '+betaVersion))
+ // Build a local wallet without an import, then reload and export it.
+ {
+   const {parseConfig}=await import('../app/src/main/assets/config.js')
+   const profile=()=>JSON.parse(store.profile)
+   const config=()=>parseConfig(profile().raw)
+   const submit=p.locator('#modal [data-action=ok]')
+   await click('add')
+   await p.fill('#newAddress','invalid seed words')
+   assert(await submit.isDisabled())
+   await p.fill('#newAddress',owner)
+   assert.match(await p.innerText('.networkMatch'),/Solana/)
+   await screen('wallet-add')
+   await click('ok')
+   assert.deepEqual(config().solana.addresses,[owner])
+   await click('edit','solana')
+   await p.fill('#addresses',owner+'\n'+owner)
+   assert.equal(await p.locator('.addressRow').count(),2)
+   await click('ok')
+   assert(await p.isVisible('#error'))
+   await p.locator('.addressRow button').last().click()
+   await p.click('#appendAddress')
+   const second='B'.repeat(44)
+   await p.locator('.addressRow textarea').last().fill(second)
+   await p.locator('.walletForm summary').click()
+   await p.fill('#backups','https://backup.test')
+   assert(await p.isChecked('#solanaAuto'))
+   await click('ok')
+   assert.deepEqual(config().solana.addresses,[owner,second])
+   assert.equal(profile().solanaAuto,true)
+   assert.equal(profile().solanaNodes.length,1)
+   await click('add')
+   const address='0x'+'aB'.repeat(20)
+   await p.fill('#newAddress',address)
+   assert(await submit.isDisabled())
+   await p.click('button[value=arbitrum]')
+   await p.fill('#endpoint','http://node.test')
+   await click('ok');assert(await p.isVisible('#error'))
+   await p.fill('#endpoint','https://node.test')
+   await click('ok')
+   assert.deepEqual(config().arbitrum,{addresses:[address],endpoint:'https://node.test'})
+   assert(!config().ethereum)
+   await click('add')
+   await p.fill('#newAddress',address.toLowerCase())
+   await p.click('button[value=arbitrum]')
+   await click('ok');assert(await p.isVisible('#error'))
+   await click('close')
+   await click('editToken')
+   await p.fill('#tokenId',owner)
+   await click('ok')
+   assert.equal(await p.getAttribute('#tokenId','aria-invalid'),'true')
+   await p.locator('.quickTokens button').first().click()
+   assert.equal(await p.inputValue('#tokenGecko'),'usd-coin')
+   const usdc=await p.inputValue('#tokenId')
+   await p.selectOption('#tokenChain','arbitrum')
+   await p.locator('.quickTokens button').first().click()
+   assert.match(await p.inputValue('#tokenId'),/^0x/)
+   assert.equal(await p.inputValue('#decimals'),'6')
+   await p.selectOption('#tokenChain','solana')
+   assert.equal(await p.inputValue('#tokenId'),usdc)
+   await screen('wallet-preset')
+   await click('ok')
+   await click('tokens')
+   await p.fill('#search','usd-coin')
+   await click('editToken','0')
+   await p.locator('#tokenFields summary').first().click()
+   await p.fill('#costAmount','25.5')
+   await p.locator('#tokenFields summary').nth(1).click()
+   await p.check('#exclude_from_pnl')
+   await click('ok')
+   assert.equal(await p.inputValue('#search'),'usd-coin')
+   assert.deepEqual(config().solana.tokens[usdc],{symbol:'USDC',coingecko:'usd-coin',
+     manual_cost:{amount:25.5,currency:'USD'},exclude_from_pnl:true})
+   await click('back')
+   await click('fiat')
+   await p.fill('#extraUnit','99');await p.click('#addUnit')
+   assert(await p.isVisible('#error'))
+   await p.fill('#extraUnit','cad');await p.click('#addUnit')
+   await p.selectOption('#displayUnit','CAD')
+   for(const code of ['TWD','TIA','SOL','ATOM','OSMO']){
+     assert.equal(await p.getAttribute('#fiatChoices button[value='+code+']','aria-pressed'),'true')
+     await p.click('#fiatChoices button[value='+code+']')
+   }
+   await click('ok')
+   assert.equal(profile().currency,'CAD')
+   assert.deepEqual(config().fiat,['CAD','USD','EUR'])
+   const raw=profile().raw
+   await load();await click('currency')
+   assert.equal(await p.locator('[data-action=unit][data-id=TWD]').count(),0)
+   assert.equal(await p.locator('[data-action=unit][data-id=CAD]').count(),1)
+   await click('close');await click('wallet')
+   await click('export');await click('ok')
+   assert.equal(saved,raw)
+   await click('tokens');await click('editToken','0')
+   await p.click('#removeToken');await click('close')
+   assert.equal(profile().raw,raw)
+   await click('editToken','0');await p.click('#removeToken');await click('ok')
+   assert.deepEqual(config().solana.tokens,{})
+   await click('editToken')
+   await p.fill('#tokenId',mint)
+   await p.fill('#tokenSymbol','NVDAx')
+   await p.click('#useGecko')
+   assert.equal(await p.inputValue('#tokenGecko'),'nvidia-xstock')
+   await click('close')
+   assert.equal(config().solana.tokens[mint],undefined)
+   assert.equal(count('query')+count('price'),0)
+   await click('back');await click('clear');await click('ok');await click('wallet')
+   console.log('PASS: guided wallet setup, duplicate and RPC checks, token cost, display currency, reload, export and removal')
+ }
  await click('appearance');await click('theme','dark')
  assert.equal(await background('body'),'rgb(13, 20, 33)')
  await click('home');await screen('dark')
@@ -437,7 +671,7 @@ async function run(){
  assert.equal(JSON.parse(store.profile).raw,picker)
  assert.equal(await background('body'),'rgb(0, 0, 0)')
  await screen('wallet')
- assert((await p.innerText('#main')).includes('Luma '+text('build.gradle').match(/versionName = '([^']+)'/)[1]))
+ assert((await p.innerText('#main')).includes('Luma '+betaVersion))
  await click('appearance')
  assert.equal(await background('.sheet'),'rgb(0, 0, 0)')
  await click('theme','light')
@@ -470,6 +704,7 @@ async function run(){
  await load()
  assert.equal(await p.locator('.big').textContent(),'$300.00')
  await click('wallet');await click('edit','solana')
+ await p.locator('.walletForm summary').click()
  await p.fill('#addresses',owner);await p.fill('#endpoint','https://node.test');await click('ok');await click('ok')
  assert.equal(JSON.parse(store.profile).rows.length,0)
  await click('raw')
@@ -516,12 +751,13 @@ async function run(){
  await click('edit','solana');await p.fill('#endpoint','https://node.test');await click('ok')
  await click('syncOne');await click('approve','solana')
  await p.check('#remember');await click('ok')
- await click('raw')
- const approvedYaml=await p.inputValue('#yaml')
- await p.fill('#yaml',approvedYaml.replace('美股範例','股票組合'));await click('ok')
+ const approvedYaml=JSON.parse(store.profile).raw
+ await click('walletGroups');await click('basket','p0')
+ await p.fill('#basketName','股票組合');await click('ok')
+ assert(JSON.parse(store.profile).raw.includes('股票組合'))
  assert(JSON.parse(store.profile).approvals.solana.tx)
- await click('raw')
- await p.fill('#yaml',approvedYaml.replace(mint,'D'.repeat(44)));await click('ok')
+ await click('tokens');await click('editToken','0')
+ await p.fill('#tokenId','D'.repeat(44));await click('ok');await click('back')
  assert.deepEqual(JSON.parse(store.profile).approvals,{})
  await click('raw');await p.fill('#yaml',approvedYaml);await click('ok')
  await click('syncOne');await click('approve','solana')
@@ -553,10 +789,11 @@ async function run(){
  assert.equal(count('query'),rpcCount)
  const beforeRefresh=count('price')
  await pull(112,'pull')
+ await waitForRequests('price',beforeRefresh+1)
+ await p.waitForSelector('#quoteDock',{state:'hidden'})
  assert(count('price')>beforeRefresh)
  assert(records.filter(r=>r[0]==='price').slice(beforeRefresh).some(r=>r[1].includes('/simple/price')))
  assert.equal(count('query'),rpcCount)
- await p.locator('#pull').waitFor({state:'hidden'})
  const period=async days=>{
    await click('span',String(days))
    await p.waitForFunction(days=>{
@@ -573,6 +810,10 @@ async function run(){
  await click('group','p0')
  assert.notEqual(await period(1),await period(365))
  await click('asset','solana:'+mint)
+ await click('assetToken')
+ assert.equal(await p.inputValue('#tokenId'),mint)
+ assert.match(await p.innerText('.scope'),/美股範例/)
+ await click('close')
  const firstPrice=await period(1)
  await screen('price-day')
  const yearPrice=await period(365)
@@ -601,7 +842,19 @@ async function run(){
  assert.equal(store.profile,undefined)
  await p.setViewportSize({width:320,height:680});await screen('narrow')
  picker=text('tests/fixtures/config.sample.yaml')
+ await click('wallet')
  await click('import');await click('export');await click('ok');assert.equal(saved,picker)
+ await click('tokens')
+ await p.fill('#search','AAPLx')
+ assert.equal(await p.locator('.tokenRow').count(),2)
+ await p.locator('.tokenRow').last().click()
+ assert.match(await p.innerText('.scope'),/US Tech Basket/)
+ await p.fill('#target_pct','42');await click('ok')
+ assert.equal(await p.inputValue('#search'),'AAPLx')
+ await p.locator('.tokenRow').first().click()
+ assert.equal(await p.inputValue('#target_pct'),'')
+ await click('close');await click('back')
+ assert.match(JSON.parse(store.profile).raw,/target_pct: 42/)
  await click('edit','solana');await p.fill('#addresses',owner);await click('ok')
  await click('export');await click('ok')
  assert(saved.includes(owner)&&saved.includes('US Tech Basket2')&&saved.includes('permit.json'))
@@ -613,7 +866,9 @@ async function run(){
  await click('ok')
  assert(JSON.parse(store.profile).raw.includes('科技投資'))
  await click('basket','');await p.fill('#basketName','第三組')
- await p.selectOption('#reuse','0');await click('ok')
+ await p.selectOption('#reuse','0');await p.selectOption('#reuse','0')
+ assert.equal(await p.locator('#rules .rule').count(),1)
+ await click('ok')
  assert.equal(await p.locator('.asset').count(),3)
  await p.setViewportSize({width:400,height:860})
  await click('group','p2');await click('basket','p2');await screen('editor')
@@ -649,13 +904,20 @@ arbitrum:
    await load()
  }
  // A fresh start must never manufacture wallet approvals.
+ const offlineStarts=quoteStarts
  await launch()
+ await returnToApp()
+ assert.equal(quoteStarts,offlineStarts)
  assert(!await p.isVisible('#modal'))
  assert(await p.isVisible('.launchHint'))
  assert.equal(count('query'),startCount)
  await screen('launch-hint')
  await click('launchSettings')
  assert.equal(await p.getAttribute('#modal .launchSync','aria-checked'),'true')
+ assert.equal(await p.getAttribute('#modal .launchQuotes','aria-checked'),'true')
+ assert.equal(await p.getAttribute('#modal .returnQuotes','aria-checked'),'true')
+ assert.match(await p.innerText('#modal .launchQuotes'),/啟動時更新報價[\s\S]*尚未開啟/)
+ assert.match(await p.innerText('#modal .returnQuotes'),/切回或解鎖時更新報價[\s\S]*尚未開啟/)
  await click('launchSync')
  await click('close')
  await launch()
@@ -739,6 +1001,13 @@ arbitrum:
  assert.deepEqual(hits,{sol:2,eth:1,arb:2})
  assert.deepEqual(Object.keys(JSON.parse(store.profile).holdings).sort(),['arbitrum','ethereum','solana'])
  // Remembered scopes start one batch, minimized, on a fresh launch only.
+ const originalPrices=store.prices
+ store.profile=JSON.stringify({...JSON.parse(store.profile),online:true})
+ store.prices='{}'
+ let finishPrices
+ marketReply=url=>url.includes('/simple/price')?new Promise(resolve=>{
+   finishPrices=()=>resolve({solana:{usd:125},ethereum:{usd:150}})
+ }):{}
  const beforeLaunch={...hits}
  const priorBatch=batch
  let finishLaunch
@@ -746,14 +1015,29 @@ arbitrum:
  batch=async(url,body)=>{await waiting;return priorBatch(url,body)}
  await launch()
  await p.waitForSelector('#syncDock')
+ await p.waitForSelector('#quoteDock')
+ assert.equal(quoteStarts,offlineStarts+1)
+ assert(quoteRun.automatic)
+ assert.deepEqual(JSON.parse(quoteRun.plan).tickers,[])
+ await screen('launch-both')
  assert(!await p.isVisible('#modal'))
  assert(JSON.parse(session.plan).automatic)
  assert(!await p.isVisible('.launchHint'))
+ const batchId=session.id
+ await returnToApp()
+ assert.equal(session.id,batchId)
+ assert.equal(quoteStarts,offlineStarts+1)
+ assert(!await p.isVisible('#modal'))
  assert.deepEqual(JSON.parse(session.plan).jobs.map(j=>j.chain),['solana','ethereum','arbitrum'])
  assert(!JSON.parse(session.plan).jobs.find(j=>j.chain==='solana').tx)
  await click('wallet')
  await click('launchSync')
  assert.equal(await p.getAttribute('#main .launchSync','aria-checked'),'false')
+ assert.equal(await p.getAttribute('#main .launchQuotes','aria-checked'),'true')
+ finishPrices()
+ await p.waitForSelector('#quoteDock',{state:'hidden'})
+ assert.equal(JSON.parse(store.prices).entries['USD:solana'].series.at(-1)[1],125)
+ assert(!await p.isVisible('#status'))
  finishLaunch()
  await p.waitForSelector('#syncDock',{state:'hidden'})
  for(const key of Object.keys(hits))assert.equal(hits[key],beforeLaunch[key]+1)
@@ -761,21 +1045,211 @@ arbitrum:
  const afterLaunch=count('query')
  await launch()
  assert.equal(count('query'),afterLaunch)
- await click('refresh');await click('launchSync');await click('close')
+ // Quotes work with chain startup off. Returning to an active worker
+ // and changing the device setting must neither replace nor cancel it.
+ await p.waitForSelector('#quoteDock')
+ const priceId=quoteRun.id
+ await launch()
+ assert.equal(quoteRun.id,priceId)
+ assert.equal(quoteStarts,offlineStarts+2)
+ await click('refresh');await click('launchQuotes')
+ assert.equal(await p.getAttribute('#modal .launchSync','aria-checked'),'false')
+ assert.equal(await p.getAttribute('#modal .launchQuotes','aria-checked'),'false')
+ assert.equal(await p.getAttribute('#modal .returnQuotes','aria-checked'),'true')
+ await click('returnQuotes')
+ assert.equal(await p.getAttribute('#modal .returnQuotes','aria-checked'),'false')
+ assert.equal(quoteRun.id,priceId)
+ await click('close')
+ finishPrices()
+ await p.waitForSelector('#quoteDock',{state:'hidden'})
+ marketReply=null
+ const beforeDisabled=count('price')
+ store.prices='{}'
+ await launch()
+ await returnToApp()
+ await p.waitForTimeout(350)
+ assert.equal(count('price'),beforeDisabled)
+ assert.equal(count('query'),afterLaunch)
+ assert.equal(quoteStarts,offlineStarts+2)
+ await pull()
+ await p.waitForSelector('#quoteDock',{state:'hidden'})
+ assert.equal(quoteStarts,offlineStarts+3)
+ // The return switch alone must not start pricing on a cold launch.
+ await click('refresh');await click('launchSync');await click('returnQuotes');await click('close')
  await load()
  assert.equal(count('query'),afterLaunch)
  const verified=JSON.parse(store.profile)
  store.profile=JSON.stringify({...verified,raw:verified.raw.replace('eth.test','new.test')})
+ store.prices='{}'
+ const beforeChainsOnly=count('price')
  await launch()
  await p.waitForSelector('#syncDock',{state:'hidden'})
+ await p.waitForTimeout(300)
+ assert.equal(count('price'),beforeChainsOnly)
+ assert.equal(quoteStarts,offlineStarts+3)
+ assert.equal(JSON.parse(store.profile).online,true)
  assert(!await p.isVisible('#modal'))
  assert(!await p.isVisible('.launchHint'))
  assert.deepEqual(hits,{sol:beforeLaunch.sol+2,eth:beforeLaunch.eth+1,arb:beforeLaunch.arb+2})
  assert.deepEqual(JSON.parse(last.plan).jobs.map(j=>j.chain),['solana','arbitrum'])
  assert(!(await p.innerText('body')).includes('已同步 2 條鏈'))
- store.profile=JSON.stringify(verified)
+ await click('wallet')
+ assert.equal(await p.getAttribute('#main .launchQuotes','aria-checked'),'false')
+ assert.equal(await p.getAttribute('#main .returnQuotes','aria-checked'),'true')
+ assert.equal(await p.getAttribute('#main .launchSync','aria-checked'),'true')
+ // An unlocked return to the wallet must refresh prices even when no
+ // chart is visible. Chain approvals and the enabled sync switch stay idle.
+ const priorQueries=count('query'),priorSyncs=serial,priorQuotes=quoteStarts
+ marketReply=url=>url.includes('/simple/price')?new Promise(resolve=>{
+   finishPrices=()=>resolve({solana:{usd:141},ethereum:{usd:160}})
+ }):{}
+ await p.evaluate(()=>{
+   sessionStorage.quoteReturn='locked'
+   document.dispatchEvent(new Event('visibilitychange'))
+ })
+ assert.equal(quoteStarts,priorQuotes)
+ await returnToApp()
+ await p.waitForSelector('#quoteDock')
+ assert(quoteRun.automatic)
+ assert.equal(quoteStarts,priorQuotes+1)
+ assert(!await p.isVisible('#modal'))
+ await returnToApp()
+ assert.equal(quoteStarts,priorQuotes+1)
+ assert(!await p.isVisible('#modal'))
+ finishPrices()
+ await p.waitForSelector('#quoteDock',{state:'hidden'})
+ assert.equal(JSON.parse(store.prices).entries['USD:solana'].series.at(-1)[1],141)
+ await p.evaluate(()=>window.onQuoteReturn())
+ assert.equal(quoteStarts,priorQuotes+1)
+ marketReply=null
+ // If Android destroyed the screen while we were away, its pending
+ // event must survive initialization without becoming a launcher start.
+ await p.evaluate(()=>{sessionStorage.quoteReturn='ready'})
+ await load()
+ await p.waitForSelector('#quoteDock',{state:'hidden'})
+ assert.equal(quoteStarts,priorQuotes+2)
+ assert.equal(count('query'),priorQueries)
+ assert.equal(serial,priorSyncs)
+ // The opposite combination persists across a fresh launch. A skipped
+ // return must not be replayed when the user later enables that switch.
+ await click('wallet');await click('launchSync');await click('launchQuotes');await click('returnQuotes')
+ assert.equal(await p.getAttribute('#main .launchQuotes','aria-checked'),'true')
+ assert.equal(await p.getAttribute('#main .returnQuotes','aria-checked'),'false')
+ await launch()
+ await p.waitForSelector('#quoteDock',{state:'hidden'})
+ assert.equal(quoteStarts,priorQuotes+3)
+ const beforeSkipped=count('price')
+ await returnToApp()
+ assert.equal(await p.evaluate(()=>window.Luma.quoteReturnPending()),false)
+ await click('refresh')
+ assert.equal(await p.getAttribute('#modal .launchQuotes','aria-checked'),'true')
+ assert.equal(await p.getAttribute('#modal .returnQuotes','aria-checked'),'false')
+ assert.equal(await p.getAttribute('#modal .launchSync','aria-checked'),'false')
+ await click('returnQuotes');await click('launchSync');await click('close')
+ await p.evaluate(()=>window.onQuoteReturn())
+ assert.equal(count('price'),beforeSkipped)
+ assert.equal(quoteStarts,priorQuotes+3)
+ assert.equal(serial,priorSyncs)
+ console.log('PASS: independent launch and return quote switches, both settings surfaces and no replay')
+ console.log('PASS: foreground quotes, duplicate callbacks, active worker and restored screen without new chain sync')
+ // A zero-balance stock can become eligible after the startup snapshot.
+ {
+   const original={batch,marketReply,last}
+   const existing='N'.repeat(44)
+   const endpoint='https://node.test/'
+   const scope=JSON.stringify(['solana',endpoint,[owner],[mint,existing],true,false,'spl-balance-v1',false])
+   const profile={
+     raw:'fiat: [USD]\ninclude_spl: true\ninclude_sol_stake: false\nsolana:\n  addresses: ['+owner+']\n  endpoint: '+endpoint+
+       '\n  tokens:\n    '+mint+': {symbol: SPCXx, coingecko: spcxx}\n    '+existing+': {symbol: NVDAx, coingecko: nvdax}\n',
+     approvals:{solana:{scope,tx:false}},online:true,stockView:true,equityApproved:true,equityLive:true,
+     holdings:{solana:{'@native':0,[mint]:0,[existing]:1}},rows:[],sync:{},dates:{},costs:{},nativeDetails:{}
+   }
+   await p.evaluate(()=>{sessionStorage.mockSocket='yes'})
+   for(const mode of ['quotes first','sync first','routed','unchanged','disabled','turned off','cancelled']){
+     const before=quoteStarts,urls=[]
+     let releaseChain,releasePrices
+     const delayChain=new Promise(resolve=>{releaseChain=resolve})
+     const delayPrices=new Promise(resolve=>{releasePrices=resolve})
+     const held=mode==='unchanged'?1:0
+     store.profile=JSON.stringify({...profile,chainQuotes:mode==='routed',holdings:{solana:{...profile.holdings.solana,[mint]:held}}})
+     store.prices='{}'
+     batch=async(url,body)=>{
+       await delayChain
+       const {method,params}=JSON.parse(body)
+       if(method==='getBalance')return JSON.stringify({result:{value:0}})
+       assert.equal(method,'getTokenAccountsByOwner')
+       const value=params[1].programId.startsWith('Tokenkeg')?[mint,existing].map((token,i)=>({
+         pubkey:(i?'Z':'Y').repeat(44),account:{data:{parsed:{info:{owner,mint:token,tokenAmount:{amount:'1000000',decimals:6}}}}}
+       })):[]
+       return JSON.stringify({result:{value}})
+     }
+     marketReply=async url=>{
+       urls.push(url)
+       if(url.includes('jup.ag'))return {So11111111111111111111111111111111111111112:{usdPrice:80,blockId:1,liquidity:50000}}
+       if(url.includes('dexscreener.com'))return []
+       if(url.includes('/simple/price')){
+         await delayPrices
+         return {solana:{usd:80},'spacex-xstocks':{usd:10},'nvidia-xstock':{usd:20}}
+       }
+       const symbol=new URL(url).pathname.split('/').at(-1)
+       assert(['SPCX','NVDA'].includes(symbol),url)
+       const t=Math.floor(Date.now()/1000)-10
+       return {chart:{result:[{meta:{symbol,currency:'USD',instrumentType:'EQUITY',regularMarketTime:t,
+         regularMarketPrice:symbol==='SPCX'?125:75,dataGranularity:'1h'},timestamp:[t-86400,t],indicators:{quote:[{close:[60,70]}]}}]}}
+     }
+     await p.evaluate(disabled=>{localStorage.launchQuotes=disabled?'off':'on'},mode==='disabled')
+     await launch()
+     assert(session&&JSON.parse(session.plan).automatic)
+     if(mode!=='disabled'){
+       assert(quoteRun?.automatic)
+       const plan=JSON.parse(quoteRun.plan)
+       if(mode==='routed')assert.deepEqual(plan.assets,[{chain:'solana',assetId:'@native',coingecko:'solana'}])
+       assert.equal(plan.tickers.includes('SPCX'),!!held)
+       assert.equal(plan.charts.some(([,ticker])=>ticker==='SPCX'),!!held)
+     }
+     if(mode==='cancelled'){await click('quoteShow');await click('quoteCancel')}
+     if(mode!=='sync first'){
+       releasePrices()
+       await p.waitForSelector('#quoteDock',{state:'hidden'})
+     }
+     if(mode==='turned off'){await click('wallet');await click('launchQuotes')}
+     if(mode==='quotes first')await click('wallet')
+     releaseChain()
+     await p.waitForSelector('#syncDock',{state:'hidden'})
+     assert.equal(JSON.parse(store.profile).holdings.solana[mint],1)
+     if(mode==='sync first'){
+       assert.equal(quoteStarts,before+1)
+       releasePrices()
+     }
+     if(mode==='quotes first'||mode==='sync first'||mode==='routed'){
+       for(let n=0;n<80&&!JSON.parse(store.prices).stocks?.SPCX;n++)await p.waitForTimeout(50)
+       const spcx=JSON.parse(store.prices).stocks?.SPCX
+       assert.equal(spcx?.price,125,mode)
+       assert(spcx.series.length>1)
+       assert.deepEqual(await p.evaluate(()=>JSON.parse(stockRequests.at(-1).symbols)),['NVDA','SPCX'])
+       assert.equal(urls.filter(url=>url.includes('/SPCX?')).length,1)
+       assert.equal(urls.filter(url=>url.includes('/NVDA?')).length,1)
+       assert.equal(urls.filter(url=>url.includes('/simple/price')).length,1)
+       assert.equal(urls.filter(url=>url.includes('jup.ag')).length,mode==='routed'?1:0)
+       if(mode==='quotes first')await click('home')
+       await p.locator('.big').filter({hasText:'$200.00'}).waitFor()
+     }else{
+       await p.waitForTimeout(350)
+       assert.equal(quoteStarts,before+(mode==='disabled'?0:1))
+       if(mode==='disabled')assert.equal(urls.length,0)
+       if(mode==='cancelled'||mode==='turned off')assert(!urls.some(url=>url.includes('/SPCX?')))
+     }
+     await p.waitForSelector('#quoteDock',{state:'hidden'})
+   }
+   await p.evaluate(()=>{delete sessionStorage.mockSocket})
+   ;({batch,marketReply,last}=original)
+   console.log('PASS: newly held stocks and history after startup sync in either order, no repeat or disabled/cancelled work')
+ }
+ store.profile=JSON.stringify({...verified,online:false})
+ store.prices=originalPrices
  Object.assign(hits,beforeLaunch)
  await load()
+ console.log('PASS: four independent startup settings, minimized parallel jobs, cache, single worker and manual override')
  console.log('PASS: fresh launch consent, settings persistence, minimized all-chain sync, service reattachment, disable during sync, changed endpoints')
  await p.setViewportSize({width:320,height:680})
  await screen('bulk-narrow')
@@ -900,10 +1374,17 @@ arbitrum:
  await screen('spl-progress')
  await click('syncMin')
  await click('market')
+ await p.fill('#search','bitcoin')
+ await click('watchChoose','coin:bitcoin')
+ await p.locator('.destination input').first().check()
+ await p.waitForSelector('.destination[aria-busy]',{state:'detached'})
+ assert(JSON.parse(store.profile).watchlist.lists[0].token.includes('coin:bitcoin'))
+ await click('close')
  await p.fill('#search','SOL')
  await screen('sync-mini')
  await p.getByText('同步完成 · 查看結果').waitFor({timeout:36000})
  assert(await p.isHidden('#modal'))
+ assert(JSON.parse(store.profile).watchlist.lists[0].token.includes('coin:bitcoin'))
  assert.equal(await p.inputValue('#search'),'SOL')
  assert.equal(await p.evaluate(()=>document.activeElement.id),'search')
  await click('syncShow')
@@ -994,20 +1475,33 @@ arbitrum:
  assert(await p.isVisible('#syncDock'))
  await click('pie')
  await click('wallet')
- await click('edit','solana')
- assert(await p.isHidden('#modal'))
- assert((await p.innerText('#status')).includes('請先暫停'))
+ for(const key of ['edit','add','editToken','walletGroups','fiat']){
+   await click(key,key==='edit'?'solana':undefined)
+   assert(await p.isHidden('#modal'))
+   assert((await p.innerText('#status')).includes('請先暫停'))
+ }
  await click('appearance');await click('theme','oled')
  await click('prices');await click('ok')
  await click('home')
  await click('span','365')
- await click('currency');await click('unit','TWD')
+ await click('currency')
+ for(const unit of ['EUR','TIA','SOL','ATOM','OSMO'])assert.equal(await p.locator('[data-action="unit"][data-id="'+unit+'"]').count(),1)
+ await click('unit','TWD')
  await p.waitForTimeout(300)
  const beforePull=count('price')
+ let resumePrices
+ marketReply=url=>url.includes('/simple/price')?new Promise(resolve=>{resumePrices=()=>resolve({})}):{}
  await pull()
+ await waitForRequests('price',beforePull+1,false)
  assert(count('price')>beforePull)
  assert.equal(await p.innerText('.periods .on'),'1年')
+ await p.locator('#quoteDock').waitFor()
+ assert(await p.evaluate(()=>document.querySelector('#quoteDock').getBoundingClientRect().bottom<=
+   document.querySelector('#syncDock').getBoundingClientRect().top))
  await screen('sync-mini-home')
+ await click('quoteShow')
+ assert(await p.isVisible('#quoteProgress'))
+ assert(await p.evaluate(()=>goBack()))
  await click('syncAll')
  assert(await p.isVisible('#syncLines'))
  assert.equal(await p.evaluate(()=>goBack()),true)
@@ -1017,6 +1511,11 @@ arbitrum:
  assert.equal(session.id,runId)
  assert.equal(fetched(),baseFetch+1)
  await click('wallet');await click('appearance')
+ marketReply=null
+ resumePrices()
+ await p.waitForFunction(()=>document.querySelector('#quoteDock').hidden)
+ assert.equal(await p.innerText('#modal h2'),'外觀')
+ assert.equal(session.id,runId)
  releaseTx()
  await p.waitForFunction(()=>document.querySelector('#syncDock').hidden)
  assert.equal(await p.innerText('#modal h2'),'外觀')
@@ -1079,6 +1578,7 @@ arbitrum:
  assert((await p.innerText('.directoryStatus')).includes('沿用上次清單'))
  await click('close')
  await click('wallet');await click('edit','solana')
+ await p.locator('.walletForm summary').click()
  assert(await p.isChecked('#solanaAuto'))
  assert.equal(await p.inputValue('#backups'),'')
  await screen('auto-preferences')
@@ -1545,6 +2045,10 @@ solana:
  await p.setViewportSize({width:360,height:800})
  await load()
  await click('viewMode','stock')
+ await click('currency')
+ for(const unit of ['EUR','TIA','SOL','ATOM','OSMO'])
+   assert.equal(await p.locator('[data-action="unit"][data-id="'+unit+'"]').count(),1)
+ await click('close')
  await click('quoteMenu')
  await click('priceSource','stock')
  assert.match(await p.innerText('#modal'),/開啟股票報價/)
@@ -1566,6 +2070,9 @@ solana:
  assert.match(await p.innerText('.meanLine'),/\$105.00/)
  assert.equal(await p.locator('[data-action="asset"]').count(),2)
  await screen('issuer-detail')
+ await click('watchChoose','stock:NVDA')
+ assert(await p.isChecked('.destination input:enabled'))
+ await click('close')
  await click('priceSource','stock')
  assert.equal(stockCalls.length,0)
  assert.match(await p.innerText('#modal'),/Yahoo Finance/)
@@ -1637,6 +2144,118 @@ solana:
  await screen('stock-oled')
  assert.deepEqual(JSON.parse(store.profile).holdings,eqProfile.holdings)
 
+ // Orders are independent of both the chart price and any wallet orders.
+ {
+   const saved={...store}
+   const calls=[]
+   let blocked=false
+   bookReply=key=>{
+     calls.push(key)
+     if(key==='nasdaq:NVDA'&&blocked==='bzx')return {data:{symbol:'NVDA',primaryData:{
+       bidPrice:'$139.99',askPrice:'$140.02',bidSize:'100',askSize:'1,000'}}}
+     if(blocked)return {status:403}
+     if(key==='stock:NVDA')return {success:true,data:{symbol:'NVDA',bids:[[300,140]],asks:[[150,140.05]]}}
+     const symbol=key==='token:NVDAx'?'NVDAxUSD':'XXBTZUSD'
+     return {error:[],result:{[symbol]:{bids:[['113.05','2.014',1]],asks:[['113.09','3.52',1]]}}}
+   }
+   store.profile=JSON.stringify({...eqProfile,currency:'TWD',watchlist:{token:['coin:bitcoin'],stock:['stock:NVDA']}})
+   store.prices='{}'
+   await load()
+   await click('asset','solana:'+mint)
+   await click('bookSettings')
+   assert.match(await p.innerText('#modal'),/Cboe BZX.*Kraken.*Osmosis.*Nasdaq.*IP.*CoinGecko/)
+   await click('close')
+   assert.deepEqual(calls,[])
+   await click('bookSettings');await click('ok')
+   await p.waitForSelector('.bookDepth')
+   assert.deepEqual(calls,['token:NVDAx'])
+   assert.equal(JSON.parse(store.profile).equityApproved,undefined)
+   assert.match(await p.innerText('.orderBook'),/NVDAx \/ USD/)
+   assert.deepEqual(await p.locator('.bookDepth td').allTextContents(),['2.014','113.05','113.09','3.52'])
+   await click('span','1')
+   assert.equal(calls.length,1)
+   await click('metric','qty')
+   assert.equal(await p.locator('.orderBook').count(),0)
+   await click('back')
+   await click('asset','solana:'+secondaryMint)
+   assert.match(await p.innerText('.orderBook'),/此標的暫無委託簿/)
+   assert.equal(calls.length,1)
+   await click('back');await click('viewMode','stock');await click('equity','equity:NVDA')
+   assert.deepEqual(await p.locator('.bookDepth td').allTextContents(),['300','140.00','140.05','150'])
+   assert.match(await p.innerText('.bookSpread'),/0\.05 USD/)
+   await screen('equity-book')
+   await click('market');await click('watch','coin:bitcoin')
+   assert.match(await p.innerText('.orderBook'),/BTC \/ USD/)
+   await click('back');await click('viewMode','stock');await click('watch','stock:NVDA')
+   assert.deepEqual(calls,['token:NVDAx','stock:NVDA','token:BTC','stock:NVDA'])
+   blocked='bzx'
+   await click('refreshBook')
+   await p.locator('.orderBook').filter({hasText:'Nasdaq'}).waitFor()
+   assert.deepEqual(calls.slice(-2),['stock:NVDA','nasdaq:NVDA'])
+   assert.deepEqual(await p.locator('.bookDepth td').allTextContents(),['100','139.99','140.02','1000'])
+   blocked=true
+   await click('refreshBook')
+   assert.match(await p.innerText('.orderBook'),/HTTP 403/)
+   assert.equal(await p.locator('.bookDepth').count(),0)
+   assert(!store.prices.includes('140.05'))
+   assert.equal(calls.length,7)
+   await click('wallet');await click('prices');await click('bookSettings');await click('ok')
+   assert.equal(JSON.parse(store.profile).orderBooks,false)
+   assert.equal(JSON.parse(store.profile).osmosisBooks,false)
+   await load();await click('market');await click('watch','stock:NVDA')
+   assert.equal(calls.length,7)
+   assert.deepEqual(errors,[])
+   Object.assign(store,saved)
+   console.log('PASS: consent, revocation, token and equity books, watch details, unsupported asset, failure and cache isolation')
+ }
+ {
+   const saved={...store},calls=[],personalOrders=count('orders')
+   const {usdcDenoms}=await import('../app/src/main/assets/price-assets.js')
+   const tick=(tick_id,bid,ask)=>({tick_id,tick_state:{
+     bid_values:{total_amount_of_liquidity:bid},ask_values:{total_amount_of_liquidity:ask}}})
+   bookReply=key=>{
+     calls.push(key)
+     if(key==='osmo:markets')return [{base:'uosmo',quote:usdcDenoms[0],pool_id:999}]
+     if(key==='osmo:999')return {ticks:[tick(-9000000,'350000','0'),tick(-8000000,'0','1234567'),tick(-7000000,'0','5300000')]}
+     if(key==='token:OSMO')return {error:[],result:{OSMOUSD:{bids:[['0.15','2']],asks:[]}}}
+     throw Error(key)
+   }
+   // A profile from the previous preview has not approved SQS market data.
+   const profile={...eqProfile,online:true,orderBooks:true,holdings:{osmosis:{'@native':27}},
+     raw:'fiat: [USD]\nosmosis:\n  addresses: [osmo1'+'q'.repeat(38)+']\n',
+     watchlist:{token:['coin:osmosis'],stock:[]}}
+   store.profile=JSON.stringify(profile)
+   store.prices='{}'
+   await load();await click('asset','osmosis:@native')
+   await click('bookSettings','osmo')
+   assert.match(await p.innerText('#modal'),/Osmosis.*allUSDC.*IP/)
+   assert.deepEqual(calls,[])
+   await click('close');await click('bookVenue','token')
+   assert.deepEqual(calls,['token:OSMO'])
+   await click('bookVenue','osmo');await click('bookSettings','osmo')
+   assert.deepEqual(calls,['token:OSMO'])
+   await click('ok');await p.waitForSelector('.bookDepth')
+   assert.deepEqual(calls,['token:OSMO','osmo:markets','osmo:999'])
+   assert.match(await p.innerText('.orderBook'),/OSMO \/ allUSDC/)
+   assert.deepEqual(await p.locator('.bookDepth td').allTextContents(),['3.5','0.10','0.20','1.234567','—','—','0.30','5.3'])
+   assert.match(await p.innerText('.bookSpread'),/0\.10 allUSDC/)
+   await screen('osmosis-book')
+   await click('bookVenue','token')
+   assert.match(await p.innerText('.orderBook'),/OSMO \/ USD/)
+   await click('span','1')
+   assert.deepEqual(calls,['token:OSMO','osmo:markets','osmo:999','token:OSMO'])
+   await click('market');await click('watch','coin:osmosis')
+   await p.waitForSelector('.bookDepth')
+   assert.equal(calls.at(-1),'osmo:999')
+   assert.equal(calls.filter(key=>key==='osmo:markets').length,1)
+   assert.equal(count('orders'),personalOrders)
+   assert.deepEqual(JSON.parse(store.profile).holdings,profile.holdings)
+   assert(!store.prices.includes('1.234567'))
+   assert.deepEqual(errors,[])
+   Object.assign(store,saved)
+   console.log('PASS: Osmosis real ticks, independent consent, venue switch, holdings and public search identity')
+ }
+
  // Stock and currency responses can fail independently. Start each failure
  // without a valid cached trade, then recover with a real last-trade timestamp.
  {
@@ -1660,14 +2279,19 @@ solana:
      if(mode==='fx'&&fx)return {chart:{error:{code:'Not Found',description:'private details'}}}
      const time=fx?marketTime:mode==='old'?marketTime-6*86400:close
      return {chart:{result:[{meta:{symbol:fx?'TWD=X':code,currency:fx?'TWD':'USD',
-       instrumentType:fx?'CURRENCY':'EQUITY',regularMarketPrice:fx?32:125,regularMarketTime:time,
+       instrumentType:fx?'CURRENCY':'EQUITY',regularMarketPrice:fx?32:mode==='return'?126:125,regularMarketTime:time,
        currentTradingPeriod:{regular:{start:time-23400,end:time}}},
        timestamp:[time-86400,time],indicators:{quote:[{close:fx?[31,32]:[120,125]}]}}]}}
    }
    store.profile=JSON.stringify(profile)
    store.prices='{}'
-   await load()
+   const beforeStockStart=quoteStarts,beforeRequests=count('price')
+   await launch()
    await p.locator('[data-action=stockErrors]').waitFor()
+   assert.equal(quoteStarts,beforeStockStart+1)
+   const requestedCodes=records.filter(([op])=>op==='price').slice(beforeRequests)
+     .map(([,url])=>new URL(url).pathname.split('/').at(-1))
+   for(const code of ['SPCX','USDTWD=X'])assert.equal(requestedCodes.filter(c=>c===code).length,1)
    assert.match(await p.innerText('.valuationInfo'),/暫用代幣均價/)
    assert.match(await p.innerText('.big'),/NT\$9,600.00/)
    await click('stockErrors')
@@ -1689,6 +2313,15 @@ solana:
    assert.match(await p.innerText('.big'),/NT\$4,000.00/)
    assert((await p.innerText('.asof')).includes('休市 · 報價時間 '+date+' · 匯率'))
    await screen('spcx-closed-detail')
+   const beforeReturn=count('price'),beforeReturnJobs=quoteStarts
+   mode='return'
+   await returnToApp()
+   await p.locator('.big').filter({hasText:'NT$4,032.00'}).waitFor()
+   await p.waitForSelector('#quoteDock',{state:'hidden'})
+   assert.equal(quoteStarts,beforeReturnJobs+1)
+   const resumedCodes=records.filter(([op])=>op==='price').slice(beforeReturn)
+     .map(([,url])=>new URL(url).pathname.split('/').at(-1))
+   for(const code of ['SPCX','USDTWD=X'])assert.equal(resumedCodes.filter(c=>c===code).length,1)
    mode='old'
    store.prices='{}'
    await load()
@@ -1698,6 +2331,7 @@ solana:
    await click('equity','equity:SPCX')
    assert.match(await p.innerText('.quoteIssue'),/SPCX[\s\S]*報價已超過 5 天[\s\S]*報價時間/)
    await screen('quote-fallback')
+   await p.goto('about:blank') // retire pending chart writes before replacing the test cache
    mode='limited'
    store.profile=JSON.stringify({...profile,currency:'USD'})
    store.prices='{}'
@@ -1722,6 +2356,166 @@ solana:
    }finally{mode='closed';releaseTokens?.()}
    await p.waitForFunction(()=>!document.querySelector('.quoteBadge.loading'))
    console.log('PASS: SPCX close, stock and FX timestamps, fallback, no quote, HTTP error details and recovery')
+   // A slow response survives leaving the page and destroying the screen.
+   // Tapping its notification must reattach to the same service, not resubmit.
+   const normal=marketReply
+   const starts=quoteStarts,hides=quoteHides
+   let releaseQuote,requested=0
+   marketReply=async url=>{
+     const data=await normal(url)
+     if(url.includes('/SPCX?')){
+       requested++
+       await new Promise(resolve=>{releaseQuote=resolve})
+       data.chart.result[0].meta.regularMarketPrice=137
+     }
+     return data
+   }
+   await pull()
+   await p.locator('#quoteDock').waitFor()
+   assert.equal(quoteStarts,starts+1)
+   assert.deepEqual(JSON.parse(quoteRun.plan).tickers,['SPCX'])
+   await click('quoteShow')
+   await p.locator('#quoteProgress').waitFor()
+   assert.match(await p.innerText('#quoteHint'),/進度列|通知/)
+   await screen('quotes-running')
+   await click('quoteHide')
+   assert.equal(quoteHides,hides+1)
+   assert(await p.evaluate(()=>goBack()))
+   await click('wallet');await click('prices');await click('fetch')
+   assert(await p.isVisible('#quoteProgress'))
+   await p.locator('.syncControls [data-action=close]').click()
+   await screen('quotes-dock')
+   await p.evaluate(()=>{sessionStorage.notification='quotes'})
+   await load()
+   await p.evaluate(()=>{delete sessionStorage.notification})
+   assert(await p.isVisible('#quoteProgress'))
+   assert.equal(quoteStarts,starts+1)
+   assert.equal(requested,1)
+   await p.goto('about:blank')
+   releaseQuote()
+   for(let i=0;i<60&&!quoteRun.finished;i++)await quotesPage.waitForTimeout(40)
+   assert(quoteRun.finished)
+   assert.equal(JSON.parse(store.prices).stocks.SPCX.price,137)
+   await load()
+   assert.equal(quoteRun,null)
+   assert.equal(requested,1)
+   assert.equal(await p.innerText('.big'),'$274.00')
+   assert(await p.isHidden('#quoteDock'))
+
+   // Cancelling stops this job only. A late reply may not overwrite the
+   // saved checkpoint; revoking stock consent also stops its in-flight job.
+   const previousPrice=store.prices
+   await pull()
+   await click('quoteShow');await click('quoteCancel')
+   assert(!quoteRun)
+   releaseQuote()
+   await p.waitForTimeout(100)
+   assert.equal(store.prices,previousPrice)
+   assert(await p.isHidden('#quoteDock'))
+   await click('wallet');await click('prices');await click('fetch')
+   await p.locator('#quoteDock').waitFor()
+   await click('prices');await click('disableStocks')
+   assert.equal(quoteRun,null)
+   assert.equal(JSON.parse(store.profile).equityApproved,false)
+   releaseQuote()
+   marketReply=normal
+   console.log('PASS: background SPCX update, dock, notification, screen replacement, cancellation and revocation')
+   // Substitute only the native subscription transport. The screen owns the
+   // quote cache, history merge, valuation, navigation and consent checks.
+   store.profile=JSON.stringify(profile)
+   store.prices='{}'
+   mode='closed'
+   await p.evaluate(()=>{sessionStorage.mockSocket='yes'})
+   await load()
+   await p.waitForFunction(()=>window.stockRequests?.length)
+   const subscribed=await p.evaluate(()=>window.stockRequests.at(-1))
+   assert.deepEqual(JSON.parse(subscribed.symbols),['SPCX','USDTWD=X'])
+   assert.equal(await p.evaluate(()=>window.indexRequests),undefined)
+   const tick=async(code,price)=>p.evaluate(({token,code,price})=>{
+     window.onStockEvent(token,'ticks',0,[{code,price,time:Date.now()-500}])
+   },{token:subscribed.token,code,price})
+   await tick('SPCX',135)
+   await tick('USDTWD=X',32)
+   const total=amount=>p.locator('.big').filter({hasText:'NT$'+amount+'.00'}).waitFor()
+   await total('8,640')
+   const beforePush=count('price')
+   await tick('SPCX',136)
+   await total('8,704')
+   await tick('USDTWD=X',33)
+   await total('8,976')
+   assert.match(await p.innerText('.valuationInfo'),/WebSocket/)
+   await screen('spcx-stream')
+   assert.equal(count('price'),beforePush)
+   await p.evaluate(()=>window.onStockEvent(window.stockRequests.at(-1).token,'retry',403,[]))
+   await p.locator('.valuationInfo').filter({hasText:'WebSocket · HTTP 403'}).waitFor()
+   await total('8,976')
+   const beforeResume=count('query')
+   await p.evaluate(token=>window.onStockEvent(token,'stopped',0,[]),subscribed.token)
+   await returnToApp()
+   await p.waitForFunction(()=>window.stockRequests.length===2)
+   const resumed=await p.evaluate(()=>window.stockRequests.at(-1))
+   assert.equal(resumed.symbols,subscribed.symbols)
+   assert.notEqual(resumed.token,subscribed.token)
+   for(let i=0;i<60&&quoteRun;i++)await p.waitForTimeout(40)
+   assert(!quoteRun)
+   await total('8,976')
+   assert.equal(count('query'),beforeResume)
+
+   // Navigate with stock consent still on. The separate index subscription
+   // follows the visible page and receives only fixed symbols.
+   consent.indexAccess='yes'
+   await load()
+   await p.waitForFunction(()=>window.stockRequests?.length)
+   await click('market')
+   await p.waitForFunction(()=>window.indexRequests?.length)
+   const indices=await p.evaluate(()=>window.indexRequests.at(-1))
+   const ids=['^DJI','^GSPC','^IXIC','^NDX','^RUT','^SOX','^VIX']
+   assert.deepEqual(JSON.parse(indices.symbols),ids)
+   const http=count('indexPrice')
+   await p.evaluate(({ids,token})=>{
+     const prices=[44721,6201,20530,22840,2230,5250,16.32]
+     const time=Date.now()-500
+     for(let m=16;m>=0;m--)window.onIndexEvent(token,'ticks',0,ids.map((code,i)=>{
+       const trend=i%3===2?-1:1
+       const price=prices[i]*(1+trend*(Math.sin(m*.8+i)*.001-m*.0002))
+       return {code,price:m?price:prices[i],time:time-m*60000,previous:prices[i]*(1-trend*.003)}
+     }))
+   },{ids,token:indices.token})
+   await p.waitForSelector('.indexCard strong:text("6,201")')
+   assert.match(await p.innerText('.indexStream'),/WebSocket · 7\/7/)
+   assert.equal(await p.locator('.indexCard').count(),7)
+   assert(await p.evaluate(()=>document.querySelector('#indices').getBoundingClientRect().bottom<=
+     document.querySelector('.watchHead').getBoundingClientRect().top))
+   await screen('market-indices')
+   assert.equal(count('indexPrice'),http)
+   await p.evaluate(token=>window.onIndexEvent(token,'ticks',0,[{code:'^GSPC',price:6212.5,time:Date.now()}]),indices.token)
+   await p.waitForSelector('.indexCard strong:text("6,212.5")')
+   assert.equal(count('indexPrice'),http)
+   await click('toggleIndices')
+   await screen('indices-stream')
+   indexReply=()=>({chart:{result:[{meta:{symbol:'^GSPC',currency:'USD',instrumentType:'INDEX',
+     regularMarketPrice:6100,regularMarketTime:Math.floor(Date.now()/1000)-600}}]}})
+   await click('index','GSPC')
+   const detail=await p.evaluate(()=>window.indexRequests.at(-1))
+   assert.deepEqual(JSON.parse(detail.symbols),['^GSPC'])
+   await p.evaluate(token=>window.onIndexEvent(token,'ticks',0,[{code:'^GSPC',price:6350.25,time:Date.now()}]),detail.token)
+   await p.locator('.big').filter({hasText:'6,350.25'}).waitFor()
+   // Only opening a detail chart needs history, not the live board.
+   assert.equal(count('indexPrice'),http+1)
+   assert.match(records.filter(([op])=>op==='indexPrice').at(-1)[1],/%5EGSPC\?interval=1m&range=5d$/)
+   assert(await p.evaluate(()=>goBack()))
+   assert.deepEqual(JSON.parse(await p.evaluate(()=>window.indexRequests.at(-1).symbols)),ids)
+   await click('indexSettings')
+   await click('stopIndices')
+   assert.equal(await p.evaluate(()=>window.indexRequests.at(-1).symbols),'')
+   await click('home')
+   await click('quoteMenu')
+   await click('priceSource','mean')
+   assert.equal(await p.evaluate(()=>window.stockRequests.at(-1).symbols),'')
+   await p.evaluate(()=>{delete sessionStorage.mockSocket})
+   console.log('PASS: WebSocket SPCX, FX, errors, all seven indices, independent revocation and no spot polling')
+
+
  }
 
  // A month shared by all positions hides older prices in a longer holding.
@@ -1857,6 +2651,27 @@ solana:
    await click('wallet')
    await p.waitForTimeout(1600)
    assert.equal(attempts,3)
+
+   // When the asset's USD page is throttled after a successful denominator
+   // request, show the retry time and resume without reloading that page.
+   const now=Date.now(),seen=[]
+   store.profile=JSON.stringify({...stockOnly,currency:'ATOM'})
+   store.prices=JSON.stringify({entries:{'ATOM:nvidia-xstock':{series:[[now,30]],time:now,spotChecked:now}}})
+   marketReply=url=>{
+     const u=new URL(url),coin=u.pathname.split('/')[4]
+     assert.equal(u.searchParams.get('vs_currency'),'usd')
+     seen.push(coin)
+     if(seen.length===2)return {status:429,retryAfterMs:1200}
+     return {prices:Array.from({length:2161},(_,i)=>[now-(2160-i)*3600000,coin==='cosmos'?4:100+i/108])}
+   }
+   await load()
+   await p.locator('#main').filter({hasText:'自動補價'}).waitFor()
+   assert.match(await p.innerText('#main'),/CoinGecko 限流（429）/)
+   assert.equal(await p.locator('#chart').count(),0)
+   await p.waitForFunction(()=>Number(document.querySelector('#chart')?.dataset.points)>600)
+   assert.deepEqual(seen,['cosmos','nvidia-xstock','nvidia-xstock'])
+   assert.doesNotMatch(await p.innerText('#main'),/自動補價/)
+   console.log('PASS: single ATOM spot shows the retry time and resumes the missing USD history')
  }
 
  // Only one day is cached. Move to a completely earlier interval, then
@@ -2035,8 +2850,170 @@ solana:
    console.log('PASS: consistent pan direction, live right drag and pinch, missing interior prices, latest viewport and stale replies')
  }
 
+ // Provider opt-in is separate from the existing public price permission.
+ {
+   const wrapped='So11111111111111111111111111111111111111112'
+   const configured='EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
+   const other='Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'
+   store.profile=JSON.stringify({raw:'fiat: [USD]\nsolana:\n  addresses: ['+owner+']\n  tokens:\n    '+configured+': {symbol: USDC, coingecko: usd-coin}\n',
+     currency:'USD',online:true,rows:[],dates:{},holdings:{solana:{'@native':2,[configured]:3,[other]:1}},
+     nativeDetails:{},costs:{},receipts:{},sync:{},approvals:{}})
+   store.prices='{}'
+   const sent=[]
+   marketReply=url=>{
+     sent.push(url)
+     assert(!url.includes(other)&&!url.includes(owner))
+     if(url.includes('/price/v3?'))return {
+       [wrapped]:{usdPrice:80,liquidity:50000,blockId:1},
+       [configured]:{usdPrice:1,liquidity:25000,priceChange24h:.02,blockId:2}}
+     if(url.includes('market_chart'))return {prices:[[Date.now()-86400000,1],[Date.now()-10000,1]]}
+     return {solana:{usd:70},'usd-coin':{usd:1}}
+   }
+   await load()
+   await click('wallet');await click('prices')
+   await p.locator('[data-action=routePrices]').waitFor()
+   assert(!sent.some(url=>url.includes(configured)||url.includes('jup.ag')))
+   const compareRow=p.locator('[data-action=compareKey]')
+   assert.match(await compareRow.innerText(),/未設定/)
+   await click('compareKey')
+   assert.equal(await p.locator('#compareSecret').getAttribute('type'),'password')
+   await p.locator('#compareSecret').fill('bad key')
+   await click('ok')
+   assert.match(await p.innerText('#error'),/API Key/)
+   await p.locator('#compareSecret').fill('test-compare-fixture')
+   await click('ok')
+   assert.match(await compareRow.innerText(),/已設定/)
+   assert(!JSON.stringify(store).includes('test-compare-fixture'))
+   await click('compareKey')
+   assert.equal(await p.locator('#compareSecret').inputValue(),'')
+   await click('ok')
+   assert.match(await compareRow.innerText(),/未設定/)
+   assert(!sent.some(url=>url.includes('test-compare-fixture')||url.includes('cryptocompare')))
+   await click('routePrices')
+   assert.match(await p.innerText('#modal'),/Jupiter[\s\S]*DEX Screener[\s\S]*Osmosis SQS/)
+   await screen('chain-consent')
+   await click('close')
+   assert(!JSON.parse(store.profile).chainQuotes)
+   await click('prices');await click('routePrices');await click('ok')
+   for(let i=0;i<80&&(!sent.some(u=>u.includes('jup.ag'))||quoteRun);i++)await p.waitForTimeout(50)
+   assert(JSON.parse(store.profile).chainQuotes)
+   const requested=sent.filter(url=>url.includes('jup.ag'))
+   assert.equal(requested.length,1)
+   assert.deepEqual(new URL(requested[0]).searchParams.get('ids').split(',').sort(),[configured,wrapped])
+   assert.equal(JSON.parse(store.prices).spots['USD:solana:@native'].price,80)
+   await click('prices');await screen('chain-settings')
+   await click('sourceReport')
+   assert.match(await p.innerText('#modal'),/Jupiter[\s\S]*取得時間/)
+   await screen('chain-sources')
+   await click('close');await click('prices');await click('jupiterKey')
+   await p.locator('#jupiterSecret').fill('test-public-fixture')
+   await click('ok')
+   await p.locator('[data-action=legacyPrices]').waitFor()
+   assert(records.some(([op,key])=>op==='jupiterKey'&&key==='test-public-fixture'))
+   assert(!JSON.stringify(store).includes('test-public-fixture'))
+   await click('close');await click('home')
+   await p.locator('.big').filter({hasText:'$163.00'}).waitFor()
+   await p.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))
+   await p.waitForTimeout(200)
+   assert.equal(sent.filter(u=>u.includes('jup.ag')).length,1)
+   for(let i=0;i<115&&sent.filter(u=>u.includes('jup.ag')).length<2;i++)await p.waitForTimeout(100)
+   const visible=sent.filter(u=>u.includes('jup.ag')).length
+   assert.equal(visible,2)
+   assert(!sent.some(u=>u.includes('test-public-fixture')))
+   // Android can restore WebView visibility while the lock screen still has focus.
+   await p.evaluate(()=>{sessionStorage.quoteReturn='pending'})
+   await p.waitForTimeout(5200)
+   assert.equal(sent.filter(u=>u.includes('jup.ag')).length,visible)
+   // An automatic plan with only routed assets has no legacy IDs or tickers.
+   const starts=quoteStarts,queries=count('query'),requests=count('price')
+   await returnToApp()
+   await waitForRequests('price',requests+1)
+   assert.equal(quoteStarts,starts+1)
+   assert.equal(count('query'),queries)
+   assert.equal(sent.filter(u=>u.includes('jup.ag')).length,visible+1)
+   await click('wallet');await click('prices')
+   await click('legacyPrices')
+   for(let i=0;i<80&&quoteRun;i++)await p.waitForTimeout(50)
+   assert.equal(JSON.parse(store.profile).chainQuotes,false)
+   assert.equal(sent.filter(u=>u.includes('jup.ag')).length,visible+1)
+   await click('prices');await click('disable')
+   const disabled=sent.length
+   await click('home')
+   await p.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))
+   await p.waitForTimeout(400)
+   assert.equal(sent.length,disabled)
+   assert(!JSON.parse(store.profile).online)
+   assert.deepEqual(errors,[])
+   marketReply=null
+   console.log('PASS: routing opt-in, scoped worker, unknown mint exclusion, sources and revocation')
+ }
+
+
+ // Discovery is limited to the open stock, including unheld watchlist stocks.
+ {
+   const {NVDA,AAPL}=JSON.parse(text('app/src/main/assets/stock-mints.json')).tickers
+   const start=count('stockTokens')
+   const seen=[]
+   let liquid=true
+   stockTokenReply=(op,key)=>{
+     seen.push([op,key])
+     if(op==='stockTokenRoute')return key===NVDA.ondo?'no':'yes'
+     if(!key)return ''
+     if(!liquid)return '[]'
+     if(key==='AAPL')return JSON.stringify([{mint:AAPL.xstocks,symbol:'AAPLx',issuer:'xStocks',price:225,liquidity:501000}])
+     assert.equal(key,'NVDA')
+     return JSON.stringify([
+       {mint:NVDA.ondo,symbol:'NVDAon',issuer:'Ondo',price:145,liquidity:2400},
+       {mint:NVDA.backpack,symbol:'NVDA',issuer:'Backpack Securities',price:144,liquidity:1200000},
+       {mint:NVDA.xstocks,symbol:'NVDAx',issuer:'xStocks',price:144.25,liquidity:2650000}])
+   }
+   store.profile=JSON.stringify({...eqProfile,stockView:true,watchlist:{mode:'stock',stock:['stock:AAPL']}})
+   store.prices='{}'
+   marketReply=url=>url.includes('market_chart')?{prices:[]}:
+     {'nvidia-xstock':{usd:100},'nvidia-ondo-tokenized-stock':{usd:110}}
+   await p.setViewportSize({width:320,height:680})
+   await load()
+   await click('equity','equity:NVDA')
+   assert.equal(count('stockTokens'),start)
+   await click('routePrices')
+   assert.match(await p.innerText('#modal'),/Jupiter.*1 USDC/s)
+   assert.equal(count('stockTokens'),start)
+   await click('ok')
+   await p.waitForSelector('#stockTokens .stockToken')
+   await p.locator('.meanLine').filter({hasText:'105.00'}).waitFor()
+   await p.waitForSelector('#quoteDock',{state:'hidden'})
+   assert.deepEqual(await p.locator('#stockTokens .stretch small').allTextContents(),['xStocks','Backpack Securities'])
+   assert.deepEqual(seen,[['stockTokens','NVDA'],...['xstocks','backpack','ondo'].map(tag=>['stockTokenRoute',NVDA[tag]])])
+   assert.match(await p.innerText('#stockTokens'),/2,650,000.00/)
+   assert.doesNotMatch(await p.innerText('#stockTokens'),/NVDAon/)
+   assert.match(await p.innerText('.meanLine'),/105.00/)
+   assert.equal(await p.locator('[data-action=asset]').count(),2)
+   await p.locator('#stockTokens').evaluate(panel=>panel.scrollIntoView({block:'center'}))
+   await screen('verified-stock-tokens')
+   await click('stockTokenInfo',NVDA.xstocks)
+   assert.equal(await p.innerText('.tokenMint code'),NVDA.xstocks)
+   assert.match(await p.innerText('#modal'),/xStocks[\s\S]*144.25/)
+   await screen('verified-stock-mint')
+   await click('close')
+   assert(!JSON.stringify(store).includes(NVDA.backpack))
+   await click('market')
+   await click('watch','stock:AAPL')
+   await p.waitForSelector('#stockTokens .stockToken')
+   assert.match(await p.innerText('#stockTokens'),/AAPLx/)
+   assert.doesNotMatch(await p.innerText('#stockTokens'),/NVDA/)
+   liquid=false
+   await click('refreshStockTokens')
+   assert.match(await p.innerText('#stockTokens'),/目前沒有已驗證/)
+   assert.equal(await p.locator('#stockTokens .stockToken').count(),0)
+   await click('wallet')
+   await p.setViewportSize({width:400,height:860})
+   marketReply=null
+   stockTokenReply=null
+   console.log('PASS: verified stock tokens, route filtering, issuer and mint details, stock and watchlist separation')
+ }
+
  // Public indices and bulletin feeds have independent consent and never use wallet queries.
- const baseRequests=count('query'),basePrices=count('price')
+ const baseRequests=count('query'),basePrices=count('price'),baseIndices=count('indexPrice')
  const profile={raw:`fiat: [TWD]\ninclude_sol_stake: true\nsolana:\n  addresses: [${owner}]\ntia:\n  addresses: [celestia1${'x'.repeat(38)}]\nethereum:\n  addresses: [0x${'a'.repeat(40)}]\n`,
     rows:[],dates:{},holdings:{tia:{'@native':142.37},solana:{'@native':2.8},ethereum:{'@native':1.1}},
     nativeDetails:{tia:{liquid:30,staked:100,unbonding:10,rewards:2.37,time:Date.now(),unlockAt:Date.now()+7*86400000},
@@ -2067,10 +3044,11 @@ solana:
  await p.setViewportSize({width:320,height:740})
  await load()
  await click('market')
- assert.equal(count('indexPrice')+count('bulletin'),0)
+ assert.equal(count('indexPrice'),baseIndices)
+ assert.equal(count('bulletin'),0)
  await click('indexSettings');await click('ok')
  await p.waitForSelector('.indexCard strong:text("6,280.42")')
- assert.equal(count('indexPrice'),7)
+ assert.equal(count('indexPrice'),baseIndices+7)
  await click('toggleIndices')
  await screen('indices-oled')
  await p.fill('#search','費半')
@@ -2103,7 +3081,10 @@ solana:
  await click('back')
  await p.evaluate(()=>scrollTo(0,0))
  const beforeIndexPull=count('indexPrice')
- await pull(112,'',175)
+ // Start above the search field, where pull-to-refresh is enabled.
+ await pull(112,'',38)
+ await waitForRequests('indexPrice',beforeIndexPull+7)
+ await p.waitForSelector('#quoteDock',{state:'hidden'})
  assert.equal(count('indexPrice'),beforeIndexPull+7)
  await click('indexSettings');await click('stopIndices')
  assert.equal(consent.indexAccess,'no')
@@ -2148,6 +3129,74 @@ solana:
  assert.equal(count('bulletin'),sent)
  assert.equal(count('query'),baseRequests)
  assert.equal(count('price'),basePrices)
+ // Chain consent from an earlier installation must never disclose a ticker.
+ {
+   consent.bulletinAccess='yes'
+   store.profile=JSON.stringify({...profile,stockView:true,
+     raw:`fiat: [USD]\ninclude_spl: true\nsolana:\n  addresses: [${owner}]\n  tokens:\n    ${mint}: {symbol: NVDAx, coingecko: nvidia-xstock}\n`,
+     holdings:{solana:{[mint]:2}},watchlist:{mode:'stock',stock:['stock:NVDA','stock:BRK-B','stock:AAPL'],token:['coin:bitcoin']}})
+   const requests=[]
+   let late
+   bulletinReply=key=>{
+     requests.push(key)
+     if(key==='stock:AAPL:news')return new Promise(resolve=>late=resolve)
+     if(key==='stock:BRK-B:news')return '<rss><channel/></rss>'
+     assert.equal(key,'stock:NVDA:news')
+     if(requests.length===2)return '<invalid/>'
+     return `<rss><channel><item><title>NVDA 公布財報 - 測試新聞</title><pubDate>${new Date().toUTCString()}</pubDate><source>測試新聞</source><link>https://news.google.com/rss/articles/CBM-testlink?oc=5</link></item><item><title>偽造連結</title><link>https://evil.test/</link><pubDate>${new Date().toUTCString()}</pubDate></item></channel></rss>`
+   }
+   await p.setViewportSize({width:320,height:740})
+   await load()
+   await click('equity','equity:NVDA')
+   assert.match(await p.innerText('#bulletins'),/開啟股票新聞/)
+   await click('newsSettings','stock')
+   assert.match(await p.innerText('#modal'),/Google 新聞.*IP.*代號/)
+   assert.deepEqual(requests,[])
+   await click('ok')
+   await p.waitForSelector('#bulletins .headline')
+   assert.match(await p.innerText('#bulletins'),/股票新聞 · NVDA/)
+   assert.doesNotMatch(await p.innerText('#bulletins'),/治理|提案|投票|偽造連結/)
+   assert.equal(await p.innerText('.headline b'),'NVDA 公布財報')
+   await click('publicLink','https://news.google.com/rss/articles/CBM-testlink?oc=5')
+   assert.match(await p.innerText('#modal'),/news.google.com/)
+   await click('close')
+   await click('asset','solana:'+mint)
+   assert.equal(await p.innerText('#bulletins .headline b'),'NVDA 公布財報')
+   await click('market')
+   await click('watch','stock:NVDA')
+   assert.equal(await p.innerText('#bulletins .headline b'),'NVDA 公布財報')
+   assert.deepEqual(requests,['stock:NVDA:news'])
+   await p.locator('#bulletins').scrollIntoViewIfNeeded()
+   await screen('stock-news')
+   await click('reloadNews')
+   assert.match(await p.innerText('#bulletins'),/更新失敗 · 快取/)
+   assert.equal(await p.innerText('.headline b'),'NVDA 公布財報')
+   await p.evaluate(()=>scrollTo(0,0))
+   await pull(112,'',38)
+   assert.deepEqual(requests,Array(3).fill('stock:NVDA:news'))
+   assert.doesNotMatch(await p.innerText('#bulletins'),/更新失敗/)
+   await click('back');await click('watch','stock:AAPL')
+   assert.match(await p.innerText('#bulletins'),/正在更新/)
+   await click('back');await click('watch','stock:BRK-B')
+   late('<invalid/>')
+   await p.waitForSelector('#bulletins .note:text("暫無消息")')
+   assert.match(await p.innerText('#bulletins'),/股票新聞 · BRK-B/)
+   await click('back');await click('viewMode','token');await click('watch','coin:bitcoin')
+   assert.equal(await p.locator('#bulletins').count(),0)
+   await click('back');await click('viewMode','stock')
+   assert.deepEqual(requests.slice(3),['stock:AAPL:news','stock:BRK-B:news'])
+   await click('wallet');await click('newsSettings','stock');await click('stopNews','stock')
+   assert.equal(consent.stockNewsAccess,'no')
+   assert.equal(consent.bulletinAccess,'yes')
+   await click('market');await click('watch','stock:AAPL')
+   assert.match(await p.innerText('#bulletins'),/開啟股票新聞/)
+   assert.equal(requests.length,5)
+   assert.equal(count('query'),baseRequests)
+   assert.equal(count('price'),basePrices)
+   consent.bulletinAccess='no'
+   await p.setViewportSize({width:400,height:860})
+   console.log('PASS: independent stock news, issuer and watchlist cache, ticker isolation and refresh')
+ }
  // Independent Osmosis order consent, gated worker, list, drilldown and offline snapshots.
  const orderOwner='osmo1'+'q'.repeat(38),book='osmo1'+'p'.repeat(58)
  const usdDenom='ibc/231FD77ECCB2DB916D314019DA30FE013202833386B1908A191D16989AD80B5A'
@@ -2233,6 +3282,952 @@ solana:
  assert.equal(JSON.parse(store.profile).holdings.osmosis['@native'],25)
  assert.deepEqual(errors,[])
  console.log('PASS: Osmosis active orders, per-asset totals, confirmed order hosts, private cache, failure recovery and empty result')
+ // A watchlist is a display preference, separate from balances and valuation.
+ {
+   const items=()=>p.locator('#results .asset').evaluateAll(rows=>rows.map(r=>r.dataset.id))
+   const profile=()=>JSON.parse(store.profile)
+   delete store.profile
+   delete store.prices
+   last=null
+   consent.indexAccess='no'
+   const rpc=count('query'),before=count('price')
+   await p.setViewportSize({width:320,height:740})
+   await load()
+   await click('market')
+   assert.equal(await p.locator('.indexIntro small span').count(),7)
+   assert(await p.evaluate(()=>document.querySelector('#indices').getBoundingClientRect().bottom<
+     document.querySelector('#results').getBoundingClientRect().top))
+   const destination=id=>p.locator('.destination input[value="'+id+'"]')
+   const watchButton=id=>p.locator('[data-action=watchChoose][data-id="'+id+'"]')
+   const browseOrder=()=>p.locator('.marketResult .watchChoice').evaluateAll(rows=>rows.map(r=>r.dataset.id))
+   const saved=async(id,expected)=>assert.equal(await watchButton(id).getAttribute('aria-pressed'),String(expected),id)
+   const toggleList=async(id,checked)=>{
+     await destination(id).setChecked(checked)
+     await p.waitForSelector('.destination[aria-busy]',{state:'detached'})
+     assert(await p.isVisible('.destinations'))
+     assert(await p.isHidden('.destinations .primary'))
+     assert.equal(await destination(id).isChecked(),checked)
+   }
+   const add=async(id,list='list1')=>{
+     await click('watchChoose',id)
+     await toggleList(list,true)
+     await saved(id,true)
+     await click('close')
+   }
+   const setDirect=async(id,selected=true)=>{
+     const term=await p.inputValue('#search'),writes=count('profile'),order=await browseOrder()
+     await saved(id,!selected)
+     assert.equal(await watchButton(id).getAttribute('aria-haspopup'),null)
+     assert.match(await watchButton(id).getAttribute('aria-label'),selected?/加入/:/移除/)
+     await click('watchChoose',id)
+     assert(await p.isHidden('#modal'))
+     assert.equal(await p.inputValue('#search'),term)
+     await saved(id,selected)
+     assert.deepEqual(await browseOrder(),order,'keep row order when toggling '+id)
+     assert(await watchButton(id).isEnabled())
+     assert.equal(count('profile'),writes+1)
+   }
+   const edit=async()=>p.locator('.watchRow .asset').first().press('Shift+F10')
+   const position=async row=>{
+     await row.scrollIntoViewIfNeeded()
+     const {x,y,width,height}=await row.boundingBox()
+     return [x+width/2,y+height/2]
+   }
+   const hold=async i=>{
+     const start=await position(p.locator('.watchRow .asset').nth(i))
+     await touch('touchStart',...start)
+     await p.waitForSelector('.watchRow.dragged')
+     return start
+   }
+   const initialTokens=await items()
+   await click('watchAdd')
+   assert.match(await p.innerText('h1'),/編輯代幣/)
+   const tokenOrder=await browseOrder()
+   assert.deepEqual(tokenOrder.slice(0,initialTokens.length),initialTokens)
+   await setDirect('solana:demo0',false)
+   await setDirect('solana:demo0')
+   await p.fill('#search','btc')
+   await saved('coin:bitcoin',false)
+   const plus=await watchButton('coin:bitcoin').locator('path').getAttribute('d')
+   await click('watch','coin:bitcoin')
+   assert.match(await p.innerText('#reading'),/94,650/)
+   await click('chartZoom','in')
+   const zoom=await p.innerText('#zoomPeriod')
+   await add('coin:bitcoin')
+   await saved('coin:bitcoin',true)
+   const check=await watchButton('coin:bitcoin').locator('path').getAttribute('d')
+   assert.notEqual(check,plus)
+   assert(await p.isVisible('#zoomPeriod'))
+   assert.equal(await p.innerText('#zoomPeriod'),zoom)
+   await click('back')
+   assert.equal(await p.inputValue('#search'),'btc')
+   await saved('coin:bitcoin',true)
+   assert.equal(await watchButton('coin:bitcoin').locator('path').getAttribute('d'),check)
+   await click('clearQuery')
+   assert.deepEqual(await browseOrder(),tokenOrder)
+   await click('back')
+   const updatedTokens=[...initialTokens.filter(id=>id!=='solana:demo0'),'solana:demo0','coin:bitcoin']
+   assert.deepEqual(await items(),updatedTokens)
+   await click('watchAdd')
+   assert.deepEqual((await browseOrder()).slice(0,updatedTokens.length),updatedTokens)
+   await click('back')
+   await click('viewMode','stock')
+   assert.equal(await p.locator('.indexIntro small span').count(),7)
+   assert.match(await p.innerText('#results'),/147.32/)
+   await click('priceSource','stock')
+   assert.match(await p.innerText('#results'),/148.06/)
+   await p.evaluate(()=>scrollTo(0,0))
+   await screen('watch-stocks')
+   await click('watch','stock:NVDA')
+   await click('priceSource','mean')
+   assert.match(await p.innerText('#reading'),/147.32/)
+   assert.match(await p.innerText('.meanLine'),/147.32/)
+   await click('back')
+   assert.equal(await p.getAttribute('[data-action=priceSource][data-id=mean]','aria-pressed'),'true')
+   const initialStocks=await items()
+   await click('watchAdd')
+   const suggestions=await browseOrder()
+   assert.deepEqual(suggestions.slice(0,initialStocks.length),initialStocks)
+   await setDirect('stock:AMD')
+   await setDirect('stock:AMD',false)
+   await setDirect('stock:AMD')
+   // A directory hit from a later page must stay under the user's finger.
+   await click('watchMore')
+   const pageItem=(await browseOrder()).at(-6)
+   await watchButton(pageItem).evaluate(el=>el.scrollIntoView({block:'center'}))
+   const offset=await p.evaluate(()=>scrollY)
+   assert(offset>1000)
+   await setDirect(pageItem)
+   assert.equal(await p.evaluate(()=>scrollY),offset)
+   await setDirect(pageItem,false)
+   assert.equal(await p.evaluate(()=>scrollY),offset)
+   await click('back')
+   await click('watchAdd')
+   assert.deepEqual((await browseOrder()).slice(0,initialStocks.length+1),[...initialStocks,'stock:AMD'])
+   await click('back')
+   await click('watch','stock:AMD')
+   assert(await p.isVisible('#chart'))
+   await click('back')
+   await p.fill('#search','Hyperliquid')
+   await click('watch','coin:hyperliquid')
+   assert.match(await p.innerText('#main'),/尚無此期間的歷史價格/)
+   await click('back')
+   await add('coin:hyperliquid')
+   assert.equal(await p.inputValue('#search'),'Hyperliquid')
+   await click('viewMode','token')
+   assert((await items()).includes('coin:hyperliquid'))
+   await click('wallet');await click('new')
+   const initial=profile()
+   await click('market')
+   assert.deepEqual(await items(),[])
+   // Both directories are available before connecting a wallet or enabling prices.
+   const requests=records.length
+   await click('watchAdd')
+   const firstPage=await p.locator('.marketResult').count()
+   await click('watchMore')
+   assert(await p.locator('.marketResult').count()>firstPage)
+   await click('back')
+   await p.fill('#search','Berkshire')
+   await click('watch','stock:BRK-B')
+   assert.match(await p.innerText('h1'),/BRK-B/)
+   assert(await p.isVisible('.quoteSwitch'))
+   assert(await p.isVisible('header [data-action=currency]'))
+   assert(await p.isVisible('header [data-action=refresh]'))
+   assert(await p.isVisible('header [data-action=watchChoose]:last-child'))
+   assert.equal(await p.getAttribute('#bulletins','data-key'),'stock:BRK-B')
+   await click('newsSettings','stock')
+   assert.match(await p.innerText('#modal'),/Google 新聞/)
+   await click('close')
+   await saved('stock:BRK-B',false)
+   await click('watchChoose','stock:BRK-B')
+   assert.equal(await p.locator('.destinations [data-action=ok]').count(),0)
+   // A failed write must restore the checkbox and keep the picker usable.
+   await p.evaluate(()=>{
+     const post=window.Luma.post
+     window.Luma.post=(id,op,value)=>{
+       if(op!=='profile')return post(id,op,value)
+       window.Luma.post=post
+       window.receive(id,false,btoa('write failed'))
+     }
+   })
+   await destination('list1').click()
+   await p.waitForSelector('#error:not([hidden])')
+   assert.match(await p.innerText('#error'),/write failed/)
+   assert(!await destination('list1').isChecked())
+   await saved('stock:BRK-B',false)
+   assert.deepEqual(profile(),initial)
+   await toggleList('list1',true)
+   assert(await p.isHidden('#error'))
+   assert.deepEqual(profile().watchlist.lists[0].stock,['stock:BRK-B'])
+   await saved('stock:BRK-B',true)
+   assert.equal(await p.getAttribute('#bulletins','data-key'),'stock:BRK-B')
+   await p.evaluate(()=>window.goBack())
+   assert(await p.isHidden('#modal'))
+   await click('back')
+   assert.equal(await p.inputValue('#search'),'Berkshire')
+   assert.equal(profile().watchlist.mode,'token')
+   assert.deepEqual(profile().watchlist.lists[0].stock,['stock:BRK-B'])
+   await p.fill('#search','brk.b')
+   await saved('stock:BRK-B',true)
+   await click('watchChoose','stock:BRK-B')
+   assert(await destination('list1').isChecked())
+   assert(await destination('list1').isEnabled())
+   await toggleList('list1',false)
+   await saved('stock:BRK-B',false)
+   assert.deepEqual(profile().watchlist.lists[0].stock,[])
+   await toggleList('list1',true)
+   await saved('stock:BRK-B',true)
+   assert.deepEqual(profile().watchlist.lists[0].stock,['stock:BRK-B'])
+   await toggleList('list1',false)
+   await p.keyboard.press('Escape')
+   assert(await p.isHidden('#modal'))
+   await saved('stock:BRK-B',false)
+   assert.deepEqual(profile().watchlist.lists[0].stock,[])
+   await click('watch','stock:BRK-B')
+   await saved('stock:BRK-B',false)
+   await add('stock:BRK-B')
+   await saved('stock:BRK-B',true)
+   await click('back')
+   await p.fill('#search','HYPE')
+   assert.match(await p.innerText('[data-action=watch][data-id="coin:hyperliquid"]'),/Hyperliquid/)
+   if(photo)await p.locator('#status').waitFor({state:'hidden'})
+   await p.evaluate(()=>scrollTo(0,0))
+   await screen('market-search')
+   await click('watch','coin:hyperliquid')
+   assert.match(await p.innerText('h1'),/hyperliquid/)
+   await click('back')
+   assert.equal(await p.inputValue('#search'),'HYPE')
+   assert.deepEqual(profile().watchlist.lists[0].token,[])
+   await add('coin:hyperliquid')
+   assert.deepEqual(await items(),['coin:hyperliquid'])
+   await saved('coin:hyperliquid',true)
+   await click('watchChoose','coin:hyperliquid')
+   assert(await destination('list1').isChecked())
+   await click('close')
+   await p.fill('#search','Bitcoin')
+   await click('watchAdd','token')
+   assert.equal(await p.inputValue('#search'),'Bitcoin')
+   const shown=await p.locator('.marketResult').count()
+   await click('watchMore')
+   assert(await p.locator('.marketResult').count()>shown)
+   const lastResult=p.locator('.marketResult .watchChoice').last()
+   await lastResult.click()
+   await click('back')
+   assert(await p.locator('.marketResult').count()>shown)
+   assert.equal(await p.inputValue('#search'),'Bitcoin')
+   await click('watchBatch')
+   await p.fill('#search','jupiter')
+   await click('watchPick','coin:jupiter-exchange-solana')
+   await p.fill('#search','Shiba Inu')
+   await click('watchPick','coin:shiba-inu')
+   await p.fill('#search','jupiter')
+   assert.equal(await p.getAttribute('[data-action=watchPick][data-id="coin:jupiter-exchange-solana"]','aria-pressed'),'true')
+   await click('watchBatchAdd')
+   await toggleList('list1',true)
+   assert.deepEqual(profile().watchlist.lists[0].token,['coin:hyperliquid','coin:jupiter-exchange-solana','coin:shiba-inu'])
+   await click('close')
+   await click('back')
+   assert.equal(await p.inputValue('#search'),'Bitcoin')
+   assert(!records.slice(requests).some(([op])=>['query','price','quoteStart','indexPrice'].includes(op)))
+   await load();await click('market')
+   assert.deepEqual(await items(),['coin:hyperliquid','coin:jupiter-exchange-solana','coin:shiba-inu'])
+   assert.match(await p.innerText('#results'),/SHIB/)
+   await p.fill('#search','台積電')
+   await add('stock:TSM')
+   await click('viewMode','stock')
+   assert.deepEqual(await items(),['stock:BRK-B','stock:TSM'])
+   assert.deepEqual({...profile(),watchlist:null},initial)
+   store.profile=JSON.stringify(initial)
+   await load();await click('market')
+   console.log('PASS: unsaved stock/token details, independent add controls, browse, multi-selection, demo and offline search')
+   await click('watchAdd')
+   const emptyTokens=await browseOrder()
+   await p.fill('#search','bitcoin')
+   await setDirect('coin:bitcoin')
+   await p.fill('#search','sol')
+   await setDirect('coin:solana')
+   await p.fill('#search','unlisted-coin')
+   await setDirect('coin:unlisted-coin')
+   await click('clearQuery')
+   const original=['coin:bitcoin','coin:solana','coin:unlisted-coin']
+   assert.deepEqual(await browseOrder(),emptyTokens)
+   await p.fill('#search',owner)
+   assert.equal(await p.locator('.marketResult').count(),0)
+   await click('back')
+   assert.deepEqual(await items(),original)
+   assert.equal(await p.locator('[data-action=watchEdit]').count(),0)
+   await click('watchAdd')
+   assert.deepEqual((await browseOrder()).slice(0,3),original)
+   await setDirect('coin:unlisted-coin',false)
+   await setDirect('coin:unlisted-coin')
+   await screen('edit-token')
+   await click('back')
+   const edits=count('profile')
+   await p.evaluate(()=>scrollTo(0,0))
+   const [rowX,rowY]=await position(p.locator('.watchRow .asset').first())
+   await touch('touchStart',rowX,rowY)
+   await touch('touchMove',rowX,rowY-50)
+   await p.waitForTimeout(480)
+   await touch('touchEnd')
+   assert(!await p.isVisible('.editBar'))
+   await hold(0)
+   await touch('touchEnd')
+   assert(await p.isHidden('#modal'))
+   await touch('touchStart',...await position(p.locator('[data-action=watchDrag]').nth(1)))
+   await touch('touchMove',...await position(p.locator('.watchRow').first()))
+   await touch('touchEnd')
+   assert.deepEqual(await items(),['coin:solana','coin:bitcoin','coin:unlisted-coin'])
+   await click('watchRemove','coin:bitcoin')
+   assert.deepEqual(await items(),original.slice(1))
+   assert.equal(await p.evaluate(()=>window.goBack()),true)
+   assert.deepEqual(await items(),original)
+   const [holdX,holdY]=await hold(0)
+   const firstRect=await p.locator('.watchRow').first().boundingBox()
+   assert(Math.abs(firstRect.y+firstRect.height/2-holdY)<4)
+   await touch('touchMove',holdX,holdY+firstRect.height)
+   await touch('touchCancel')
+   assert.deepEqual(await items(),original)
+   await click('watchCancel')
+   await hold(0)
+   const [x2,y2]=await position(p.locator('.watchRow').nth(1))
+   await touch('touchMove',x2,y2+10)
+   assert(await p.isHidden('#pull'))
+   await touch('touchEnd')
+   await p.waitForSelector('.watchRow.dragged',{state:'detached'})
+   assert.deepEqual(await items(),['coin:solana','coin:bitcoin','coin:unlisted-coin'])
+   if(photo)await p.locator('#status').waitFor({state:'hidden'})
+   await screen('watch-edit')
+   await click('watchRemove','coin:unlisted-coin')
+   assert.equal(count('profile'),edits)
+   await click('watchDone')
+   assert.equal(count('profile'),edits+1)
+   assert.deepEqual(await items(),['coin:solana','coin:bitcoin'])
+   await click('viewMode','stock')
+   assert.deepEqual(await items(),[])
+   await click('watchAdd')
+   await p.fill('#search','brk.b')
+   await setDirect('stock:BRK-B')
+   await p.fill('#search','Apple')
+   await setDirect('stock:AAPL')
+   await click('back')
+   await load()
+   await click('market')
+   assert.deepEqual(await items(),['stock:BRK-B','stock:AAPL'])
+   assert.deepEqual({...profile(),watchlist:null},initial)
+   assert.match(await p.innerText('#results'),/尚無可合併的股票代幣/)
+   await click('priceSource','stock')
+   assert.match(await p.innerText('#modal'),/暫用代幣均價/)
+   await click('close')
+   assert.equal(profile().equityLive,false)
+   await click('priceSource','stock')
+   assert.equal(count('price'),before)
+   const sent=[]
+   marketReply=url=>{
+     sent.push(url)
+     const time=Math.floor(Date.now()/1000)-5
+     if(url.includes('yahoo.com')){
+       const symbol=new URL(url).pathname.split('/').pop()
+       return {chart:{result:[{meta:{symbol,currency:'USD',instrumentType:'EQUITY',regularMarketTime:time,
+         regularMarketPrice:110,previousClose:100,dataGranularity:'1h'},timestamp:[time-86400,time],indicators:{quote:[{close:[100,110]}]}}]}}
+     }
+     if(url.includes('market_chart'))return {prices:[[(time-86400)*1000,9],[time*1000,10]]}
+     return {bitcoin:{usd:10,last_updated_at:time},solana:{usd:11,last_updated_at:time},
+       'apple-xstock':{usd:95,last_updated_at:time},'apple-ondo-tokenized-stock':{usd:105,last_updated_at:time}}
+   }
+   await click('ok')
+   await p.waitForSelector('#results strong:text("$110.00")')
+   assert.match(await p.innerText('#results'),/\+10.00%/)
+   assert.equal(profile().stockView,false)
+   assert.equal(profile().equityLive,true)
+   assert.equal(sent.filter(s=>s.includes('yahoo.com')&&s.endsWith('range=1d')).length,2)
+   assert(sent.some(s=>s.includes('apple-xstock')&&s.includes('apple-ondo-tokenized-stock')))
+   await p.fill('#search','apple')
+   await click('watch','stock:AAPL')
+   await p.waitForFunction(()=>document.querySelector('#reading').innerText.includes('110.00'))
+   await p.waitForTimeout(380)
+   assert(sent.some(s=>s.endsWith('/AAPL?interval=1h&range=3mo')))
+   const beforeMean=sent.length
+   await click('priceSource','mean')
+   assert.match(await p.innerText('#reading'),/100.00/)
+   assert.match(await p.innerText('.meanLine'),/100.00/)
+   await p.waitForTimeout(280)
+   assert(!sent.slice(beforeMean).some(s=>s.includes('yahoo.com')))
+   await click('watch','coin:apple-xstock')
+   assert(!await p.isVisible('.quoteSwitch'))
+   await click('back')
+   await click('priceSource','stock')
+   assert.match(await p.innerText('#reading'),/110.00/)
+   await click('back')
+   assert.equal(await p.inputValue('#search'),'apple')
+   await click('viewMode','token')
+   assert.deepEqual(await items(),['coin:solana','coin:bitcoin'])
+   await p.waitForSelector('#results strong:text("$10.00")')
+   await p.fill('#search','COST')
+   await click('watch','stock:COST')
+   assert.equal(records.filter(([op])=>op==='allow').at(-1)[1],'stocks')
+   await p.waitForFunction(()=>document.querySelector('#reading').innerText.includes('110.00'))
+   await click('back')
+   assert.equal(records.filter(([op])=>op==='allow').at(-1)[1],'yes')
+   assert.equal(await p.inputValue('#search'),'COST')
+   assert.deepEqual(profile().watchlist.lists[0].stock,['stock:BRK-B','stock:AAPL'])
+   await click('clearQuery')
+   await edit()
+   await click('watchRemove','coin:solana')
+   await click('watchDone')
+   const start=sent.length
+   await p.evaluate(()=>scrollTo(0,0))
+   await pull(112,'',38)
+   await p.waitForSelector('#quoteDock',{state:'hidden'})
+   assert(sent.slice(start).some(s=>s.includes('ids=bitcoin&')))
+   assert(!sent.slice(start).some(s=>s.includes('solana')||s.includes('yahoo.com')))
+   await click('watch','coin:bitcoin')
+   await p.waitForSelector('#chart')
+   assert(!await p.isVisible('[data-action=quantity]'))
+   await click('back')
+   await edit();await click('watchRemove','coin:bitcoin');await click('watchDone')
+   await load();await click('market')
+   assert.deepEqual(await items(),[])
+   await click('viewMode','stock')
+   assert.deepEqual(await items(),['stock:BRK-B','stock:AAPL'])
+   await edit()
+   await p.keyboard.press('ArrowDown')
+   assert.deepEqual(await items(),['stock:AAPL','stock:BRK-B'])
+   await click('watchRemove','stock:BRK-B')
+   await click('watchDone')
+   assert.deepEqual(await items(),['stock:AAPL'])
+   await p.evaluate(()=>{sessionStorage.mockSocket='yes'})
+   await load()
+   assert.equal(await p.evaluate(()=>window.stockRequests?.length||0),0)
+   await click('market')
+   await p.waitForFunction(()=>window.stockRequests?.length)
+   const subscription=await p.evaluate(()=>window.stockRequests.at(-1))
+   assert.deepEqual(JSON.parse(subscription.symbols),['AAPL'])
+   await p.evaluate(token=>window.onStockEvent(token,'ticks',0,[
+     {code:'AAPL',price:120,previous:100,time:Date.now()-100}
+   ]),subscription.token)
+   await p.waitForSelector('#results strong:text("$120.00")')
+   await click('priceSource','mean')
+   assert.equal(await p.evaluate(()=>window.stockRequests.at(-1).symbols),'')
+   assert.match(await p.innerText('#results'),/24h 漲跌/)
+   await click('priceSource','stock')
+   await p.waitForFunction(()=>window.stockRequests.at(-1).symbols!=='')
+   assert.deepEqual(JSON.parse(await p.evaluate(()=>window.stockRequests.at(-1).symbols)),['AAPL'])
+   await edit();await click('watchRemove','stock:AAPL');await click('watchDone')
+   assert.equal(await p.evaluate(()=>window.stockRequests.at(-1).symbols),'')
+   assert.deepEqual(profile().watchlist.lists[0].stock,[])
+   // Changing lists from a live detail must keep its subscription and chart intact.
+   await p.fill('#search','AAPL')
+   await click('watch','stock:AAPL')
+   await p.waitForFunction(()=>window.stockRequests.at(-1).symbols!=='')
+   const liveDetail=await p.evaluate(()=>window.stockRequests.at(-1))
+   await add('stock:AAPL')
+   await saved('stock:AAPL',true)
+   await click('watchChoose','stock:AAPL')
+   await toggleList('list1',false)
+   await saved('stock:AAPL',false)
+   await click('close')
+   assert.equal(await watchButton('stock:AAPL').locator('path').getAttribute('d'),plus)
+   assert.deepEqual(await p.evaluate(()=>window.stockRequests.at(-1)),liveDetail)
+   await p.evaluate(token=>window.onStockEvent(token,'ticks',0,[
+     {code:'AAPL',price:125,previous:100,time:Date.now()}
+   ]),liveDetail.token)
+   await p.waitForFunction(()=>document.querySelector('#reading').innerText.includes('125.00'))
+   await click('back')
+   await saved('stock:AAPL',false)
+   assert.deepEqual(await items(),[])
+   await click('viewMode','token')
+   assert.equal(records.filter(([op])=>op==='allow').at(-1)[1],'yes')
+   await p.evaluate(()=>{delete sessionStorage.mockSocket})
+   await click('pie')
+   await click('viewMode','stock')
+   assert.equal(await p.getAttribute('[data-action=priceSource][data-id=stock]','aria-pressed'),'true')
+   await click('priceSource','mean')
+   await click('market');await click('viewMode','stock')
+   assert.equal(await p.getAttribute('[data-action=priceSource][data-id=mean]','aria-pressed'),'true')
+   assert.equal(count('query'),rpc)
+   assert.deepEqual(errors,[])
+   console.log('PASS: watchlist modes, search, edit, reset, empty lists, quotes, consent and reload')
+
+   // Upgrade a single saved pair, keep custom public IDs and never replace
+   // an intentionally empty collection with the wallet defaults.
+   store.profile=JSON.stringify({...initial,watchlist:{mode:'token',token:['coin:bitcoin'],stock:['stock:AAPL']}})
+   await load();await click('market')
+   assert.deepEqual(await items(),['coin:bitcoin'])
+   const first='list1'
+   const tabs=p.getByRole('tablist').getByRole('tab')
+   const order=()=>tabs.evaluateAll(nodes=>nodes.map(t=>t.dataset.id))
+   const center=async i=>{
+     const {x,y,width,height}=await tabs.nth(i).boundingBox()
+     return [x+width/2,y+height/2]
+   }
+   assert.equal(await tabs.count(),1)
+   assert(await tabs.locator('b').evaluate(b=>b.scrollWidth<=b.clientWidth))
+   const names=()=>profile().watchlist.lists.map(l=>l.name)
+   const lists=()=>click('watchLists')
+   const saveName=async name=>{await p.fill('#listName',name);await click('ok')}
+   await lists();await click('watchRename',first);await saveName('長期追蹤')
+   await lists();await click('watchNew')
+   assert(await p.isDisabled('#modal [data-action=ok]'))
+   await saveName(' 長期追蹤 ')
+   assert.match(await p.innerText('#error'),/同名/)
+   await saveName('科技股')
+   const second=profile().watchlist.active
+   assert.notEqual(second,first)
+   assert.deepEqual(await items(),[])
+   await p.locator('.empty [data-action=watchAdd]').click()
+   assert.match(await p.innerText('h1'),/編輯代幣[\s\S]*科技股/)
+   const secondOrder=await browseOrder()
+   await setDirect('coin:bitcoin')
+   await click('watchBatch')
+   await click('watchPick','coin:bitcoin')
+   await p.fill('#search','solana')
+   await click('watchPick','coin:solana')
+   assert.equal(await p.innerText('[data-action=watchBatchAdd]'),'完成 (2)')
+   await click('watchBatchAdd')
+   assert(await p.isHidden('#modal'))
+   assert.deepEqual(profile().watchlist.lists.map(l=>l.token),[['coin:bitcoin'],['coin:solana']])
+   await click('clearQuery')
+   assert.deepEqual(await browseOrder(),secondOrder)
+   await saved('coin:bitcoin',false)
+   await click('back')
+   assert.deepEqual(await items(),['coin:solana'])
+   await click('watchAdd')
+   assert.equal((await browseOrder())[0],'coin:solana')
+   await click('back')
+   await click('viewMode','stock')
+   assert.deepEqual(await items(),[])
+   await click('watchAdd')
+   assert.match(await p.innerText('h1'),/科技股/)
+   // The list shortcut checks only this list, but details still manage every list.
+   await p.fill('#search','AAPL')
+   await saved('stock:AAPL',false)
+   await click('watch','stock:AAPL')
+   await saved('stock:AAPL',true)
+   await click('watchChoose','stock:AAPL')
+   assert(await destination(first).isChecked())
+   assert(!await destination(second).isChecked())
+   await click('close');await click('back')
+   await p.fill('#search','NVDA')
+   await setDirect('stock:NVDA')
+   assert.deepEqual(profile().watchlist.lists.map(l=>l.stock),[['stock:AAPL'],['stock:NVDA']])
+   await click('back')
+   await click('watchNewTab');await saveName('觀察中')
+   const third=profile().watchlist.active
+   assert.deepEqual(await order(),[first,second,third])
+   await tabs.first().tap()
+   await p.waitForSelector('#results .asset[data-id="stock:AAPL"]')
+   await tabs.first().press('ArrowRight')
+   await p.waitForSelector('[role=tab][aria-selected=true]:focus[data-id="'+second+'"]')
+   assert.deepEqual(await items(),['stock:NVDA'])
+   await screen('watch-tabs')
+
+   // Each tap persists while the picker stays open, without changing the active list or mode.
+   const existing=profile(),beforeAdd=count('profile')
+   await p.fill('#search','HYPE')
+   await click('watchChoose','coin:hyperliquid')
+   await toggleList(first,true)
+   assert.equal(count('profile'),beforeAdd+1)
+   await saved('coin:hyperliquid',true)
+   await toggleList(third,true)
+   const picker=await p.innerText('.destinations')
+   await screen('watch-destinations')
+   await click('close')
+   await click('watch','coin:hyperliquid')
+   await click('watchChoose','coin:hyperliquid')
+   assert.equal(await p.innerText('.destinations'),picker)
+   await click('close')
+   assert.match(await p.innerText('h1'),/hyperliquid/)
+   await saved('coin:hyperliquid',true)
+   await click('back')
+   assert.equal(count('profile'),beforeAdd+2)
+   assert.equal(profile().watchlist.active,second)
+   assert.equal(profile().watchlist.mode,'stock')
+   assert.equal(await p.inputValue('#search'),'HYPE')
+   assert.deepEqual(profile().watchlist.lists.map(l=>l.token),
+     [['coin:bitcoin','coin:hyperliquid'],['coin:solana'],['coin:hyperliquid']])
+   // Both memberships are outside the active list. Keep the check until the last removal.
+   await saved('coin:hyperliquid',true)
+   await click('watchChoose','coin:hyperliquid')
+   assert(await destination(first).isChecked())
+   assert(await destination(third).isChecked())
+   assert(!await destination(second).isChecked())
+   await p.locator('#createDestination').click()
+   await p.fill('#destinationName',' 科技股 ')
+   await p.press('#destinationName','Enter')
+   await p.waitForSelector('#error:not([hidden])')
+   assert.match(await p.innerText('#error'),/同名/)
+   await click('close')
+   await click('watchChoose','coin:hyperliquid')
+   await toggleList(first,false)
+   await saved('coin:hyperliquid',true)
+   await click('close')
+   await click('watch','coin:hyperliquid')
+   await saved('coin:hyperliquid',true)
+   await click('watchChoose','coin:hyperliquid')
+   await toggleList(third,false)
+   await saved('coin:hyperliquid',false)
+   assert.deepEqual(profile(),existing)
+   await click('close')
+   await click('back')
+   await saved('coin:hyperliquid',false)
+   // Delay the first native write and dismiss during rapid edits to two rows.
+   await add('coin:hyperliquid',third)
+   const beforeMove=count('profile')
+   await click('watchChoose','coin:hyperliquid')
+   await p.evaluate(()=>{
+     const post=window.Luma.post
+     window.Luma.post=(id,op,value)=>{
+       if(op!=='profile')return post(id,op,value)
+       window.Luma.post=post
+       window.finishFirstWrite=()=>post(id,op,value)
+     }
+     const boxes=document.querySelectorAll('.destination input')
+     for(const i of [2,0,0,0])boxes[i].click()
+   })
+   await p.waitForFunction(()=>!!window.finishFirstWrite)
+   assert(await destination(first).isChecked())
+   assert(!await destination(third).isChecked())
+   await p.locator('#modal').click({position:{x:6,y:6}})
+   assert(await p.isHidden('#modal'))
+   assert.equal(count('profile'),beforeMove)
+   await p.evaluate(()=>window.finishFirstWrite())
+   await waitForRequests('profile',beforeMove+4,false)
+   await saved('coin:hyperliquid',true)
+   assert.deepEqual(profile().watchlist.lists.map(l=>l.token),
+     [['coin:bitcoin','coin:hyperliquid'],['coin:solana'],[]])
+   await click('clearQuery')
+   await p.evaluate(()=>{document.activeElement.blur();scrollTo(0,0)})
+
+   // Drag an inactive tab across two neighbours. Previewing or cancelling
+   // never writes the profile, and dropping must not also select the tab.
+   const dragFrom=await center(0),dragTo=await center(2),writes=count('profile')
+   for(const release of ['touchCancel','touchEnd']){
+     await touch('touchStart',...dragFrom)
+     await touch('touchMove',...dragTo)
+     await p.waitForSelector('.watchTabs .dragged')
+     assert.equal(count('profile'),writes)
+     assert(await p.isHidden('#pull'))
+     await touch(release)
+     await p.waitForSelector('.watchTabs .dragged',{state:'detached'})
+   }
+   assert.equal(count('profile'),writes+1)
+   assert.deepEqual(await order(),[second,third,first])
+   await load();await click('market')
+   assert.deepEqual(await order(),[second,third,first])
+   assert.equal(profile().watchlist.active,second)
+   assert.deepEqual(await items(),['stock:NVDA'])
+   await p.mouse.move(...await center(2))
+   await p.mouse.down()
+   await p.mouse.move(...await center(0),{steps:5})
+   await p.mouse.up()
+   await p.waitForSelector('.watchTabs .dragged',{state:'detached'})
+   assert.deepEqual(await order(),[first,second,third])
+   assert.equal(profile().watchlist.active,second)
+   await click('watchTab',third)
+   await lists();await click('watchSelect',second)
+   assert.deepEqual(await items(),['stock:NVDA'])
+   await lists();await click('watchOrder');await click('watchUp','1');await click('close')
+   assert.deepEqual(names(),['長期追蹤','科技股','觀察中'])
+   await lists();await click('watchOrder');await click('watchDown','0');await click('ok')
+   await load();await click('market')
+   assert.deepEqual(names(),['科技股','長期追蹤','觀察中'])
+   assert.equal(profile().watchlist.active,second)
+   assert.deepEqual(await items(),['stock:NVDA'])
+   await lists();await screen('watch-lists')
+   await click('watchRename',third);await saveName('標的 <b> & "ETF"')
+   assert.equal(await tabs.last().locator('b').innerText(),'標的 <b> & "ETF"')
+   const strip=p.getByRole('tablist'),bar=await strip.boundingBox()
+   const y=bar.y+bar.height/2
+   assert(await strip.evaluate(el=>el.scrollWidth>el.clientWidth))
+   await touch('touchStart',bar.x+bar.width-20,y)
+   await touch('touchMove',bar.x+40,y)
+   await touch('touchEnd')
+   await p.waitForFunction(()=>document.querySelector('.watchTabs').scrollLeft>0)
+   assert.deepEqual(await order(),[second,first,third])
+   await load();await click('market')
+   await touch('touchStart',...await center(0))
+   await p.waitForSelector('.watchTabs .dragged')
+   await touch('touchMove',bar.x+bar.width-3,y)
+   await p.waitForFunction(()=>{
+     const el=document.querySelector('.watchTabs')
+     return el.scrollLeft+el.clientWidth>=el.scrollWidth-1
+   })
+   await touch('touchEnd')
+   await p.waitForSelector('.watchTabs .dragged',{state:'detached'})
+   assert.deepEqual(await order(),[first,third,second])
+   assert.equal(profile().watchlist.active,second)
+   assert.deepEqual(await items(),['stock:NVDA'])
+   console.log('PASS: watchlist tabs, keyboard selection, touch and mouse reorder, cancel, overflow scrolling and hold-to-drag')
+   await lists()
+   assert.equal(await p.innerText('[data-action=watchSelect][data-id="'+third+'"] strong'),'標的 <b> & "ETF"')
+   await click('watchDelete',second)
+   assert.match(await p.innerText('#modal'),/科技股[\s\S]*代幣 1 · 股票 1/)
+   await click('close')
+   assert.equal(profile().watchlist.lists.length,3)
+   await click('viewMode','token')
+   assert.deepEqual(await items(),['coin:solana'])
+   await lists();await click('watchDelete',second);await click('ok')
+   assert.deepEqual(await items(),['coin:bitcoin','coin:hyperliquid'])
+   await click('viewMode','stock')
+   assert.deepEqual(await items(),['stock:AAPL'])
+   for(const id of [third,first]){
+     await lists();await click('watchDelete',id);await click('ok')
+   }
+   await load();await click('market')
+   assert.deepEqual(profile().watchlist,{mode:'stock',lists:[],active:''})
+   assert.equal(await tabs.count(),0)
+   assert.deepEqual(await items(),[])
+   assert.equal(await p.locator('.indexIntro small span').count(),7)
+   await p.fill('#search','COST')
+   await click('watch','stock:COST')
+   await click('watchChoose','stock:COST')
+   assert(await p.isDisabled('.destinations [type=submit]'))
+   await p.fill('#destinationName','重新開始')
+   await p.locator('.destinations [type=submit]').click()
+   await destination(first).waitFor()
+   assert(await destination(first).isChecked())
+   await saved('stock:COST',true)
+   await click('close')
+   assert.match(await p.innerText('h1'),/COST/)
+   await click('back');await click('clearQuery')
+   assert.deepEqual(await items(),['stock:COST'])
+   assert.deepEqual(names(),['重新開始'])
+   // "Show more" from search still offers all lists, including partial selections.
+   await p.fill('#search','A')
+   await click('watchAdd','stock');await click('watchBatch')
+   for(const symbol of ['COST','VTI']){
+     await p.fill('#search',symbol)
+     await click('watchPick','stock:'+symbol)
+   }
+   assert.equal(await p.innerText('[data-action=watchBatchAdd]'),'編輯 (2)')
+   await click('watchBatchAdd')
+   assert(await destination(first).evaluate(box=>box.indeterminate))
+   assert(await p.isHidden('.destinations .primary'))
+   await p.locator('#createDestination').click()
+   await p.fill('#destinationName','美股')
+   await p.locator('.destinations [type=submit]').click()
+   await p.locator('.destinations form').waitFor({state:'hidden'})
+   assert.deepEqual(profile().watchlist.lists.map(l=>l.stock),[['stock:COST'],['stock:COST','stock:VTI']])
+   await toggleList(first,true)
+   assert.deepEqual(profile().watchlist.lists[0].stock,['stock:COST','stock:VTI'])
+   await toggleList(first,false)
+   assert.deepEqual(profile().watchlist.lists.map(l=>l.stock),[[],['stock:COST','stock:VTI']])
+   await load();await click('market')
+   await p.fill('#search','VTI')
+   await saved('stock:VTI',true)
+   await click('clearQuery')
+   // The editor only changes the list we came from, even if another holds this ETF.
+   assert.equal(await p.innerText('.watchTools [data-action=watchAdd]'),'編輯')
+   assert.equal(await p.innerText('.empty [data-action=watchAdd]'),'編輯股票')
+   await p.locator('.empty [data-action=watchAdd]').click()
+   assert.match(await p.innerText('h1'),/編輯股票[\s\S]*重新開始/)
+   const emptyStocks=await browseOrder()
+   await p.fill('#search','VTI')
+   await setDirect('stock:VTI')
+   await setDirect('stock:VTI',false)
+   assert.deepEqual(profile().watchlist.lists.map(l=>l.stock),[[],['stock:COST','stock:VTI']])
+   await click('watch','stock:VTI')
+   await saved('stock:VTI',true)
+   await click('back')
+   await setDirect('stock:VTI')
+   await click('watchBatch')
+   const pickState=id=>p.getAttribute('[data-action=watchPick][data-id="'+id+'"]','aria-pressed')
+   assert.equal(await pickState('stock:VTI'),'true')
+   await click('watchPick','stock:VTI')
+   assert.equal(await pickState('stock:VTI'),'false')
+   assert.equal(await p.innerText('[data-action=watchBatchAdd]'),'完成 (1)')
+   await click('watchBatch')
+   await saved('stock:VTI',true)
+   await click('watchBatch')
+   await p.fill('#search','GOOGL')
+   await click('watchPick','stock:GOOGL')
+   await click('watch','stock:GOOGL')
+   await add('stock:GOOGL')
+   await click('back')
+   assert(await p.isDisabled('[data-action=watchBatchAdd]'))
+   assert.equal(await pickState('stock:GOOGL'),'true')
+   assert(await p.isEnabled('[data-action=watchPick][data-id="stock:GOOGL"]'))
+   const beforeBatch=count('profile')
+   for(const symbol of ['COST','MSFT']){
+     await p.fill('#search',symbol)
+     await click('watchPick','stock:'+symbol)
+   }
+   await click('watchBatchAdd')
+   assert(await p.isHidden('#modal'))
+   assert(await p.isHidden('[data-action=watchBatchAdd]'))
+   assert.equal(await p.inputValue('#search'),'MSFT')
+   assert.equal(count('profile'),beforeBatch+1)
+   await saved('stock:MSFT',true)
+   assert.deepEqual(profile().watchlist.lists[0].stock,['stock:VTI','stock:GOOGL','stock:COST','stock:MSFT'])
+   // Mix a removal and addition across searches. Apply once, preserving other lists.
+   const beforeReplace=count('profile')
+   await click('watchBatch')
+   for(const symbol of ['COST','TSM']){
+     await p.fill('#search',symbol)
+     await click('watchPick','stock:'+symbol)
+   }
+   await p.fill('#search','COST')
+   assert.equal(await pickState('stock:COST'),'false')
+   assert.equal(await p.innerText('[data-action=watchBatchAdd]'),'完成 (2)')
+   assert.equal(count('profile'),beforeReplace)
+   await click('watchBatchAdd')
+   assert.equal(count('profile'),beforeReplace+1)
+   assert(await p.isHidden('#modal'))
+   await saved('stock:COST',false)
+   const directStocks=['stock:VTI','stock:GOOGL','stock:MSFT','stock:TSM']
+   assert.deepEqual(profile().watchlist.lists.map(l=>l.stock),[directStocks,['stock:COST','stock:VTI']])
+   await click('clearQuery')
+   assert.deepEqual(await browseOrder(),emptyStocks)
+   await click('back')
+   assert.deepEqual(await items(),directStocks)
+   await click('watchAdd')
+   assert.deepEqual((await browseOrder()).slice(0,directStocks.length),directStocks)
+   await click('back')
+   await load();await click('market')
+   assert.deepEqual(await items(),directStocks)
+   assert.deepEqual({...profile(),watchlist:null},initial)
+   assert.equal(count('query'),rpc)
+   assert.deepEqual(errors,[])
+   console.log('PASS: named watchlists, migration, rename, ordering, independent contents, cancel, deletion and restart')
+ }
+ // Liquidity notifications use every stock list, even on a token-mode launch
+ // with an empty wallet and no consent to send equity tickers.
+ {
+   const rpc=count('query'),initial=quoteStarts,urls=[]
+   const quotes=JSON.parse(text('tests/fixtures/jupiter-stock.json'))
+   const [spcx,nvda,ondo]=Object.keys(quotes)
+   const lists=[{id:'one',name:'First',token:[],stock:['stock:SPCX']},
+     {id:'two',name:'Private',token:[],stock:['stock:NVDA','stock:SPCX']}]
+   const profile={raw:'fiat: [TWD]\nsolana:\n  addresses: []\n  tokens: {}\n',rows:[],holdings:{},approvals:{},costs:{},
+     sync:{},dates:{},online:false,watchlist:{mode:'token',active:'one',lists}}
+   store.profile=JSON.stringify(profile)
+   store.prices='{}'
+   // SPCX already trades. NVDAx has zero liquidity, NVDAon has no quote.
+   let response={[spcx]:quotes[spcx],[nvda]:{...quotes[nvda],liquidity:0}}
+   let pools=[]
+   marketReply=url=>{
+     urls.push(url)
+     if(url.includes('jup.ag'))return response
+     if(url.includes('dexscreener.com'))return pools
+     throw Error('Unexpected price '+url)
+   }
+   await p.evaluate(()=>{localStorage.launchQuotes='on';localStorage.theme='light'})
+   await p.setViewportSize({width:360,height:800})
+   const idle=async()=>p.waitForSelector('#quoteDock',{state:'hidden'})
+   await launch()
+   await click('notifications')
+   await click('routePrices')
+   assert.match(await p.innerText('#modal'),/Jupiter[\s\S]*自選清單/)
+   await click('close')
+   assert.equal(quoteStarts,initial)
+   await click('routePrices');await click('ok')
+   await p.waitForSelector('[data-action=liquidityRefresh]')
+   await idle()
+   assert.equal(await p.locator('.liquidityItem').count(),0)
+   assert.match(await p.innerText('#main'),/原本沒有流動性的代幣首次可交易時通知一次/)
+   assert.match(await p.innerText('#main'),/目前沒有新通知/)
+   await screen('liquidity-baseline')
+   assert.equal(urls.length,3)
+   const ids=new URL(urls.find(u=>u.includes('jup.ag'))).searchParams.get('ids').split(',')
+   assert(ids.includes(spcx)&&ids.includes(nvda)&&ids.includes(ondo))
+   assert.equal(ids.length,new Set(ids).size)
+   assert(!urls.some(u=>/Private|NVDA|SPCX|yahoo|coingecko/.test(u)))
+   await click('back')
+   assert(!await p.isVisible('.bell b'))
+   response=quotes
+   await launch();await idle()
+   assert.equal(quoteStarts,initial+2)
+   assert.equal(await p.innerText('.bell b'),'2')
+   await screen('liquidity-bell')
+   await click('market')
+   assert.equal(await p.innerText('.bell b'),'2')
+   await click('notifications')
+   assert.equal(await p.locator('.liquidityTag').count(),2)
+   assert.equal(await p.locator('.liquidityItem').count(),2)
+   assert(!await p.isVisible('[data-id="USD:solana:'+spcx+'"]'))
+   await screen('liquidity-notifications')
+   await click('liquidityDetail','USD:solana:'+nvda)
+   assert((await p.innerText('#modal')).includes(nvda))
+   assert.match(await p.innerText('#modal'),/NVDA[\s\S]*xStocks[\s\S]*2,670,602.27[\s\S]*136.45[\s\S]*Jupiter/)
+   await screen('liquidity-detail')
+   await click('close');await click('back')
+   assert(!await p.isVisible('.bell b'))
+   assert(JSON.parse(store.prices).liquidity['USD:solana:'+nvda].read)
+   // Neither an existing market nor a previously alerted one can re-arm.
+   await launch();await idle()
+   assert.equal(quoteStarts,initial+3)
+   assert(!await p.isVisible('.bell b'))
+   response={[nvda]:quotes[nvda],[ondo]:{usdPrice:10,liquidity:0}}
+   await launch();await idle()
+   await click('notifications')
+   assert.equal(await p.locator('.liquidityItem').count(),1)
+   response=quotes
+   await launch();await idle()
+   assert(!await p.isVisible('.bell b'))
+   await click('market')
+   assert(!await p.isVisible('.bell b'))
+   await click('notifications')
+   assert.equal(await p.locator('.liquidityTag').count(),0)
+   assert.equal(await p.locator('.liquidityItem').count(),1)
+   await p.setViewportSize({width:320,height:740})
+   await screen('liquidity-narrow')
+   // The dock is hidden briefly while the native service starts. The
+   // refresh button only returns when the inbox has applied the result.
+   const recheck=async()=>{
+     await click('liquidityRefresh')
+     await p.waitForSelector('[data-action=liquidityRefresh]')
+   }
+   response={...quotes,[ondo]:{usdPrice:105}}
+   await recheck()
+   assert.match(await p.innerText('.liquidityStatus'),/部分查詢失敗.*1\/10/)
+   assert.match(await p.innerText('.liquidityError'),/Solana.*Jupiter[\s\S]*缺少有效的流動性資料[\s\S]*NVDAon/)
+   assert.doesNotMatch(await p.innerText('.liquidityError'),/NVDAx|SPCX/)
+   assert.match(await p.innerText('.liquidityItem'),/NVDAx/)
+   await screen('liquidity-partial')
+   response={}
+   await recheck()
+   assert.equal(await p.locator('.liquidityError').count(),0)
+   assert.match(await p.innerText('#main'),/目前沒有新通知/)
+   assert.equal(await p.locator('.liquidityItem').count(),0)
+   response=quotes
+   await recheck()
+   assert.equal(await p.locator('.liquidityItem').count(),0)
+   response={status:429,retryAfterMs:60000}
+   await recheck()
+   assert.match(await p.innerText('.liquidityStatus'),/部分查詢失敗.*4\/10/)
+   assert.equal(await p.locator('.liquidityError').count(),1)
+   assert.match(await p.innerText('.liquidityError'),/HTTP 429.*限制查詢[\s\S]*後可重試/)
+   assert.equal(await p.locator('.liquiditySymbols bdi').count(),4)
+   assert.match(await p.innerText('#main'),/已完成的查詢/)
+   await screen('liquidity-retry')
+   pools={error:'unexpected payload'}
+   await recheck()
+   assert.match(await p.innerText('.liquidityStatus'),/全部查詢失敗.*10\/10/)
+   assert.equal(await p.locator('.liquidityError').count(),3)
+   for(const chain of ['Ethereum','Arbitrum']){
+     const group=p.locator('.liquidityError').filter({hasText:chain})
+     assert.match(await group.innerText(),/DEX Screener[\s\S]*回應格式錯誤/)
+   }
+   assert.doesNotMatch(await p.innerText('#main'),/unexpected payload|沒有新通知/)
+   await screen('liquidity-errors')
+   await click('back')
+   assert(!await p.isVisible('.bell b'))
+   const starts=quoteStarts
+   await p.evaluate(()=>{localStorage.launchQuotes='off'})
+   await launch()
+   assert.equal(quoteStarts,starts)
+   await click('notifications')
+   assert.equal(await p.locator('.liquidityError').count(),3)
+   await click('launchQuotes')
+   assert.match(await p.innerText('.liquiditySchedule'),/每次啟動/)
+   store.profile=JSON.stringify({...JSON.parse(store.profile),watchlist:{mode:'token',lists:[],active:''}})
+   await launch();await click('notifications')
+   assert.equal(quoteStarts,starts)
+   assert.match(await p.innerText('#main'),/將股票加入自選清單/)
+   assert.deepEqual(errors,[])
+   assert.equal(count('query'),rpc)
+   console.log('PASS: liquidity consent, silent baseline, multiple lists, one-time alerts, partial and full errors, retries and empty lists')
+ }
  {
  // 14:35 Taipei. A price just before the cutoff, a midnight price, and
  // today's last quote must produce different comparisons for each preset.

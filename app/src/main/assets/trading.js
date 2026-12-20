@@ -1,3 +1,5 @@
+import {BasketDesk} from './basket-desk.js'
+import {nextOrder,nextLeg,strategies,capPurchases} from './basket-orders.js'
 import {call} from './bridge.js'
 import {Wallets,SolanaMobileWalletAdapter,hotWallets,walletRoute,walletError} from './wallet-session.js'
 import {Jupiter,quoteSwap,solBalance,mintInfo,searchTokens,triggerTerms,solStatus} from './jupiter.js'
@@ -15,13 +17,15 @@ const unique=rows=>[...new Map(rows.map(a=>[a.id,a])).values()]
 const errorText=err=>err?.code===4001||err?.code===5000?t('已在錢包拒絕。','Request rejected in wallet.'):
   err instanceof Error&&!(err instanceof TypeError)?err.message.slice(0,250):t('請求失敗，請確認連線與錢包權限。','Request failed. Check connection and wallet permissions.')
 const query=selector=>document.querySelector('.desk '+selector)
-const receiptStatus=r=>r.updated?t('已修改委託','Order updated'):r.failed?t('交易失敗','Failed')+(r.code?' · '+r.code:''):r.pending?t('等待確認','Pending confirmation'):t('已確認','Confirmed')
+const receiptStatus=r=>r.updated?t('已修改委託','Order updated'):r.failed?t('交易失敗','Failed')+(r.code?' · '+r.code:''):r.pending?t('等待確認','Pending confirmation'):
+  r.unverified?t('存款已確認，排程待核對','Deposit confirmed, check schedule'):t('已確認','Confirmed')
 
 export class TradingDesk {
-  constructor({active,repaint,getAssets,api=apiBridge(call),webWallet}){
+  constructor({active,repaint,getAssets,getPortfolios=()=>[],api=apiBridge(call),webWallet}){
     this.active=active
     this.repaint=repaint
     this.getAssets=getAssets
+    this.getPortfolios=getPortfolios
     this.api=jupiterLimits(api)
     this.options={}
     this.generation=0
@@ -31,6 +35,7 @@ export class TradingDesk {
     this.solAssets=[...mints]
     this.receipts=[]
     this.config={}
+    this.baskets=new BasketDesk(this)
     this.reset(SOL)
     document.addEventListener('click',event=>{
       const button=event.target.closest('.desk button[data-desk]')
@@ -39,6 +44,7 @@ export class TradingDesk {
     document.addEventListener('input',event=>{
       const node=event.target,k=node.dataset.field
       if(!k||!active()||this.task)return
+      if(k.startsWith('basket')||k.startsWith('weight:'))return this.baskets.input(k,node.value)
       if(k==='search'){
         this.search=node.value
         query('#tokenResults').innerHTML=pickerRows(this)
@@ -62,6 +68,7 @@ export class TradingDesk {
     document.addEventListener('change',event=>{
       const k=event.target.dataset.choice
       if(k&&active()&&!this.task){
+        if(k==='basketBps')return this.baskets.input(k,event.target.value)
         this.f[k]=event.target.value
         this.history=this.quote=null
         this.paint()
@@ -74,15 +81,20 @@ export class TradingDesk {
   get output(){return this.f.side==='buy'?this.f.base:this.f.quote}
   reset(chain){
     this.f=defaults(chain)
-    this.section='ticket'
+    this.section=chain===SOL?'basket':'ticket'
     this.clear()
   }
   clear(){
+    this.endBatch()
     this.balance=this.history=this.quote=this.plan=null
     this.notice=''
     this.screen=this.error=''
     this.cancelRow=this.editRow=this.edit=null
     this.resume=null
+  }
+  endBatch(){
+    if(this.batch?.legs.some(l=>l.receipt)||this.batch?.stopped)this.baskets.draft.amount=''
+    this.batch=null
   }
   lost(){
     this.generation++
@@ -98,19 +110,23 @@ export class TradingDesk {
   disconnect(reset=true){
     this.pairToken=null
     this.wallets.disconnect()
-    if(reset)this.reset(SOL)
+    if(reset){this.baskets.reset();this.reset(SOL)}
     else this.clear()
     this.receipts=[]
     this.solAssets=[...mints]
   }
-  enter(asset,orders=false){
+  enter(asset,orders=false,portfolio){
     if(this.task)return
-    if(orders){
+    if(portfolio){
+      this.reset(SOL)
+      this.baskets.useTracked(portfolio)
+    }else if(orders){
       this.reset(OSMO)
       this.section='orders'
     }else if(asset){
       const sol=asset.chain==='solana'
       this.reset(sol?SOL:OSMO)
+      this.section='ticket'
       if(asset.mint==='@native')return
       const a=(sol?this.solAssets:osmoAssets).find(v=>v.id===asset.mint)
       if(a)this.choose('base',a)
@@ -125,6 +141,7 @@ export class TradingDesk {
   }
   render(){
     clearTimeout(this.countdown)
+    this.baskets.translate()
     if(this.screen==='review')this.countdown=setTimeout(()=>this.tick(),0)
     return tradeView(this)
   }
@@ -146,14 +163,17 @@ export class TradingDesk {
     if(this.screen==='pair'){this.pairToken=null;this.wallets.abort()}
     if(this.screen==='walletInfo'){this.screen='connect';this.error='';this.paint();return true}
     if(this.screen==='custom'){this.screen='settings';this.error='';this.paint();return true}
-    this.screen=this.error=''
+    if(this.screen==='batch')this.endBatch()
+    const previous={basketImport:'basketPaste',basketReplace:'basketSave',basketDelete:'basketLibrary',basketPaste:'basketLibrary'}
+    this.screen=this.batch?'batch':previous[this.screen]||''
+    this.error=this.notice=''
     this.cancelRow=this.editRow=this.edit=null
     this.resume=this.plan=null
     this.paint(true)
     return true
   }
   leave(){
-    if(!this.task&&this.screen){this.back();this.screen=''}
+    if(!this.task&&this.screen){this.back();this.screen='';this.endBatch()}
   }
   filtered(){
     const list=this.sol?this.solAssets:unique([...coins,...osmoAssets])
@@ -161,9 +181,12 @@ export class TradingDesk {
     const match=this.search.toLowerCase().trim()
     const assets=tracked.map(a=>list.find(b=>b.id===a.mint)||(this.sol&&solKey(a.mint)?
       {symbol:a.symbol,id:a.mint,stock:a.stock,custom:true}:null)).filter(Boolean)
-    return unique([...assets,...list]).filter(a=>a.symbol.toLowerCase().includes(match)||a.id.toLowerCase().includes(match))
+    return unique([...assets,...list])
+      .filter(a=>this.selection!=='basket'||a.id!==mints[1].id&&!this.baskets.draft.rows.some(r=>r.asset.id===a.id))
+      .filter(a=>a.symbol.toLowerCase().includes(match)||a.id.toLowerCase().includes(match))
   }
   choose(k,a){
+    if(k==='basket')return this.baskets.add(a)
     const f=this.f
     if(k==='fund'){
       f.path='local'
@@ -265,8 +288,19 @@ export class TradingDesk {
     this.plan={...plan,wallet,label,ids,side,till:plan.till||Date.now()+60000}
     this.screen='review'
   }
-  async prepareOrder(){
-    const f={...this.f},wallet=this.wallet
+  async prepareLeg(){
+    const batch=this.batch
+    const f=await nextOrder(this.api,batch,this.wallet)
+    check(this.batch===batch)
+    await this.prepareOrder(f)
+    if(this.screen!=='review')return
+    const leg=nextLeg(batch)
+    this.plan.leg=leg
+    this.plan.label=strategies()[batch.mode]+' · '+(batch.legs.indexOf(leg)+1)+'/'+batch.legs.length+' · '+this.plan.label
+    this.plan.lines.unshift([t('投資組合','Portfolio'),batch.name])
+  }
+  async prepareOrder(form=this.f){
+    const f={...form},wallet=this.wallet
     check(wallet)
     await this.resolve(f.base)
     await this.resolve(f.quote)
@@ -274,13 +308,16 @@ export class TradingDesk {
     if(this.sol&&['trigger','dca'].includes(f.mode)&&!this.jup.auth){
       triggerTerms(x,f)
       wallet.valid()
-      return this.auth(()=>this.prepareOrder())
+      return this.auth(()=>this.batch?this.prepareLeg():this.prepareOrder())
     }
     const label=(x.buy?t('買入','Buy'):t('賣出','Sell'))+' '+x.base.symbol+' · '+modes()[x.mode]
     let plan
     if(this.sol){
-      this.balance=await solBalance(this.api,wallet.account,x.input)
-      check(this.balance>=x.amount,t('已連結錢包的可用餘額不足。','Insufficient connected wallet balance.'))
+      const balance=await solBalance(this.api,wallet.account,x.input)
+      wallet.valid()
+      const reserve=this.batch?.mode==='rebalance'&&x.buy?this.batch.initial:0n
+      if(!this.batch)this.balance=balance
+      check(balance>=x.amount+reserve,t('已連結錢包的可用餘額不足。','Insufficient connected wallet balance.'))
       plan=await this.jup.prepare(x,f)
     }else{
       const order=await osmoOrder(this.api,x,f.price,wallet.account)
@@ -324,14 +361,31 @@ export class TradingDesk {
     const plan=this.plan
     check(plan&&this.screen==='review')
     this.plan=null
-    this.screen=''
+    this.screen=plan.leg?'batch':''
     this.history=this.quote=this.balance=null
     check(Date.now()<plan.till,t('報價已過期，請重新預覽。','Quote expired. Preview again.'))
     plan.wallet.valid()
-    const r=await plan.send()
+    const batch=this.batch
+    if(plan.leg)check(batch&&nextLeg(batch)===plan.leg&&!plan.leg.receipt)
+    let r
+    try{r=await plan.send()}
+    catch(e){
+      if(plan.leg&&e.unknown)batch.stopped=true
+      throw e
+    }
     if(this.sessions.get(plan.wallet.chain)!==plan.wallet)return
-    this.receipts.unshift({...r,label:nameOf(r.chain)+' · '+plan.label,status:receiptStatus(r)})
+    // A confirmed deposit alone is not evidence of a scheduled DCA order.
+    if(plan.leg&&batch.mode==='dca'&&!r.order&&!r.failed)r.unverified=true
+    const receipt={...r,label:nameOf(r.chain)+' · '+plan.label,status:receiptStatus(r)}
+    this.receipts.unshift(receipt)
     this.receipts.length=Math.min(this.receipts.length,25)
+    if(plan.leg){
+      plan.leg.receipt=receipt
+      plan.leg.minimum=plan.minimum
+      if(batch.mode==='dca')this.f.kind='dca'
+      capPurchases(batch)
+      return
+    }
     if(this.section==='ticket'&&this.sol&&this.f.mode!=='market')this.f.kind=this.f.mode
     this.f.amount=this.f.fundAmount=''
     this.screen='result'
@@ -342,6 +396,11 @@ export class TradingDesk {
     const colon=id.indexOf(':'),k=colon<0?id:id.slice(0,colon),v=colon<0?'':id.slice(colon+1)
     const f=this.f,working=t('正在核對資料…','Verifying details…')
     const approving=t('等待錢包簽署，完成後請返回 Luma。','Waiting for signature. Return to Luma after signing.')
+    if(k.startsWith('basket')){
+      try{await this.baskets.action(k,v)}
+      catch(e){this.error=errorText(e);this.paint(true)}
+      return
+    }
     switch(k){
       case 'return':return this.back()
       case 'chain':if(v!==f.chain)this.reset(v);break
@@ -450,7 +509,7 @@ export class TradingDesk {
       case 'authenticate':return this.run(approving,async()=>{
         const resume=this.resume
         await this.jup.authenticate()
-        this.screen=''
+        this.screen=this.batch?'batch':''
         this.resume=null
         await resume()
       })
@@ -460,7 +519,9 @@ export class TradingDesk {
         const r=this.receipts[Number(v)]
         check(r?.pending)
         const result=await (r.chain===SOL?solStatus(this.api,r.id):cosmosStatus(this.api,r.chain,r.id))
-        Object.assign(r,result,{status:receiptStatus(result)})
+        Object.assign(r,result)
+        r.status=receiptStatus(r)
+        if(this.batch)capPurchases(this.batch)
       })
       case 'edit':{
         const row=this.editRow=this.history.orders[Number(v)]

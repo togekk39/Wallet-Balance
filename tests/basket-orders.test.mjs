@@ -1,0 +1,212 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {SOL,OSMO,mints,ticket} from '../app/src/main/assets/trade-core.js'
+import {triggerTerms} from '../app/src/main/assets/jupiter.js'
+import {buildBatch,nextLeg,nextOrder,capPurchases} from '../app/src/main/assets/basket-orders.js'
+
+const [sol,usdc,usdt,jup,,stock]=mints
+const rows=[jup,sol,stock,usdt].map(({id,symbol,stock})=>({asset:{id,symbol,stock},weight:'25'}))
+const draft={name:'Mix',rows,mode:'invest',amount:'40',bps:'50'}
+const dca={...draft,mode:'dca',count:'3',interval:'10080',start:''}
+const rebalance={...draft,mode:'rebalance'}
+
+function fixture(){
+  const owner='11111111111111111111111111111111'
+  const wallet={account:owner,chain:SOL,methods:['solana_signMessage','solana_signTransaction'],valid(){}}
+  const balances=new Map([[usdc.id,150000000n],[sol.id,200000000n],[stock.id,100000000n]])
+  const calls=[],quotes=[]
+  const reply=value=>({id:1,result:{value}})
+  async function api(service,path,body){
+    calls.push(body?.method||path)
+    if(service==='jup'){
+      assert.match(path,/^\/swap\/v2\/order\?/)
+      const q=new URLSearchParams(path.split('?')[1])
+      assert.equal(q.has('taker'),false)
+      const outputMint=q.get('outputMint')
+      const inputMint=q.get('inputMint'),inAmount=q.get('amount')
+      quotes.push([inputMint,inAmount,outputMint])
+      return {inputMint,inAmount,outputMint,swapMode:'ExactIn',
+        outAmount:'50000000',otherAmountThreshold:'49750000',slippageBps:50}
+    }
+    assert.equal(service,'solana')
+    const [key,params]=body.params
+    if(body.method==='getAccountInfo'){
+      const extensions=key===stock.id?[{extension:'scaledUiAmountConfig',state:{multiplier:'2'}}]:[]
+      const info={isInitialized:true,decimals:mints.find(a=>a.id===key).d,extensions}
+      return reply({owner:'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',data:{parsed:{type:'mint',info}}})
+    }
+    assert.equal(key,owner)
+    if(body.method==='getBalance')return reply(Number(balances.get(sol.id)))
+    assert.equal(body.method,'getTokenAccountsByOwner')
+    const {mint}=params,decimals=mints.find(a=>a.id===mint).d
+    const entry=(amount,state)=>({account:{data:{parsed:{info:{
+      owner,mint,state,tokenAmount:{amount:String(amount),decimals}
+    }}}}})
+    return reply([entry(balances.get(mint)||0n,'initialized'),entry(999999999n,'frozen')])
+  }
+  return {wallet,api,calls,quotes,balances}
+}
+
+test('invalid DCA schedules, budgets and missing signing capabilities fail before any request',async()=>{
+  const {api,wallet,calls}=fixture()
+  for(const patch of [{count:'1'},{count:'100001'},{interval:'0'},{interval:'1.1'},{interval:'525601'},
+    {start:'invalid'},{start:'2020-01-01T00:00Z'},{start:new Date(Date.now()+31*86400000).toISOString()},
+    {amount:'39'},{bps:'501'},{mode:'unknown'}])
+    await assert.rejects(buildBatch(api,wallet,{...dca,...patch}))
+  await assert.rejects(buildBatch(api,{...wallet,methods:['solana_signTransaction']},dca))
+  await assert.rejects(buildBatch(api,{...wallet,chain:OSMO},draft))
+  assert.deepEqual(calls,[])
+})
+
+test('the entire DCA budget must be available before planning and each order gets the same schedule',async()=>{
+  const {api,wallet,balances,calls}=fixture()
+  balances.set(usdc.id,119999999n)
+  await assert.rejects(buildBatch(api,wallet,dca))
+  assert.deepEqual(calls,['getTokenAccountsByOwner'])
+  balances.set(usdc.id,120000000n)
+  const start=new Date(Date.now()+86400000).toISOString()
+  const batch=await buildBatch(api,wallet,{...dca,start})
+  assert.equal(batch.total,120000000n)
+  assert.equal(batch.perRound,40000000n)
+  for(const {asset} of rows){
+    const order=await nextOrder(api,batch,wallet)
+    const terms=triggerTerms(ticket(order),order).body
+    assert.deepEqual(terms,{inputMint:usdc.id,outputMint:asset.id,inputAmount:'30000000',
+      orderType:'time_based',orderCount:3,intervalSeconds:604800,beginFillAt:start})
+    nextLeg(batch).receipt={id:asset.symbol}
+    balances.set(usdc.id,balances.get(usdc.id)-30000000n)
+  }
+  assert.equal(nextLeg(batch),undefined)
+  await assert.rejects(nextOrder(api,batch,wallet))
+  assert(!calls.some(path=>path.startsWith('/')))
+})
+
+test('a market top-up reserves every remaining buy and checks the session again after balance reads',async()=>{
+  const {wallet,api,balances}=fixture()
+  const batch=await buildBatch(api,wallet,draft)
+  const first=await nextOrder(api,batch,wallet)
+  assert.equal(first.mode,'market')
+  assert.equal(ticket(first).amount,10000000n)
+  nextLeg(batch).receipt={id:'first'}
+  balances.set(usdc.id,29999999n)
+  await assert.rejects(nextOrder(api,batch,wallet))
+  balances.set(usdc.id,30000000n)
+  assert.equal((await nextOrder(api,batch,wallet)).base.id,sol.id)
+  const disconnect=async(...args)=>{
+    const reply=await api(...args)
+    wallet.valid=()=>{throw Error('Disconnected')}
+    return reply
+  }
+  await assert.rejects(nextOrder(disconnect,batch,wallet),/Disconnected/)
+})
+
+test('expired, stopped, pending and failed plans cannot advance or move to another wallet session',async()=>{
+  const {api,wallet,calls}=fixture()
+  const batch=await buildBatch(api,wallet,draft)
+  const before=calls.length
+  await assert.rejects(nextOrder(api,batch,{...wallet}))
+  await assert.rejects(nextOrder(api,{...batch,created:Date.now()-15*60000},wallet))
+  await assert.rejects(nextOrder(api,{...batch,stopped:true},wallet))
+  for(const receipt of [{pending:true},{failed:true}]){
+    batch.legs[0].receipt=receipt
+    assert.equal(nextLeg(batch),batch.legs[0])
+    await assert.rejects(nextOrder(api,batch,wallet))
+  }
+  assert.equal(calls.length,before)
+})
+
+test('rebalance values only spendable wallet holdings using raw token units and owner-free quotes',async()=>{
+  const {api,wallet,quotes}=fixture()
+  const stale=rows.map(row=>({...row,balance:777n,value:999n}))
+  const batch=await buildBatch(api,wallet,{...rebalance,rows:stale})
+  assert.deepEqual(quotes,[
+    [sol.id,'200000000',usdc.id],[stock.id,'100000000',usdc.id],
+    [sol.id,'100000000',usdc.id],[stock.id,'50000000',usdc.id],
+    [usdc.id,'25000000',jup.id],[usdc.id,'25000000',usdt.id]
+  ])
+  assert.equal(batch.total,100000000n)
+  assert.equal(batch.initial,150000000n)
+  assert.deepEqual(batch.positions.map(p=>p.value),[0n,50000000n,50000000n,0n])
+  assert.deepEqual(batch.legs.map(l=>[l.asset.id,l.side,l.amount]),[
+    [sol.id,'sell',100000000n],[stock.id,'sell',50000000n],[jup.id,'buy',25000000n],[usdt.id,'buy',25000000n]
+  ])
+  assert.equal(batch.legs[1].asset.multiplier,2n*10n**18n)
+  assert.equal(rows[2].asset.multiplier,undefined)
+  assert.equal((await nextOrder(api,batch,wallet)).amount,'0.1')
+})
+
+test('missing valuation or a mismatched mint precision blocks the entire batch',async()=>{
+  const {api,wallet}=fixture()
+  const unavailable=(service,...args)=>service==='jup'?{error:'no route'}:api(service,...args)
+  await assert.rejects(buildBatch(unavailable,wallet,rebalance),/SOL/)
+  const wrong=rows.map(row=>row.asset.id===stock.id?{...row,asset:{...row.asset,d:9}}:row)
+  await assert.rejects(buildBatch(api,wallet,{...draft,rows:wrong}),/NVDAx/)
+})
+
+test('rebalance waits for all sales, prorates confirmed minima once and protects existing USDC',async()=>{
+  const {api,wallet,balances}=fixture()
+  const batch=await buildBatch(api,wallet,rebalance)
+  const [a,b,c,d]=batch.legs
+  a.minimum=24500001n
+  a.receipt={id:'a'}
+  b.minimum=24500000n
+  capPurchases(batch)
+  assert.equal((await nextOrder(api,batch,wallet)).amount,'0.5')
+  for(const receipt of [{pending:true},{failed:true}]){
+    b.receipt=receipt
+    capPurchases(batch)
+    assert(!batch.capped)
+    assert.equal(c.amount,25000000n)
+    await assert.rejects(nextOrder(api,batch,wallet))
+  }
+  b.receipt={id:'b'}
+  balances.set(usdc.id,batch.initial+50000000n)
+  await assert.rejects(nextOrder(api,batch,wallet)) // even enough cash cannot bypass the cap
+  capPurchases(batch)
+  assert.equal(batch.capped,true)
+  assert.deepEqual([c.amount,d.amount],[24500001n,24500000n])
+  balances.set(usdc.id,batch.initial+49000000n)
+  await assert.rejects(nextOrder(api,batch,wallet))
+  balances.set(usdc.id,batch.initial+49000001n)
+  assert.equal((await nextOrder(api,batch,wallet)).amount,'24.500001')
+  c.receipt={id:'c'}
+  capPurchases(batch)
+  balances.set(usdc.id,batch.initial+24500000n)
+  assert.equal((await nextOrder(api,batch,wallet)).amount,'24.5')
+})
+
+test('favorable sale prices never expand the purchases beyond the reviewed plan',async()=>{
+  const {api,wallet,balances}=fixture()
+  const batch=await buildBatch(api,wallet,rebalance)
+  for(const leg of batch.legs.filter(l=>l.side==='sell')){
+    leg.receipt={id:leg.asset.symbol}
+    leg.minimum=27000000n
+  }
+  balances.set(usdc.id,batch.initial+54000000n)
+  capPurchases(batch)
+  assert.equal((await nextOrder(api,batch,wallet)).amount,'25')
+})
+
+test('a cap smaller than the number of purchases skips zero-amount legs without resubmitting any',async()=>{
+  const {api,wallet,balances}=fixture()
+  balances.set(sol.id,0n)
+  const batch=await buildBatch(api,wallet,rebalance)
+  const [sale,first,...rest]=batch.legs
+  sale.minimum=1n
+  sale.receipt={id:'confirmed'}
+  balances.set(usdc.id,batch.initial+1n)
+  capPurchases(batch)
+  assert.equal((await nextOrder(api,batch,wallet)).amount,'0.000001')
+  assert.equal(rest.length,2)
+  assert(rest.every(l=>l.skipped&&l.amount===0n))
+  first.receipt={id:'confirmed-buy'}
+  assert.equal(nextLeg(batch),undefined)
+  await assert.rejects(nextOrder(api,batch,wallet))
+})
+
+test('a missing buy route for an empty target blocks sales before any wallet approval',async()=>{
+  const {api,wallet}=fixture()
+  const blocked=(service,path,...args)=>service==='jup'&&path.includes('outputMint='+jup.id)?
+    {error:'unavailable'}:api(service,path,...args)
+  await assert.rejects(buildBatch(blocked,wallet,rebalance),/JUP/)
+})

@@ -2,6 +2,7 @@
 // the selected state can add a tint without filling the spaces between lines.
 const paths={
   trade:'M3 7h17l-4-4m5 14H4l4 4M3 7l4 4m14 6-4-4',
+  bell:'M5.5 10a6.5 6.5 0 0 1 13 0c0 3.6 1 5 2 6.2.6.8.1 1.8-.9 1.8H4.4c-1 0-1.5-1-.9-1.8 1-1.2 2-2.6 2-6.2ZM12 2v1.5M9.7 21a3.6 3.6 0 0 0 4.6 0',
   globe:'M22 12A10 10 0 1 1 2 12a10 10 0 1 1 20 0ZM2 12h20M12 2C6 7 6 17 12 22C18 17 18 7 12 2Z',
   home:'M3 10.7q0-1.2 1-2L10.4 3q1.6-1.3 3.2 0L20 8.7q1 .8 1 2V18q0 3-3 3H6q-3 0-3-3ZM9.5 16.8h5',
   market:'M3 10q0-1 1-1h2q1 0 1 1v6q0 1-1 1H4q-1 0-1-1Zm2-4v3m0 8v3M10 6q0-1 1-1h2q1 0 1 1v6q0 1-1 1h-2q-1 0-1-1Zm2-4v3m0 8v3M17 13q0-1 1-1h2q1 0 1 1v4q0 1-1 1h-2q-1 0-1-1Zm2-4v3m0 6v3',
@@ -24,6 +25,7 @@ const paths={
   hide:'M3 3l18 18M9 5.5q8-2.2 13 6.5-1.1 2.4-3 4M6 7a15 15 0 0 0-4 5q5.3 9.3 14.4 6.1M10 10a3 3 0 0 0 4 4',
   right:'m9.5 6 6 6-6 6',down:'m6 9 6 6 6-6',back:'M20 12H4m7-7-7 7 7 7',
   sort:'M7 20V4m-4 4 4-4 4 4m6-4v16m-4-4 4 4 4-4',
+  grip:'M4 7h16M4 12h16M4 17h16',
   up:'M5.5 18.5 18.5 5.5m-11 0h11v11',fall:'M5.5 5.5l13 13m-11 0h11v-11',
   close:'M5.5 5.5l13 13m-13 0 13-13',more:'M5 12h.25M12 12h.25M19 12h.25',
   minus:'M5 12h14',
@@ -75,7 +77,7 @@ export function logoKey(asset){
   if(['STRC','STRD','STRF','STRK'].includes(ticker))ticker='MSTR'
   return 'S-'+ticker
 }
-export function mark(asset){
+export function mark(asset,download=true){
   const key=logoKey(asset)
   const symbol=typeof asset==='string'?asset:asset.symbol
   const id=String(asset.coingecko||'').toLowerCase()
@@ -87,7 +89,7 @@ export function mark(asset){
   let hash=0
   for(let i=0;i<symbol.length;i++)hash=(hash*31+symbol.charCodeAt(i))>>>0
   const body=src?'<img alt="" src="'+src+'">':'<span>'+esc(Array.from(symbol).slice(0,3).join(''))+'</span>'
-  const lazy=index[key]?' data-logo="'+esc(key)+'"':''
+  const lazy=download&&index[key]?' data-logo="'+esc(key)+'"':''
   return '<span class="mark'+(src?' hasLogo':'')+'" aria-hidden="true"'+lazy+
     ' style="--monogram:'+palette[hash%palette.length]+'">'+body+badge+'</span>'
 }

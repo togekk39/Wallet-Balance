@@ -1,30 +1,13 @@
 import {esc as e,icon,mark} from './icons.js'
+import {button,note,section,bar,field,select,facts,idCard,main,tokenMark} from './trade-controls.js'
+import {basketForm,basketPanel,basketTitles} from './basket-view.js'
 import {hotWallets,walletRoute} from './wallet-session.js'
 import {SOL,OSMO,t,qr,short,units,coins,osmoAssets} from './trade-core.js'
 
 export const oneKeySite='https://togekk39.github.io/Wallet-Balance/'
-const button=(id,html,cls='',label='',extra='')=>`<button type="button" data-desk="${e(id)}" class="${cls}" ${label?'aria-label="'+e(label)+'"':''} ${extra}>${html}</button>`
-const note=msg=>`<p class="note">${e(msg)}</p>`
-const section=(label,right='')=>`<div class="heading"><h2>${e(label)}</h2>${right}</div>`
-const bar=(k,items,active,cls='',extra='')=>`<div class="deskBar ${cls}">${items.map(([id,title])=>button(k+':'+id,title,id===active?'on':'','','aria-pressed="'+(id===active)+'"')).join('')}${extra}</div>`
-const field=(label,k,value='',unit='',placeholder='0.00',type='text',mode='decimal')=>
-  `<label class="deskField"><span>${e(label)}</span><span class="deskBox"><input data-field="${k}" autocomplete="off" spellcheck="false" type="${type}" inputmode="${mode}" placeholder="${e(placeholder)}" value="${e(value)}" maxlength="${k==='key'?512:128}">${unit?'<b>'+e(unit)+'</b>':''}</span></label>`
-function select(k,value,items,label){
-  return `<label class="deskSelect">${label?'<span>'+e(label)+'</span>':''}<span><select data-choice="${k}" aria-label="${e(label||k)}">${items.map(([id,text])=>`<option value="${e(id)}" ${String(id)===String(value)?'selected':''}>${e(text)}</option>`).join('')}</select>${icon('down',16)}</span></label>`
-}
-const facts=lines=>`<dl class="deskFacts">${lines.map(([name,value])=>`<div><dt>${e(name)}</dt><dd dir="auto">${e(value)}</dd></div>`).join('')}</dl>`
-const idCard=(label,id)=>`<div class="deskId"><small>${e(label)}</small><div dir="ltr">${e(id)}</div></div>`
-const main=(id,title,cls='')=>button(id,title,'primary '+cls)
 const name=chain=>chain===SOL?'Solana':chain===OSMO?'Osmosis':chain
 const connectLabel=()=>t('連結錢包','Connect wallet')
 const WC=`<svg width="20" height="18" viewBox="0 0 32 22" aria-hidden="true"><path d="M2 7Q16 -7 30 7l-3 3Q16 -1 5 10zm2 6 3-3 5 5 4-4 4 4 5-5 3 3-8 8-4-4-4 4z" fill="currentColor"/></svg>`
-export function tokenMark(a){
-  if(a.stock){
-    const on=a.symbol.endsWith('on')
-    return mark({symbol:a.symbol,instrument:{ticker:a.symbol.slice(0,on?-2:-1),issuer:on?'Ondo':'xStocks'}})
-  }
-  return mark(a.symbol==='USDC.n'?'USDC':a.symbol)
-}
 export const modes=()=>({market:t('市價','Market'),limit:t('限價','Limit'),trigger:t('美元觸發','USD trigger'),dca:t('定期定額','DCA')})
 const directions=()=>({buy:t('買入','Buy'),sell:t('賣出','Sell')})
 const optional=()=>t('選填','Optional')
@@ -199,6 +182,7 @@ function connect(s){
 }
 function panel(s){
   const {screen,plan,options:o}=s
+  if(screen==='batch'||screen.startsWith('basket'))return basketPanel(s)
   if(screen==='settings')return facts([
     [t('錢包連線','Wallet connection'),t('直接授權','Direct approval')],
     ['Jupiter',s.config.hasKey?t('自訂','Custom'):t('免金鑰','Keyless')]])+
@@ -271,15 +255,17 @@ export function pickerRows(s){
 }
 export function tradeView(s){
   const {screen,task}=s
-  const titles={edit:t('修改委託','Edit order'),settings:t('進階設定','Advanced settings'),custom:customTitle(),walletInfo:hotWallets[s.pairKind],picker:t('選擇資產','Select asset'),connect:connectLabel(),accounts:t('已連結帳戶','Accounts'),pair:hotWallets[s.pairKind],
+  const titles={...basketTitles(),edit:t('修改委託','Edit order'),settings:t('進階設定','Advanced settings'),custom:customTitle(),walletInfo:hotWallets[s.pairKind],picker:t('選擇資產','Select asset'),connect:connectLabel(),accounts:t('已連結帳戶','Accounts'),pair:hotWallets[s.pairKind],
     auth:t('驗證帳戶','Verify wallet'),review:t('核對委託','Review'),result:t('交易回報','Receipt'),cancel:t('確認撤單','Cancel order')}
-  const pages=[['ticket',t('下單','Trade')],['orders',t('委託','Orders')]]
+  const pages=[['ticket',s.sol?t('單筆','Single'):t('下單','Trade')],['orders',t('委託','Orders')]]
+  if(s.sol)pages.unshift(['basket',t('組合','Portfolio')])
   if(!s.sol)pages.push(['funds',t('存提款','Funds')])
+  const contentView=()=>s.section==='basket'?basketForm(s):s.section==='ticket'?orderForm(s):s.section==='orders'?orderList(s):funding(s)
   const message=s.error?`<div class="deskError" role="alert">${e(s.error)}</div>`:
     s.notice?`<div class="deskNotice" role="status">${e(s.notice)}</div>`:''
   if(['walletInfo','connect','pair'].includes(screen)){
     const content=panel(s)
-    return `<section class="desk"><div inert aria-hidden="true">${chainTabs(s)}${bar('section',pages,s.section,'deskSections')}${s.section==='ticket'?orderForm(s):s.section==='orders'?orderList(s):funding(s)}</div>
+    return `<section class="desk"><div inert aria-hidden="true">${chainTabs(s)}${bar('section',pages,s.section,'deskSections')}${contentView()}</div>
       <div class="deskShade"><div class="deskSheet" role="dialog" aria-modal="true" aria-labelledby="walletTitle">
         <div class="heading"><h2 id="walletTitle">${titles[screen]}</h2>
         ${button('return',screen==='pair'?t('取消','Cancel'):t('返回','Back'),'textbtn')}</div>
@@ -287,13 +273,13 @@ export function tradeView(s){
   }
   return `<section class="desk" dir="ltr" ${task?'inert aria-busy="true"':''}><header>${screen?
     button('return',icon('back'),'iconbtn',t('返回','Back'))+'<h1>'+titles[screen]+'</h1>':
-    '<h1 class="stretch">'+t('交易','Trade')+'</h1>'+
+    '<h1 class="stretch">'+(s.section==='basket'?t('組合交易','Portfolio'):t('交易','Trade'))+'</h1>'+
     button(s.wallet?'accounts':'connect',icon('wallet',17)+(s.wallet?e(short(s.wallet.account)):connectLabel()),'pill')+
     (s.webWallet?'':button('settings',icon('sliders',20),'iconbtn',titles.settings))}</header>
     ${task?'<div class="deskWait" role="status">'+e(task)+'</div>':''}
     ${message}
     ${screen?panel(s):chainTabs(s)+bar('section',pages,s.section,'deskSections',
       s.webWallet?'':button('open','OneKey'+icon('up',16),'deskOneKey',t('開啟 OneKey','Open OneKey')))+
-      (s.section==='ticket'?orderForm(s):s.section==='orders'?orderList(s):funding(s))}
+      (contentView())}
     ${!screen&&s.sessions.size&&!s.wallet?button('accounts',titles.accounts,'soft'):''}</section>`
 }

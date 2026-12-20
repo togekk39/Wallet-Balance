@@ -27,6 +27,24 @@ test('index mismatches, invalid times, securities and unsupported symbols reject
     {instrumentType:'ETF'},{regularMarketPrice:0}])assert.equal(parseIndex(ticker('DJI',patch),'DJI',1,now),null)
   assert.equal(parseIndex(ticker('AAA'),'AAA',1,now),null)
 })
+test('Yahoo index fallback retains the encoded benchmark and checks permission before retrying',async()=>{
+  for(const revoke of [false,true]){
+    let active=true
+    const urls=[]
+    const feed=indexFeed({},async url=>{
+      urls.push(url)
+      if(urls.length===1){
+        active=!revoke
+        throw Object.assign(Error(),{status:403})
+      }
+      return ticker('GSPC')
+    },()=>active,()=>now)
+    assert.equal(await feed.refresh(['GSPC','NVDA']),!revoke)
+    assert.equal(urls.length,revoke?1:2)
+    if(!revoke)assert.equal(urls[1],urls[0].replace('query1.','query2.'))
+    assert(urls.every(url=>url.endsWith('/v8/finance/chart/%5EGSPC?interval=1m&range=1d')))
+  }
+})
 test('US benchmarks only send fixed codes, coalesce requests, obey time and retain good quotes on errors',async()=>{
   let t=now,error=false
   const urls=[],feed=indexFeed({},async url=>{
@@ -131,6 +149,21 @@ test('independent bulletin refresh, safe fallbacks, TTL, offline cache and revok
   enabled=false
   assert(!await feed.refresh('sei',true))
   assert.equal(calls.length,6)
+})
+test('stock news only accepts normalized tickers and never falls back to chain requests',async()=>{
+  const calls=[],cache={bulletins:{'stock:BRK-B':{news:{items:[{title:'Cached'}],time:now-1200000}}}}
+  const feed=bulletinFeed(cache,key=>{calls.push(key);throw Error('offline')},()=>true,()=>now)
+  for(const key of ['NVDA','stock:','stock:NVDAx','stock:AAPL:news','stock:BRK.B','stock:BTC-USD','stock:^GSPC','stock:A&B']){
+    assert(!await feed.refresh(key,true))
+  }
+  assert.deepEqual(calls,[])
+  assert.deepEqual(feed.sections('stock:BRK-B'),['news'])
+  assert(!await feed.refresh('stock:BRK-B'))
+  assert(!await feed.refresh('stock:BRK-B'))
+  assert(feed.view('stock:BRK-B','news').failed)
+  assert.equal(feed.view('stock:BRK-B','news').items[0].title,'Cached')
+  assert(!await feed.refresh('stock:QQQ'))
+  assert.deepEqual(calls,['stock:BRK-B:news','stock:QQQ:news'])
 })
 test('benchmark detail includes the prior session, retaining the real time of its last bar',async()=>{
   const calls=[]

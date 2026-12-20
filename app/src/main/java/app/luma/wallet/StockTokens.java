@@ -1,0 +1,102 @@
+package app.luma.wallet;
+
+import java.io.IOException;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
+import java.util.*;
+import org.json.*;
+
+/** One visible stock. Only bundled Solana mints can reach Jupiter. */
+final class StockTokens {
+    private static final String USDC="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    private static final long MINUTE=60000;
+    interface Reader { String get(String path) throws Exception; }
+    private final Set<String> candidates=Collections.synchronizedSet(new HashSet<>());
+
+    private static boolean contains(JSONArray values,String value) {
+        if (values!=null) for (int i=0;i<values.length();i++) if (value.equals(values.opt(i))) return true;
+        return false;
+    }
+    private static boolean verified(JSONObject token,JSONObject issuers,String tag) {
+        JSONArray tags=token.optJSONArray("tags");
+        JSONObject audit=token.optJSONObject("audit");
+        if (!Boolean.TRUE.equals(token.opt("isVerified")) || !contains(tags,"verified") ||
+                !contains(tags,"stocks") || !contains(tags,tag) || contains(tags,"unknown") ||
+                audit==null || audit.has("isSus") && !Boolean.FALSE.equals(audit.opt("isSus"))) return false;
+        for (int i=0;i<tags.length();i++) {
+            String other=tags.optString(i);
+            if (issuers.has(other) && !tag.equals(other)) return false;
+        }
+        return true;
+    }
+    private static boolean positive(Object n) {
+        return n instanceof Number && ((Number)n).doubleValue()>0 && Double.isFinite(((Number)n).doubleValue());
+    }
+    private static boolean fresh(String time,long now) {
+        try {
+            long stamp=Instant.parse(time).toEpochMilli();
+            return stamp<=now+MINUTE && stamp>=now-15*MINUTE;
+        } catch (DateTimeParseException|ArithmeticException invalid) { return false; }
+    }
+
+    JSONArray search(JSONObject directory,String ticker,Reader read) throws Exception {
+        if (!ticker.matches("[A-Z]{1,6}(-[A-Z])?")) throw new IOException();
+        JSONArray rows=new JSONArray();
+        JSONObject pins=directory.getJSONObject("tickers").optJSONObject(ticker);
+        if (pins==null) return rows;
+        JSONObject issuers=directory.getJSONObject("issuers");
+        Map<String,String> expected=new LinkedHashMap<>();
+        for (Iterator<String> it=pins.keys();it.hasNext();) {
+            String tag=it.next(),mint=pins.getString(tag);
+            if (!issuers.has(tag) || !Markets.Grant.mint(mint) || expected.put(mint,tag)!=null) throw new IOException();
+        }
+        String path="tokens/v2/search?query="+String.join(",",expected.keySet());
+        JSONArray response=new JSONArray(read.get(path));
+        long now=System.currentTimeMillis();
+        for (int i=0;i<response.length();i++) {
+            JSONObject q=response.optJSONObject(i);
+            if (q==null) continue;
+            String mint=q.optString("id"),tag=expected.get(mint);
+            if (tag==null) continue;
+            JSONObject issuer=issuers.getJSONObject(tag);
+            String symbol=ticker.replace('-','.')+issuer.getString("suffix");
+            // Never infer verification from the name, symbol or wallet config.
+            if (!verified(q,issuers,tag) || !symbol.equals(q.opt("symbol")) ||
+                    !directory.getString("program").equals(q.opt("tokenProgram")) ||
+                    !contains(issuer.getJSONArray("freezeAuthority"),q.optString("freezeAuthority")) ||
+                    issuer.has("mintAuthority") && !issuer.getString("mintAuthority").equals(q.opt("mintAuthority")) ||
+                    !positive(q.opt("liquidity")) || !positive(q.opt("usdPrice")) ||
+                    !fresh(q.optString("updatedAt"),now) || !candidates.add(mint)) continue;
+            rows.put(new JSONObject().put("mint",mint).put("symbol",symbol).put("issuer",issuer.getString("name"))
+                .put("liquidity",q.getDouble("liquidity")).put("price",q.getDouble("usdPrice")));
+        }
+        return rows;
+    }
+
+    // Two public ExactIn quotes only. No wallet, signing, transaction
+    // construction or submission. Use raw output units for the reverse leg.
+    boolean tradable(String mint,Reader read) throws Exception {
+        if (!candidates.remove(mint)) throw new IOException();
+        try {
+            String tokens=quote(USDC,mint,"1000000",read);
+            return tokens!=null && quote(mint,USDC,tokens,read)!=null;
+        } catch (Markets.HttpError error) {
+            if ((error.status==400 || error.status==422) && error.retryAfterMs==0) return false;
+            throw error;
+        }
+    }
+    private static String quote(String from,String to,String amount,Reader read) throws Exception {
+        JSONObject q=new JSONObject(read.get("swap/v1/quote?inputMint="+from+"&outputMint="+to+
+            "&amount="+amount+"&slippageBps=50"));
+        JSONArray path=q.optJSONArray("routePlan");
+        if (q.has("error") || !from.equals(q.opt("inputMint")) || !to.equals(q.opt("outputMint")) ||
+                !"ExactIn".equals(q.opt("swapMode")) || !amount.equals(q.opt("inAmount")) ||
+                path==null || path.length()==0 || !(q.opt("outAmount") instanceof String) ||
+                !q.getString("outAmount").matches("[1-9][0-9]{0,19}")) return null;
+        JSONObject first=path.optJSONObject(0),last=path.optJSONObject(path.length()-1);
+        JSONObject start=first==null?null:first.optJSONObject("swapInfo");
+        JSONObject end=last==null?null:last.optJSONObject("swapInfo");
+        return start!=null && end!=null && from.equals(start.opt("inputMint")) &&
+            to.equals(end.opt("outputMint")) ? q.getString("outAmount") : null;
+    }
+}

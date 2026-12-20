@@ -58,9 +58,18 @@ CI 也會以 OneKey 6.8.0 採用的官方 WebView 注入程式驗證 Solana 與 
 ```sh
 testdir="$(mktemp -d)"
 npm pack --silent --ignore-scripts --pack-destination "$testdir" @onekeyfe/cross-inpage-provider-injected@2.2.79
+NODE_PATH="$PWD/trading/node_modules" CHROMIUM="$(command -v google-chrome)" node tests/basket-ui.cjs
 ONEKEY_TEST_ARCHIVE="$testdir/onekeyfe-cross-inpage-provider-injected-2.2.79.tgz" \
   NODE_PATH="$PWD/trading/node_modules" CHROMIUM="$(command -v google-chrome)" node tests/trading-ui.cjs
 ```
+
+## 更新行情搜尋目錄
+
+在儲存庫根目錄執行 `python3 scripts/index-markets.py` 可更新 `app/src/main/assets/vendor/markets.js`。腳本下載 CoinGecko 的代幣清單、用於同代號排序的市值排名，以及美國交易所的上市名錄，只保留搜尋需要的代號、名稱與識別碼。更新後執行 `node --test tests/watchlist.test.mjs` 核對識別碼和搜尋行為。一般建置直接使用已提交的目錄。
+
+## 連線檢查計價幣別
+
+可選用 Node.js 22 以上版本執行 `node tests/live-quotes.mjs`。這項測試會連線至 CoinGecko，逐筆核對 NVDAx 以 EUR、TIA、SOL、ATOM、OSMO 計價的現價與近一個月走勢，並檢查圖表是否缺少一段資料。只使用公開行情代號，不讀取錢包或金鑰。為配合公開 API 的請求限制，執行約需數分鐘，遇到 HTTP 429 會延後重試。一般離線測試 `node --test tests/*.test.mjs` 不會啟動這項連線檢查。
 
 ## 自行簽署發行版
 
@@ -87,7 +96,9 @@ Android 會拒絕使用不同簽章的同名 App 覆蓋安裝。原始碼不包�
 
 ## GitHub Actions
 
-### 手機首次設定
+### 手機設定與復原簽章
+
+本儲存庫已有固定的 Beta 簽章。日常建置沿用 GitHub Actions 的 `LUMA_BETA_SIGNING_SEED`，無需重新設定。若 Secret 遺失，只能用原始備份復原。新產生的值無法簽署相容的更新。
 
 僅限儲存庫管理者。先在 Termux 執行 `pkg install -y curl`，再執行以下指令。可先查看 [設定腳本](scripts/setup-beta.sh) 的內容。
 
@@ -99,17 +110,23 @@ curl -fsSL https://raw.githubusercontent.com/togekk39/Wallet-Balance/codex/luma-
 
 首次產生的 256 位元隨機值存於 Termux 私有目錄 `~/.luma-beta/signing-seed`，只有本機使用者可讀寫。請另行備份到密碼管理器。解除安裝 Termux 會移除本機副本，GitHub 也無法讀回已存的 Secret。這個值可用來簽署更新，請像保護私鑰一樣保護它。請勿使用錢包私鑰、助記詞或帳號密碼。
 
-也可以在 GitHub 的 Actions repository secrets 手動新增同名 Secret，使用密碼管理器產生並安全保存至少 32 個隨機英數字元，再重新執行所有工作。兩種設定方式擇一即可。
+也可以在 GitHub 的 Actions repository secrets 手動將原始備份還原到同名 Secret，再重新執行所有工作。
 
 ### 建置與覆蓋更新
 
-[Android Preview](.github/workflows/android-preview.yml) 會在推送至 `main`、`codex/luma-android` 或 `codex/walletconnect-trading` 時自動測試、建置及簽署。通過更新檢查後，GitHub [Releases](https://github.com/togekk39/Wallet-Balance/releases) 會新增預發行版，含 `Luma-beta.apk` 和 SHA-256 校驗檔。開發分支和主分支共用 Luma Beta 的套件與簽章。已有 Beta 時，直接安裝新版即可沿用裝置上的資料。
+[Android Preview](.github/workflows/android-preview.yml) 完成後，從工作流程摘要下載 `signed-beta`，解壓縮後即可安裝 `Luma-beta.apk`。壓縮檔內另附 `Luma-beta.apk.sha256`，保留 14 天。請只安裝信任的變更。
 
-只有這三個分支的推送及手動執行可以使用簽署步驟。請限制寫入權限。PR 事件不簽署，已由推送觸發的同儲存庫分支會略過重複的 PR 建置。若未設定 Secret，工作流程會顯示警告並略過發布，請勿安裝未簽署的檔案。
+主分支和各 PR 的 Beta 共用套件名稱 `app.luma.wallet.beta` 和簽章。安裝前，請確認下載摘要中的 Beta 代碼高於手機「錢包」底部所示的版本代碼。切換分支時，若目標 APK 較舊，請對該 PR 推送新提交來觸發新建置。重新執行原工作流程會沿用同一個 `GITHUB_RUN_NUMBER`。請勿解除安裝或清除資料。
 
-推送依序排隊。一次推送包含多筆提交時，按第一父系順序逐筆測試、建置，並依序發布通過的版本。合併提交只建置合併後的結果。新建分支、改寫歷史或手動執行時只建置最後一筆。GitHub Actions 的矩陣上限是每次 256 筆，佇列最多等待 100 次執行。可用 `python3 tests/beta-plan.py` 驗證批次順序及版號分配。
+- 推送至 `main`、`codex/luma-android`、`codex/walletconnect-trading` 或在這三個分支手動執行時，簽署後還會比對上一版 APK，通過後發布到 [Releases](https://github.com/togekk39/Wallet-Balance/releases)。
+- 同一儲存庫對 `main` 的其他 PR 使用相同簽章，只提供 Actions 下載。請將儲存庫寫入權限限於可信任的維護者。簽署工作使用 PR 目標分支的腳本與相依套件清單。`codex/luma-android` 和 `codex/walletconnect-trading` 已在推送時建置，PR 不重複執行。
+- 外部 fork 的 PR、Dependabot 的 PR 及其他分支的手動建置只執行測試、編譯與 lint，不提供已簽署的 APK。
 
-Luma Beta 的套件名稱固定為 `app.luma.wallet.beta`。每批起始版號取「工作流程序號加 1000」與「前一版 Beta APK 的版本代碼加 1」中較大者，後續提交逐筆加 1。簽署工作與 Gradle 建置分開執行。`.github/beta-key.py` 用固定的 scrypt 參數及 P-256 金鑰產生相同的自簽憑證，使用 RFC 6979 確保憑證位元組一致。暫存私鑰會在簽署後清除。`tests/signing.py` 驗證公開測試向量。發布前會核對新舊 APK 的套件名稱、簽署憑證及版本代碼。若憑證改變，請恢復原始 Secret。
+推送依序排隊。一次推送包含多筆提交時，按第一父系順序逐筆測試、建置，並依序發布通過的版本。合併提交只建置合併後的結果。新建分支、改寫歷史或手動執行時只建置最後一筆。每批起始版號取「工作流程序號加 1000」與「前一版已發布 Beta APK 的版本代碼加 1」中較大者，後續提交逐筆加 1。GitHub Actions 的矩陣上限是每次 256 筆，佇列最多等待 100 次執行。可用 `python3 tests/beta-plan.py` 驗證批次順序及版號分配。
+
+Gradle 建置與簽署在不同的執行器上進行。簽署工作結束後會清除暫存的簽署輸入檔。上傳 `signed-beta` 前會檢查套件名稱、版本代碼及 [Beta 1108](https://github.com/togekk39/Wallet-Balance/releases/tag/android-beta-50148075394-1) 的憑證 SHA-256 指紋。若 Secret 缺失或驗證失敗，工作流程會失敗。修復後請重新執行所有工作，以便重新產生簽署所需的檔案。
+
+`.github/beta-key.py` 用固定的 scrypt 參數及 P-256 金鑰產生相同的自簽憑證，使用 RFC 6979 確保憑證位元組一致。暫存私鑰會在簽署後清除。`tests/signing.py` 驗證公開測試向量。發布前會核對新舊 APK 的套件名稱、簽署憑證及版本代碼。若憑證改變，請恢復原始 Secret。
 
 舊的 `app.luma.wallet.preview` 採用已銷毀的單次簽署金鑰。Beta 可與 Preview 並存。第一次轉移請先匯出 YML，再於 Beta 匯入並重新同步。交易、價格快取、本機手動餘額與偏好不在 YML 內，請保留舊版直到確認資料完整。
 
@@ -117,4 +134,8 @@ Luma Beta 的套件名稱固定為 `app.luma.wallet.beta`。每批起始版號�
 
 `packs/` 存放分開下載的資料，目錄位於 APK 資源樹外。更新資料包時先提交資料，再執行 `python3 scripts/index-packs.py` 將該提交與每個檔案的 SHA-256 寫入 `app/src/main/assets/packs.json`，並提交索引。發布後需保留該提交的公開讀取權限。變更英文詞條時，同步更新所有語言包的鍵。圖示索引與內建圖示位於 `vendor/marks.js`。
 
-`node --test tests/*.test.mjs` 檢查各語言詞條、檔案大小、雜湊、命名與圖檔格式。另可使用與 UI 測試相同的 Playwright 環境執行 `node tests/languages.cjs`，驗證語言下載確認及圖示延遲載入。交易頁另用 `node tests/trading-ui.cjs` 測試。
+`node --test tests/*.test.mjs` 檢查各語言詞條、檔案大小、雜湊、命名與圖檔格式。另可使用與 UI 測試相同的 Playwright 環境執行 `node tests/languages.cjs`，驗證總覽、行情、組合、錢包、語言下載確認及圖示延遲載入。交易頁另用 `node tests/trading-ui.cjs` 測試。
+
+## 更新股票代幣地址
+
+下載 [Jupiter 已驗證清單](https://api.jup.ag/tokens/v2/tag?query=verified) 後，執行 `node scripts/index-stock-tokens.mjs <本機 JSON 路徑>` 產生 `app/src/main/assets/stock-mints.json`。發行商的權限地址和代號規則在產生腳本中。發布前檢查新增、移除及更換的 mint，執行 `node --test tests/stock-tokens.test.mjs` 及 `tests/native/run.sh`（設定 `ANDROID_JSON_JAR` 指向 Android 相容的 org.json JAR）。股票詳情頁的「可交易股票代幣」只查詢已收錄的地址，交易頁的代幣搜尋結果不會改寫這份清單。
