@@ -8,15 +8,15 @@
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#ffffff">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src https://api.jup.ag https://api.mainnet-beta.solana.com https://sqs.osmosis.zone https://osmosis-rest.publicnode.com https://cosmos-rest.publicnode.com https://celestia-api.polkachu.com https://noble-api.polkachu.com; form-action 'none'; base-uri 'none'; frame-src 'none'">
-  <link rel="stylesheet" href="./desk.css?v=ea2b4f08b08ab115" integrity="sha384-6itPCLCKsRUccI448+zGttA+x5dKjQ8bord3VKYbFC8vxpDMnJVFY5xNVgzodZ7Z">
+  <link rel="stylesheet" href="./desk.css?v=824fb675dadc51a0" integrity="sha384-gk+2ddrcUaDhk3tgCrXE/c6lbzN5r7JbGhxlV+Y/TRq3tr8s4OmIofsge2qKNppN">
   <title>Luma · OneKey</title>
-  <script type="module" blocking="render" src="./desk.js?v=5ad1c36aaa561fbb" integrity="sha384-WtHDaqpWH7ucoYtwkHBokH0unEu1QEBwI31+8Tcr34cKjNhZkDTK2MjdviU26JfT"></script>
-  <meta name="luma-revision" content="3aa4cdcf405f28cea1addb344d20f5f95a3597c9">
+  <script type="module" blocking="render" src="./desk.js?v=b1984b1c6e1a8258" integrity="sha384-sZhLHG4aglhNRdECIrv9SkwGYAbfMJJifIbJSKA0iGYjrEhN6cfMiqZmzbzIWBbp"></script>
+  <meta name="luma-revision" content="22557ec1e371ec69ca28a92900bde3b00d7df6e1">
 </head>
 <body>
   <main>
     <div class="walletBar">
-      <strong>Luma</strong><span>OneKey</span><span class="walletVersion">Beta 1.9.2</span>
+      <strong>Luma</strong><span>OneKey</span><span class="walletVersion">Beta 1.9.3</span>
       <button id="lang" type="button">English</button>
       <button id="appearance" type="button" class="pill" aria-haspopup="dialog" aria-controls="modal" hidden></button>
     </div>
@@ -30,7 +30,10 @@
         <h2 id="appearanceTitle"></h2>
         <button id="closeAppearance" type="button" class="iconbtn"></button>
       </div>
-      <div class="body" id="themeChoices"></div>
+      <div class="body">
+        <div id="themeChoices"></div>
+        <p class="note" id="themeHint"></p>
+      </div>
     </section>
   </dialog>
   <div id="status" role="status" hidden></div>
