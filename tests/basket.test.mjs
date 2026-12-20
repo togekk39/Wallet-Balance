@@ -4,9 +4,10 @@ import {distribute,invest,rebalance,weights} from '../app/src/main/assets/basket
 import {mints,SOL,ticket,units} from '../app/src/main/assets/trade-core.js'
 import {triggerTerms} from '../app/src/main/assets/jupiter.js'
 
-const [sol,usdc,,jup,,stock]=mints
+const [sol,usdc,,jup,,stock,ondo,apple]=mints
 const pair=[{asset:sol,weight:'60'},{asset:jup,weight:'40'}]
 const mix=[...pair.map(r=>({...r,weight:'25'})),{asset:stock,weight:'50'}]
+const shared=[{asset:ondo,others:[stock],weight:'60'},{asset:jup,weight:'40'}]
 const max=(1n<<64n)-1n
 
 test('basket weights require distinct non-funding mints and exactly 100.00%',()=>{
@@ -19,6 +20,21 @@ test('basket weights require distinct non-funding mints and exactly 100.00%',()=
     assert.throws(()=>weights([pair[0],{asset,weight:'40'}]))
   for(const rows of [[],Array(13).fill(pair[0]),split('50','49.99'),split('50','50.01')])
     assert.throws(()=>weights(rows))
+})
+
+test('one stock gets a single target, investment and DCA minimum across issuers',()=>{
+  assert.deepEqual(weights(shared),[6000n,4000n])
+  for(const rows of [
+    [{asset:stock,weight:'60'},{asset:ondo,weight:'40'}],
+    [{...shared[0],others:[apple]},shared[1]],
+    [{...shared[0],others:[stock,stock]},shared[1]],
+    [{...shared[0],others:[ondo]},shared[1]]
+  ])assert.throws(()=>weights(rows))
+  for(const count of ['1','4']){
+    const plan=invest(shared,'25',count)
+    assert.equal(plan.total,25000000n*BigInt(count))
+    assert.deepEqual(plan.legs.map(l=>[l.asset.id,l.perRound]),[[ondo.id,15000000n],[jup.id,10000000n]])
+  }
 })
 
 test('largest remainders preserve every atomic unit even above Number.MAX_SAFE_INTEGER',()=>{
@@ -95,4 +111,50 @@ test('rebalance rejects missing, inconsistent and out-of-range balance or quote 
   for(const holding of [[1n],[0n,5n],[2n,0n],[-1n,1n],[1n,-1n],[1,2n],[1n,2],[max+1n,2n],[2n,max+1n]])
     assert.throws(()=>rebalance(positions(pair,holding,[0n,0n])))
   assert.throws(()=>rebalance(positions(pair,[1n,max],[1n,1n])))
+})
+
+test('rebalance compares one stock valuation with one target, regardless of issuer mix',()=>{
+  const holdings=[
+    {asset:stock,balance:100000000n,value:55000000n},
+    {asset:jup,balance:40000000n,value:40000000n},
+    {asset:ondo,balance:90000000n,value:5000000n}
+  ]
+  const plan=rebalance(shared,holdings)
+  assert.deepEqual(plan.positions,[
+    {asset:ondo,members:[holdings[2],holdings[0]],value:60000000n,target:60000000n},
+    {...holdings[1],target:40000000n}
+  ])
+  assert.deepEqual(plan.legs,[])
+  assert.throws(()=>rebalance(shared,holdings.slice(1)))
+  assert.throws(()=>rebalance(shared,[...holdings,holdings[0]]))
+  assert.throws(()=>rebalance(shared,[...holdings,{asset:sol,balance:1n,value:1n}]))
+})
+
+test('stock sales shrink each mint proportionally and only spend rounded-down proceeds',()=>{
+  const holdings=[
+    {asset:ondo,balance:9000000000n,value:60000000n},
+    {asset:stock,balance:100000001n,value:20000000n},
+    {asset:jup,balance:20000000n,value:20000000n}
+  ]
+  const plan=rebalance(shared,holdings)
+  assert.equal(plan.total,100000000n)
+  assert.deepEqual(plan.legs,[
+    {asset:ondo,side:'sell',amount:2250000000n,value:15000000n},
+    {asset:stock,side:'sell',amount:25000000n,value:4999999n},
+    {asset:jup,side:'buy',amount:19999999n,value:19999999n}
+  ])
+})
+
+test('zero-balance issuer can be the only buy destination but is never sold',()=>{
+  const holdings=[{asset:ondo,balance:0n,value:0n},{asset:stock,balance:200n,value:20n}]
+  const sell=rebalance(shared,[...holdings,{asset:jup,balance:0n,value:0n}])
+  assert.deepEqual(sell.legs,[
+    {asset:stock,side:'sell',amount:80n,value:8n},
+    {asset:jup,side:'buy',amount:8n,value:8n}
+  ])
+  const buy=rebalance(shared,[...holdings,{asset:jup,balance:80n,value:80n}])
+  assert.deepEqual(buy.legs,[
+    {asset:jup,side:'sell',amount:40n,value:40n},
+    {asset:ondo,side:'buy',amount:40n,value:40n}
+  ])
 })

@@ -1,4 +1,5 @@
-import {SOL,SOL_MINT,mints,t,units,solKey,check} from './trade-core.js'
+import {appendAsset,basketAsset,hasMint,positionAssets,tokenCount,tracked} from './basket-assets.js'
+import {SOL,mints,t,units,check} from './trade-core.js'
 import {weights,distribute} from './basket.js'
 import {loadBaskets,saveBaskets,encodeBasket,decodeBasket} from './basket-store.js'
 import {buildBatch,strategies} from './basket-orders.js'
@@ -7,23 +8,9 @@ import {refreshBasket} from './basket-view.js'
 const defaults=()=>({mode:'invest',amount:'',count:'4',interval:'10080',start:'',bps:'50'})
 const blank=()=>({preset:'blank',rows:[]})
 const example=()=>({preset:'example',rows:[0,4,3].map((index,i)=>({asset:mints[index],weight:['50','30','20'][i]}))})
-const copy=({name,rows})=>({name,rows:rows.map(({asset,weight})=>({asset:{...asset},weight}))})
-
-// Import targets by mint from the original token model, even in stock view.
-// A missing target stays empty until edited. Never silently reweight a subset.
-function tracked(group){
-  const rows=[],omitted=[]
-  for(const a of group.assets){
-    const id=a.mint==='@native'?SOL_MINT:a.mint
-    if(a.excluded||!solKey(id)||id===mints[1].id||rows.some(r=>r.asset.id===id)){
-      omitted.push(a.symbol)
-      continue
-    }
-    const asset=mints.find(a=>a.id===id)||{id,symbol:a.symbol,stock:!!a.stock}
-    rows.push({asset,weight:String(a.target_pct??'')})
-  }
-  return {name:group.name,rows,omitted}
-}
+const copy=({name,rows})=>({name,rows:rows.map(row=>({
+  ...row,asset:{...row.asset},...(row.others?{others:row.others.map(a=>({...a}))}:{})
+}))})
 
 export class BasketDesk {
   constructor(desk){
@@ -55,7 +42,14 @@ export class BasketDesk {
     if(k==='basketName')this.saveName=value
     else if(k==='basketPaste')this.paste=value
     else if(!desk.screen){
-      if(k.startsWith('weight:'))draft.rows[Number(k.slice(7))].weight=value.trim()
+      if(k.startsWith('weight:')){
+        const row=draft.rows[Number(k.slice(7))]
+        row.weight=value.trim()
+        if(row.weight){
+          delete row.conflict
+          document.querySelector('#conflict'+k.slice(7))?.remove()
+        }
+      }
       else {
         const key={basketAmount:'amount',basketCount:'count',basketStart:'start',basketBps:'bps'}[k]
         if(!key)return
@@ -70,8 +64,9 @@ export class BasketDesk {
   }
   add(asset){
     const {rows}=this.draft
-    check(rows.length<12&&asset&&asset.id!==mints[1].id&&!rows.some(r=>r.asset.id===asset.id))
-    rows.push({asset:{...asset},weight:rows.length?'':'100'})
+    check(tokenCount(rows)<12&&asset&&asset.id!==mints[1].id&&!hasMint(rows,asset.id))
+    const local=this.desk.getAssets().find(a=>a.chain==='solana'&&a.mint===asset.id)
+    appendAsset(rows,basketAsset(asset,local?.instrument),rows.length?'':'100')
     this.desk.screen=''
   }
   async action(k,v){
@@ -85,10 +80,21 @@ export class BasketDesk {
         f.amount=''
         break
       case 'basketRemove':rows.splice(Number(v),1);break
+      case 'basketBuy':case 'basketExclude':{
+        const [index,id]=v.split(':')
+        const row=rows[index],members=positionAssets(row)
+        const selected=members.find(a=>a.id===id)
+        check(selected&&members.length>1)
+        const rest=members.filter(a=>a!==selected)
+        row.asset=k==='basketBuy'?selected:rest.shift()
+        if(rest.length)row.others=rest
+        else delete row.others
+        break
+      }
       case 'basketEqual':{
         if(!rows.length)return
         const ratios=distribute(10000n,rows.map(()=>1n))
-        rows.forEach((r,i)=>{r.weight=units(ratios[i],2)})
+        rows.forEach((r,i)=>{r.weight=units(ratios[i],2);delete r.conflict})
         break
       }
       case 'basketPeriod':f.interval=v;break
@@ -147,6 +153,6 @@ export class BasketDesk {
         if(s.screen!=='batch')return
         return s.run(working,()=>s.prepareLeg())
     }
-    s.paint(!['basketRemove','basketEqual','basketPeriod','basketMode'].includes(k))
+    s.paint(!['basketRemove','basketBuy','basketExclude','basketEqual','basketPeriod','basketMode'].includes(k))
   }
 }

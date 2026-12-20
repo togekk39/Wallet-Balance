@@ -1,6 +1,7 @@
 import {SOL,t,mints,check,integer,ticket,units} from './trade-core.js'
 import {mintInfo,solBalance,quoteSwap,triggerTerms} from './jupiter.js'
 import {weights,invest,rebalance,distribute} from './basket.js'
+import {positionAssets} from './basket-assets.js'
 
 const cash=mints[1]
 const sum=values=>values.reduce((a,b)=>a+b,0n)
@@ -32,11 +33,14 @@ export async function buildBatch(api,wallet,draft,progress=()=>{}){
   const initial=await solBalance(api,wallet.account,cash)
   wallet.valid()
   if(plan)check(initial>=plan.total,t('USDC 不足，請確認整筆預算。','Insufficient USDC for the full budget.'))
+  // Buys use the selected issuer only. Rebalancing must value every issuer,
+  // including non-preferred mints the wallet might need to sell.
+  const assets=plan?rows.map(row=>row.asset):rows.flatMap(positionAssets)
   const holdings=[]
-  for(const [index,row] of rows.entries()){
-    const asset={...row.asset}
+  for(const [index,token] of assets.entries()){
+    const asset={...token}
     try{
-      progress(t('核對資產','Checking assets'),index+1,rows.length,asset.symbol)
+      progress(t('核對資產','Checking assets'),index+1,assets.length,asset.symbol)
       const info=await mintInfo(api,asset.id)
       wallet.valid()
       check(asset.d==null||asset.d===info.d)
@@ -50,10 +54,10 @@ export async function buildBatch(api,wallet,draft,progress=()=>{}){
       const x=balance?ticket(order({side:'sell',asset,amount:balance},form)):null
       const value=x?(await quoteSwap(api,x)).out:0n
       wallet.valid()
-      holdings.push({...row,asset,balance,value})
+      holdings.push({asset,balance,value})
     }catch(e){throw Error(asset.symbol+' · '+e.message)}
   }
-  const batch=plan||rebalance(holdings)
+  const batch=plan||rebalance(rows,holdings)
   // A nonzero balance can have a sell route but no buy route, and a
   // zero-balance target has no valuation quote at all. Check the actual
   // direction and size of every swap before offering the first signature.

@@ -1,0 +1,114 @@
+// Same-share allocations in the offline Android tracking UI.
+const {chromium}=require('playwright')
+const path=require('node:path'),assert=require('node:assert/strict')
+const {tickers}=require('../app/src/main/assets/stock-mints.json')
+const origin='https://appassets.androidplatform.net'
+async function run(){
+  const {parseConfig}=await import('../app/src/main/assets/config.js')
+  const x=tickers.NVDA.xstocks,on=tickers.NVDA.ondo,apple=tickers.AAPL.xstocks
+  const raw=`fiat: [USD]
+include_spl: true
+solana:
+  addresses: [${'A'.repeat(44)}]
+  portfolio:
+    - name: 科技股
+      tokens:
+        ${x}: {symbol: NVDAx, coingecko: nvidia-xstock, target_pct: 40}
+        ${on}: {symbol: NVDAon, coingecko: nvidia-ondo-tokenized-stock, target_pct: 60, shares_per_token: 0.5}
+        ${apple}: {symbol: AAPLx, coingecko: apple-xstock, target_pct: 30}
+    - name: 另一組
+      tokens:
+        ${x}: {symbol: NVDAx, coingecko: nvidia-xstock, target_pct: 100}
+`
+  const profile={raw,holdings:{solana:{[x]:2,[on]:1,[apple]:1}},currency:'USD',rows:[],dates:{},sync:{},
+    receipts:{},costs:{},approvals:{},cooldowns:{},solanaAuto:false,online:false}
+  const time=Date.now()
+  const quote=price=>({time,series:[[time-86400000,price],[time,price]]})
+  const prices={entries:{'USD:nvidia-xstock':quote(25),'USD:nvidia-ondo-tokenized-stock':quote(20),'USD:apple-xstock':quote(30)}}
+  const browser=await chromium.launch({executablePath:process.env.CHROMIUM})
+  try{
+    const p=await browser.newPage({viewport:{width:320,height:760},isMobile:true,hasTouch:true,locale:'zh-TW',reducedMotion:'reduce'})
+    const errors=[]
+    p.setDefaultTimeout(4000)
+    p.on('pageerror',e=>errors.push(e.message))
+    await p.route('**/*',route=>{
+      const url=new URL(route.request().url())
+      assert.equal(url.origin,origin)
+      return route.fulfill({path:path.join(__dirname,'../app/src/main/assets',url.pathname)})
+    })
+    await p.addInitScript(({profile,prices})=>{
+      window.saved=profile
+      window.Luma={appearance:()=>'light',post(id,op,k){
+        if(op==='profile')window.saved=JSON.parse(k)
+        const result=op==='read'&&k==='profile'?JSON.stringify(window.saved):op==='read'&&k==='prices'?JSON.stringify(prices):''
+        window.receive(id,true,btoa(unescape(encodeURIComponent(result))))
+      }}
+    },{profile,prices})
+    const click=(action,id)=>p.locator('[data-action="'+action+'"]'+(id===undefined?'':'[data-id="'+id+'"]')).first().click()
+    const config=async()=>parseConfig(await p.evaluate(()=>window.saved.raw)).solana.portfolios
+    const shot=async name=>{
+      assert(await p.evaluate(()=>document.documentElement.scrollWidth===innerWidth))
+      if(process.env.SCREENS)await p.screenshot({path:path.join(process.env.SCREENS,name+'.png'),fullPage:true})
+    }
+    await p.goto(origin+'/index.html')
+    await click('pie')
+    await click('group','p0')
+    assert.equal(await p.locator('.weightRow').count(),2)
+    assert.equal(await p.locator('.allocationRing circle').count(),2)
+    assert.equal(await p.locator('.issuerHolding').count(),2)
+    assert.match(await p.locator('.weightRow').first().innerText(),/NVDA[\s\S]*70\.00% \/ —/)
+    await click('openSlice','issuers:NVDA')
+    assert.equal(await p.locator('#modal .issuerHolding').count(),2)
+    await click('close')
+    await click('asset','solana:'+on)
+    await click('back')
+    await click('viewMode','stock')
+    assert.equal(await p.locator('.equity.weightRow').count(),2)
+    assert.match(await p.innerText('#main'),/NVDA · 同一檔股票的目標比重不同/)
+    await click('viewMode','token')
+    await click('basket','p0')
+    assert.equal(await p.locator('.weight').count(),2)
+    const weight=p.locator('.weight').first()
+    assert.equal(await weight.inputValue(),'')
+    assert.match(await p.innerText('.ruleWarning:not([hidden])'),/40%.*60%/)
+    await click('ok')
+    await p.locator('#error:visible').waitFor()
+    assert.equal(await p.evaluate(()=>window.saved.raw),raw)
+    await weight.fill('70')
+    await shot('issuer-editor')
+    await click('ok')
+    let groups=await config()
+    assert.deepEqual([groups[0].tokens[x].target_pct,groups[0].tokens[on].target_pct,groups[1].tokens[x].target_pct],[70,70,100])
+    assert.equal(groups[0].tokens[on].shares_per_token,0.5)
+    await click('group','p0')
+    assert.match(await p.locator('.weightRow').first().innerText(),/70\.00% \/ 70\.00%/)
+    await shot('issuer-positions')
+    await click('viewMode','stock')
+    assert.match(await p.locator('.equity.weightRow').first().innerText(),/\/ 70\.00%/)
+    assert.doesNotMatch(await p.innerText('#main'),/共用比重/)
+    await click('basket','p0')
+    await weight.fill('55.5')
+    await click('dropRule')
+    assert.equal(await weight.inputValue(),'55.5')
+    const choice=await p.locator('#reuse option').filter({hasText:'NVDAx'}).getAttribute('value')
+    await p.selectOption('#reuse',choice)
+    assert.equal(await p.locator('.weight').count(),2)
+    assert.equal(await weight.inputValue(),'55.5')
+    await p.locator('.ruleTarget button').click()
+    assert(await weight.evaluate(el=>document.activeElement===el))
+    await click('ok')
+    groups=await config()
+    assert.deepEqual([groups[0].tokens[x].target_pct,groups[0].tokens[on].target_pct,groups[1].tokens[x].target_pct],[55.5,55.5,100])
+    await click('wallet')
+    await click('tokens')
+    await p.locator('.tokenRow').filter({hasText:'NVDAon'}).first().click()
+    assert.equal(await p.inputValue('#target_pct'),'55.5')
+    await p.fill('#target_pct','52')
+    await click('ok')
+    groups=await config()
+    assert.deepEqual([groups[0].tokens[x].target_pct,groups[0].tokens[on].target_pct,groups[1].tokens[x].target_pct],[52,52,100])
+    assert.deepEqual(errors,[])
+    console.log('PASS: shared stock targets, separate token detail, conflicting legacy weights, remove/re-add, scoped YAML and token edits')
+  }finally{await browser.close()}
+}
+run().catch(e=>{console.error(e);process.exitCode=1})

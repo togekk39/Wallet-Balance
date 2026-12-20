@@ -71,3 +71,44 @@ test('APK reads and replaces only the encrypted basket slot with DOM storage dis
   await assert.rejects(loadBaskets())
   await assert.rejects(saveBaskets([clean]))
 })
+
+test('issuer selection survives export and reload without mint balances, quote fields or signatures',async()=>{
+  const first={...mints[6],balance:765n},alternate={...mints[5],address:'private',multiplier:1000n}
+  const draft={name:'Shared',rows:[{asset:first,weight:'60',others:[alternate]},row(mints[7],'40')]}
+  const text=encodeBasket(draft)
+  assert.match(text,/^Luma\/2 /)
+  assert.doesNotMatch(text,/private|multiplier|balance|signature/)
+  const clean=decodeBasket(text)
+  assert.equal(clean.rows[0].asset.id,mints[6].id)
+  assert.deepEqual(clean.rows[0].others.map(a=>a.id),[mints[5].id])
+  assert.deepEqual(clean.rows.map(r=>r.weight),['60','40'])
+  let data=''
+  window.location.origin='https://togekk39.github.io'
+  window.localStorage={setItem:(_,value)=>{data=value},getItem:()=>data}
+  await saveBaskets([draft])
+  assert.deepEqual(await loadBaskets(),[clean])
+  assert.throws(()=>decodeBasket(text.replace('Luma/2','Luma/1')))
+})
+
+test('legacy per-mint allocations preserve the funded total once and keep the first buy issuer',async()=>{
+  const old={name:'Legacy',rows:[row(mints[6],'19.98'),row(mints[7],'40'),row(mints[5],'40.02')]}
+  const migrated=decodeBasket('Luma/1 '+JSON.stringify(old))
+  assert.deepEqual(migrated.rows.map(r=>r.weight),['60','40'])
+  assert.equal(migrated.rows[0].asset.id,mints[6].id)
+  assert.equal(migrated.rows[0].others[0].id,mints[5].id)
+  window.location.origin='https://togekk39.github.io'
+  window.localStorage={getItem:()=>JSON.stringify([old])}
+  assert.deepEqual(await loadBaskets(),[migrated])
+  assert.deepEqual(decodeBasket(encodeBasket(migrated)),migrated)
+  for(const bad of [row(mints[5],'0'),row(mints[5],'40.001'),row(mints[6],'40.02')]){
+    assert.throws(()=>decodeBasket('Luma/1 '+JSON.stringify({...old,rows:[...old.rows.slice(0,2),bad]})))
+  }
+})
+
+test('the full list of issuers must match the underlying and cannot smuggle in USDC or duplicate mints',()=>{
+  for(const other of [mints[1],mints[3],mints[7],mints[5],{...mints[7],manualTicker:'NVDA'},
+    {...mints[6],manualTicker:'AAPL'},{...mints[6],symbol:'NVDAx'},{...mints[6],id:'not a mint'}]){
+    const basket={name:'Invalid',rows:[{...row(mints[5]),others:[other]}]}
+    assert.throws(()=>decodeBasket('Luma/2 '+JSON.stringify(basket)))
+  }
+})

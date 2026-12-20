@@ -1,5 +1,12 @@
 # 驗證範圍
 
+## 1.9.1 同股共用目標
+
+- [持倉及編輯](../tests/issuer-tracking.cjs)用兩個組合驗證代幣與股票兩種模式。NVDAx、NVDAon 共用一個目標和一個合計占比，各自保留數量與成本資訊。涵蓋舊目標衝突、移除與重新加入、保存 YML、個別代幣編輯，以及改動一個組合時保留另一個組合的目標。
+- [發行商對應](../tests/basket-assets.test.mjs)逐一比對前端與原生端的股票代號、mint 和發行商。[配置轉移](../tests/basket-ui.cjs)從 APK 的測試資料帶入 NVDAx、NVDAon，選擇買入 NVDAon，貼到 OneKey，離線加入第三家發行商再移除其中一家。重開後檢查買入選擇和比重。[儲存測試](../tests/basket-store.test.mjs)涵蓋舊版預算轉換及無效的跨股票合併。
+- [交易預覽](../tests/trading-ui.cjs)模擬 NVDAx 市值 90 USDC、NVDAon 市值 30 USDC，NVDA 和 JUP 各占目標 50%。JUP 市值 120 USDC 時不用交易，60 USDC 時[兩家各減碼 25%](screens/basket-issuer-rebalance.png)，180 USDC 時只買選定的 NVDAon。另驗證整體加碼和[定期定額](screens/basket-issuers.png)各只分配一次 NVDA 的預算。
+- 完整 Node 測試在 UTC 和 Asia/Taipei 各通過 449 項。Android Release 建置完成，lint 回報 0 個錯誤、2 個警告。使用 Chromium、模擬錢包回覆和報價驗證，未在實體手機或主網下單。
+
 ## 1.9.0 組合交易
 
 - [配置與分配](../tests/basket.test.mjs)、[儲存與匯入](../tests/basket-store.test.mjs)和[批次交易](../tests/basket-orders.test.mjs)涵蓋比重、最小單位取整、定期定額預算、錢包餘額、報價失敗和逐筆進度。完整 Node 測試於 UTC 和 Asia/Taipei 各通過 433 項。

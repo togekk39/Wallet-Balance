@@ -1,3 +1,4 @@
+import {stockByMint} from './stock-identity.js'
 import {esc as e,icon,mark} from './icons.js'
 import {button,note,section,bar,field,select,facts,idCard,main,tokenMark} from './trade-controls.js'
 import {basketForm,basketPanel,basketTitles} from './basket-view.js'
@@ -249,7 +250,7 @@ function panel(s){
 export function pickerRows(s){
   const rows=s.filtered()
   return rows.slice(0,s.limit).map((a,i)=>button('choose:'+i,tokenMark(a)+
-    `<span class="stretch"><b>${e(a.symbol)}</b><small>${e(a.stock?t('股票代幣 · ','Stock token · '):'')}${e(a.id)}</small></span>${icon('right',16)}`,'deskOption')).join('')+
+    `<span class="stretch"><b>${e(a.symbol)}</b><small>${e(stockByMint(a.id)?stockByMint(a.id).issuer+' · ':a.stock?t('股票代幣 · ','Stock token · '):'')}${e(a.id)}</small></span>${icon('right',16)}`,'deskOption')).join('')+
     (rows.length>s.limit?button('more',t('顯示更多','Show more'),'soft'):'')+
     (!rows.length?note(t('找不到代幣，請核對識別碼。','No matching tokens. Check the address.')):'')
 }

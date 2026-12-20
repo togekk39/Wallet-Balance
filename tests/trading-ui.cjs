@@ -40,7 +40,7 @@ async function run(){
     const id='124182b5-c000-45a8-b74e-3e1d6fca9bfa'
     // One WBTC = 100 USDC, one JUP = 1 USDC. Both pairs exchange 1:1 in
     // atomic units. Keep signed trades separate from indicative quotes.
-    const [,usdc,,jup,wbtc,nvda]=mints
+    const [,usdc,,jup,wbtc,nvda,nvdaOn]=mints
     const balances=new Map([[usdc.id,500000000n],[wbtc.id,100000000n],[jup.id,20000000n]])
     const fills=[],deposits=[],signatures=[]
     let swap
@@ -88,7 +88,10 @@ async function run(){
           assert(balances.has(inputMint)&&balances.has(outputMint))
           assert.notEqual(inputMint===usdc.id,outputMint===usdc.id)
         }
-        const outAmount=outputMint===nvda.id?'125000000':inAmount
+        // NVDAx and NVDAon have different precisions and prices (120 vs 100 USDC).
+        const amount=BigInt(inAmount)
+        const outAmount=String(inputMint===nvda.id?amount*6n/5n:outputMint===nvda.id?amount*5n/6n:
+          inputMint===nvdaOn.id?amount/10n:outputMint===nvdaOn.id?amount*10n:amount)
         const quote={swapMode:'ExactIn',inputMint,outputMint,inAmount,outAmount,
           otherAmountThreshold:String(BigInt(outAmount)*995n/1000n),slippageBps:50,router:'metis'}
         if(!q.has('taker'))return quote
@@ -547,6 +550,65 @@ async function run(){
     assert.equal(await desk('basketNext').count(),0)
     assert.equal(deposits.length,2)
     assert.equal(signatures.length,7)
+    await click('return')
+
+    // One target for NVDA, with separate balances and an explicit buy issuer.
+    await click('basketLibrary')
+    await click('basketNew')
+    for(const asset of [nvda,nvdaOn,jup]){
+      await click('pick:basket')
+      await type('search',asset.symbol)
+      await click('choose:0')
+    }
+    assert.equal(await p.locator('.basketWeight').count(),2)
+    await click('basketEqual')
+    await click('basketBuy:0:'+nvdaOn.id)
+    balances.set(nvda.id,75000000n) // 0.75 NVDAx = 90 USDC
+    balances.set(nvdaOn.id,300000000n) // 0.3 NVDAon = 30 USDC
+    const checkSharedBuys=async()=>{
+      await click('basketPreview')
+      await desk('basketNext').waitFor()
+      assert.deepEqual(await p.locator('.basketRow .pos').allTextContents(),['1. 買入 NVDAon · 50%','2. 買入 JUP · 50%'])
+      await click('return')
+    }
+    await type('basketAmount','100')
+    await checkSharedBuys()
+    await click('basketMode:dca')
+    await type('basketAmount','20')
+    assert.deepEqual(await p.locator('.basketShareValue').allTextContents(),['10 USDC','10 USDC'])
+    await shot('basket-issuers')
+    await checkSharedBuys()
+    await click('basketMode:rebalance')
+    const previewWithJup=async value=>{
+      balances.set(jup.id,BigInt(value)*1000000n)
+      await click('basketPreview')
+      await p.getByText('目前比重 → 目標',{exact:true}).waitFor({timeout:24000})
+      return p.innerText('.desk')
+    }
+    const balanced=await previewWithJup(120)
+    assert.equal((balanced.match(/50% → 50%/g)||[]).length,2)
+    assert.match(await p.innerText('.basketPosition .basketRow'),/NVDA\s+≈ 120 USDC/)
+    assert.match(await p.innerText('.issuerValues'),/0\.75 NVDAx\s*≈ 90 USDC/)
+    assert.match(await p.innerText('.issuerValues'),/0\.3 NVDAon\s*≈ 30 USDC/)
+    assert.match(balanced,/沒有可執行的差額/)
+    assert.equal(await desk('basketNext').count(),0)
+    await click('return')
+    const overweight=await previewWithJup(60)
+    assert.match(overweight,/66\.67% → 50%/)
+    assert.match(overweight,/0\.1875 NVDAx/)
+    assert.match(overweight,/0\.075 NVDAon/)
+    assert.match(overweight,/買入 JUP/)
+    await shot('basket-issuer-rebalance')
+    await click('return')
+    const underweight=await previewWithJup(180)
+    assert.match(underweight,/40% → 50%/)
+    assert.match(underweight,/賣出 JUP/)
+    assert.match(underweight,/買入 NVDAon/)
+    assert.doesNotMatch(underweight,/買入 NVDAx/)
+    assert.equal(signatures.length,7)
+    assert.equal(fills.length,4)
+    assert.equal(deposits.length,2)
+    console.log('PASS: shared issuer target, single DCA allocation, balanced, proportional sale and selected buy issuer without signatures')
     await click('return')
     await click('accounts');await click('disconnect')
     await desk('connect').waitFor()

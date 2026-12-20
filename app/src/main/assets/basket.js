@@ -1,4 +1,5 @@
-import {check,integer,mints,raw,solKey,t} from './trade-core.js'
+import {check,integer,mints,raw,t} from './trade-core.js'
+import {positionAssets,tokenCount,validatePositions} from './basket-assets.js'
 
 const usdc=mints[1],max=(1n<<64n)-1n
 const sum=values=>values.reduce((a,b)=>a+b,0n)
@@ -6,12 +7,8 @@ const sum=values=>values.reduce((a,b)=>a+b,0n)
 export function weights(rows){
   check(Array.isArray(rows)&&rows.length>=1&&rows.length<=12,
     t('請選擇 1 至 12 項資產。','Choose 1 to 12 assets.'))
-  const seen=new Set()
-  const bps=rows.map(({asset,weight})=>{
-    check(solKey(asset?.id)&&asset.id!==usdc.id,
-      t('請選擇 USDC 以外的 Solana 資產。','Choose Solana assets other than USDC.'))
-    check(!seen.has(asset.id),t('每項資產只能加入一次。','Each asset can only be added once.'))
-    seen.add(asset.id)
+  validatePositions(rows)
+  const bps=rows.map(({weight})=>{
     check(typeof weight==='string'&&/^(0|[1-9]\d{0,2})(\.\d{1,2})?$/.test(weight)&&!/^0(\.0+)?$/.test(weight),
       t('權重須大於 0，最多兩位小數。','Enter positive weights with up to two decimal places.'))
     return raw(weight,2)
@@ -49,25 +46,41 @@ export function invest(rows,amount,count='1'){
   return {total,perRound,legs}
 }
 
-// balance and sell amount use the token's atomic units. All valuations and
-// buy amounts use atomic USDC from the quotes for the selected holdings.
-export function rebalance(rows){
+// Only USDC valuations are additive across issuers. A holding's balance and
+// sale quantity are always in its own mint's atomic units.
+export function rebalance(rows,holdings=rows){
   const ratios=weights(rows)
-  for(const {balance,value} of rows){
-    check([balance,value].every(n=>typeof n==='bigint'&&n>=0n&&n<=max)&&(balance===0n)===(value===0n),
-      t('請重新查詢持倉餘額和估值。','Refresh balances and valuations.'))
+  const byMint=new Map()
+  const refresh=t('請重新查詢持倉餘額和估值。','Refresh balances and valuations.')
+  check(holdings.length===tokenCount(rows),refresh)
+  for(const {asset,balance,value} of holdings){
+    check(!byMint.has(asset.id)&&[balance,value].every(n=>typeof n==='bigint'&&n>=0n&&n<=max)&&
+      (balance===0n)===(value===0n),refresh)
+    byMint.set(asset.id,{asset,balance,value})
   }
-  const total=sum(rows.map(r=>r.value))
+  const positions=rows.map(row=>{
+    const members=positionAssets(row).map(token=>byMint.get(token.id))
+    check(members.every(Boolean),refresh)
+    if(members.length===1)return members[0]
+    return {asset:members[0].asset,members,value:sum(members.map(m=>m.value))}
+  })
+  const total=sum(positions.map(p=>p.value))
   check(total<=max,t('持倉總值超出上限。','Holdings exceed the value limit.'))
   const targets=distribute(total,ratios)
-  const positions=rows.map(({asset,balance,value},i)=>({asset,balance,value,target:targets[i]}))
   const legs=[],buys=[]
-  for(const {asset,balance,value,target} of positions){
-    if(value<target)buys.push({asset,deficit:target-value})
+  for(const [i,position] of positions.entries()){
+    position.target=targets[i]
+    const {value,target}=position
+    if(value<target)buys.push({asset:position.asset,deficit:target-value})
     if(value<=target)continue
-    const amount=balance*(value-target)/value
-    const proceeds=amount*value/balance
-    if(proceeds>0n)legs.push({asset,side:'sell',amount,value:proceeds})
+    // Reduce every issuer by the same fraction of its spendable balance.
+    // A stock at target never trades just to change its issuer mix.
+    for(const member of position.members||[position]){
+      const amount=member.balance*(value-target)/value
+      if(!amount)continue
+      const proceeds=amount*member.value/member.balance
+      if(proceeds>0n)legs.push({asset:member.asset,side:'sell',amount,value:proceeds})
+    }
   }
   // Rounding down indivisible token sales can leave less than the full deficit.
   if(legs.length){

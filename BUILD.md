@@ -58,6 +58,7 @@ CI 也會以 OneKey 6.8.0 採用的官方 WebView 注入程式驗證 Solana 與 
 ```sh
 testdir="$(mktemp -d)"
 npm pack --silent --ignore-scripts --pack-destination "$testdir" @onekeyfe/cross-inpage-provider-injected@2.2.79
+NODE_PATH="$PWD/trading/node_modules" CHROMIUM="$(command -v google-chrome)" node tests/issuer-tracking.cjs
 NODE_PATH="$PWD/trading/node_modules" CHROMIUM="$(command -v google-chrome)" node tests/basket-ui.cjs
 ONEKEY_TEST_ARCHIVE="$testdir/onekeyfe-cross-inpage-provider-injected-2.2.79.tgz" \
   NODE_PATH="$PWD/trading/node_modules" CHROMIUM="$(command -v google-chrome)" node tests/trading-ui.cjs
@@ -138,4 +139,4 @@ Gradle 建置與簽署在不同的執行器上進行。簽署工作結束後會�
 
 ## 更新股票代幣地址
 
-下載 [Jupiter 已驗證清單](https://api.jup.ag/tokens/v2/tag?query=verified) 後，執行 `node scripts/index-stock-tokens.mjs <本機 JSON 路徑>` 產生 `app/src/main/assets/stock-mints.json`。發行商的權限地址和代號規則在產生腳本中。發布前檢查新增、移除及更換的 mint，執行 `node --test tests/stock-tokens.test.mjs` 及 `tests/native/run.sh`（設定 `ANDROID_JSON_JAR` 指向 Android 相容的 org.json JAR）。股票詳情頁的「可交易股票代幣」只查詢已收錄的地址，交易頁的代幣搜尋結果不會改寫這份清單。
+下載 [Jupiter 已驗證清單](https://api.jup.ag/tokens/v2/tag?query=verified) 後，執行 `node scripts/index-stock-tokens.mjs <本機 JSON 路徑>` 產生原生端的 `app/src/main/assets/stock-mints.json` 與前端共用的 `vendor/stock-mints.js`。若只需從現有 JSON 重建前端索引，執行 `node scripts/stock-module.mjs`。發行商的權限地址和代號規則在產生腳本中。發布前檢查新增、移除及更換的 mint，執行 `node --test tests/stock-tokens.test.mjs tests/basket-assets.test.mjs` 及 `tests/native/run.sh`（設定 `ANDROID_JSON_JAR` 指向 Android 相容的 org.json JAR）。股票詳情頁的「可交易股票代幣」只查詢已收錄的地址，交易頁的代幣搜尋結果不會改寫這份清單。

@@ -43,3 +43,4 @@ const metadata=JSON.stringify({program:tokenPrograms[1],issuers},null,2)
 writeFileSync(new URL('../app/src/main/assets/stock-mints.json',import.meta.url),
   metadata.slice(0,-2)+',\n  "tickers": {\n'+rows.join(',\n')+'\n  }\n}\n')
 console.log(records.size+' tickers, '+seen.size+' mints')
+await import('./stock-module.mjs')

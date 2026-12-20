@@ -1,4 +1,6 @@
-import {esc as e,icon,colors,ring} from './icons.js'
+import {positionAssets,tickerOf,tokenCount,tracked} from './basket-assets.js'
+import {stockByMint} from './stock-identity.js'
+import {esc as e,icon,colors,ring,mark} from './icons.js'
 import {t,units,short} from './trade-core.js'
 import {weights} from './basket.js'
 import {splitBudget,strategies,nextLeg} from './basket-orders.js'
@@ -36,18 +38,36 @@ export function refreshBasket(f){
     el.textContent=plan?usdc(plan.legs[i].perRound):'—'
   })
 }
+const positionMark=row=>row.others?
+  mark({symbol:tickerOf(row.asset),equity:true,instrument:{ticker:tickerOf(row.asset)}}):tokenMark(row.asset)
+const issuer=a=>stockByMint(a.id)?.issuer||t('自訂對應','Custom mapping')
+const positionLabel=row=>row.others?tickerOf(row.asset):row.asset.symbol
+function issuers(row,i){
+  if(!row.others)return ''
+  const choices=positionAssets(row).sort((a,b)=>a.symbol.localeCompare(b.symbol)).map(a=>{
+    const active=a===row.asset
+    return '<div>'+button('basketBuy:'+i+':'+a.id,
+      '<span class="issuerRadio"></span><span class="stretch"><b>'+e(a.symbol)+' · '+e(issuer(a))+'</b><small>'+e(short(a.id))+'</small></span>',
+      'issuerPick','',`aria-pressed="${active}"`)+
+      button('basketExclude:'+i+':'+a.id,icon('close',15),'issuerRemove',t('移除 ','Remove ')+a.symbol)+'</div>'
+  }).join('')
+  return '<div class="basketIssuers"><b>'+t('買入發行商','Buy issuer')+'</b>'+choices+'</div>'
+}
 function editor(f,plan){
   const equal=button('basketEqual',t('平均分配','Equal split'),'textbtn')
   const add=button('pick:basket',icon('plus',16)+t('新增資產','Add asset'),'textbtn')
-  const header=`<div class="deskInline basketTools"><b>${target()}</b><div>${f.rows.length>1?equal:''}${f.rows.length<12?add:''}</div></div>`
-  const rows=f.rows.map(({asset,weight},i)=>{
-    const symbol=e(asset.symbol)
+  const header=`<div class="deskInline basketTools"><b>${target()}</b><div>${f.rows.length>1?equal:''}${tokenCount(f.rows)<12?add:''}</div></div>`
+  const rows=f.rows.map((row,i)=>{
+    const {asset,weight,others,conflict}=row
+    const symbol=e(positionLabel(row))
+    const sub=others?positionAssets(row).length+t(' 家發行商',' issuers'):short(asset.id)
+    const warning=conflict?`<p class="neg basketConflict" id="conflict${i}">${t('發行商原有的目標不同，請重新設定共用比重。','Issuer targets differ. Enter a shared weight.')}</p>`:''
     const value=f.mode==='rebalance'?'':`<span class="basketShareValue">${plan?usdc(plan.legs[i].perRound):'—'}</span>`
-    return `<div class="basketRow">
-      <i style="background:${colors[i%colors.length]}"></i>${tokenMark(asset)}
-      <div class="stretch"><b>${symbol}</b><small>${e(short(asset.id))}</small></div>${value}
+    return `<div class="basketPosition"><div class="basketRow">
+      <i style="background:${colors[i%colors.length]}"></i>${positionMark(row)}
+      <div class="stretch"><b>${symbol}</b><small>${e(sub)}</small></div>${value}
       <label class="basketWeight"><input data-field="weight:${i}" aria-label="${symbol} ${target()}" value="${e(weight)}" inputmode="decimal" autocomplete="off" maxlength="6" placeholder="—">%</label>
-      ${button('basketRemove:'+i,icon('close',16),'quiet',t('移除 ','Remove ')+asset.symbol)}</div>`
+      ${button('basketRemove:'+i,icon('close',16),'quiet',t('移除 ','Remove ')+positionLabel(row))}</div>${warning}${issuers(row,i)}</div>`
   }).join('')
   return header+rows
 }
@@ -70,6 +90,7 @@ export function basketForm(s){
     bar('basketMode',Object.entries(strategies()),f.mode,'basketModes')+
     (rebalance?note(rebalanceNotice()):amount+timing)+omitted+
     editor(f,plan)+`<div id="basketHint" aria-live="polite">${message}</div>`+
+    (f.rows.some(r=>r.others)?note(t('同一股票共用比重。買入只用所選發行商，再平衡時合併估值，超配才按各代幣持倉等比例賣出。','One target per stock. Buys go to the selected issuer. Rebalancing combines their values and sells proportionally only when overweight.')):'')+
     (f.rows.some(r=>r.asset.stock)?note(t('股票代幣按鏈上原始單位下單。請核對發行商、換股倍率與交易資格。','Stock tokens trade in unscaled units. Check the issuer, conversion ratio and eligibility.')):'')+
     (dca?note(custody()):select('basketBps',f.bps,['10','30','50','100','200','300','500'].map(n=>[n,+n/100+'%']),t('滑價上限','Max slippage')))+
     (s.wallet?main('basketPreview',rebalance?t('計算再平衡','Calculate rebalance'):t('預覽整批交易','Review batch')):
@@ -80,10 +101,10 @@ export function basketForm(s){
 function library(s){
   const row=(id,name,count,remove='')=>`<div class="basketList">`+
     button(id,icon('pie',20)+`<span class="stretch">${e(name)}<small>${count+t(' 項資產',' assets')}</small></span>`+icon('right',16),'deskOption')+remove+'</div>'
-  const tracked=s.getPortfolios(),saved=s.baskets.saved
+  const portfolios=s.getPortfolios(),saved=s.baskets.saved
   return button('basketNew',icon('plus',18)+t('建立新組合','New portfolio'),'soft')+
     button('basketPaste',icon('import',18)+t('貼上 Luma 配置','Paste Luma allocation'),'soft')+
-    (tracked.length?section(t('追蹤中的組合','Tracked portfolios'))+tracked.map((g,i)=>row('basketTracked:'+i,g.name,g.assets.length)).join(''):'')+
+    (portfolios.length?section(t('追蹤中的組合','Tracked portfolios'))+portfolios.map((g,i)=>row('basketTracked:'+i,g.name,tracked(g).rows.length)).join(''):'')+
     section(t('本機已儲存','Saved on this device'))+
     (saved.length?saved.map((g,i)=>row('basketLoad:'+i,g.name,g.rows.length,
       button('basketDelete:'+i,icon('delete',18),'iconbtn neg',t('刪除 ','Delete ')+g.name))).join(''):
@@ -98,15 +119,21 @@ function batchReview(s){
     [t('開始','Start'),form.start?.replace('T',' ')||t('逐筆建立後開始','As each order opens')])
   else summary.push([t('滑價上限','Max slippage'),Number(form.bps)/100+'%'])
   const positions=rebal?section(t('目前比重 → 目標','Current → target'))+
-    b.positions.map(({asset,value,balance},i)=>{
+    b.positions.map(({asset,value,balance,members},i)=>{
       const pct=b.total?units((value*10000n+b.total/2n)/b.total,2)+'%':'—'
+      if(members){
+        const row=b.rows[i]
+        return `<div class="basketPosition"><div class="basketRow">${positionMark(row)}
+          <div class="stretch"><b>${e(tickerOf(asset))}</b><small>≈ ${usdc(value)}</small></div><b>${pct} → ${e(row.weight)}%</b></div>
+          <div class="issuerValues">${members.map(m=>`<div><span>${units(m.balance,m.asset.d)} ${e(m.asset.symbol)}</span><span>≈ ${usdc(m.value)}</span></div>`).join('')}</div></div>`
+      }
       return `<div class="basketRow">${tokenMark(asset)}<div class="stretch"><b>${e(asset.symbol)}</b>
         <small>${units(balance,asset.d)} · ≈ ${usdc(value)}</small></div><b>${pct} → ${e(b.rows[i].weight)}%</b></div>`
     }).join(''):''
   const orders=legs.map((l,i)=>{
     const {asset,side,amount,receipt:r}=l,sell=side==='sell'
     const detail=sell?units(amount,asset.d)+' '+asset.symbol:usdc(amount)
-    const weight=b.rows.find(row=>row.asset.id===asset.id).weight+'%'
+    const weight=b.rows.find(row=>positionAssets(row).some(a=>a.id===asset.id)).weight+'%'
     const hint=dca?usdc(l.perRound)+' × '+form.count:l.estimate?'≈ '+l.estimate:weight
     return `<div class="basketRow">${tokenMark(asset)}<div class="stretch"><b class="${sell?'neg':'pos'}">${i+1}. ${direction(side)} ${e(asset.symbol)}${!rebal?' · '+e(weight):''}</b>
       <small>${e(r?.status||(l.skipped?t('金額過小，已略過','Too small, skipped'):l===next?t('待核對','Next to review'):t('未送出','Not submitted')))}</small></div>
@@ -144,9 +171,12 @@ export function basketPanel(s){
       main('basketErase',t('確認刪除','Delete'),'sell')
     case 'basketShare':return note(t('只包含名稱、代幣與比重。複製後，在 OneKey 交易頁點組合名稱，選擇「貼上 Luma 配置」。','Only the name, tokens and weights are included. On the OneKey trading page, tap the portfolio name and choose Paste Luma allocation.'))+
       `<textarea readonly rows="6" aria-label="Luma">${e(b.shared)}</textarea>`+main('basketCopy',t('複製配置','Copy allocation'))
-    case 'basketPaste':return `<label>${t('貼上 Luma 配置','Paste Luma allocation')}<textarea data-field="basketPaste" rows="6" maxlength="4096" placeholder="Luma/1 …" spellcheck="false">${e(b.paste)}</textarea></label>`+
+    case 'basketPaste':return `<label>${t('貼上 Luma 配置','Paste Luma allocation')}<textarea data-field="basketPaste" rows="6" maxlength="4096" placeholder="Luma/1 … · Luma/2 …" spellcheck="false">${e(b.paste)}</textarea></label>`+
       note(t('請勿貼上私鑰、助記詞或錢包資料。','Never paste a private key, seed phrase or wallet data.'))+main('basketRead',t('核對配置','Check allocation'))
     case 'basketImport':return section(b.pending.name)+note(t('請向可信來源核對每個 mint。代號與圖示可能被冒用。','Verify each mint with a trusted source. Symbols and icons can be imitated.'))+
-      b.pending.rows.map(r=>idCard(r.asset.symbol+' · '+r.weight+'%',r.asset.id)).join('')+main('basketImport',t('使用配置','Use allocation'))
+      b.pending.rows.map(r=>r.others||r.asset.manualTicker?
+        section(tickerOf(r.asset)+' · '+r.weight+'%')+positionAssets(r).map(a=>
+          idCard(a.symbol+' · '+issuer(a)+(a===r.asset?t(' · 買入',' · Buy'):''),a.id)).join(''):
+        idCard(r.asset.symbol+' · '+r.weight+'%',r.asset.id)).join('')+main('basketImport',t('使用配置','Use allocation'))
   }
 }

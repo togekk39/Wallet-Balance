@@ -4,8 +4,9 @@ import {SOL,OSMO,mints,ticket} from '../app/src/main/assets/trade-core.js'
 import {triggerTerms} from '../app/src/main/assets/jupiter.js'
 import {buildBatch,nextLeg,nextOrder,capPurchases} from '../app/src/main/assets/basket-orders.js'
 
-const [sol,usdc,usdt,jup,,stock]=mints
+const [sol,usdc,usdt,jup,,stock,ondo]=mints
 const rows=[jup,sol,stock,usdt].map(({id,symbol,stock})=>({asset:{id,symbol,stock},weight:'25'}))
+const shared=[{asset:ondo,others:[stock],weight:'60'},{asset:jup,weight:'40'}]
 const draft={name:'Mix',rows,mode:'invest',amount:'40',bps:'50'}
 const dca={...draft,mode:'dca',count:'3',interval:'10080',start:''}
 const rebalance={...draft,mode:'rebalance'}
@@ -209,4 +210,52 @@ test('a missing buy route for an empty target blocks sales before any wallet app
   const blocked=(service,path,...args)=>service==='jup'&&path.includes('outputMint='+jup.id)?
     {error:'unavailable'}:api(service,path,...args)
   await assert.rejects(buildBatch(blocked,wallet,rebalance),/JUP/)
+})
+
+test('top-ups and DCA use only the chosen stock issuer and never duplicate its budget',async()=>{
+  const {api,wallet,quotes,calls}=fixture()
+  const topUp=await buildBatch(api,wallet,{...draft,rows:shared,amount:'25'})
+  assert.deepEqual(quotes,[[usdc.id,'15000000',ondo.id],[usdc.id,'10000000',jup.id]])
+  assert.equal((await nextOrder(api,topUp,wallet)).base.id,ondo.id)
+  const batch=await buildBatch(api,wallet,{...dca,rows:shared,amount:'25'})
+  assert.equal(batch.legs.length,2)
+  assert.equal(batch.total,75000000n)
+  const first=await nextOrder(api,batch,wallet)
+  const {body}=triggerTerms(ticket(first),first)
+  assert.equal(body.outputMint,ondo.id)
+  assert.equal(body.inputAmount,'45000000')
+  assert.equal(calls.filter(call=>call==='getAccountInfo').length,4)
+})
+
+test('rebalance checks and sells every issuer in native units, then caps the combined buy',async()=>{
+  const {api,wallet,quotes,balances}=fixture()
+  balances.set(ondo.id,2000000000n)
+  const batch=await buildBatch(api,wallet,{...rebalance,rows:shared})
+  assert.deepEqual(quotes,[
+    [ondo.id,'2000000000',usdc.id],[stock.id,'100000000',usdc.id],
+    [ondo.id,'800000000',usdc.id],[stock.id,'40000000',usdc.id],
+    [usdc.id,'40000000',jup.id]
+  ])
+  assert.deepEqual(batch.positions.map(p=>[p.value,p.target]),[[100000000n,60000000n],[0n,40000000n]])
+  assert.deepEqual(batch.positions[0].members.map(m=>[m.asset.id,m.asset.d,m.balance]),
+    [[ondo.id,9,2000000000n],[stock.id,8,100000000n]])
+  for(const [asset,amount] of [[ondo,'0.8'],[stock,'0.4']]){
+    const order=await nextOrder(api,batch,wallet)
+    assert.equal(order.base.id,asset.id)
+    assert.equal(order.amount,amount)
+    const leg=nextLeg(batch)
+    leg.minimum=19900000n
+    leg.receipt={id:asset.symbol}
+    capPurchases(batch)
+    assert.equal(!!batch.capped,asset===stock)
+  }
+  balances.set(usdc.id,batch.initial+39800000n)
+  assert.equal((await nextOrder(api,batch,wallet)).amount,'39.8')
+})
+
+test('missing valuation for a non-preferred issuer blocks rebalance before any trade',async()=>{
+  const {api,wallet}=fixture()
+  const blocked=(service,path,...args)=>service==='jup'&&path.includes('inputMint='+stock.id)?
+    {error:'unavailable'}:api(service,path,...args)
+  await assert.rejects(buildBatch(blocked,wallet,{...rebalance,rows:shared}),/NVDAx/)
 })

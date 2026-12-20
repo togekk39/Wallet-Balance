@@ -146,3 +146,18 @@ body:has(.deskShade){overflow:hidden}
   .deskSections{gap:10px}
   .deskSections button,.deskSections .deskOneKey{font-size:13px}
 }
+.basketPosition{border-bottom:1px solid var(--line)}
+.basketPosition>.basketRow{border:0}
+.basketIssuers,.issuerValues{background:var(--panel);border-radius:13px;margin:0 0 12px;padding:10px 12px;color:var(--secondary);font-size:12px}
+.basketIssuers>div,.issuerValues>div{display:flex;align-items:center;gap:10px;justify-content:space-between}
+.basketIssuers>div+div{border-top:1px solid var(--line)}
+.desk .issuerPick{flex:1;text-align:left;min-width:0;gap:10px;justify-content:flex-start;padding:8px 0;font-size:13px}
+.issuerPick b,.issuerPick small{display:block;overflow-wrap:anywhere}
+.issuerPick small{margin-top:2px;font-size:11px;font-weight:400}
+.issuerRadio{width:16px;height:16px;flex:none;border:1.5px solid var(--muted);border-radius:50%}
+.issuerPick[aria-pressed=true] .issuerRadio{border:5px solid var(--accent)}
+.issuerPick[aria-pressed=true] b{color:var(--blue)}
+.issuerRemove{min-width:34px;color:var(--muted)}
+.issuerValues>div{line-height:1.8;overflow-wrap:anywhere}
+.issuerValues>div>span:last-child{text-align:right}
+.basketConflict{font-size:13px;margin:0 0 8px}

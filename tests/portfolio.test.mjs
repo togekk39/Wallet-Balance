@@ -291,3 +291,59 @@ test('another issuer cannot cover an inconsistent scaled mint before its first r
     assert.deepEqual(entry.qtySeries.map(p=>p[0]),[t(-1),NOW])
   }
 })
+
+test('one share target per portfolio across issuer mints, including aliases and custom issuers', () => {
+  const x = 'Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh'
+  const on = 'gEGtLTPNQ7jcg25zTetkbmF7teoDLcrfTnQfmn2ondo'
+  const tokens = {
+    [x]: {symbol:'Custom1',coingecko:'first',target_pct:70},
+    [on]: {symbol:'Custom2',coingecko:'second',shares_per_token:0.5},
+    third: {symbol:'Other',coingecko:'third',stock_ticker:'nvda',issuer:'Custom',target_pct:70},
+    ignored: {...a,target_pct:10,exclude_from_subtotal_and_total:true},
+    ordinary: {symbol:'NVDA',coingecko:'not-a-stock',target_pct:30}
+  }
+  const balances = {solana:{[x]:1,[on]:2,third:1,ignored:10,ordinary:1}}
+  const market = {...prices,first:usd(20),second:usd(15),third:usd(20),'not-a-stock':usd(30)}
+  const compute = () => buildPortfolio(basket(tokens),balances,[],quotes(market),'USD',NOW,{}, {})
+  const m = compute()
+  const group = m.portfolios[0]
+  assert.equal(group.assets.length,5)
+  assert.equal(group.positions.length,3)
+  assert.equal(group.score,10)
+  const merged = group.positions.find(p=>p.issuerAssets)
+  assert.equal(merged.symbol,'NVDA')
+  assert.deepEqual(merged.issuerAssets.map(t=>t.instrument.issuer).sort(),['Custom','Ondo','xStocks'])
+  assert.equal(merged.target_pct,70)
+  assert.equal(merged.actual_pct,70)
+  assert.equal(merged.value,70)
+  const equity = m.stockView.portfolios[0].positions.find(p=>p.equity&&!p.excluded)
+  assert.equal(equity.target_pct,70)
+  assert.equal(equity.qty,3)
+  assert.equal(equity.members.length,3)
+  tokens[on].target_pct = 50
+  const conflicting = compute()
+  for(const view of [conflicting,conflicting.stockView]){
+    const g = view.portfolios[0]
+    const row = g.positions.find(p=>p.targetConflict)
+    assert.equal(row.symbol,'NVDA')
+    assert.equal(row.target_pct,null)
+    assert.equal(g.targetConflict,true)
+    assert.equal(g.score,null)
+  }
+})
+
+test('an unpriced issuer cannot display a full allocation or create a balance score',()=>{
+  const on = {symbol:'NVDAon',coingecko:'nvidia-ondo-tokenized-stock'}
+  const tokens = {A:{...a,target_pct:100},C:on}
+  const g = model(tokens,{A:1,C:1},[],prices).portfolios[0]
+  assert.equal(g.positions.length,1)
+  assert.equal(g.positions[0].value,50)
+  assert.equal(g.positions[0].partial,true)
+  assert.equal(g.positions[0].actual_pct,null)
+  assert.equal(g.positions[0].target_pct,100)
+  assert.equal(g.score,null)
+  const zero = model(tokens,{A:1,C:0},[],prices).portfolios[0]
+  assert.equal(zero.positions[0].partial,false)
+  assert.equal(zero.positions[0].actual_pct,100)
+  assert.equal(zero.score,10)
+})

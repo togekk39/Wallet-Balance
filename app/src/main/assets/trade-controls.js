@@ -1,3 +1,4 @@
+import {stockByMint} from './stock-identity.js'
 import {esc as e,icon,mark} from './icons.js'
 
 const button=(id,html,cls='',label='',extra='')=>`<button type="button" data-desk="${e(id)}" class="${cls}" ${label?'aria-label="'+e(label)+'"':''} ${extra}>${html}</button>`
@@ -13,6 +14,9 @@ const facts=lines=>`<dl class="deskFacts">${lines.map(([name,value])=>`<div><dt>
 const idCard=(label,id)=>`<div class="deskId"><small>${e(label)}</small><div dir="ltr">${e(id)}</div></div>`
 const main=(id,title,cls='')=>button(id,title,'primary '+cls)
 export function tokenMark(a){
+  const pin=stockByMint(a.id)
+  if(pin)return mark({symbol:pin.symbol,instrument:pin})
+  if(a.manualTicker)return mark({symbol:a.symbol,instrument:{ticker:a.manualTicker}})
   if(a.stock){
     const on=a.symbol.endsWith('on')
     return mark({symbol:a.symbol,instrument:{ticker:a.symbol.slice(0,on?-2:-1),issuer:on?'Ondo':'xStocks'}})

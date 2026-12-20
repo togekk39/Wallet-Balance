@@ -75,6 +75,7 @@ jobs:
         run: |
           export NODE_PATH="$PWD/trading/node_modules"
           export CHROMIUM="$(command -v google-chrome)"
+          node tests/issuer-tracking.cjs
           node tests/basket-ui.cjs
           npm pack --ignore-scripts --silent --pack-destination "$RUNNER_TEMP" @onekeyfe/cross-inpage-provider-injected@2.2.79
           ONEKEY_TEST_ARCHIVE="$RUNNER_TEMP/onekeyfe-cross-inpage-provider-injected-2.2.79.tgz" node tests/trading-ui.cjs

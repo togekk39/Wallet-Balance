@@ -14,14 +14,16 @@ Luma 沿用 wallet-balance 0.9.0 的 YML 結構。用公開地址即可查詢餘
 
 「交易 → Solana」預設開啟組合交易。從「組合 → 我的組合」選取組合，再按「整個組合交易」，就能沿用該組的代幣和目標比重。也可以點選交易頁的組合名稱，自行建立、載入或貼上配置。
 
+**同一檔股票只設一個目標比重。** 例如 NVDAx 和 NVDAon 合計占組合 30%，目標也是 30%，再平衡就不會買賣 NVDA。點「買入發行商」可指定加碼、定期定額及補足部位時要買的代幣。
+
 - **整體加碼**　輸入一筆 USDC，立即查看按目標比重分配給各項資產的金額。
 - **定期定額**　設定每期投入、頻率與期數，核對全期預算。每項資產會在 Jupiter 各自建立一筆 DCA 排程，需預先存入全部預算。
 - **再平衡**　用已連結帳戶的可用持倉估值，先賣超配資產，再用所得買入低配資產。其他組合若持有相同代幣，也會受到影響。
 
 <p>
   <img src="docs/screens/basket-home.png" width="30%" alt="交易頁的目標比重與整體加碼">
-  <img src="docs/screens/basket-schedule.png" width="30%" alt="定期定額的各項分配和全期預算">
-  <img src="docs/screens/basket-rebalance.png" width="30%" alt="再平衡前後的比重與買賣計畫">
+  <img src="docs/screens/basket-issuers.png" width="30%" alt="NVDA 共用一個目標比重，定期定額買入 NVDAon">
+  <img src="docs/screens/basket-issuer-rebalance.png" width="30%" alt="合計 NVDAx 和 NVDAon 的市值，依各代幣持倉等比例減碼">
 </p>
 
 [批次交易操作說明](docs/trading.md#組合交易)列出配置轉移、託管、逐筆簽署及中途停止的處理方式。以上畫面使用模擬帳戶與報價。
@@ -32,7 +34,7 @@ Luma 沿用 wallet-balance 0.9.0 的 YML 結構。用公開地址即可查詢餘
 
 - **Android APK** 的「連結錢包」只檢查已驗證的 OneKey 和 Gem Wallet。已核對的版本都沒有提供 Solana Mobile Wallet Adapter（MWA）或外部 App 可用的 Cosmos Direct 介面。這些版本可查行情、追蹤及試算，無法在 APK 中直連簽署。
 - **快速切回 OneKey** 在 OneKey 內建瀏覽器開啟 [Luma 交易頁](https://togekk39.github.io/Wallet-Balance/)，點右下角「⋯」加入書籤或釘選分頁。下次在 Luma 點「交易 → OneKey ↗」。OneKey Android 6.8.0 只允許切回錢包，若未恢復原分頁，從書籤開啟即可。首次可用「連結錢包 → OneKey → 複製網址並開啟 OneKey」。
-- **OneKey 內建瀏覽器** 在交易頁選擇主網，再按「連結錢包 → OneKey」。若舊版在 Solana 顯示無法簽署，請[重新載入更新版](https://togekk39.github.io/Wallet-Balance/?v=1.9.0)。網頁使用 Solana Wallet Standard 或 Osmosis Direct，授權留在網頁。請先用空帳戶測試。已通過模擬測試，尚未實機驗收。
+- **OneKey 內建瀏覽器** 在交易頁選擇主網，再按「連結錢包 → OneKey」。若舊版在 Solana 顯示無法簽署，請[重新載入更新版](https://togekk39.github.io/Wallet-Balance/?v=1.9.1)。網頁使用 Solana Wallet Standard 或 Osmosis Direct，授權留在網頁。請先用空帳戶測試。已通過模擬測試，尚未實機驗收。
 - **Gem Wallet** 目前沒有可驗證的免中繼外部簽署入口。開啟錢包或輸入追蹤地址都不會顯示已連線。詳見[官方資料與相容性測試](docs/wallet-compatibility.md)。
 
 <p>
@@ -189,7 +191,7 @@ Luma 沿用 wallet-balance 0.9.0 的 YML 結構。用公開地址即可查詢餘
 
 在「組合」點圓環旁的標的即可查看明細，點「其他」可查看完整分布。打開個別組合，藍條表示目前比重，直線標記表示目標比重。總覽、全部持有資產、投資組合和各組合詳情共用顯示選項。
 
-- **代幣模式**逐一顯示各發行商的代幣、數量和價格。
+- **代幣模式**逐一顯示各發行商的代幣、數量和價格。組合配置會合計同一檔股票的比重，點開可查看各發行商明細。
 - **股票模式**將同一標的合併為等值股數。總覽選「股票」後，再點「股票 · 均價」或「股票 · 股價」可[切換估值依據](docs/screens/home-pricing.png)。其他頁面仍可直接點「股票報價」或「代幣均價」。點股票可以對照各家報價、換股比例和原有代幣明細。預設「代幣均價」會取每家有效報價的算術平均，同一發行商跨鏈只算一次。
 - **股票報價**需另行開啟。休市或行情延遲時沿用最近有效股價，顯示狀態與報價時間。缺少有效股價或匯率時會標示「暫用代幣均價」，點「錯誤詳情」可查看原因。發行商價差或相對股價的偏離達 3% 時會[顯示警示](docs/screens/holdings.png)。[查看股價與持倉](docs/screens/stock-reference.png)。詳見[報價條件](PRICES.md#股票模式的報價)與[等值股數](docs/portfolio.md#股票模式)。
 
