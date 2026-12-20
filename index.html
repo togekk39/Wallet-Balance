@@ -1,41 +1,76 @@
 <!doctype html>
 <html lang="zh-Hant">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="referrer" content="no-referrer">
-  <meta name="robots" content="noindex">
-  <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#ffffff">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src https://api.jup.ag https://api.mainnet-beta.solana.com https://sqs.osmosis.zone https://osmosis-rest.publicnode.com https://cosmos-rest.publicnode.com https://celestia-api.polkachu.com https://noble-api.polkachu.com; form-action 'none'; base-uri 'none'; frame-src 'none'">
-  <link rel="stylesheet" href="./desk.css?v=824fb675dadc51a0" integrity="sha384-gk+2ddrcUaDhk3tgCrXE/c6lbzN5r7JbGhxlV+Y/TRq3tr8s4OmIofsge2qKNppN">
-  <title>Luma · OneKey</title>
-  <script type="module" blocking="render" src="./desk.js?v=b1984b1c6e1a8258" integrity="sha384-sZhLHG4aglhNRdECIrv9SkwGYAbfMJJifIbJSKA0iGYjrEhN6cfMiqZmzbzIWBbp"></script>
-  <meta name="luma-revision" content="22557ec1e371ec69ca28a92900bde3b00d7df6e1">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; script-src 'sha256-4ZiCoEoU6o8oE9QAqL5qrmB13lkHjbcF0ryAX7KDId8='; style-src 'unsafe-inline'">
+<title>Luma · 請使用 Android App 交易</title>
+<style>
+:root { color-scheme: light dark; font: 100%/1.65 system-ui,sans-serif; background:#f5f8fd; color:#122039; --accent:#1456d7; --quiet:#4a6080; --line:#cfdaeb; --paper:white }
+main { max-width:35rem; margin: 8vh auto; padding:0 1.25rem }
+header { display:flex; gap:.6rem; align-items:center; font-weight:750; font-size:1.22rem }
+header::before { content:""; width:1.1rem; height:1.1rem; border-radius:30% 70% 30% 70%; transform:rotate(45deg); background:var(--accent) }
+h1 { font-size:clamp(1.55rem,5vw,2rem); line-height:1.35; margin:1.25em 0 .5em }
+h2 { font-size:1.15rem; margin:0 }
+p { margin:.55em 0 1em; color:var(--quiet) }
+a { display:inline-block; background:#1456d7; color:white; text-decoration:none; font-weight:650; padding:.7rem 1rem; border-radius:.8rem }
+summary { color:var(--accent); cursor:pointer; font-weight:650 }
+details,section { border-top:1px solid var(--line); margin-top:1.5rem; padding-top:1.25rem }
+textarea { display:block; margin:.35rem 0 1rem; padding:.6rem; width:100%; box-sizing:border-box; min-height:7rem; background:var(--paper); color:inherit; border:1px solid var(--line); border-radius:.6rem; font-size:1rem }
+@media(prefers-color-scheme:dark) { :root { background:#101723; color:#f3f6fb; --accent:#92baff; --quiet:#bccbe1; --line:#334560; --paper:#182233 } }
+</style>
 </head>
 <body>
-  <main>
-    <div class="walletBar">
-      <strong>Luma</strong><span>OneKey</span><span class="walletVersion">Beta 1.9.3</span>
-      <button id="lang" type="button">English</button>
-      <button id="appearance" type="button" class="pill" aria-haspopup="dialog" aria-controls="modal" hidden></button>
-    </div>
-    <div id="desk"></div>
-    <p class="walletRisk" id="risk">請在 OneKey 內建瀏覽器中開啟 HTTPS 交易頁。請勿輸入私鑰或助記詞。</p>
-    <p class="walletHint" id="bookmark"></p>
-  </main>
-  <dialog id="modal" aria-labelledby="appearanceTitle">
-    <section class="sheet">
-      <div class="sheettitle">
-        <h2 id="appearanceTitle"></h2>
-        <button id="closeAppearance" type="button" class="iconbtn"></button>
-      </div>
-      <div class="body">
-        <div id="themeChoices"></div>
-        <p class="note" id="themeHint"></p>
-      </div>
-    </section>
-  </dialog>
-  <div id="status" role="status" hidden></div>
+<main>
+<header>Luma</header>
+<h1>網頁交易已停止服務</h1>
+<p>請在 Luma Android 1.10.0 以上版本選擇「交易 → Solana → 連結錢包 → Salmon Wallet」，透過 MWA 在同一支手機授權。</p>
+<p>此頁不會連接錢包或要求簽署。已送出的委託和定期定額排程仍須另行管理。</p>
+<a href="https://github.com/togekk39/Wallet-Balance/releases" rel="noreferrer">下載 Android 版 · GitHub Releases ↗</a>
+<details>
+<summary>查看此瀏覽器的配置 · View saved allocations</summary>
+<p>點選文字框並複製整段配置。在 Luma 的「交易 → 組合」點組合名稱，選「貼上 Luma 配置」。請核對代幣與比重。資料只在本機讀取。</p>
+<p lang="en">Tap a field and copy its contents. In Luma, tap the portfolio name and choose “Paste Luma allocation”. Verify tokens and weights. Saved data stays on this device.</p>
+<div id="saved"></div>
+</details>
+<section lang="en">
+<h2>Web trading has closed</h2>
+<p>In Luma for Android 1.10.0 or later, choose Trade → Solana → Connect wallet → Salmon Wallet to connect via MWA. This page cannot connect to wallets or request signatures. Existing orders and DCA schedules remain active until filled, completed or cancelled.</p>
+</section>
+</main>
+<script>const details = document.querySelector('details')
+const saved = document.querySelector('#saved')
+details.addEventListener('toggle', () => {
+  saved.replaceChildren()
+  if (!details.open) return
+  try {
+    const input = localStorage.getItem('luma.wallet-balance.baskets.v1') || '[]'
+    if (input.length > 32768) throw Error()
+    const list = JSON.parse(input)
+    if (!Array.isArray(list) || list.length > 12) throw Error()
+    if (!list.length) saved.textContent = '此瀏覽器沒有已儲存的配置。 No allocations found in this browser.'
+    const clean = ({id, symbol, stock, manualTicker}) => ({id, symbol, stock, manualTicker})
+    for (const {name, rows} of list) {
+      if (typeof name !== 'string' || !Array.isArray(rows)) throw Error()
+      const grouped = rows.some(row => row.others || row.asset.manualTicker)
+      const data = {name, rows: rows.map(({asset, weight, others}) => ({
+        asset: clean(asset), weight, others: others?.map(clean)
+      }))}
+      const label = document.createElement('label')
+      label.textContent = name
+      const field = document.createElement('textarea')
+      field.readOnly = true
+      field.spellcheck = false
+      field.value = (grouped ? 'Luma/2 ' : 'Luma/1 ') + JSON.stringify(data)
+      field.addEventListener('click', () => field.select())
+      label.append(field)
+      saved.append(label)
+    }
+  } catch {
+    saved.textContent = '無法讀取此瀏覽器的配置。 Could not read saved allocations.'
+  }
+})</script>
 </body>
 </html>
