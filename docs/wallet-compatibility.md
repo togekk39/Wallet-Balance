@@ -16,7 +16,7 @@
 
 「交易 → OneKey ↗」只會啟動經驗證的 OneKey。若已安裝的 OneKey 能處理固定的 HTTPS 交易頁網址，Luma 便把它交給該套件。否則只啟動錢包。兩條路徑都不夾帶帳戶、訂單或授權請求，不會轉到其他瀏覽器，也不讀寫剪貼簿。
 
-OneKey Android 6.8.0 的 [Android 入口](https://github.com/OneKeyHQ/app-monorepo/blob/v6.8.0/apps/mobile/android/app/src/main/AndroidManifest.xml#L99-L145)和[連結處理程式](https://github.com/OneKeyHQ/app-monorepo/blob/v6.8.0/packages/kit/src/routes/config/deeplink/index.ts#L820-L869)未提供由外部 App 指定 Luma 網址的功能。原分頁是否恢復取決於 OneKey。建議先在交易頁點右下角「⋯」，從[選單](https://github.com/OneKeyHQ/app-monorepo/blob/v6.8.0/packages/kit/src/views/Discovery/components/MobileBrowser/useMobileBrowserOptions.tsx#L188-L277)加入書籤或釘選分頁。首次設定另有「複製網址並開啟 OneKey」，只複製公開網址。
+OneKey Android 6.8.0 的 [Android 入口](https://github.com/OneKeyHQ/app-monorepo/blob/v6.8.0/apps/mobile/android/app/src/main/AndroidManifest.xml#L99-L145)和[連結處理程式](https://github.com/OneKeyHQ/app-monorepo/blob/v6.8.0/packages/kit/src/routes/config/deeplink/index.ts#L820-L869)未提供由外部 App 指定 Luma 網址的功能。原分頁是否恢復取決於 OneKey。建議先在交易頁點右下角「⋯」，從[選單](https://github.com/OneKeyHQ/app-monorepo/blob/v6.8.0/packages/kit/src/views/Discovery/components/MobileBrowser/useMobileBrowserOptions.tsx#L188-L277)加入書籤或釘選分頁。「複製網址並開啟 OneKey」會複製公開網址。自 1.9.3 起，網址片段帶有 App 的外觀值，詳見[單向更新外觀](trading.md#設定-onekey-交易頁外觀)。
 
 - **已模擬**　Chromium 驗證 320px 寬的中英文介面、保留輸入金額、普通開啟不寫入剪貼簿、首次複製、拒絕複製、未安裝和無法驗證。另在本機以模擬 Android API 執行 `WalletLinks.java`，12 種情境涵蓋直接開頁、改用錢包啟動器、拒絕其他套件和非空參數。直接開頁僅在模擬支援該網址的版本中測試。
 - **實機待驗收**　以空帳戶在 OneKey 加入書籤，保持分頁開啟並切到 Luma，點「交易 → OneKey ↗」查看是否返回該頁。關閉分頁、鎖定及完全結束 OneKey 後各試一次，確認仍可從書籤開啟。切回 Luma 檢查未誤顯示已連線。

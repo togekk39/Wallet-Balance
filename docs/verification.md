@@ -1,5 +1,11 @@
 # 驗證範圍
 
+## 1.9.3 交易頁跟隨 Luma 外觀
+
+- [交易操作](../tests/trading-ui.cjs)在 App 的「錢包」切換深色，再從 OneKey 設定畫面[複製網址](screens/onekey-link.png)。交易頁開啟後立即套用深色，清除網址片段。一般的「OneKey ↗」不寫入剪貼簿。[原生測試](../tests/native/TradingTest.java)確認交易網址只帶三個允許的外觀值之一。另以模擬 Android 套件測試 `WalletLinks` 的直接開頁、只啟動錢包、錯誤套件、缺少錢包與開頁失敗後的處理。
+- [組合操作](../tests/basket-ui.cjs)驗證匯入預覽和取消時不改色，確認使用後套用 OLED 純黑。已開啟的交易頁收到新網址後[跟隨 Luma 切換深色](screens/onekey-appearance.png)，保留定期定額金額。另測無效片段、手動選色後保留偏好、切回跟隨、重開及禁止儲存。[配置測試](../tests/basket-store.test.mjs)驗證舊版相容、忽略無效外觀及本機儲存時移除外觀。
+- UTC 和 Asia/Taipei 各通過 450 項 Node 測試。Android 原生測試、Release 建置與直連檢查通過，lint 回報 0 個錯誤、2 個既有警告。Chromium 使用模擬注入與 OneKey 官方注入腳本 2.2.79，原生回覆和報價均為模擬。未使用實體手機或主網資金驗收。
+
 ## 1.9.2 OneKey 交易頁外觀
 
 - [組合操作測試](../tests/basket-ui.cjs)從頁首開啟[外觀選單](screens/onekey-appearance.png)，檢查跟隨系統、淺色、深色與 [OLED 純黑](screens/onekey-oled.png)的背景及瀏覽器配色。涵蓋繁中與英文、320 像素窄螢幕、橫向畫面、跨分頁更新、重新載入、無效設定及瀏覽器禁止儲存。切換後定期定額的每期金額與總預算不變。

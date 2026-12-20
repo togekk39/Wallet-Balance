@@ -1,4 +1,5 @@
 import {appendAsset,basketAsset,hasMint,positionAssets,tokenCount,tracked} from './basket-assets.js'
+import {appTheme} from './appearance.js'
 import {SOL,mints,t,units,check} from './trade-core.js'
 import {weights,distribute} from './basket.js'
 import {loadBaskets,saveBaskets,encodeBasket,decodeBasket} from './basket-store.js'
@@ -127,7 +128,7 @@ export class BasketDesk {
         s.screen='basketLibrary'
       })
       case 'basketShare':
-        this.shared=encodeBasket(f)
+        this.shared=encodeBasket(f,s.webWallet?undefined:appTheme())
         s.screen='basketShare'
         break
       case 'basketCopy':
@@ -136,7 +137,12 @@ export class BasketDesk {
         break
       case 'basketPaste':this.paste='';s.screen='basketPaste';break
       case 'basketRead':this.pending=decodeBasket(this.paste);s.screen='basketImport';break
-      case 'basketImport':this.use(this.pending);break
+      case 'basketImport':{
+        const {theme}=this.pending
+        this.use(this.pending)
+        if(theme)s.onAppTheme?.(theme)
+        break
+      }
       case 'basketPreview':
         weights(rows)
         if(!s.wallet)return s.run(working,()=>s.connect(SOL))

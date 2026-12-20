@@ -1,4 +1,4 @@
-// Android portfolio → explicit, allocation-only transfer → OneKey browser.
+// Android portfolio → explicit allocation and theme transfer → OneKey browser.
 const path=require('node:path'),assert=require('node:assert/strict')
 const {chromium}=require('playwright')
 const origin='https://appassets.androidplatform.net'
@@ -24,7 +24,7 @@ async function checkAppearance(p,assertFits){
   await verify('dark')
   await open()
   assert.equal(await selected(),'dark')
-  assert.deepEqual(await p.locator('.themeChoice').allInnerTexts(),['Follow system','Light','Dark','OLED Black'])
+  assert.deepEqual(await p.locator('.themeChoice').allInnerTexts(),['Follow Luma · Light','Follow system','Light','Dark','OLED Black'])
   await p.keyboard.press('Escape')
   assert.equal(await p.evaluate(()=>document.activeElement.id),'appearance')
   await open()
@@ -71,6 +71,10 @@ async function checkAppearance(p,assertFits){
   assert.equal(await p.inputValue('[data-field=basketAmount]'),'50')
   await p.reload()
   await verify('dark')
+  await p.goto(site+'?v=1.9.3#theme=oled')
+  await verify('oled')
+  assert.equal(p.url(),site+'?v=1.9.3')
+  assert.match(await p.innerText('#status'),/Storage unavailable/)
 }
 
 async function run(){
@@ -108,7 +112,7 @@ solana:
       if(location.origin!==origin)return
       Object.defineProperty(window,'localStorage',{value:null})
       Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}})
-      window.Luma={appearance:()=>'light',post(id,op,k){
+      window.Luma={appearance:()=>'oled',post(id,op,k){
         if(op==='tradeRequest'||op==='mwa')throw Error('Unexpected wallet or trade operation')
         const result=op==='read'&&k==='profile'?JSON.stringify(profile):''
         window.receive(id,true,btoa(unescape(encodeURIComponent(result))))
@@ -149,6 +153,7 @@ solana:
     await click('basketCopy')
     const text=await p.evaluate(()=>window.copied)
     assert(text.startsWith('Luma/2 ')&&!text.includes(owner)&&!text.includes('125.50')&&!text.includes('999'))
+    assert.equal(JSON.parse(text.slice(7)).theme,'oled')
     await p.goto(site)
     await button('basketLibrary').waitFor()
     assert.equal(await p.locator('#appearance').getAttribute('aria-label'),'Appearance · Follow system')
@@ -159,7 +164,15 @@ solana:
     await click('basketRead')
     assert.match(await p.innerText('.desk'),new RegExp(mints[5].id))
     assert.match(await p.innerText('.desk'),new RegExp(mints[6].id))
+    assert.match(await p.innerText('.desk'),/Included Luma theme · OLED Black/)
+    assert.equal(await p.locator('html').getAttribute('data-theme'),'light')
+    await click('return')
+    assert.equal(await p.locator('#appearance').getAttribute('aria-label'),'Appearance · Follow system')
+    assert.equal(await input('basketPaste').inputValue(),text)
+    await click('basketRead')
     await click('basketImport')
+    assert.equal(await p.locator('html').getAttribute('data-theme'),'oled')
+    assert.equal(await p.locator('#appearance').getAttribute('aria-label'),'Appearance · Follow Luma · OLED Black')
     assert.equal(await issuerAction(mints[6].id).getAttribute('aria-pressed'),'true')
     assert.equal(await input('basketAmount').inputValue(),'')
     await click('pick:basket')
@@ -184,6 +197,7 @@ solana:
     await click('basketStore')
     await p.locator('.deskNotice').waitFor()
     await p.reload()
+    assert.equal(await p.locator('html').getAttribute('data-theme'),'oled')
     await click('basketLibrary')
     await click('basketLoad:0')
     assert.equal(await button('basketLibrary').textContent(),'Long term')
@@ -195,6 +209,36 @@ solana:
     assert.match(await p.innerText('#basketHint'),/10 USDC/)
     await input('basketAmount').fill('150')
     assert.match(await p.innerText('#basketHint'),/600 USDC/)
+    // A new link can reach the live tab. Accept only a single exact theme
+    // and keep the form in place when the browser strips the fragment.
+    const send=async hash=>{
+      await p.evaluate(hash=>new Promise(resolve=>{
+        addEventListener('hashchange',()=>resolve(),{once:true})
+        location.hash=hash
+      }),hash)
+    }
+    for(const invalid of ['theme=system','theme=__proto__','theme=dark&theme=light','theme=dark&amount=1','theme=%64ark']){
+      await send(invalid)
+      assert.equal(await p.locator('html').getAttribute('data-theme'),'oled')
+    }
+    await send('theme=dark')
+    assert.equal(p.url(),site)
+    assert.equal(await p.locator('html').getAttribute('data-theme'),'dark')
+    assert.equal(await input('basketAmount').inputValue(),'150')
+    await p.setViewportSize({width:393,height:880})
+    await p.locator('#lang').click()
+    assert.equal(await p.locator('#appearance').getAttribute('aria-label'),'外觀 · 跟隨 Luma · 深色')
+    await p.locator('#appearance').click()
+    assert.equal(await p.locator('#themeChoices [aria-pressed=true]').getAttribute('data-id'),'app')
+    await shot('onekey-appearance',false)
+    await p.locator('#themeChoices [data-id=dark]').click()
+    await send('theme=light')
+    assert.equal(await p.locator('html').getAttribute('data-theme'),'dark')
+    await p.locator('#appearance').click()
+    await p.locator('#themeChoices [data-id=app]').click()
+    assert.equal(await p.locator('html').getAttribute('data-theme'),'light')
+    await p.locator('#lang').click()
+    await p.setViewportSize({width:320,height:780})
     await p.locator('#appearance').click()
     await assertFits()
     await p.locator('#themeChoices [data-id=dark]').click()
@@ -206,8 +250,7 @@ solana:
     await p.locator('#lang').click()
     assert.equal(await p.locator('#appearance').getAttribute('aria-label'),'外觀 · 深色')
     await p.locator('#appearance').click()
-    assert.deepEqual(await p.locator('.themeChoice').allInnerTexts(),['跟隨系統','淺色','深色','OLED 純黑'])
-    await shot('onekey-appearance',false)
+    assert.deepEqual(await p.locator('.themeChoice').allInnerTexts(),['跟隨 Luma · 淺色','跟隨系統','淺色','深色','OLED 純黑'])
     await p.locator('#themeChoices [data-id=oled]').click()
     await shot('onekey-oled',false)
     await p.locator('#appearance').click()

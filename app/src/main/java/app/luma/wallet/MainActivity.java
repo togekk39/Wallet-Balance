@@ -473,7 +473,7 @@ public final class MainActivity extends Activity {
                         if ("walletOptions".equals(op)) { reply(id,true,links.options()); return; }
                         if ("mwa".equals(op)) { mobile.start(id,value); return; }
                         if ("mwaClear".equals(op)) { mobile.clear(); reply(id,true,""); return; }
-                        reply(id,true,links.open(op,value));
+                        reply(id,true,links.open(op,value,appearance));
                     } catch (Exception e) { reply(id,false,"wallet-unavailable"); }
                 });
                 return;

@@ -11,13 +11,31 @@ const source={name:' 核心 ',account:'never share',amount:'5000',rows:[
 ]}
 const clean={name:'核心',rows:source.rows.map(({asset:{id,symbol,stock},weight})=>row({id,symbol,stock},weight))}
 
-test('transfer text carries only public targets and a name, no signing or order state',()=>{
+test('a plain transfer carries only public targets and a name, no signing or order state',()=>{
   const text=encodeBasket(source)
   assert.equal(text,'Luma/1 '+JSON.stringify(clean))
   assert.deepEqual(decodeBasket(' '+text+'\n'),clean)
   assert.deepEqual(decodeBasket('Luma/1 '+JSON.stringify({...clean,account:'ignored',amount:'1'})),clean)
   for(const invalid of ['','Luma/1 ','Luma/2 {}','Luma/1 null',text.slice(0,-1),text+' '.repeat(4096)]){
     assert.throws(()=>decodeBasket(invalid),/Luma\/1/)
+  }
+})
+
+test('only an explicitly supplied app theme can travel with an allocation, never in saved baskets',async()=>{
+  for(const theme of ['light','dark','oled']){
+    const text=encodeBasket(source,theme)
+    assert.equal(text,'Luma/1 '+JSON.stringify({...clean,theme}))
+    const imported=decodeBasket(text)
+    assert.deepEqual(imported,{...clean,theme})
+    assert.equal(encodeBasket(imported),encodeBasket(source))
+    let stored
+    window.localStorage={setItem:(_,value)=>{stored=value}}
+    await saveBaskets([imported])
+    assert.deepEqual(JSON.parse(stored),[clean])
+  }
+  for(const theme of ['system','app','__proto__','toString','dark&amount=3',['oled'],{id:'light'},null]){
+    assert.equal(encodeBasket(source,theme),encodeBasket(source))
+    assert.deepEqual(decodeBasket('Luma/1 '+JSON.stringify({...clean,theme})),clean)
   }
 })
 

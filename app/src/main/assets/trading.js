@@ -23,7 +23,7 @@ const receiptStatus=r=>r.updated?t('已修改委託','Order updated'):r.failed?t
   r.unverified?t('存款已確認，排程待核對','Deposit confirmed, check schedule'):t('已確認','Confirmed')
 
 export class TradingDesk {
-  constructor({active,repaint,getAssets,getPortfolios=()=>[],api=apiBridge(call),webWallet}){
+  constructor({active,repaint,getAssets,getPortfolios=()=>[],api=apiBridge(call),webWallet,onAppTheme}){
     this.active=active
     this.repaint=repaint
     this.getAssets=getAssets
@@ -32,6 +32,7 @@ export class TradingDesk {
     this.options={}
     this.generation=0
     this.webWallet=webWallet
+    this.onAppTheme=onAppTheme
     this.wallets=new Wallets(()=>this.lost())
     this.sessions=this.wallets.sessions
     this.solAssets=[...mints]
@@ -470,7 +471,7 @@ export class TradingDesk {
         if(this.webWallet||(!setup&&(this.screen||k==='site')))return
         return this.run(t('正在開啟 OneKey…','Opening OneKey…'),async()=>{
           if(k==='site'){
-            try{await navigator.clipboard.writeText(oneKeySite)}
+            try{await navigator.clipboard.writeText(oneKeySite())}
             catch{throw Error(t('請長按網址複製，再點「開啟 OneKey」。','Touch and hold the URL to copy it, then tap Open OneKey.'))}
           }
           let result

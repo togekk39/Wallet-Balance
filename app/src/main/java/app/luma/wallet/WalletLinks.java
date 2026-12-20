@@ -17,7 +17,6 @@ import org.json.JSONObject;
 /** Only verified, explicitly selected packages may receive a local association. */
 final class WalletLinks {
     private static final String ONE="so.onekey.app.wallet", GEM="com.gemwallet.android";
-    private static final String TRADING_PAGE="https://togekk39.github.io/Wallet-Balance/";
     // apksigner verify --print-certs on the OneKey 6.8.0 and Gem Wallet 1.3.100 release APKs.
     private static final String ONE_CERT="f5cc38b706a5c1d6f094785dfdf58e093ce3314e35a7f35b2a79c1050c07e384";
     private static final String GEM_CERT="b57d7024a923b36a3538e19ed2199ec1e2003b73601e9b0fd7d2affaafa1717b";
@@ -74,15 +73,15 @@ final class WalletLinks {
         return pkg;
     }
 
-    private Intent tradingPage() {
+    private Intent tradingPage(String appearance) {
         // Never ask the default browser, a chooser or another wallet to handle this URL.
-        Intent page=new Intent(Intent.ACTION_VIEW,Uri.parse(TRADING_PAGE)).setPackage(ONE)
+        Intent page=new Intent(Intent.ACTION_VIEW,Uri.parse(Trading.oneKeyPage(appearance))).setPackage(ONE)
             .addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         ComponentName target=page.resolveActivity(pm);
         return target!=null && ONE.equals(target.getPackageName()) ? page.setComponent(target) : null;
     }
 
-    String open(String command,String value) throws Exception {
+    String open(String command,String value,String appearance) throws Exception {
         if (!"".equals(value)) throw new IOException();
         if ("onekeyDownload".equals(command) || "gemDownload".equals(command)) {
             String official="gemDownload".equals(command)?
@@ -93,7 +92,7 @@ final class WalletLinks {
         if (!"onekeyBrowser".equals(command)) throw new IOException();
         String status=route(ONE);
         if (!"installed".equals(status) && !"mwa".equals(status)) return status;
-        Intent page=tradingPage();
+        Intent page=tradingPage(appearance);
         if (page!=null) {
             try {
                 app.startActivity(page);

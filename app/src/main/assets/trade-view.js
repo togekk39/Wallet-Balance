@@ -1,11 +1,15 @@
 import {stockByMint} from './stock-identity.js'
+import {appTheme} from './appearance.js'
 import {esc as e,icon,mark} from './icons.js'
 import {button,note,section,bar,field,select,facts,idCard,main,tokenMark} from './trade-controls.js'
 import {basketForm,basketPanel,basketTitles} from './basket-view.js'
 import {hotWallets,walletRoute} from './wallet-session.js'
 import {SOL,OSMO,t,qr,short,units,coins,osmoAssets} from './trade-core.js'
 
-export const oneKeySite='https://togekk39.github.io/Wallet-Balance/'
+export function oneKeySite(){
+  const theme=appTheme()
+  return 'https://togekk39.github.io/Wallet-Balance/'+(theme?'#theme='+theme:'')
+}
 const name=chain=>chain===SOL?'Solana':chain===OSMO?'Osmosis':chain
 const connectLabel=()=>t('連結錢包','Connect wallet')
 const WC=`<svg width="20" height="18" viewBox="0 0 32 22" aria-hidden="true"><path d="M2 7Q16 -7 30 7l-3 3Q16 -1 5 10zm2 6 3-3 5 5 4-4 4 4 5-5 3 3-8 8-4-4-4 4z" fill="currentColor"/></svg>`
@@ -198,9 +202,9 @@ function panel(s){
         main('download',t('前往 OneKey 官網','Visit OneKey'))
       return note(t('在「交易」點 OneKey ↗ 就能切回錢包。若未回到交易頁，從書籤開啟 Luma。','Tap OneKey ↗ on Trade to switch to the wallet. If the trading tab is closed, open Luma from your bookmarks.'))+
         main('open',t('開啟 OneKey','Open OneKey')+icon('up',17))+
-        section(t('首次設定','First visit'))+
-        note(t('在 OneKey 內建瀏覽器貼上一次網址。核對後點右下角「⋯」加入書籤或釘選分頁。授權只在錢包內有效。','Paste the URL once in OneKey’s browser. Check it, then tap ⋯ and add a bookmark or pin the tab. Approval stays in the wallet.'))+
-        idCard(t('Luma 交易頁','Luma trading page'),oneKeySite)+
+        section(t('首次設定或更新外觀','Set up or update theme'))+
+        note(t('在 OneKey 內建瀏覽器貼上網址，交易頁就會收到 App 外觀。首次開啟時請核對網址，點右下角「⋯」加入書籤或釘選分頁。','Paste this URL in OneKey’s browser to send the app theme. On your first visit, verify the URL, then tap ⋯ to bookmark or pin the tab.'))+
+        idCard(t('Luma 交易頁 · 含 App 外觀','Luma trading page · Includes app theme'),oneKeySite())+
         button('site',t('複製網址並開啟 OneKey','Copy URL and open OneKey'),'soft')
     }
     return note(t('Gem Wallet 目前未提供此主網的 App 直連介面。你仍可在 Luma 追蹤公開地址及試算。','Gem Wallet does not offer a direct app connection to this network. You can track a public address and get quotes.'))+

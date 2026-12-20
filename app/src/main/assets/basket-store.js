@@ -1,4 +1,5 @@
 import {call} from './bridge.js'
+import {isTheme} from './appearance.js'
 import {check,mints,t,raw,units} from './trade-core.js'
 import {weights} from './basket.js'
 import {appendAsset} from './basket-assets.js'
@@ -51,15 +52,21 @@ function cleanList(list,loading=false){
   check(new Set(baskets.map(b=>b.name)).size===baskets.length,t('投資組合名稱重複。','Duplicate portfolio name.'))
   return baskets
 }
-export function encodeBasket(basket){
+export function encodeBasket(basket,theme){
   const clean=cleanBasket(basket)
+  // Optional display hint for an explicit Android transfer. Never read it
+  // from a saved basket or copy arbitrary settings from the supplied data.
+  if(isTheme(theme))clean.theme=theme
   return (grouped(clean)?'Luma/2 ':'Luma/1 ')+JSON.stringify(clean)
 }
 export function decodeBasket(text){
   try{
     check(typeof text==='string'&&text.length<=4096&&/^Luma\/[12] /.test(text.trim()))
     const value=text.trim()
-    return cleanBasket(JSON.parse(value.slice(7)),value.startsWith('Luma/1 '))
+    const data=JSON.parse(value.slice(7))
+    const clean=cleanBasket(data,value.startsWith('Luma/1 '))
+    if(isTheme(data.theme))clean.theme=data.theme
+    return clean
   }catch{
     throw Error(t('無法匯入，請貼上完整的 Luma/1 或 Luma/2 投資組合並核對代幣與權重。',
       'Paste a complete Luma/1 or Luma/2 portfolio and check its tokens and weights.'))

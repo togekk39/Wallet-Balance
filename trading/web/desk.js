@@ -10,7 +10,7 @@ import '../../app/src/main/assets/trading.css'
 import './surface.css'
 
 if(window.top===window&&window.isSecureContext&&location.protocol==='https:'){
-  const renderAppearance=setupAppearance()
+  const appearance=setupAppearance()
   const app=document.getElementById('desk')
   const bar=document.querySelector('.walletBar')
   const registry=getWallets()
@@ -18,7 +18,7 @@ if(window.top===window&&window.isSecureContext&&location.protocol==='https:'){
     app.innerHTML=desk.render()
     bar.toggleAttribute('inert',!!desk.task||!!app.querySelector('.deskShade'))
   },getAssets:()=>[],
-    webWallet:oneKey(window,registry),api:apiBridge(webRequest)})
+    webWallet:oneKey(window,registry),onAppTheme:appearance.receive,api:apiBridge(webRequest)})
   // Refresh the visible choices on late injection. Never request a grant on registration.
   const refresh=()=>desk.refreshWalletOptions()
   registry.on('register',refresh)
@@ -30,7 +30,7 @@ if(window.top===window&&window.isSecureContext&&location.protocol==='https:'){
     applyLanguage(lang,{mode:lang,current:lang,system:lang,text:{
       '總覽':'Overview','跟隨系統':'Follow system','淺色':'Light','深色':'Dark','純黑':'Black'
     }})
-    renderAppearance()
+    appearance.render()
     toggle.textContent=t('English','繁體中文')
     document.getElementById('risk').textContent=t(
       '主網交易測試版。請先用空帳戶驗證連線。簽署前請核對收款、費用和權限，請勿輸入私鑰或助記詞。',

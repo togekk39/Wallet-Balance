@@ -15,7 +15,7 @@
 <body>
   <main>
     <div class="walletBar">
-      <strong>Luma</strong><span>OneKey</span><span class="walletVersion">Beta 1.9.2</span>
+      <strong>Luma</strong><span>OneKey</span><span class="walletVersion">Beta 1.9.3</span>
       <button id="lang" type="button">English</button>
       <button id="appearance" type="button" class="pill" aria-haspopup="dialog" aria-controls="modal" hidden></button>
     </div>
@@ -29,7 +29,10 @@
         <h2 id="appearanceTitle"></h2>
         <button id="closeAppearance" type="button" class="iconbtn"></button>
       </div>
-      <div class="body" id="themeChoices"></div>
+      <div class="body">
+        <div id="themeChoices"></div>
+        <p class="note" id="themeHint"></p>
+      </div>
     </section>
   </dialog>
   <div id="status" role="status" hidden></div>
