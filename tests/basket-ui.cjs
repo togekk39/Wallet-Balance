@@ -3,6 +3,76 @@ const path=require('node:path'),assert=require('node:assert/strict')
 const {chromium}=require('playwright')
 const origin='https://appassets.androidplatform.net'
 const site='https://togekk39.github.io/Wallet-Balance/'
+
+async function checkAppearance(p,assertFits){
+  const open=()=>p.locator('#appearance').click()
+  const selected=()=>p.locator('#themeChoices [aria-pressed=true]').getAttribute('data-id')
+  const choose=id=>p.locator('#themeChoices [data-id="'+id+'"]').click()
+  const verify=async id=>{
+    await p.waitForFunction(id=>document.documentElement.dataset.theme===id,id)
+    const style=await p.evaluate(()=>{
+      const root=getComputedStyle(document.documentElement)
+      return [root.backgroundColor,root.colorScheme,root.getPropertyValue('--bg').trim()===document.querySelector('meta[name=theme-color]').content]
+    })
+    const colors={light:'rgb(255, 255, 255)',dark:'rgb(13, 20, 33)',oled:'rgb(0, 0, 0)'}
+    assert.deepEqual(style,[colors[id],id==='light'?'light':'dark',true])
+    assert.equal(await p.locator('#modal').isVisible(),false)
+    await assertFits()
+  }
+  await p.emulateMedia({colorScheme:'light'})
+  await p.reload()
+  await verify('dark')
+  await open()
+  assert.equal(await selected(),'dark')
+  assert.deepEqual(await p.locator('.themeChoice').allInnerTexts(),['Follow system','Light','Dark','OLED Black'])
+  await p.keyboard.press('Escape')
+  assert.equal(await p.evaluate(()=>document.activeElement.id),'appearance')
+  await open()
+  await choose('system')
+  await verify('light')
+  await p.emulateMedia({colorScheme:'dark'})
+  await verify('dark')
+  await open()
+  await choose('light')
+  await verify('light')
+  await p.setViewportSize({width:730,height:320})
+  await open()
+  await choose('oled')
+  await p.reload()
+  await verify('oled')
+  await p.setViewportSize({width:370,height:760})
+  await open()
+  assert.equal(await selected(),'oled')
+  await p.locator('#closeAppearance').click()
+  await verify('oled')
+
+  const other=await p.context().newPage()
+  await other.goto(site)
+  await other.locator('#appearance').click()
+  await other.locator('#themeChoices [data-id=light]').click()
+  await verify('light')
+  await other.close()
+
+  // Invalid browser data and denied storage must not prevent trading or switching themes.
+  await p.evaluate(()=>localStorage.setItem('luma.wallet-balance.appearance.v1','__proto__'))
+  await p.reload()
+  await verify('dark')
+  await open()
+  assert.equal(await selected(),'system')
+  await p.mouse.click(10,10)
+  await verify('dark')
+  await p.addInitScript(()=>Object.defineProperty(window,'localStorage',{get(){throw new DOMException('Denied','SecurityError')}}))
+  await p.reload()
+  await p.locator('[data-field=basketAmount]').fill('50')
+  await open()
+  await choose('oled')
+  await verify('oled')
+  assert.match(await p.innerText('#status'),/Storage unavailable/)
+  assert.equal(await p.inputValue('[data-field=basketAmount]'),'50')
+  await p.reload()
+  await verify('dark')
+}
+
 async function run(){
   const {mints}=await import('../app/src/main/assets/trade-core.js')
   const owner='A'.repeat(44)
@@ -22,11 +92,12 @@ solana:
     receipts:{},costs:{},approvals:{},cooldowns:{},solanaAuto:false,online:false}
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM})
   try{
-    const p=await browser.newPage({viewport:{width:320,height:780},isMobile:true,hasTouch:true,locale:'en-US',reducedMotion:'reduce'})
+    const context=await browser.newContext({viewport:{width:320,height:780},isMobile:true,hasTouch:true,locale:'en-US',reducedMotion:'reduce'})
+    const p=await context.newPage()
     const errors=[]
-    p.setDefaultTimeout(5000)
-    p.on('pageerror',err=>errors.push(err.message))
-    await p.route('**/*',route=>{
+    context.setDefaultTimeout(5000)
+    context.on('weberror',error=>errors.push(error.error().message))
+    await context.route('**/*',route=>{
       const url=new URL(route.request().url())
       if(url.origin===origin)return route.fulfill({path:path.join(__dirname,'../app/src/main/assets',url.pathname)})
       if(url.href.startsWith(site))return route.fulfill({path:path.join(__dirname,'../build/onekey',url.pathname.slice(new URL(site).pathname.length)||'index.html')})
@@ -47,9 +118,9 @@ solana:
     const click=id=>button(id).click()
     const input=id=>p.locator('[data-field="'+id+'"]')
     const assertFits=async()=>assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0)
-    const shot=async name=>{
+    const shot=async (name,fullPage=true)=>{
       await assertFits()
-      if(process.env.SCREENS)await p.screenshot({path:path.join(process.env.SCREENS,name+'.png'),fullPage:true})
+      if(process.env.SCREENS)await p.screenshot({path:path.join(process.env.SCREENS,name+'.png'),fullPage})
     }
     await p.goto(origin+'/index.html')
     await p.locator('nav [data-action=pie]').click()
@@ -80,6 +151,7 @@ solana:
     assert(text.startsWith('Luma/2 ')&&!text.includes(owner)&&!text.includes('125.50')&&!text.includes('999'))
     await p.goto(site)
     await button('basketLibrary').waitFor()
+    assert.equal(await p.locator('#appearance').getAttribute('aria-label'),'Appearance · Follow system')
     assert.equal(await button('basketLibrary').textContent(),'Sample portfolio')
     await click('basketLibrary')
     await click('basketPaste')
@@ -123,10 +195,23 @@ solana:
     assert.match(await p.innerText('#basketHint'),/10 USDC/)
     await input('basketAmount').fill('150')
     assert.match(await p.innerText('#basketHint'),/600 USDC/)
-    await p.evaluate(()=>document.documentElement.dataset.theme='dark')
+    await p.locator('#appearance').click()
+    await assertFits()
+    await p.locator('#themeChoices [data-id=dark]').click()
+    assert.equal(await p.locator('html').getAttribute('data-theme'),'dark')
+    assert.equal(await input('basketAmount').inputValue(),'150')
+    assert.match(await p.innerText('#basketHint'),/600 USDC/)
     await shot('basket-small-en')
     await p.setViewportSize({width:393,height:880})
     await p.locator('#lang').click()
+    assert.equal(await p.locator('#appearance').getAttribute('aria-label'),'外觀 · 深色')
+    await p.locator('#appearance').click()
+    assert.deepEqual(await p.locator('.themeChoice').allInnerTexts(),['跟隨系統','淺色','深色','OLED 純黑'])
+    await shot('onekey-appearance',false)
+    await p.locator('#themeChoices [data-id=oled]').click()
+    await shot('onekey-oled',false)
+    await p.locator('#appearance').click()
+    await p.locator('#themeChoices [data-id=dark]').click()
     await click('basketPeriod:1440')
     assert.equal(await input('basketAmount').inputValue(),'150')
     await shot('basket-schedule')
@@ -140,7 +225,9 @@ solana:
     assert.equal(await button('basketLoad:0').count(),0)
     await click('basketNew')
     assert.equal(await p.locator('.basketWeight').count(),0)
+    await checkAppearance(p,assertFits)
     assert.deepEqual(errors,[])
+    console.log('PASS: OneKey appearance, system changes, reloads, denied storage and in-progress DCA')
     console.log('PASS: portfolio targets from Android, offline split, transfer and mint checks, narrow screens, local saves, DCA settings and deletion')
   }finally{await browser.close()}
 }

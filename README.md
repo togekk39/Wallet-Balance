@@ -34,7 +34,7 @@ Luma 沿用 wallet-balance 0.9.0 的 YML 結構。用公開地址即可查詢餘
 
 - **Android APK** 的「連結錢包」只檢查已驗證的 OneKey 和 Gem Wallet。已核對的版本都沒有提供 Solana Mobile Wallet Adapter（MWA）或外部 App 可用的 Cosmos Direct 介面。這些版本可查行情、追蹤及試算，無法在 APK 中直連簽署。
 - **快速切回 OneKey** 在 OneKey 內建瀏覽器開啟 [Luma 交易頁](https://togekk39.github.io/Wallet-Balance/)，點右下角「⋯」加入書籤或釘選分頁。下次在 Luma 點「交易 → OneKey ↗」。OneKey Android 6.8.0 只允許切回錢包，若未恢復原分頁，從書籤開啟即可。首次可用「連結錢包 → OneKey → 複製網址並開啟 OneKey」。
-- **OneKey 內建瀏覽器** 在交易頁選擇主網，再按「連結錢包 → OneKey」。若舊版在 Solana 顯示無法簽署，請[重新載入更新版](https://togekk39.github.io/Wallet-Balance/?v=1.9.1)。網頁使用 Solana Wallet Standard 或 Osmosis Direct，授權留在網頁。請先用空帳戶測試。已通過模擬測試，尚未實機驗收。
+- **OneKey 內建瀏覽器** 在交易頁選擇主網，再按「連結錢包 → OneKey」。若舊版在 Solana 顯示無法簽署，請[重新載入更新版](https://togekk39.github.io/Wallet-Balance/?v=1.9.2)。網頁使用 Solana Wallet Standard 或 Osmosis Direct，授權留在網頁。請先用空帳戶測試。已通過模擬測試，尚未實機驗收。
 - **Gem Wallet** 目前沒有可驗證的免中繼外部簽署入口。開啟錢包或輸入追蹤地址都不會顯示已連線。詳見[官方資料與相容性測試](docs/wallet-compatibility.md)。
 
 <p>
@@ -157,7 +157,9 @@ Luma 沿用 wallet-balance 0.9.0 的 YML 結構。用公開地址即可查詢餘
 
 以上為 Chromium 手機畫面，錢包地址為測試資料。
 
-點「錢包」右上角的外觀按鈕，可切換淺色、深色或 OLED 純黑。外觀偏好只存於裝置，更換 YML 仍會保留。
+點「錢包」右上角的月亮按鈕，可切換淺色、深色或 OLED 純黑。外觀偏好只存於裝置，更換 YML 仍會保留。
+
+[OneKey 交易頁](https://togekk39.github.io/Wallet-Balance/?v=1.9.2)右上角也有[月亮按鈕](docs/screens/onekey-appearance.png)。預設跟隨系統，也可手動選擇上述三種外觀。瀏覽器和 App 各自記住選擇。
 
 1. 在 Android 8.0 以上的裝置安裝 `Luma-beta.apk`，並將 Android System WebView 或 Chrome 更新至裝置可用的最新版。此版介面使用隨 APK 提供的 HTML、CSS 和 JavaScript，需要支援 ES 模組和 BigInt 的現代 WebView，建議使用可取得的最新穩定版。
 2. 首次使用時，點總覽右上角或「錢包」的「新增地址」，貼上**公開地址**，確認鏈別後儲存。請勿輸入助記詞或私鑰。已有 `.yml` 或 `.yaml` 時，可從「錢包」匯入。變更保存在 App 內，原始檔不會被覆寫。

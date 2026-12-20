@@ -1,5 +1,6 @@
 import {uiText,watchText,bookText,cancelQuoteLabel,locale,packs,languages,launchLabel,launchQuotesLabel,returnQuotesLabel,launchHintText,costWarning,applyLanguage,receiptText,stockText,stockNewsText,streamNotice} from './language.js'
 import {observeLogos} from './lazy-logos.js'
+import {themes,themeChoices} from './appearance.js'
 import {orderView} from './order-view.js'
 import {bookKey,bookMarkets,bookFeed} from './order-book.js'
 import {bookView} from './order-book-view.js'
@@ -1862,13 +1863,8 @@ function detail(a){
     (trades.length>(route().limit||25)?btn('more',uiText('顯示更多'),'','soft'):''))+note(uiText('數量按交易淨變化顯示，轉帳不一定代表買賣。'))
 }
 
-const themes={light:'淺色',dark:'深色',oled:'OLED 純黑'}
 function appearance(){
-  const current=document.documentElement.dataset.theme
-  sheet(uiText('外觀'),Object.entries(themes).map(([id,name])=>
-    `<button class="themeChoice" ${attr('theme',id)} aria-pressed="${id===current}">
-      <span class="swatch ${id}"></span>${uiText(name)}<span class="stretch"></span>${id===current?icon('check'):''}
-    </button>`).join(''))
+  sheet(uiText('外觀'),themeChoices(document.documentElement.dataset.theme))
 }
 const isLocal=code=>code==='zh-TW'||code==='en'||packs.cached.includes('lang-'+code)
 const packLabel=code=>!isLocal(code)?uiText('下載'):code==='zh-TW'||code==='en'?uiText('內建'):uiText('已下載')
