@@ -1,15 +1,10 @@
 import {stockByMint} from './stock-identity.js'
-import {appTheme} from './appearance.js'
 import {esc as e,icon,mark} from './icons.js'
 import {button,note,section,bar,field,select,facts,idCard,main,tokenMark} from './trade-controls.js'
 import {basketForm,basketPanel,basketTitles} from './basket-view.js'
 import {hotWallets,walletRoute} from './wallet-session.js'
 import {SOL,OSMO,t,qr,short,units,coins,osmoAssets} from './trade-core.js'
 
-export function oneKeySite(){
-  const theme=appTheme()
-  return 'https://togekk39.github.io/Wallet-Balance/'+(theme?'#theme='+theme:'')
-}
 const name=chain=>chain===SOL?'Solana':chain===OSMO?'Osmosis':chain
 const connectLabel=()=>t('連結錢包','Connect wallet')
 const WC=`<svg width="20" height="18" viewBox="0 0 32 22" aria-hidden="true"><path d="M2 7Q16 -7 30 7l-3 3Q16 -1 5 10zm2 6 3-3 5 5 4-4 4 4 5-5 3 3-8 8-4-4-4 4z" fill="currentColor"/></svg>`
@@ -74,6 +69,7 @@ function orderForm(s){
     (s.quote||wallet?'':`<div class="deskFoot">${icon('shield',16)}${t('由你的錢包簽署每筆主網交易','Sign every mainnet transaction in your wallet')}</div>`)
 }
 
+const copyAccount=wallet=>'copy:'+wallet.chain+':'+wallet.account
 function funding(s){
   const {f,wallet}=s,deposit=f.flow==='deposit',a=f.fund
   const route=coins.find(c=>c.id===a.id&&c.to),ibc=route&&f.path==='ibc'
@@ -84,7 +80,7 @@ function funding(s){
     (!wallet?main('connect',icon('wallet',19)+connectLabel()):deposit&&!ibc?
       note(t('僅接收 Osmosis 網路資產。其他網路請先確認跨鏈通道。','Only send assets on Osmosis. For other networks verify the IBC channel.'))+
       `<div class="deskQr">${qr(wallet.account)}</div>`+idCard(t('Osmosis 收款地址','Osmosis receiving address'),wallet.account)+
-      button('copy',t('複製地址','Copy address'),'soft'):
+      button(copyAccount(wallet),t('複製地址','Copy address'),'soft'):
       (deposit?idCard(t('存入目前的 Osmosis 錢包','Deposit to this Osmosis wallet'),wallet.account):
         field(t('收款地址','Recipient'),'recipient',f.recipient,'',(ibc?route.prefix:'osmo')+'1…','text','text'))+
       field(t('轉帳數量','Amount'),'fundAmount',f.fundAmount,a.symbol)+
@@ -157,30 +153,37 @@ function settings(s){
     note(t('恢復預設會移除 Jupiter 金鑰。','Restoring defaults removes the Jupiter key.'))
 }
 const customTitle=()=>t('自訂連線服務','Custom connection services')
+const signerTitle=()=>t('簽署憑證 SHA-256','Signing certificate SHA-256')
+function salmonIdentity(s){
+  const saved=s.options.salmonFingerprint
+  const info=idCard(t('Android 套件','Android package'),'io.salmonwallet.app')+
+    (saved?idCard(t('已指定的憑證','Pinned certificate'),saved):'')
+  if(s.sessions.size)return info+note(t('變更憑證前請先中斷錢包連線。','Disconnect wallets before changing the certificate.'))
+  return info+
+    note(t('只有無法自動驗證安裝來源時才需要指定憑證。請向可信的發行者核對簽署憑證指紋。勿填 APK 檔案雜湊、私鑰或助記詞。','Only needed when the install source cannot be verified automatically. Check the signing certificate fingerprint with a trusted publisher. Never enter an APK file hash, private key or seed phrase.'))+
+    field(signerTitle(),'fingerprint','','',t('64 位十六進位字元','64 hexadecimal digits'),'text','text')+
+    note(t('只信任符合此憑證的 Salmon Wallet，直到你移除設定。','Only installations matching this certificate will be trusted until you remove it.'))+
+    main('saveFingerprint',t('核對並儲存憑證','Verify and save certificate'))+
+    (saved?button('clearFingerprint',t('移除指定憑證','Remove pinned certificate'),'soft'):'')
+}
 const choice=(id,title,detail,glyph='wallet')=>button(id,`<i>${glyph==='gem'?gemIcon:icon(glyph,21)}</i><span><b>${e(title)}</b><small>${e(detail)}</small></span>${icon('right',17)}`,'deskChoice')
 const mainnet=chain=>name(chain)+' Mainnet'
-function webHint(reason){
-  if(reason==='conflict')return t('偵測到衝突的 OneKey 簽署介面。請關閉此分頁，再從 OneKey 開啟交易頁。','Conflicting OneKey providers. Close this tab and reopen the trading page in OneKey.')
-  if(reason==='missing')return t('尚未偵測到 OneKey。若已在 OneKey 內，請重新整理此頁。','OneKey has not loaded. If you are already in OneKey’s browser, refresh this page.')
-  return t('OneKey 尚未提供此主網的簽署介面。請檢查錢包版本及所選主網。','OneKey has not provided signing for this mainnet. Check your wallet version and network.')
-}
 const gemIcon=`<svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h12l4 6-10 11L2 10zM2 10h20M9 4l-2 6 5 11 5-11-2-6"/></svg>`
 function connect(s){
   const row=kind=>{
     const status=s.options[kind]
     const detail=walletRoute(kind,s.options,s.target)?
-      (s.webWallet?t('在錢包內授權','Approve in this wallet'):t('在手機直接授權','Approve on this phone')):
-      s.webWallet?t('點此重新偵測','Tap to check again'):
+      t('在手機直接授權 · MWA','Approve on this phone · MWA'):
+      s.target!==SOL?t('僅支援 Solana 直連','Direct connection for Solana only'):
       status==='unverified'?t('無法驗證官方版本','Cannot verify installation'):
       status==='missing'?t('尚未安裝','Not installed'):
-      kind==='onekey'?t('開啟錢包與設定交易頁書籤','Open wallet and set up a bookmark'):t('未提供此網路的直連','Direct connection unavailable')
+      t('未偵測到 MWA','MWA unavailable')
     return choice('wallet:'+kind,hotWallets[kind],detail,kind==='gem'?'gem':'wallet')
   }
   const available=Object.keys(hotWallets).some(k=>walletRoute(k,s.options,s.target))
   return `<div class="deskNetwork">${icon('globe',16)} ${e(mainnet(s.target))}</div>`+
-    row('onekey')+(s.webWallet?'':row('gem'))+
+    row('salmon')+row('gem')+
     note(available?t('請在錢包內選擇熱錢包帳戶並核准。每筆交易需另外簽署。','Choose a hot wallet account and approve. Each transaction needs a separate signature.'):
-      s.webWallet?webHint(s.options.reason):
       t('目前無法從這支手機直接授權此主網。仍可查行情與試算。','Neither wallet offers a direct app connection to this mainnet here. Quotes are available.'))+
     `<details class="deskPrivacy"><summary>${t('連線隱私','Connection privacy')}</summary>`+
     note(t('連線只在本次使用期間有效。查詢及交易時，節點或交易服務會收到公開地址與請求內容。','The session is temporary. Nodes and trading APIs receive public addresses and query details when used.'))+'</details>'
@@ -191,31 +194,28 @@ function panel(s){
   if(screen==='settings')return facts([
     [t('錢包連線','Wallet connection'),t('直接授權','Direct approval')],
     ['Jupiter',s.config.hasKey?t('自訂','Custom'):t('免金鑰','Keyless')]])+
-    choice('custom',customTitle(),'Jupiter API key','sliders')
+    choice('custom',customTitle(),'Jupiter API key','sliders')+
+    choice('salmonIdentity',hotWallets.salmon,signerTitle()+' · '+optional())
+  if(screen==='salmonIdentity')return salmonIdentity(s)
   if(screen==='custom')return settings(s)
   if(screen==='connect')return connect(s)
   if(screen==='walletInfo'){
     const kind=s.pairKind
-    if(o[kind]==='unverified')return note(t('無法驗證錢包來源，已停止連線。','Wallet identity could not be verified. Connection stopped.'))
-    if(kind==='onekey'){
-      if(o.onekey==='missing')return note(t('請先安裝 OneKey，再從交易頁開啟錢包。','Install OneKey, then open it from Trade.'))+
-        main('download',t('前往 OneKey 官網','Visit OneKey'))
-      return note(t('在「交易」點 OneKey ↗ 就能切回錢包。若未回到交易頁，從書籤開啟 Luma。','Tap OneKey ↗ on Trade to switch to the wallet. If the trading tab is closed, open Luma from your bookmarks.'))+
-        main('open',t('開啟 OneKey','Open OneKey')+icon('up',17))+
-        section(t('首次設定或更新外觀','Set up or update theme'))+
-        note(t('在 OneKey 內建瀏覽器貼上網址，交易頁就會收到 App 外觀。首次開啟時請核對網址，點右下角「⋯」加入書籤或釘選分頁。','Paste this URL in OneKey’s browser to send the app theme. On your first visit, verify the URL, then tap ⋯ to bookmark or pin the tab.'))+
-        idCard(t('Luma 交易頁 · 含 App 外觀','Luma trading page · Includes app theme'),oneKeySite())+
-        button('site',t('複製網址並開啟 OneKey','Copy URL and open OneKey'),'soft')
-    }
-    return note(t('Gem Wallet 目前未提供此主網的 App 直連介面。你仍可在 Luma 追蹤公開地址及試算。','Gem Wallet does not offer a direct app connection to this network. You can track a public address and get quotes.'))+
-      (o[kind]==='missing'?button('download',t('前往 Google Play','Get it on Google Play'),'soft'):'')
+    if(o[kind]==='unverified')return note(t('無法驗證錢包來源，已停止連線。','Wallet identity could not be verified. Connection stopped.'))+
+      (kind==='salmon'?note(t('請檢查安裝來源。若已向發行者確認簽署憑證，可到「進階設定 → Salmon Wallet」核對。','Check the installation source. If you have verified the signing certificate with the publisher, go to Advanced settings → Salmon Wallet.')):'')
+    if(s.target!==SOL)return note(t('目前無法直接授權 Osmosis 或 IBC 來源鏈。你仍可查行情及試算。','Direct approval is unavailable for Osmosis and IBC source chains. You can still get quotes.'))
+    const missing=o[kind]==='missing'
+    const reason=kind==='salmon'?
+      t('請安裝或更新至支援 MWA 的 Salmon Wallet Android 1.4.0 或更新版本。','Install or update to Salmon Wallet 1.4.0 or later for Android with MWA support.'):
+      t('請安裝支援 MWA 的 Gem Wallet Android 版本。仍可在 Luma 追蹤及試算。','A version of Gem Wallet for Android with MWA is required. Tracking and quotes are still available.')
+    return note(reason)+(missing||kind==='salmon'?button('download',t('取得 ','Get ')+hotWallets[kind],'soft'):'')
   }
   if(screen==='pair')return `<div class="deskWait" role="status">${e(s.pairStatus)}</div>`+
     note(t('請在錢包中核對主網及帳戶，再核准連線。','Check the mainnet and account in your wallet before approving.'))
-  if(screen==='accounts')return [...s.sessions.values()].map((w,i)=>
-    section(w.name,button('switch:'+i,t('切換帳戶','Switch account'),'pill'))+
+  if(screen==='accounts')return [...s.sessions.values()].map(w=>
+    section(w.name,button('switch:'+w.chain,t('切換帳戶','Switch account'),'pill'))+
     idCard(mainnet(w.chain)+' · '+short(w.account),w.account)+
-    button('copy:'+i,t('複製完整地址','Copy full address'),'textbtn')+
+    button(copyAccount(w),t('複製完整地址','Copy full address'),'textbtn')+
     (w.chain===SOL&&!w.methods.includes('solana_signMessage')?note(t('可簽署交易。此錢包未授權登入訊息。','Can sign transactions. Login messages unavailable.')):'')).join('')+
     note(t('僅在本次使用期間連線。中斷連線不會取消已送出的訂單。','Sessions are temporary. Disconnecting does not cancel orders.'))+
     main('disconnect',t('中斷全部連線','Disconnect all'))
@@ -260,7 +260,7 @@ export function pickerRows(s){
 }
 export function tradeView(s){
   const {screen,task}=s
-  const titles={...basketTitles(),edit:t('修改委託','Edit order'),settings:t('進階設定','Advanced settings'),custom:customTitle(),walletInfo:hotWallets[s.pairKind],picker:t('選擇資產','Select asset'),connect:connectLabel(),accounts:t('已連結帳戶','Accounts'),pair:hotWallets[s.pairKind],
+  const titles={...basketTitles(),edit:t('修改委託','Edit order'),settings:t('進階設定','Advanced settings'),custom:customTitle(),salmonIdentity:hotWallets.salmon,walletInfo:hotWallets[s.pairKind],picker:t('選擇資產','Select asset'),connect:connectLabel(),accounts:t('已連結帳戶','Accounts'),pair:hotWallets[s.pairKind],
     auth:t('驗證帳戶','Verify wallet'),review:t('核對委託','Review'),result:t('交易回報','Receipt'),cancel:t('確認撤單','Cancel order')}
   const pages=[['ticket',s.sol?t('單筆','Single'):t('下單','Trade')],['orders',t('委託','Orders')]]
   if(s.sol)pages.unshift(['basket',t('組合','Portfolio')])
@@ -280,11 +280,9 @@ export function tradeView(s){
     button('return',icon('back'),'iconbtn',t('返回','Back'))+'<h1>'+titles[screen]+'</h1>':
     '<h1 class="stretch">'+(s.section==='basket'?t('組合交易','Portfolio'):t('交易','Trade'))+'</h1>'+
     button(s.wallet?'accounts':'connect',icon('wallet',17)+(s.wallet?e(short(s.wallet.account)):connectLabel()),'pill')+
-    (s.webWallet?'':button('settings',icon('sliders',20),'iconbtn',titles.settings))}</header>
+    button('settings',icon('sliders',20),'iconbtn',titles.settings)}</header>
     ${task?'<div class="deskWait" role="status">'+e(task)+'</div>':''}
     ${message}
-    ${screen?panel(s):chainTabs(s)+bar('section',pages,s.section,'deskSections',
-      s.webWallet?'':button('open','OneKey'+icon('up',16),'deskOneKey',t('開啟 OneKey','Open OneKey')))+
-      (contentView())}
+    ${screen?panel(s):chainTabs(s)+bar('section',pages,s.section,'deskSections')+contentView()}
     ${!screen&&s.sessions.size&&!s.wallet?button('accounts',titles.accounts,'soft'):''}</section>`
 }

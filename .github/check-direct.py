@@ -8,7 +8,7 @@ with ZipFile(sys.argv[1]) as apk:
             continue
         data = apk.read(name).lower()
         if "walletconnect" in name.lower() or any(value in data for value in (
-            b"relay.walletconnect", b"@walletconnect/", b"@reown/", b"wc_project", b"wss://"
+            b"onekey", b"relay.walletconnect", b"@walletconnect/", b"@reown/", b"wc_project", b"wss://"
         )):
             raise SystemExit(f"Unexpected wallet relay reference in {name}")
     if b"connect-src 'none'" not in apk.read("assets/index.html"):

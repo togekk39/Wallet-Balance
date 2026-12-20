@@ -8,11 +8,6 @@ public class TradingTest {
         catch(IOException ok) { /* expected */ }
     }
     public static void main(String[] args) throws Exception {
-        String page="https://togekk39.github.io/Wallet-Balance/";
-        for(String theme:new String[]{"light","dark","oled"})
-            assert Trading.oneKeyPage(theme).equals(page+"#theme="+theme);
-        for(String invalid:new String[]{null,"","system","__proto__","dark&amount=10","oled\n","https://example.com"})
-            assert Trading.oneKeyPage(invalid).equals(page);
         String id="019f0530-36a7-77da-a38f-ed9414bb996b";
         String path="/trigger/v2/orders/price/"+id;
         String owner="osmo1twq36c866tdjhp4jgsayr0un5rn7adv4xwm0e7qs78te65pmynqqzwulk4";

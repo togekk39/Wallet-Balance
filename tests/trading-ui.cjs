@@ -1,42 +1,35 @@
-// Full Android and in-wallet UI with mocked device APIs and intercepted HTTPS only.
+// Exercise the bundled Android UI, its MWA bridge and trade requests entirely offline.
 const {chromium}=require('playwright')
 const path=require('node:path'),assert=require('node:assert/strict')
 const dir=path.join(__dirname,'../app/src/main/assets')
 const origin='https://appassets.androidplatform.net'
-const web='https://togekk39.github.io',site=web+'/Wallet-Balance/'
 async function run(){
-  const {base58,base64,ed25519,hex,sha256,bech32,ripemd160,secp256k1,SignDoc,getTransactionDecoder,getProgramDerivedAddress}=await import('../app/src/main/assets/vendor/protocol.js')
-  const {mints,coins}=await import('../app/src/main/assets/trade-core.js')
+  const {base58,base64,ed25519,getTransactionDecoder,getProgramDerivedAddress}=await import('../app/src/main/assets/vendor/protocol.js')
+  const {SOL,mints}=await import('../app/src/main/assets/trade-core.js')
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM})
   try{
     const p=await browser.newPage({viewport:{width:393,height:880},isMobile:true,hasTouch:true,reducedMotion:'reduce',locale:'zh-TW'})
     p.setDefaultTimeout(14000)
     const errors=[],calls=[]
-    let broadcasts=0,filled=false,edits=0,download=false,pending,approved=false,oneKeyResult='wallet'
-    const options={onekey:'installed',gem:'installed'},launches=[]
+    let broadcasts=0,edits=0,clears=0,download=false,pending
+    let approval='wait'
+    const options={salmon:'mwa',salmonFingerprint:'',gem:'installed'},launches=[]
+    const fingerprint='ab09'.repeat(16),pinRequests=[]
     p.on('pageerror',e=>errors.push(e.message))
     await p.routeWebSocket('**/*',ws=>{errors.push('unexpected socket');ws.close()})
     await p.route('**/*',async route=>{
       const req=route.request(),url=new URL(req.url())
       if(url.origin===origin)return route.fulfill({path:path.join(dir,url.pathname)})
-      if(url.href.startsWith(site)){
-        const file=url.pathname.slice('/Wallet-Balance/'.length)||'index.html'
-        assert.ok(['index.html','desk.js','desk.css'].includes(file))
-        return route.fulfill({path:path.join(__dirname,'../build/onekey',file)})
-      }
-      const service={'api.jup.ag':'jup','api.mainnet-beta.solana.com':'solana','sqs.osmosis.zone':'sqs',
-        'osmosis-rest.publicnode.com':'osmosis-1'}[url.hostname]
-      if(!service){errors.push(url.hostname);return route.abort()}
-      const headers={'access-control-allow-origin':web,'access-control-allow-methods':'GET, POST, PATCH',
-        'access-control-allow-headers':'content-type,authorization,cache-control,pragma'}
-      if(req.method()==='OPTIONS')return route.fulfill({status:204,headers})
-      const result=mock({service,path:url.pathname+url.search,body:req.postData(),patch:req.method()==='PATCH',
-        token:req.headers().authorization?.slice(7)})
-      return route.fulfill({headers,json:result})
+      errors.push('unexpected network request: '+url.hostname)
+      return route.abort()
     })
-    const owner=base58.encode(ed25519.getPublicKey(new Uint8Array(32).fill(7)))
-    const swapTx=n=>base64.encode(new Uint8Array([1,...new Uint8Array(64),1,0,1,2,...base58.decode(owner),
-      ...base58.decode('JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4'),...new Uint8Array(32).fill(n),1,1,1,0,5,2,32,161,7,0]))
+    const secret=new Uint8Array(32).fill(7)
+    const publicKey=ed25519.getPublicKey(secret)
+    const owner=base58.encode(publicKey)
+    const grant={chain:'solana:mainnet',account:base64.encode(publicKey),versions:[0,'legacy'],messages:true}
+    // Exercise v0 swaps and legacy deposit transactions through the same MWA session.
+    const swapTx=n=>base64.encode(new Uint8Array([1,...new Uint8Array(64),128,1,0,1,2,...publicKey,
+      ...base58.decode('JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4'),...new Uint8Array(32).fill(n),1,1,1,0,5,2,32,161,7,0,0]))
     const id='124182b5-c000-45a8-b74e-3e1d6fca9bfa'
     // One WBTC = 100 USDC, one JUP = 1 USDC. Both pairs exchange 1:1 in
     // atomic units. Keep signed trades separate from indicative quotes.
@@ -112,7 +105,7 @@ async function run(){
         }
         return {status:'Success',signature:'test-transaction'}
       }
-      if(route==='/trigger/v2/auth/challenge')return {type:'message',challenge:'Sign this message to authenticate with Jupiter that you are the owner of '+owner+'.\n\nThis challenge expires at 2027-10-10T00:00:00.000Z with the nonce of '+id+'.'}
+      if(route==='/trigger/v2/auth/challenge')return {type:'message',challenge:'Sign this message to authenticate with Jupiter that you are the owner of '+owner+'.\n\nThis challenge expires at '+new Date(Date.now()+120000).toISOString()+' with the nonce of '+id+'.'}
       if(route==='/trigger/v2/auth/verify')return {accessToken:'example-jupiter-access-token',refreshToken:'refresh',expiresAt:new Date(Date.now()+120000).toISOString()}
       if(route==='/trigger/v2/auth/logout')return {}
       if(route==='/trigger/v2/vault')return {userPubkey:owner,vaultPubkey:mints[2].id}
@@ -142,48 +135,43 @@ async function run(){
         edits++
         return {id}
       }
-      if(route.startsWith('/pools/'))return [{base:'uosmo',quote:coins[3].id,pool_id:1933,contract_address:'osmo1twq36c866tdjhp4jgsayr0un5rn7adv4xwm0e7qs78te65pmynqqzwulk4'}]
-      if(route.startsWith('/osmosis/'))return {pool:{pool_id:'1933',contract_address:'osmo1twq36c866tdjhp4jgsayr0un5rn7adv4xwm0e7qs78te65pmynqqzwulk4','@type':'/osmosis.cosmwasmpool.v1beta1.CosmWasmPool'}}
-      if(route.includes('/smart/')){
-        const q=JSON.parse(Buffer.from(route.split('/').at(-1),'base64').toString())
-        return {data:q.denoms?{base_denom:'uosmo',quote_denom:coins[3].id}:q.is_active?true:'0'}
-      }
-      if(route.endsWith('node_info'))return {default_node_info:{network:service}}
-      if(route.includes('accounts/'))return {account:{address:route.split('/').at(-1),account_number:'9',sequence:'3'}}
-      if(route.endsWith('simulate'))return {gas_info:{gas_used:'200000'}}
-      if(route.includes('by_denom'))return {balance:{denom:new URL(route,origin).searchParams.get('denom'),amount:'200000000'}}
-      if(route.endsWith('/txs')){
-        broadcasts++
-        return {tx_response:{code:0,txhash:hex.encode(sha256(base64.decode(b.tx_bytes))).toUpperCase()}}
-      }
-      if(route.includes('/txs/'))return {tx_response:{txhash:route.split('/').at(-1),code:0,height:'5'}}
-      if(route.startsWith('/passthrough/active-orders')){
-        const order={owner:new URL(route,origin).searchParams.get('userOsmoAddress'),order_id:42,
-          orderbookAddress:'osmo1twq36c866tdjhp4jgsayr0un5rn7adv4xwm0e7qs78te65pmynqqzwulk4',
-          order_direction:'bid',tick_id:-17000000,base_asset:{symbol:'uosmo'},quote_asset:{symbol:coins[3].id},
-          claim_bounty:'',placed_quantity:'30000000',quantity:'30000000',totalFilled:'10000000',status:'partiallyFilled'}
-        return {orders:filled?[order]:[],is_best_effort:false}
-      }
       throw Error('unexpected service call: '+route)
     }
     await p.exposeFunction('native',async(op,value)=>{
       if(op==='walletOptions')return JSON.stringify(options)
-      if(op==='onekeyBrowser'){
-        assert.equal(value,'')
-        if(['missing','unverified'].includes(options.onekey))return options.onekey
-        launches.push(oneKeyResult)
-        return oneKeyResult
+      if(op==='salmonPin'){
+        pinRequests.push(value)
+        if(value&&value!==fingerprint)throw Error('wallet-unavailable')
+        options.salmonFingerprint=value
+        options.salmon=value?'mwa':'unverified'
+        return ''
       }
-      if(op==='gemDownload'||op==='onekeyDownload'){download=op;assert.equal(value,'');return ''}
+      if(op==='gemDownload'||op==='salmonDownload'){download=op;assert.equal(value,'');return ''}
       if(op==='mwa'){
-        const {wallet,method}=JSON.parse(value)
-        assert.equal(wallet,'gem')
-        assert.equal(method,'connect')
-        launches.push('mwa')
-        if(!approved)await new Promise(resolve=>pending=resolve)
-        return JSON.stringify({chain:'solana:mainnet',account:base64.encode(base58.decode(owner)),versions:[0,'legacy'],messages:true})
+        const {wallet,method,account,data}=JSON.parse(value)
+        assert.equal(options[wallet],'mwa')
+        launches.push(wallet+'.'+method)
+        if(method==='connect'){
+          assert.equal(account,undefined)
+          assert.equal(data,undefined)
+          if(approval==='wait')await new Promise(resolve=>pending=resolve)
+          if(approval==='reject')throw Error('rejected')
+          return JSON.stringify(grant)
+        }
+        assert.equal(wallet,'salmon')
+        assert.equal(account,grant.account)
+        const bytes=base64.decode(data)
+        signatures.push(method)
+        if(method==='message'){
+          assert.match(new TextDecoder().decode(bytes),/^Sign this message to authenticate with Jupiter/)
+          return JSON.stringify({...grant,signature:base64.encode(ed25519.sign(bytes,secret))})
+        }
+        assert.equal(method,'transaction')
+        assert(data===swap?.transaction||data===depositTx)
+        bytes.set(ed25519.sign(getTransactionDecoder().decode(bytes).messageBytes,secret),1)
+        return JSON.stringify({...grant,transaction:base64.encode(bytes)})
       }
-      if(op==='mwaClear'){pending?.();return ''}
+      if(op==='mwaClear'){clears++;pending?.();pending=null;return ''}
       if(op==='tradeConfig'){if(value)assert(!('project' in JSON.parse(value)));return JSON.stringify({hasKey:false})}
       if(op==='tradeRequest')return JSON.stringify(mock(JSON.parse(value)))
       return ''
@@ -192,206 +180,108 @@ async function run(){
       if(location.host!=='appassets.androidplatform.net')return
       // Match the app's WebView, which disables DOM storage.
       for(const k of ['localStorage','sessionStorage'])Object.defineProperty(window,k,{value:null})
+      Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}})
       window.Luma={appearance:()=>'light',post:async(i,op,v)=>{
         try{const s=await window.native(op,v);window.receive(i,true,btoa(unescape(encodeURIComponent(s))))}
-        catch{window.receive(i,false,btoa('mock failure'))}
+        catch(err){
+          if(!['rejected','wallet-unavailable'].includes(err.message))throw err
+          window.receive(i,false,btoa(err.message))
+        }
       }}
     })
     const desk=id=>p.locator('[data-desk="'+id+'"]').first()
     const click=id=>desk(id).click()
     const type=(k,text)=>p.locator('[data-field="'+k+'"]').fill(text)
-    const start=async()=>{
+    const start=async(section='ticket')=>{
       await p.goto(origin+'/index.html')
       await p.locator('nav [data-action=trade]').click()
       await desk('basketMode:invest').waitFor()
+      if(section==='basket')return
       await click('section:ticket')
       await desk('pick:base').waitFor()
     }
     const shot=async name=>{
       assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0)
       assert.equal(await p.locator('.deskError').count(),0)
-      if(process.env.SCREENS)await p.screenshot({path:path.join(process.env.SCREENS,name+'.png'),fullPage:name.startsWith('basket-')})
+      if(!process.env.SCREENS)return
+      // Keep the fixed Android tab bar below the content of long portfolio forms.
+      const viewport=p.viewportSize()
+      const height=name.startsWith('basket-')?await p.evaluate(()=>document.documentElement.scrollHeight):viewport.height
+      if(height>viewport.height)await p.setViewportSize({...viewport,height})
+      await p.screenshot({path:path.join(process.env.SCREENS,name+'.png')})
+      if(height>viewport.height)await p.setViewportSize(viewport)
     }
     await start()
     assert.equal(calls.length,0)
-    await p.evaluate(()=>{
-      window.copies=[]
-      Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copies.push(text)}}})
-    })
-    await shot('onekey-shortcut')
-    await type('amount','25')
-    await click('open')
-    await p.locator('.desk:not([inert])').waitFor()
-    assert.deepEqual(launches,['wallet'])
-    assert.equal(await p.inputValue('[data-field=amount]'),'25')
-    assert.equal(await desk('accounts').count(),0)
-    assert.deepEqual(await p.evaluate(()=>window.copies),[])
-    assert.equal(calls.length,0)
-    await p.locator('nav [data-action=wallet]').click()
-    await p.locator('[data-action=appearance]').click()
-    await p.locator('[data-action=theme][data-id=dark]').click()
-    await p.locator('nav [data-action=trade]').click()
-    await click('section:ticket')
-    await type('amount','')
+    assert.deepEqual(launches,[])
     await click('connect')
     await p.getByRole('dialog').waitFor()
     await shot('wallet-sheet')
-    assert.deepEqual(await p.locator('.deskSheet .deskChoice b').allTextContents(),['OneKey','Gem Wallet'])
-    await click('wallet:onekey')
-    const themedSite=site+'#theme=dark'
-    assert.equal(await p.locator('.deskSheet .deskId div').textContent(),themedSite)
-    await shot('onekey-link')
-    await click('site')
-    await p.locator('.deskSheet .deskNotice').waitFor()
-    const copied=await p.evaluate(()=>window.copies)
-    assert.deepEqual(copied,[themedSite])
-    assert.deepEqual(launches,['wallet','wallet'])
-    await p.evaluate(()=>{navigator.clipboard.writeText=async()=>{throw Error('unavailable')}})
-    await click('site')
-    await p.locator('.deskSheet .deskError').waitFor()
-    assert.deepEqual(launches,['wallet','wallet'])
-    await click('open')
-    assert.deepEqual(launches,['wallet','wallet','wallet'])
-    assert.equal(await desk('accounts').count(),0)
-    await click('return');await click('return')
-    await click('chain:osmosis-1')
-    await p.setViewportSize({width:320,height:760})
-    await shot('onekey-compact')
-    oneKeyResult='page'
-    await click('open')
-    await p.locator('.desk:not([inert])').waitFor()
-    assert.equal(launches.at(-1),'page')
-    assert.equal(await desk('accounts').count(),0)
-    assert.deepEqual(await p.evaluate(()=>window.copies),[themedSite])
-    await p.setViewportSize({width:393,height:880})
-    await click('connect');await desk('wallet:gem').waitFor()
-    await p.evaluate(()=>document.documentElement.dataset.theme='oled')
-    await shot('osmosis-sheet')
-    await click('wallet:gem')
-    assert.equal(await desk('open').count(),0)
-    assert.equal(await desk('site').count(),0)
-    await click('return');await click('return')
-    await click('chain:solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp')
-    for(const status of ['missing','unverified']){
-      options.onekey=status
-      await click('open')
-      await p.getByRole('dialog',{name:'OneKey'}).waitFor()
-      assert.equal(await desk('download').count(),status==='missing'?1:0)
-      assert.equal(await desk('open').count(),0)
-      assert.equal(await desk('site').count(),0)
-      assert.equal(launches.length,4)
-      await click('return');await click('return')
-    }
-    options.onekey='installed'
-    launches.length=0
-    for(const kind of ['onekey','gem']){
+    assert.deepEqual(await p.locator('.deskSheet .deskChoice b').allTextContents(),['Salmon Wallet','Gem Wallet'])
+    await click('return')
+    for(const kind of ['salmon','gem']){
       options[kind]='missing'
-      await click('connect');await click('wallet:'+kind);await click('download');assert.equal(download,kind+'Download')
+      await click('connect');await click('wallet:'+kind);await click('download')
+      assert.equal(download,kind+'Download')
       await click('return');await click('return')
       options[kind]='unverified'
       await click('connect');await click('wallet:'+kind)
-      assert.equal(await desk('open').count(),0)
-      assert.equal(await desk('site').count(),0)
+      assert.equal(await desk('download').count(),0)
       await click('return');await click('return')
       options[kind]='installed'
+      await click('connect');await click('wallet:'+kind)
+      assert.equal(await desk('accounts').count(),0)
+      await click('return');await click('return')
     }
-    options.gem='mwa'
-    await click('section:ticket')
+    assert.deepEqual(launches,[])
+    // Optional pinning must fail closed and never start an association by itself.
+    options.salmon='unverified'
+    await click('settings');await click('salmonIdentity')
+    await p.getByText('io.salmonwallet.app',{exact:true}).waitFor()
+    await shot('salmon-identity')
+    await type('fingerprint','XYZ');await click('saveFingerprint')
+    await p.locator('.deskError').filter({hasText:'64'}).waitFor()
+    assert.deepEqual(pinRequests,[])
+    await type('fingerprint','0'.repeat(64));await click('saveFingerprint')
+    await p.locator('.deskError').filter({hasText:'無法核對'}).waitFor()
+    assert.deepEqual(pinRequests,['0'.repeat(64)])
+    assert.equal(options.salmonFingerprint,'')
+    await type('fingerprint',fingerprint.toUpperCase().match(/../g).join(':'))
+    await click('saveFingerprint');await desk('salmonIdentity').waitFor()
+    assert.equal(options.salmonFingerprint,fingerprint)
+    await click('salmonIdentity');await p.getByText(fingerprint,{exact:true}).waitFor()
+    await click('clearFingerprint')
+    await desk('salmonIdentity').waitFor()
+    assert.equal(options.salmonFingerprint,'')
+    await click('salmonIdentity');await type('fingerprint',fingerprint)
+    await click('saveFingerprint');await desk('salmonIdentity').waitFor()
+    assert.deepEqual(pinRequests,['0'.repeat(64),fingerprint,'',fingerprint])
+    assert.deepEqual(launches,[])
+    await click('return')
     await type('amount','55')
-    await click('connect');await click('wallet:gem')
+    await click('connect');await click('wallet:salmon')
     await p.getByText('等待錢包授權').waitFor()
+    await shot('salmon-pair')
     const other=await browser.newPage()
     await other.bringToFront();await p.bringToFront();await other.close()
     assert.equal(await desk('accounts').count(),0)
     await click('return')
     assert.equal(await p.inputValue('[data-field=amount]'),'55')
-    approved=true
+    assert.equal(clears,1)
+    approval='approve'
+    options.gem='mwa'
     await click('connect');await click('wallet:gem');await desk('preview').waitFor()
     await click('accounts');await p.getByText(owner,{exact:true}).waitFor()
     await click('disconnect')
     await click('settings');await click('custom')
+    assert.equal(clears,2)
     assert.equal(await p.locator('[data-field=project]').count(),0)
     await click('restore')
     await click('settings');await click('custom');await click('save')
     options.gem='installed'
-    assert.deepEqual(launches,['mwa','mwa'])
-    await p.goto(copied[0])
-    assert.equal(p.url(),site)
-    assert.equal(await p.locator('html').getAttribute('data-theme'),'dark')
-    assert.equal(await p.locator('#appearance').getAttribute('aria-label'),'外觀 · 跟隨 Luma · 深色')
-    const chooseTheme=async id=>{
-      const requests=calls.length,signed=signatures.length
-      await p.locator('#appearance').click()
-      await p.locator('#themeChoices [data-id="'+id+'"]').click()
-      assert.equal(await p.locator('html').getAttribute('data-theme'),id)
-      assert.equal(calls.length,requests)
-      assert.equal(signatures.length,signed)
-    }
-    assert.equal(await p.locator('head [integrity^="sha384-"]').count(),2)
-    assert.equal(await desk('open').count(),0)
-    await p.locator('#bookmark').filter({hasText:'加入書籤'}).waitFor()
-    await click('connect');await click('wallet:onekey')
-    assert.equal(await desk('accounts').count(),0)
-    await p.getByText('已重新偵測，尚未送出授權請求。').waitFor()
-    // Register after the sheet opens, then withdraw the provider. Neither event grants access.
-    await p.evaluate(()=>{
-      const solana={isOneKey:true}
-      window.$onekey={solana}
-      const unexpected=()=>{throw Error('Automatic wallet request')}
-      const w={name:'OneKey',chains:['solana:mainnet'],features:{
-        'onekey:':{onekey:solana},
-        'standard:connect':{connect:unexpected},'standard:events':{on:unexpected},
-        'solana:signTransaction':{signTransaction:unexpected}
-      }}
-      dispatchEvent(new CustomEvent('wallet-standard:register-wallet',{
-        detail:({register})=>{window.unregister=register({name:'OneKey',chains:['aptos:mainnet']},w)}
-      }))
-    })
-    await p.getByText('在錢包內授權').waitFor()
-    await p.evaluate(()=>window.unregister())
-    await p.getByText('點此重新偵測').waitFor()
-    assert.equal(await desk('accounts').count(),0)
-    const secret=new Uint8Array(32).fill(7),key=secp256k1.getPublicKey(secret)
-    const osmo=bech32.encode('osmo',bech32.toWords(ripemd160(sha256(key))))
-    const sign=(type,data)=>{
-      signatures.push(type)
-      if(type==='cosmos'){
-        const bytes=SignDoc.encode(SignDoc.fromPartial({...data,accountNumber:BigInt(data.accountNumber),
-          bodyBytes:new Uint8Array(data.bodyBytes),authInfoBytes:new Uint8Array(data.authInfoBytes)})).finish()
-        return {pub_key:{value:base64.encode(key)},signature:base64.encode(secp256k1.sign(sha256(bytes),secret).toCompactRawBytes())}
-      }
-      const bytes=new Uint8Array(data)
-      if(type==='transaction')bytes.set(ed25519.sign(getTransactionDecoder().decode(bytes).messageBytes,secret),1)
-      return Array.from(type==='message'?ed25519.sign(bytes,secret):bytes)
-    }
-    const injection=process.env.ONEKEY_TEST_ARCHIVE
-    if(injection){
-      const {install}=require('./onekey-injected.cjs')
-      await install(p,{injection,sign,owner,osmo,key,site,base58,hex,ripemd160,sha256})
-    }else{
-      await p.exposeFunction('webSign',sign)
-      await p.addInitScript(({owner,pubkey,osmo,key,site})=>{
-        if(location.href!==site)return
-        const account={address:owner,publicKey:new Uint8Array(pubkey),chains:['solana:mainnet'],features:['solana:signTransaction','solana:signMessage']}
-        const wallet={name:'OneKey',accounts:[account],chains:account.chains,features:{
-          'standard:connect':{connect:async()=>({accounts:[account]})},'standard:events':{on:()=>()=>{}},
-          'solana:signTransaction':{signTransaction:async({transaction})=>[{signedTransaction:new Uint8Array(await window.webSign('transaction',[...transaction]))}]},
-          'solana:signMessage':{signMessage:async({message})=>[{signedMessage:message,signature:new Uint8Array(await window.webSign('message',[...message]))}]}
-        }}
-        window.addEventListener('wallet-standard:app-ready',({detail})=>detail.register({name:'OneKey',chains:['aptos:mainnet']},wallet))
-        window.$onekey={solana:{isOneKey:true},cosmos:{
-          isOneKey:true,enable:async()=>true,on(){},getKey:async()=>({bech32Address:osmo,algo:'secp251k1',pubKey:new Uint8Array(key)}),
-          signDirect:async(chain,signer,doc)=>({signed:doc,signature:await window.webSign('cosmos',
-            {...doc,bodyBytes:[...doc.bodyBytes],authInfoBytes:[...doc.authInfoBytes]})})
-        }}
-      },{owner,pubkey:[...base58.decode(owner)],osmo,key:[...key],site})
-    }
-    await p.reload()
-    assert.equal(await p.evaluate(()=>Boolean(window.Luma)),false)
-    await desk('basketMode:invest').waitFor()
-    await click('section:ticket')
-    await desk('pick:base').waitFor()
-    await shot('onekey-web')
+    assert.deepEqual(launches,['salmon.connect','gem.connect'])
+    assert.equal(calls.length,0)
+    await start()
     await click('pick:base');await type('search','NVDAx');await click('choose:0')
     await type('amount','150')
     await p.locator('h1').first().click()
@@ -401,15 +291,33 @@ async function run(){
     await shot('trade-quote')
     assert(!broadcasts)
     await click('connect')
-    await p.getByText('在錢包內授權').waitFor()
-    await shot('onekey-solana')
-    if(injection){
-      assert.deepEqual(await p.evaluate(()=>window.testMethods),[])
-      await click('wallet:onekey')
-      await p.getByText('已在錢包拒絕或取消。').waitFor()
-      assert.equal(await desk('accounts').count(),0)
-    }
-    await click('wallet:onekey');await click('preview');await desk('sign').waitFor()
+    await desk('wallet:salmon').waitFor()
+    await shot('salmon-solana')
+    assert.deepEqual(launches,['salmon.connect','gem.connect'])
+    approval='reject'
+    await click('wallet:salmon')
+    await p.getByText('已在錢包拒絕或取消。').waitFor()
+    assert.equal(await desk('accounts').count(),0)
+    assert.equal(clears,3)
+    assert.equal(await p.inputValue('[data-field=amount]'),'150')
+    approval='approve'
+    await click('wallet:salmon')
+    await p.locator('.deskNotice').filter({hasText:'Salmon Wallet'}).waitFor()
+    assert.deepEqual(launches.slice(2),['salmon.connect','salmon.connect'])
+    assert.equal(await p.evaluate(()=>window.copied),undefined)
+    await click('settings');await click('salmonIdentity')
+    await p.getByText(fingerprint,{exact:true}).waitFor()
+    assert.equal(await desk('clearFingerprint').count(),0)
+    assert.equal(await desk('saveFingerprint').count(),0)
+    await click('return');await click('return')
+    console.log('PASS: optional Salmon certificate validation, mismatch, save, clear and read-only view while connected')
+    await click('accounts')
+    assert.equal(await p.locator('.deskId div').innerText(),owner)
+    await shot('salmon-connected')
+    await click('copy:'+SOL+':'+owner)
+    assert.equal(await p.evaluate(()=>window.copied),owner)
+    await click('return')
+    await click('preview');await desk('sign').waitFor()
     assert.equal(broadcasts,0)
     await shot('trade-review')
     await click('return');assert.equal(broadcasts,0)
@@ -440,60 +348,36 @@ async function run(){
     assert.equal(edits,1)
     await click('return')
     await click('chain:osmosis-1')
-    await chooseTheme('oled')
-    await click('connect');await desk('wallet:onekey').waitFor()
-    assert.equal(await p.locator('.walletBar').evaluate(bar=>bar.inert),true)
-    await shot('onekey-osmo')
-    await click('wallet:onekey');await desk('preview').waitFor()
+    // An authorized Solana account does not grant any Osmosis permissions.
+    assert.deepEqual(launches.slice(4),['salmon.transaction','salmon.message'])
     await click('mode:limit');await type('amount','30');await type('price','0.02')
     await p.locator('h1').first().click()
     assert.match(await p.innerText('#deskLimit'),/1500 OSMO/)
-    await chooseTheme('dark')
+    await shot('trade-limit')
+    await p.setViewportSize({width:320,height:760})
+    await click('connect')
+    await p.getByRole('dialog').waitFor()
+    await shot('osmosis-sheet')
+    await click('wallet:salmon')
+    assert.match(await p.innerText('.deskSheet'),/Osmosis/)
+    await click('return');await click('return')
+    assert.equal(await desk('preview').count(),0)
+    assert.equal(await p.locator('.desk header [data-desk=connect]').count(),1)
     assert.equal(await p.inputValue('[data-field=amount]'),'30')
     assert.equal(await p.inputValue('[data-field=price]'),'0.02')
-    assert.match(await p.innerText('#deskLimit'),/1500 OSMO/)
-    await shot('trade-limit')
-    await click('preview');await desk('sign').waitFor()
+    assert.deepEqual(launches.slice(4),['salmon.transaction','salmon.message'])
     assert.equal(broadcasts,1)
-    await click('sign');await p.getByText('已確認',{exact:true}).waitFor()
-    assert.equal(broadcasts,2)
-    await click('return');await click('section:orders');await click('orders')
-    await p.getByText('沒有符合的委託。').waitFor()
-    filled=true
-    await click('orders');await desk('claim:0').waitFor()
-    assert.equal(await desk('cancel:0').count(),0)
-    await p.getByText('買入 · 部分成交',{exact:true}).waitFor()
-    await shot('trade-orders')
-    await click('claim:0');await desk('sign').waitFor()
-    await click('return')
-    assert.equal(broadcasts,2)
-    await p.setViewportSize({width:320,height:760})
-    await click('section:funds');await p.locator('.deskQr').waitFor()
-    await shot('trade-deposit');await click('flow:withdraw');await type('recipient','osmo1bad');await type('fundAmount','1');await click('preview')
-    await p.locator('.deskError').waitFor()
-    await click('pick:fund');await type('search','USDC.n');await click('choose:0')
-    await click('path:ibc');await click('flow:deposit')
-    await desk('source').waitFor()
-    await shot('trade-ibc')
-    if(injection){
-      const requests=await p.evaluate(()=>window.testMethods)
-      assert.deepEqual(requests.filter(r=>r.startsWith('solana.')),['solana.connect','solana.connect','solana.signTransaction','solana.signMessage'])
-      assert(requests.includes('cosmos.enable')&&requests.includes('cosmos.signDirect'))
-    }
+    await p.setViewportSize({width:393,height:880})
+    await click('chain:'+SOL)
     await click('accounts');await click('disconnect')
     await desk('connect').waitFor()
-    assert.equal(broadcasts,2)
 
     // Exercise the portfolio as a connected user, including partial execution.
-    await p.setViewportSize({width:393,height:880})
-    await p.reload()
-    await desk('basketMode:invest').waitFor()
-    assert.equal(await p.locator('#appearance').getAttribute('aria-label'),'外觀 · 深色')
-    await chooseTheme('light')
+    await start('basket')
     await shot('basket-home')
     await click('basketRemove:0')
     await click('basketEqual')
-    await click('connect');await click('wallet:onekey');await desk('accounts').waitFor()
+    await click('connect');await click('wallet:salmon');await desk('accounts').waitFor()
     signatures.length=0
     await type('basketAmount','501')
     await click('basketPreview')
@@ -641,15 +525,11 @@ async function run(){
     await p.addInitScript(()=>{if(window.Luma)window.Luma.language=()=>JSON.stringify({current:'en',mode:'en'})})
     await start()
     await p.setViewportSize({width:320,height:760})
-    await click('chain:osmosis-1')
-    await shot('onekey-compact-en')
-    await click('chain:solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp')
     await click('connect')
     await p.getByRole('dialog',{name:'Connect wallet'}).waitFor()
     await shot('wallet-en')
     assert.deepEqual(errors,[])
-    if(injection)console.log('PASS: OneKey 2.2.79 injectedNative, user rejection, Solana transaction and message signatures, Cosmos Direct (mock native replies)')
-    console.log('PASS: Android direct wallet detection and approval, bilingual sheets, mock OneKey providers, simulated Solana and Cosmos signatures, Jupiter, cancel guard, funds and logout')
+    console.log('PASS: Android MWA selection, cancellation, rejection, Gem and Salmon, simulated Salmon trade and message signatures, unsupported Osmosis and logout')
   }finally{await browser.close()}
 }
 run().catch(e=>{console.error(e);process.exitCode=1})

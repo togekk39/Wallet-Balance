@@ -54,16 +54,16 @@ export class WalletAdapter {
 }
 
 const transaction='solana_signTransaction',message='solana_signMessage'
-export const hotWallets=Object.freeze({onekey:'OneKey',gem:'Gem Wallet'})
+export const hotWallets=Object.freeze({salmon:'Salmon Wallet',gem:'Gem Wallet'})
 export const walletRoute=(kind,options,chain)=>Object.hasOwn(hotWallets,kind)&&
-  (chain===SOL&&options?.[kind]==='mwa'||kind==='onekey'&&options?.onekey==='provider')
+  chain===SOL&&options?.[kind]==='mwa'
 
 export class SolanaMobileWalletAdapter extends WalletAdapter {
   constructor(kind,options,call){
     super(SOL,hotWallets[kind])
     Object.assign(this,{kind,options,call})
   }
-  isAvailable(){return Object.hasOwn(hotWallets,this.kind)&&this.options?.[this.kind]==='mwa'}
+  isAvailable(){return walletRoute(this.kind,this.options,this.chain)}
   async native(method,data){
     const result=JSON.parse(await this.call('mwa',JSON.stringify({wallet:this.kind,method,data,account:this.key})))
     if(result.chain!=='solana:mainnet'||this.key&&result.account!==this.key)throw error('changed')

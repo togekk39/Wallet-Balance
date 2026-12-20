@@ -1,6 +1,4 @@
 import {positionAssets,tickerOf,tokenCount,tracked} from './basket-assets.js'
-import {themes} from './appearance.js'
-import {uiText} from './language.js'
 import {stockByMint} from './stock-identity.js'
 import {esc as e,icon,colors,ring,mark} from './icons.js'
 import {t,units,short} from './trade-core.js'
@@ -171,13 +169,11 @@ export function basketPanel(s){
     case 'basketReplace':return note(t('要覆蓋同名的本機配置嗎？','Replace this saved allocation? ')+b.saveName)+main('basketReplace',t('確認更新','Replace'))
     case 'basketDelete':return note(t('刪除本機配置不影響持倉或已建立的排程。','Removing this allocation leaves holdings and schedules in place. ')+b.pending.name)+
       main('basketErase',t('確認刪除','Delete'),'sell')
-    case 'basketShare':return note(s.webWallet?t('只包含名稱、代幣與比重。','Only the name, tokens and weights are included.'):
-      t('包含名稱、代幣、比重與 App 外觀。複製後，在 OneKey 交易頁點組合名稱，選擇「貼上 Luma 配置」。','Includes the name, tokens, weights and app theme. On the OneKey trading page, tap the portfolio name and choose Paste Luma allocation.'))+
+    case 'basketShare':return note(t('只包含名稱、代幣與比重。請核對內容，再複製到剪貼簿。','Only the name, tokens and weights are included. Verify before copying to the clipboard.'))+
       `<textarea readonly rows="6" aria-label="Luma">${e(b.shared)}</textarea>`+main('basketCopy',t('複製配置','Copy allocation'))
     case 'basketPaste':return `<label>${t('貼上 Luma 配置','Paste Luma allocation')}<textarea data-field="basketPaste" rows="6" maxlength="4096" placeholder="Luma/1 … · Luma/2 …" spellcheck="false">${e(b.paste)}</textarea></label>`+
       note(t('請勿貼上私鑰、助記詞或錢包資料。','Never paste a private key, seed phrase or wallet data.'))+main('basketRead',t('核對配置','Check allocation'))
     case 'basketImport':return section(b.pending.name)+note(t('請向可信來源核對每個 mint。代號與圖示可能被冒用。','Verify each mint with a trusted source. Symbols and icons can be imitated.'))+
-      (s.webWallet&&b.pending.theme?note(t('隨附的 Luma 外觀 · ','Included Luma theme · ')+uiText(themes[b.pending.theme])):'')+
       b.pending.rows.map(r=>r.others||r.asset.manualTicker?
         section(tickerOf(r.asset)+' · '+r.weight+'%')+positionAssets(r).map(a=>
           idCard(a.symbol+' · '+issuer(a)+(a===r.asset?t(' · 買入',' · Buy'):''),a.id)).join(''):

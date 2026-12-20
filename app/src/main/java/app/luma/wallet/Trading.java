@@ -9,14 +9,6 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** No caller-supplied origins, redirects, custom headers or generic RPC forwarding. */
 final class Trading {
-    static String oneKeyPage(String appearance) {
-        String page="https://togekk39.github.io/Wallet-Balance/";
-        // The fragment stays in the wallet browser, out of the HTTPS request.
-        if ("light".equals(appearance) || "dark".equals(appearance) || "oled".equals(appearance))
-            return page+"#theme="+appearance;
-        return page;
-    }
-
     static String endpoint(String service, String path, boolean post, String body) throws Exception {
         if (!path.matches("/[A-Za-z0-9_./?=%&:+-]{0,2048}") || path.contains("..") ||
                 path.contains("//") || path.contains("%0") || path.startsWith("/?")) throw new IOException();

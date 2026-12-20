@@ -2,7 +2,16 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {mints} from '../app/src/main/assets/trade-core.js'
 
-globalThis.window={location:{origin:'https://togekk39.github.io'}}
+globalThis.window={localStorage:null}
+function vault(data=''){
+  const calls=[]
+  window.Luma={post:(id,op,value)=>{
+    calls.push([op,value])
+    if(op==='baskets')data=value
+    window.receive(id,true,Buffer.from(op==='read'?data:'').toString('base64'))
+  }}
+  return calls
+}
 const {loadBaskets,saveBaskets,encodeBasket,decodeBasket}=await import('../app/src/main/assets/basket-store.js')
 const row=(asset,weight='100')=>({asset,weight})
 const source={name:' 核心 ',account:'never share',amount:'5000',rows:[
@@ -21,21 +30,11 @@ test('a plain transfer carries only public targets and a name, no signing or ord
   }
 })
 
-test('only an explicitly supplied app theme can travel with an allocation, never in saved baskets',async()=>{
-  for(const theme of ['light','dark','oled']){
-    const text=encodeBasket(source,theme)
-    assert.equal(text,'Luma/1 '+JSON.stringify({...clean,theme}))
-    const imported=decodeBasket(text)
-    assert.deepEqual(imported,{...clean,theme})
+test('old copied allocations still work but their theme is ignored',()=>{
+  for(const theme of ['light','dark','oled','system','__proto__',null]){
+    const imported=decodeBasket('Luma/1 '+JSON.stringify({...clean,theme}))
+    assert.deepEqual(imported,clean)
     assert.equal(encodeBasket(imported),encodeBasket(source))
-    let stored
-    window.localStorage={setItem:(_,value)=>{stored=value}}
-    await saveBaskets([imported])
-    assert.deepEqual(JSON.parse(stored),[clean])
-  }
-  for(const theme of ['system','app','__proto__','toString','dark&amount=3',['oled'],{id:'light'},null]){
-    assert.equal(encodeBasket(source,theme),encodeBasket(source))
-    assert.deepEqual(decodeBasket('Luma/1 '+JSON.stringify({...clean,theme})),clean)
   }
 })
 
@@ -46,42 +45,19 @@ test('reject forged built-ins, malformed symbols and invalid percentages in past
     {rows:[row({...spoof,symbol:'<img>'})]},{rows:[row({...spoof,symbol:'test',stock:'false'})]}]){
     const basket={...clean,...bad}
     assert.throws(()=>decodeBasket('Luma/1 '+JSON.stringify(basket)))
-    let writes=0
-    window.localStorage={getItem:()=>JSON.stringify([basket]),setItem:()=>writes++}
+    const calls=vault(JSON.stringify([basket]))
     await assert.rejects(loadBaskets())
     await assert.rejects(saveBaskets([basket]))
-    assert.equal(writes,0)
+    assert.deepEqual(calls,[['read','baskets']])
   }
 })
 
-test('web storage supports explicit save and delete, rejects invalid changes and surfaces storage failures',async()=>{
-  const store=new Map()
-  window.localStorage={getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)}
+test('APK uses only the encrypted basket slot, validates limits and surfaces storage failures',async()=>{
+  const calls=vault()
   assert.deepEqual(await loadBaskets(),[])
   assert.deepEqual(await saveBaskets([source]),[clean])
-  assert.deepEqual([...store.values()],[JSON.stringify([clean])])
   await assert.rejects(saveBaskets([source,clean]))
   await assert.rejects(saveBaskets(Array.from({length:13},(_,i)=>({...source,name:String(i)}))))
-  assert.deepEqual(await loadBaskets(),[clean])
-  await saveBaskets([])
-  assert.equal(store.size,0)
-  window.localStorage=null
-  await assert.rejects(loadBaskets())
-  await assert.rejects(saveBaskets([source]))
-})
-
-test('APK reads and replaces only the encrypted basket slot with DOM storage disabled',async()=>{
-  window.location.origin='https://appassets.androidplatform.net'
-  window.localStorage=null
-  const calls=[]
-  let data=''
-  window.Luma={post:(id,op,value)=>{
-    calls.push([op,value])
-    if(op==='baskets')data=value
-    window.receive(id,true,Buffer.from(op==='read'?data:'').toString('base64'))
-  }}
-  assert.deepEqual(await loadBaskets(),[])
-  await saveBaskets([source])
   assert.deepEqual(await loadBaskets(),[clean])
   await saveBaskets([])
   assert.deepEqual(calls,[['read','baskets'],['baskets',JSON.stringify([clean])],['read','baskets'],['baskets','[]']])
@@ -100,9 +76,7 @@ test('issuer selection survives export and reload without mint balances, quote f
   assert.equal(clean.rows[0].asset.id,mints[6].id)
   assert.deepEqual(clean.rows[0].others.map(a=>a.id),[mints[5].id])
   assert.deepEqual(clean.rows.map(r=>r.weight),['60','40'])
-  let data=''
-  window.location.origin='https://togekk39.github.io'
-  window.localStorage={setItem:(_,value)=>{data=value},getItem:()=>data}
+  vault()
   await saveBaskets([draft])
   assert.deepEqual(await loadBaskets(),[clean])
   assert.throws(()=>decodeBasket(text.replace('Luma/2','Luma/1')))
@@ -114,8 +88,7 @@ test('legacy per-mint allocations preserve the funded total once and keep the fi
   assert.deepEqual(migrated.rows.map(r=>r.weight),['60','40'])
   assert.equal(migrated.rows[0].asset.id,mints[6].id)
   assert.equal(migrated.rows[0].others[0].id,mints[5].id)
-  window.location.origin='https://togekk39.github.io'
-  window.localStorage={getItem:()=>JSON.stringify([old])}
+  vault(JSON.stringify([old]))
   assert.deepEqual(await loadBaskets(),[migrated])
   assert.deepEqual(decodeBasket(encodeBasket(migrated)),migrated)
   for(const bad of [row(mints[5],'0'),row(mints[5],'40.001'),row(mints[6],'40.02')]){

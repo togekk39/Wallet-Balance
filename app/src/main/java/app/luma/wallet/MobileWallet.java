@@ -6,10 +6,12 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Base64;
+import com.solana.mobilewalletadapter.clientlib.protocol.JsonRpc20Client.JsonRpc20RemoteException;
 import com.solana.mobilewalletadapter.clientlib.protocol.MobileWalletAdapterClient;
 import com.solana.mobilewalletadapter.clientlib.scenario.LocalAssociationIntentCreator;
 import com.solana.mobilewalletadapter.clientlib.scenario.LocalAssociationScenario;
 import com.solana.mobilewalletadapter.common.protocol.SessionProperties;
+import com.solana.mobilewalletadapter.common.ProtocolContract;
 import java.util.Arrays;
 import java.util.concurrent.*;
 import org.json.JSONArray;
@@ -24,13 +26,18 @@ final class MobileWallet {
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private static final String MAINNET="solana:mainnet";
-    private static final Uri IDENTITY=Uri.parse("https://github.com/togekk39/Wallet-Balance");
+    // Salmon keys the dApp grant by origin, discarding paths.
+    private static final Uri IDENTITY=Uri.parse("https://togekk39.github.io");
     private volatile LocalAssociationScenario active;
     private int request=1000, pending;
-    private String pkg,token;
+    private boolean salmon;
+    private WalletLinks.Target approved;
+    private String token;
     private byte[] account;
 
     MobileWallet(Activity app,Reply reply) { this.app=app; this.reply=reply; }
+
+    boolean inUse() { return active!=null || token!=null; }
 
     void start(int id,String value) {
         if (active!=null) { reply.send(id,false,"wallet-busy"); return; }
@@ -39,9 +46,17 @@ final class MobileWallet {
             String method=input.getString("method");
             boolean connect="connect".equals(method);
             if (!connect && !"transaction".equals(method) && !"message".equals(method)) throw new IllegalArgumentException();
-            String target=new WalletLinks(app).localPackage(input.getString("wallet"));
-            if (!connect && (!target.equals(pkg) || account==null || token==null ||
-                    !encode(account).equals(input.getString("account")))) throw new IllegalArgumentException();
+            WalletLinks.Target target;
+            try { target=new WalletLinks(app).localTarget(input.getString("wallet")); }
+            catch (Exception unavailable) {
+                reply.send(id,false,connect?"wallet-unavailable":"changed");
+                return;
+            }
+            if (!connect && (!target.sameWallet(approved) || account==null || token==null ||
+                    !encode(account).equals(input.getString("account")))) {
+                reply.send(id,false,"changed");
+                return;
+            }
             byte[] data=connect?null:Base64.decode(input.getString("data"),Base64.NO_WRAP);
             if (!connect && (data.length==0 || data.length>1232)) throw new IllegalArgumentException();
             LocalAssociationScenario scenario=new LocalAssociationScenario(90000);
@@ -49,7 +64,9 @@ final class MobileWallet {
             pending=id;
             request=request>=60000?1000:request+1;
             Intent intent=LocalAssociationIntentCreator.createAssociationIntent(null,scenario.getPort(),scenario.getSession());
-            app.startActivityForResult(intent.setPackage(target),request);
+            String pkg=target.activity.getPackageName();
+            salmon=WalletChecks.SALMON.equals(pkg);
+            app.startActivityForResult(intent.setPackage(pkg).setComponent(target.activity),request);
             String previous=connect?null:token;
             byte[] expected=connect?null:account;
             worker.execute(()->transact(scenario,target,previous,expected,method,data));
@@ -61,7 +78,7 @@ final class MobileWallet {
     private static String encode(byte[] b) { return Base64.encodeToString(b,Base64.NO_WRAP); }
 
     @SuppressWarnings("deprecation")
-    private void transact(LocalAssociationScenario scenario,String target,String previous,byte[] expected,String method,byte[] data) {
+    private void transact(LocalAssociationScenario scenario,WalletLinks.Target target,String previous,byte[] expected,String method,byte[] data) {
         try {
             MobileWalletAdapterClient client=scenario.start().get(25,SECONDS);
             boolean v1=scenario.getSession().getSessionProperties().protocolVersion==SessionProperties.ProtocolVersion.V1;
@@ -83,9 +100,7 @@ final class MobileWallet {
                 .put("versions",new JSONArray(Arrays.asList(caps.supportedTransactionVersions))).put("messages",messages);
             if (active!=scenario) return;
             if ("transaction".equals(method)) {
-                int offset=1+64*(data[0]&255);
-                if (offset>=data.length || (data[offset]&128)!=0 &&
-                        !Arrays.asList(caps.supportedTransactionVersions).contains(0)) throw new UnsupportedOperationException();
+                if (!WalletChecks.supports(data,caps.supportedTransactionVersions)) throw new UnsupportedOperationException();
                 byte[][] signed=client.signTransactions(new byte[][]{data}).get(90,SECONDS).signedPayloads;
                 if (signed.length!=1) throw new SecurityException();
                 result.put("transaction",encode(signed[0]));
@@ -99,13 +114,16 @@ final class MobileWallet {
             }
             main.post(()->{
                 if (active!=scenario) return;
-                pkg=target; token=auth.authToken; account=key;
+                approved=target; token=auth.authToken; account=key;
                 active=null;
                 reply.send(pending,true,result.toString());
             });
         } catch (Exception error) {
-            String code=error instanceof TimeoutException?"timeout":error instanceof SecurityException?"changed":
-                error instanceof UnsupportedOperationException?"unsupported":"rejected";
+            Throwable cause=error instanceof ExecutionException?error.getCause():error;
+            boolean revoked=previous!=null && cause instanceof JsonRpc20RemoteException &&
+                ((JsonRpc20RemoteException)cause).code==ProtocolContract.ERROR_AUTHORIZATION_FAILED;
+            String code=cause instanceof TimeoutException?"timeout":revoked || cause instanceof SecurityException?"changed":
+                cause instanceof UnsupportedOperationException?"unsupported":"rejected";
             main.post(()->finish(scenario,code));
         } finally { scenario.close(); }
     }
@@ -118,6 +136,9 @@ final class MobileWallet {
     }
     boolean returned(int code) {
         if (code<1000 || code>60000) return false;
+        // Salmon's singleTask MwaActivity can report RESULT_CANCELED as it opens.
+        // Only the MWA response, channel closure or timeout ends that association.
+        if (salmon) return true;
         LocalAssociationScenario scenario=active;
         // The activity result can arrive just before the final encrypted WebSocket frame.
         if (scenario!=null && code==request) main.postDelayed(()->finish(scenario,"rejected"),750);
@@ -125,7 +146,7 @@ final class MobileWallet {
     }
     void clear() {
         if (active!=null) finish(active,"cancel");
-        token=null; pkg=null; account=null;
+        token=null; approved=null; account=null;
     }
     void destroy() { clear(); worker.shutdownNow(); }
 }

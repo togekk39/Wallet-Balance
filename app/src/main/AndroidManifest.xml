@@ -4,7 +4,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <queries>
-        <package android:name="so.onekey.app.wallet"/>
+        <package android:name="io.salmonwallet.app"/>
+        <package android:name="com.android.vending"/>
+        <package android:name="com.solanamobile.dappstore"/>
         <package android:name="com.gemwallet.android"/>
     </queries>
     <application android:label="${appLabel}" android:icon="@drawable/luma"

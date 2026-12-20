@@ -1,30 +1,25 @@
 # 驗證範圍
 
-## 1.9.3 交易頁跟隨 Luma 外觀
+## 1.10.0 Salmon Wallet Android 直連
 
-- [交易操作](../tests/trading-ui.cjs)在 App 的「錢包」切換深色，再從 OneKey 設定畫面[複製網址](screens/onekey-link.png)。交易頁開啟後立即套用深色，清除網址片段。一般的「OneKey ↗」不寫入剪貼簿。[原生測試](../tests/native/TradingTest.java)確認交易網址只帶三個允許的外觀值之一。另以模擬 Android 套件測試 `WalletLinks` 的直接開頁、只啟動錢包、錯誤套件、缺少錢包與開頁失敗後的處理。
-- [組合操作](../tests/basket-ui.cjs)驗證匯入預覽和取消時不改色，確認使用後套用 OLED 純黑。已開啟的交易頁收到新網址後[跟隨 Luma 切換深色](screens/onekey-appearance.png)，保留定期定額金額。另測無效片段、手動選色後保留偏好、切回跟隨、重開及禁止儲存。[配置測試](../tests/basket-store.test.mjs)驗證舊版相容、忽略無效外觀及本機儲存時移除外觀。
-- UTC 和 Asia/Taipei 各通過 450 項 Node 測試。Android 原生測試、Release 建置與直連檢查通過，lint 回報 0 個錯誤、2 個既有警告。Chromium 使用模擬注入與 OneKey 官方注入腳本 2.2.79，原生回覆和報價均為模擬。未使用實體手機或主網資金驗收。
-
-## 1.9.2 OneKey 交易頁外觀
-
-- [組合操作測試](../tests/basket-ui.cjs)從頁首開啟[外觀選單](screens/onekey-appearance.png)，檢查跟隨系統、淺色、深色與 [OLED 純黑](screens/onekey-oled.png)的背景及瀏覽器配色。涵蓋繁中與英文、320 像素窄螢幕、橫向畫面、跨分頁更新、重新載入、無效設定及瀏覽器禁止儲存。切換後定期定額的每期金額與總預算不變。
-- [錢包操作測試](../tests/trading-ui.cjs)在 Osmosis 限價單已填入金額和價格時切換外觀，核對原始輸入和試算結果，確認沒有額外的 API 請求或簽署。另驗證錢包連線視窗開啟時，外觀按鈕無法操作。
-- UTC 和 Asia/Taipei 各通過 449 項 Node 測試。App 操作、語言、Android 原生測試、Release 建置及直連檢查通過，lint 回報 0 個錯誤、2 個既有警告。Chromium 測試分別使用模擬注入與 OneKey 官方注入腳本 2.2.79，原生回覆及報價均為模擬。未在實體手機或主網下單。
+- [原生檢查](../tests/native/WalletChecksTest.java)涵蓋指定錢包套件、安裝來源、簽署憑證指紋及 Solana 交易版本。[錢包連線](../tests/wallets.test.mjs)驗證主網、授權、帳戶變更、拒絕與逾時。
+- [交易操作](../tests/trading-ui.cjs)在 Chromium 載入 APK 內的介面，以模擬 Android 和 MWA 回覆驗證[選擇錢包](screens/wallet-sheet.png)、[核對帳戶](screens/salmon-connected.png)、指定憑證、交易與訊息簽署、定期定額及再平衡。切換到 [Osmosis](screens/osmosis-sheet.png) 時不會向 Salmon 要求簽署。
+- [複製收款地址](../tests/trade-address.test.mjs)模擬先連 Solana 和先連 Osmosis 兩種順序。入金頁及各帳戶按鈕都只複製畫面上的地址。切換或中斷帳戶後，舊按鈕不會寫入剪貼簿。
+- UTC 與 Asia/Taipei 各通過 439 項 Node 測試。Android Release 建置、原生測試及直連資源檢查通過。Release lint 回報 0 個錯誤、2 個警告。尚未使用實體手機或主網資金驗證，詳見[實機驗收步驟](wallet-compatibility.md#實機驗收步驟)。
 
 ## 1.9.1 同股共用目標
 
 - [持倉及編輯](../tests/issuer-tracking.cjs)用兩個組合驗證代幣與股票兩種模式。NVDAx、NVDAon 共用一個目標和一個合計占比，各自保留數量與成本資訊。涵蓋舊目標衝突、移除與重新加入、保存 YML、個別代幣編輯，以及改動一個組合時保留另一個組合的目標。
-- [發行商對應](../tests/basket-assets.test.mjs)逐一比對前端與原生端的股票代號、mint 和發行商。[配置轉移](../tests/basket-ui.cjs)從 APK 的測試資料帶入 NVDAx、NVDAon，選擇買入 NVDAon，貼到 OneKey，離線加入第三家發行商再移除其中一家。重開後檢查買入選擇和比重。[儲存測試](../tests/basket-store.test.mjs)涵蓋舊版預算轉換及無效的跨股票合併。
+- [發行商對應](../tests/basket-assets.test.mjs)逐一比對前端與原生端的股票代號、mint 和發行商。[配置轉移](../tests/basket-ui.cjs)從 APK 的測試資料帶入 NVDAx、NVDAon，選擇買入 NVDAon。匯入配置後離線加入第三家發行商再移除其中一家。重開後檢查買入選擇和比重。[儲存測試](../tests/basket-store.test.mjs)涵蓋舊版預算轉換及無效的跨股票合併。
 - [交易預覽](../tests/trading-ui.cjs)模擬 NVDAx 市值 90 USDC、NVDAon 市值 30 USDC，NVDA 和 JUP 各占目標 50%。JUP 市值 120 USDC 時不用交易，60 USDC 時[兩家各減碼 25%](screens/basket-issuer-rebalance.png)，180 USDC 時只買選定的 NVDAon。另驗證整體加碼和[定期定額](screens/basket-issuers.png)各只分配一次 NVDA 的預算。
 - 完整 Node 測試在 UTC 和 Asia/Taipei 各通過 449 項。Android Release 建置完成，lint 回報 0 個錯誤、2 個警告。使用 Chromium、模擬錢包回覆和報價驗證，未在實體手機或主網下單。
 
 ## 1.9.0 組合交易
 
 - [配置與分配](../tests/basket.test.mjs)、[儲存與匯入](../tests/basket-store.test.mjs)和[批次交易](../tests/basket-orders.test.mjs)涵蓋比重、最小單位取整、定期定額預算、錢包餘額、報價失敗和逐筆進度。完整 Node 測試於 UTC 和 Asia/Taipei 各通過 433 項。
-- [跨頁操作](../tests/basket-ui.cjs)從 Android 測試橋接載入追蹤組合，離線試算，將配置貼到 OneKey 網頁，再儲存、重新載入與移除。檢查繁中、英文及 320 像素寬度下的畫面。
+- [跨頁操作](../tests/basket-ui.cjs)從 Android 測試橋接載入追蹤組合，離線試算，複製並貼上配置，再儲存、重新載入與移除。檢查繁中、英文及 320 像素寬度下的畫面。
 - [交易操作](../tests/trading-ui.cjs)以模擬錢包和報價確認 100 USDC 分成兩筆，第一筆完成時[第二筆仍待確認](screens/basket-partial.png)。[再平衡](screens/basket-rebalance.png)先賣出估值 40 USDC 的 WBTC，賣款尚未反映時會暫停，之後最多動用最低收款 39.8 USDC 買入 JUP，保留原有 USDC。[定期定額](screens/basket-schedule.png)測試涵蓋存款待確認與缺少排程編號，兩者都不會自動重送。
-- 分別使用模擬注入和 OneKey 官方注入腳本 2.2.79，原生端回覆均為模擬。Android Release 建置、原生測試與直連資源檢查通過，Release lint 回報 0 個錯誤、2 個警告。本次未在實體手機或主網執行交易。
+- 原生端回覆均為模擬。Android Release 建置、原生測試與直連資源檢查通過，Release lint 回報 0 個錯誤、2 個警告。本次未在實體手機或主網執行交易。
 
 ## 股票代幣流動性通知（2026-12-19 UTC）
 
@@ -84,7 +79,7 @@
 
 ## 1.7.3 錢包直連
 
-[本次相容性、測試與檔案清單](wallet-compatibility.md) 區分 Android 原生直連、OneKey 瀏覽器內授權與實機限制。執行 `node tests/trading-ui.cjs` 前請依 [BUILD.md](../BUILD.md#onekey-靜態交易頁) 先產出 `build/onekey`。
+1.7.3 版移除中繼服務。最新 Android 錢包支援範圍見[相容性報告](wallet-compatibility.md)，操作測試步驟見[建置說明](../BUILD.md#交易介面測試)。
 
 [1.7.2 舊版](https://github.com/togekk39/Wallet-Balance/blob/c86311e61f86346c23abe59c6edea5f57cf81f1b/docs/wallet-compatibility.md)、[1.7.1 舊版](https://github.com/togekk39/Wallet-Balance/blob/4f3cdce9267edf10e3a4cefa640cae570c3913bd/docs/wallet-compatibility.md) 及以下歷史紀錄僅描述當時的驗收方式。新版已移除中繼連線。
 

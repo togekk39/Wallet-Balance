@@ -465,15 +465,21 @@ public final class MainActivity extends Activity {
                 });
                 return;
             }
-            if (op.matches("walletOptions|onekeyBrowser|onekeyDownload|gemDownload|mwa|mwaClear")) {
+            if (op.matches("walletOptions|salmonPin|salmonDownload|gemDownload|mwa|mwaClear")) {
                 runOnUiThread(() -> {
                     try {
                         if (isDestroyed() || web==null) return;
                         WalletLinks links=new WalletLinks(MainActivity.this);
                         if ("walletOptions".equals(op)) { reply(id,true,links.options()); return; }
+                        if ("salmonPin".equals(op)) {
+                            if (mobile.inUse()) throw new IOException();
+                            links.pin(value);
+                            reply(id,true,"");
+                            return;
+                        }
                         if ("mwa".equals(op)) { mobile.start(id,value); return; }
                         if ("mwaClear".equals(op)) { mobile.clear(); reply(id,true,""); return; }
-                        reply(id,true,links.open(op,value,appearance));
+                        reply(id,true,links.open(op,value));
                     } catch (Exception e) { reply(id,false,"wallet-unavailable"); }
                 });
                 return;

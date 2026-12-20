@@ -8,7 +8,6 @@
 .deskSections{border-bottom:1px solid var(--line);margin:6px 0 16px;gap:24px}
 .deskSections button{position:relative;flex:none;min-height:46px;font-size:16px}
 .deskSections .on{color:var(--blue)}
-.deskSections .deskOneKey{margin-left:auto;color:var(--blue);gap:3px;font-size:14px;padding-inline:0}
 .deskSections .on:after{content:"";position:absolute;bottom:-1px;left:2px;right:2px;height:3px;background:var(--blue);border-radius:3px}
 .deskPair{gap:10px}
 .deskPair>span{color:var(--muted);font-size:20px;font-weight:400}
@@ -144,7 +143,7 @@ body:has(.deskShade){overflow:hidden}
   .basketShareValue{font-size:12px}
   .basketRow .stretch small{font-size:10px}
   .deskSections{gap:10px}
-  .deskSections button,.deskSections .deskOneKey{font-size:13px}
+  .deskSections button{font-size:13px}
 }
 .basketPosition{border-bottom:1px solid var(--line)}
 .basketPosition>.basketRow{border:0}

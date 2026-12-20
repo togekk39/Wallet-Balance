@@ -33,9 +33,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Test commit ordering and version allocation
-        run: |
-          python3 tests/beta-plan.py
-          python3 tests/pages.py
+        run: python3 tests/beta-plan.py
       - name: Plan a version for every pushed commit
         id: plan
         env:
@@ -47,70 +45,6 @@ jobs:
           fi
           code=${previous##* }
           PREVIOUS_CODE="${code:-0}" python3 .github/beta-plan.py
-
-  web:
-    needs: plan
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.plan.outputs.targets) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ matrix.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '24'
-      - name: Test wallet logic and build the OneKey page
-        env:
-          LUMA_WEB_REVISION: ${{ matrix.sha }}
-        run: |
-          node --test tests/*.test.mjs
-          npm ci --prefix trading --ignore-scripts --no-audit
-          npm run web --prefix trading
-      - name: Test the project URL with OneKey's WebView script and mock native replies
-        run: |
-          export NODE_PATH="$PWD/trading/node_modules"
-          export CHROMIUM="$(command -v google-chrome)"
-          node tests/issuer-tracking.cjs
-          node tests/basket-ui.cjs
-          npm pack --ignore-scripts --silent --pack-destination "$RUNNER_TEMP" @onekeyfe/cross-inpage-provider-injected@2.2.79
-          ONEKEY_TEST_ARCHIVE="$RUNNER_TEMP/onekeyfe-cross-inpage-provider-injected-2.2.79.tgz" node tests/trading-ui.cjs
-      - uses: actions/upload-artifact@v6
-        with:
-          name: Luma-OneKey-${{ matrix.sha }}
-          path: build/onekey/
-          if-no-files-found: error
-          retention-days: 30
-
-  pages:
-    needs: [plan, web]
-    if: >-
-      !cancelled() && needs.plan.result == 'success' &&
-      github.repository == 'togekk39/Wallet-Balance' &&
-      github.event_name != 'pull_request' &&
-      (github.ref == 'refs/heads/codex/walletconnect-trading' || github.ref == 'refs/heads/main')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    permissions:
-      contents: write
-      pages: write
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-      - uses: actions/download-artifact@v7
-        with:
-          pattern: Luma-OneKey-*
-          path: pages-input
-      - name: Publish tested commits in order and verify their public files
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TARGETS: ${{ needs.plan.outputs.targets }}
-        run: python3 -u .github/publish-pages.py
 
   build:
     needs: plan
@@ -139,6 +73,14 @@ jobs:
           node-version: '22'
       - name: Test wallet logic
         run: node --test tests/*.test.mjs
+      - name: Test Android portfolio and MWA flows with simulated wallet responses
+        run: |
+          npm ci --prefix trading --ignore-scripts --no-audit
+          export NODE_PATH="$PWD/trading/node_modules"
+          export CHROMIUM="$(command -v google-chrome)"
+          node tests/issuer-tracking.cjs
+          node tests/basket-ui.cjs
+          node tests/trading-ui.cjs
       - name: Ensure Android SDK 35
         run: |
           if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then

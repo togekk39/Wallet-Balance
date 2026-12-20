@@ -36,7 +36,7 @@ test('exact quantities never pass through floats or silently round user input',(
 test('a signing session requires a valid account for the selected chain and signing methods',async()=>{
   for(const [chain,account,methods] of [[OSMO,owner,['cosmos_getAccounts','cosmos_signDirect']],
     [SOL,osmo,['solana_signTransaction']],[OSMO,osmo,['cosmos_signAmino']],[SOL,owner,['solana_signAndSendTransaction']]]){
-    const wallet=Object.assign(new WalletAdapter(chain,'OneKey'),{account,methods,connect:valid})
+    const wallet=Object.assign(new WalletAdapter(chain,'Test wallet'),{account,methods,connect:valid})
     const wallets=new Wallets(valid)
     await assert.rejects(wallets.connect(wallet))
     assert.equal(wallets.sessions.size,0)
@@ -44,7 +44,7 @@ test('a signing session requires a valid account for the selected chain and sign
 })
 test('account changes while wallet is signing invalidate the pending transaction',async()=>{
   const wallets=new Wallets(valid)
-  const w=await wallets.connect(Object.assign(new WalletAdapter(SOL,'OneKey'),{connect:valid,
+  const w=await wallets.connect(Object.assign(new WalletAdapter(SOL,'Test wallet'),{connect:valid,
     account:owner,methods:['solana_signTransaction'],invoke:async()=>{wallets.drop(SOL);return {}}}))
   await assert.rejects(w.request('solana_signMessage',{}))
   await assert.rejects(w.request('solana_signTransaction',{}))

@@ -6,7 +6,7 @@ import {call} from './bridge.js'
 import {Wallets,SolanaMobileWalletAdapter,hotWallets,walletRoute,walletError} from './wallet-session.js'
 import {Jupiter,quoteSwap,solBalance,mintInfo,searchTokens,triggerTerms,solStatus} from './jupiter.js'
 import {marketRoute,osmoOrder,osmoOrders,manageBook,transfer,prepareCosmos,spendable,cosmosStatus} from './osmosis-trade.js'
-import {modes,oneKeySite,pickerRows,tradeView} from './trade-view.js'
+import {modes,pickerRows,tradeView} from './trade-view.js'
 import {SOL,OSMO,t,check,ticket,apiBridge,jupiterLimits,coins,mints,osmoAssets,solKey,raw,units,power} from './trade-core.js'
 
 const defaults=chain=>({
@@ -23,7 +23,7 @@ const receiptStatus=r=>r.updated?t('已修改委託','Order updated'):r.failed?t
   r.unverified?t('存款已確認，排程待核對','Deposit confirmed, check schedule'):t('已確認','Confirmed')
 
 export class TradingDesk {
-  constructor({active,repaint,getAssets,getPortfolios=()=>[],api=apiBridge(call),webWallet,onAppTheme}){
+  constructor({active,repaint,getAssets,getPortfolios=()=>[],api=apiBridge(call)}){
     this.active=active
     this.repaint=repaint
     this.getAssets=getAssets
@@ -31,8 +31,6 @@ export class TradingDesk {
     this.api=jupiterLimits(api)
     this.options={}
     this.generation=0
-    this.webWallet=webWallet
-    this.onAppTheme=onAppTheme
     this.wallets=new Wallets(()=>this.lost())
     this.sessions=this.wallets.sessions
     this.solAssets=[...mints]
@@ -165,7 +163,7 @@ export class TradingDesk {
     if(!this.screen)return false
     if(this.screen==='pair'){this.pairToken=null;this.wallets.abort()}
     if(this.screen==='walletInfo'){this.screen='connect';this.error='';this.paint();return true}
-    if(this.screen==='custom'){this.screen='settings';this.error='';this.paint();return true}
+    if(this.screen==='custom'||this.screen==='salmonIdentity'){this.screen='settings';this.error='';this.paint();return true}
     if(this.screen==='batch')this.endBatch()
     const previous={basketImport:'basketPaste',basketReplace:'basketSave',basketDelete:'basketLibrary',basketPaste:'basketLibrary'}
     this.screen=this.batch?'batch':previous[this.screen]||''
@@ -220,37 +218,26 @@ export class TradingDesk {
     return a
   }
   async settings(next){
-    this.config=this.webWallet?{}:JSON.parse(await call('tradeConfig')||'{}')
+    this.config=JSON.parse(await call('tradeConfig')||'{}')
     this.api.configure(this.config.hasKey)
     this.screen=next
   }
   async connect(chain){
     this.target=chain
     this.notice=''
-    this.options=this.webWallet?this.webWallet.options(chain):JSON.parse(await call('walletOptions')||'{}')
+    this.options=JSON.parse(await call('walletOptions')||'{}')
     await this.settings('connect')
-  }
-  refreshWalletOptions(){
-    if(!this.webWallet||this.screen!=='connect')return
-    const next=this.webWallet.options(this.target)
-    if(next.onekey===this.options.onekey&&next.reason===this.options.reason)return
-    this.options=next
-    this.notice=''
-    this.paint()
   }
   chooseWallet(kind){
     if(this.wallets.pending||!Object.hasOwn(hotWallets,kind))return
     const target=this.target
     this.pairKind=kind
-    // The wallet can finish injecting after the user has opened the sheet.
-    if(this.webWallet)this.options=this.webWallet.options(target)
     if(!walletRoute(kind,this.options,target)){
-      if(!this.webWallet)this.screen='walletInfo'
-      else this.notice=t('已重新偵測，尚未送出授權請求。','Checked again. No approval request was sent.')
+      this.screen='walletInfo'
       return this.paint()
     }
     const token=this.pairToken={}
-    const adapter=this.webWallet?this.webWallet.create(target):new SolanaMobileWalletAdapter(kind,this.options,call)
+    const adapter=new SolanaMobileWalletAdapter(kind,this.options,call)
     this.pairStatus=t('等待錢包授權','Waiting for wallet approval')
     this.screen='pair'
 
@@ -439,6 +426,24 @@ export class TradingDesk {
       })
       case 'settings':return this.run(working,()=>this.settings('settings'))
       case 'custom':this.screen='custom';break
+      case 'salmonIdentity':return this.run(working,async()=>{
+        this.options=JSON.parse(await call('walletOptions'))
+        this.screen='salmonIdentity'
+      })
+      case 'saveFingerprint':case 'clearFingerprint':{
+        if(this.screen!=='salmonIdentity'||this.sessions.size)return
+        const remove=k==='clearFingerprint'
+        const value=remove?'':query('[data-field=fingerprint]').value.trim()
+        return this.run(working,async()=>{
+          check(remove||/^(?:[\da-f]{64}|(?:[\da-f]{2}:){31}[\da-f]{2})$/i.test(value),
+            t('請輸入 64 位十六進位的憑證指紋。','Enter the 64-digit hexadecimal certificate fingerprint.'))
+          try{await call('salmonPin',value.replaceAll(':','').toLowerCase())}
+          catch{throw Error(t('無法核對或儲存憑證，請檢查已安裝的版本和憑證來源。','Could not verify or save the certificate. Check the installed version and certificate source.'))}
+          this.options=JSON.parse(await call('walletOptions'))
+          this.screen='settings'
+          this.notice=remove?t('已移除指定憑證。','Pinned certificate removed.'):t('已核對並儲存憑證。','Certificate verified and saved.')
+        })
+      }
       case 'restore':case 'save':{
         const key=query('[data-field="key"]').value.trim()
         const remove=query('[data-field="removeKey"]')?.checked
@@ -455,9 +460,9 @@ export class TradingDesk {
       case 'accounts':this.screen='accounts';break
       case 'disconnect':this.disconnect(false);this.notice=t('已中斷錢包連線。','Wallet disconnected.');break
       case 'switch':{
-        const chain=[...this.sessions.keys()][Number(v)]
-        this.wallets.drop(chain)
-        return this.run(working,()=>this.connect(chain))
+        if(!this.sessions.has(v))return
+        this.wallets.drop(v)
+        return this.run(working,()=>this.connect(v))
       }
       case 'connect':return this.run(working,()=>this.connect(f.chain))
       case 'source':return this.run(working,()=>this.connect(coins.find(c=>c.id===f.fund.id).chain))
@@ -466,30 +471,13 @@ export class TradingDesk {
         try{if(Object.hasOwn(hotWallets,this.pairKind))await call(this.pairKind+'Download')}
         catch(e){this.error=walletError(e)}
         break
-      case 'site':case 'open':{
-        const setup=this.screen==='walletInfo'&&this.pairKind==='onekey'
-        if(this.webWallet||(!setup&&(this.screen||k==='site')))return
-        return this.run(t('正在開啟 OneKey…','Opening OneKey…'),async()=>{
-          if(k==='site'){
-            try{await navigator.clipboard.writeText(oneKeySite())}
-            catch{throw Error(t('請長按網址複製，再點「開啟 OneKey」。','Touch and hold the URL to copy it, then tap Open OneKey.'))}
-          }
-          let result
-          try{result=await call('onekeyBrowser')}
-          catch(e){throw Error(walletError(e))}
-          if(result==='missing'||result==='unverified'){
-            if(!setup)await this.connect(f.chain)
-            this.options.onekey=result
-            this.pairKind='onekey'
-            this.screen='walletInfo'
-          }else if(result==='wallet'&&k==='site'){
-            this.notice=t('已複製網址，請貼到 OneKey 內建瀏覽器。','URL copied. Paste it into OneKey’s browser.')
-          }
-        })
-      }
       case 'copy':
         try{
-          await navigator.clipboard.writeText([...this.sessions.values()][Number(v)].account)
+          // A Solana chain ID itself contains a colon. Reject stale or unbound buttons.
+          const end=v.lastIndexOf(':')
+          const wallet=this.sessions.get(v.slice(0,end))
+          if(end<1||!wallet||wallet.account!==v.slice(end+1))return
+          await navigator.clipboard.writeText(wallet.account)
           this.notice=t('已複製地址。','Address copied.')
         }catch{this.error=t('請長按地址複製。','Long press the address to copy.')}
         break
