@@ -89,8 +89,8 @@ export function mark(asset,download=true){
   let hash=0
   for(let i=0;i<symbol.length;i++)hash=(hash*31+symbol.charCodeAt(i))>>>0
   const body=src?'<img alt="" src="'+src+'">':'<span>'+esc(Array.from(symbol).slice(0,3).join(''))+'</span>'
-  const lazy=download&&index[key]?' data-logo="'+esc(key)+'"':''
-  return '<span class="mark'+(src?' hasLogo':'')+'" aria-hidden="true"'+lazy+
+  const logo=src||download&&index[key]?' data-logo="'+esc(key)+'"':''
+  return '<span class="mark'+(src?' hasLogo':'')+'" aria-hidden="true"'+logo+
     ' style="--monogram:'+palette[hash%palette.length]+'">'+body+badge+'</span>'
 }
 

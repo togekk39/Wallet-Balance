@@ -1,5 +1,5 @@
 import {uiText,watchText,bookText,cancelQuoteLabel,locale,packs,languages,launchLabel,launchQuotesLabel,returnQuotesLabel,launchHintText,costWarning,applyLanguage,receiptText,stockText,stockNewsText,streamNotice} from './language.js'
-import {observeLogos} from './lazy-logos.js'
+import {observeLogos,renderWithLogos} from './lazy-logos.js'
 import {themes,themeChoices} from './appearance.js'
 import {orderView} from './order-view.js'
 import {bookKey,bookMarkets,bookFeed} from './order-book.js'
@@ -821,7 +821,7 @@ function paintStockTokens(){
   const panel=$('#stockTokens')
   if(!panel)return
   const ticker=panel.dataset.ticker
-  panel.innerHTML=tokenPanel(ticker)
+  renderWithLogos(panel,tokenPanel(ticker))
   const market=stockTokens.view(ticker)
   if(market&&!market.expired){
     const now=Date.now(),expires=market.start+routeLifetime
@@ -2028,7 +2028,7 @@ function render(enter=false){
   if(enter&&!indexScreen())stopIndexStream()
   const searchResults=page==='holdings'?()=>holdingsRows(true):page==='tokens'?tokenRows:page==='browse'?browseRows:marketRows
   if(!enter&&['market','browse','holdings','tokens'].includes(page)&&document.activeElement===$('#search')){
-    $('#results').innerHTML=searchResults()
+    renderWithLogos($('#results'),searchResults())
     if(page==='market')paintIndices()
     else if(page==='holdings')$('#holdingNotices').innerHTML=viewNotice(view().assets)
     return
@@ -2050,7 +2050,7 @@ function render(enter=false){
   const rail=enter?route().rail:$('.rail')?.scrollLeft
   const tabs=$('.watchTabs'),tabLeft=tabs?.scrollLeft,tabFocus=tabs?.contains(document.activeElement)
   $('#main').dataset.page=page
-  $('#main').innerHTML=`<div class="${enter?'enter':''}">${html}</div>`
+  renderWithLogos($('#main'),`<div class="${enter?'enter':''}">${html}</div>`)
   syncBook()
   if(enter&&currentBulletin())queueMicrotask(()=>refreshBulletins())
   if(enter)refreshStockTokens()
@@ -2069,7 +2069,7 @@ function render(enter=false){
       query=field.value
       if(page==='browse')route().limit=40
       $('[data-action="clearQuery"]').hidden=!query
-      $('#results').innerHTML=searchResults()
+      renderWithLogos($('#results'),searchResults())
       if(page==='market')paintIndices()
     }
     field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)field.blur()}
@@ -3628,11 +3628,11 @@ async function action(key,id){
     case 'watchChoose':return chooseWatchLists([id])
     case 'watchMore':
       route().limit=(route().limit||40)+40
-      $('#results').innerHTML=browseRows()
+      renderWithLogos($('#results'),browseRows())
       break
     case 'watchBatch':
       route().batch=route().batch?null:new Map()
-      $('#results').innerHTML=browseRows()
+      renderWithLogos($('#results'),browseRows())
       break
     case 'watchPick':{
       const {batch,id:mode}=route()
@@ -3640,7 +3640,7 @@ async function action(key,id){
       const checked=batch.get(id)??member
       if(checked===member)batch.set(id,!checked)
       else batch.delete(id)
-      $('#results').innerHTML=browseRows()
+      renderWithLogos($('#results'),browseRows())
       break
     }
     case 'watchBatchAdd':return chooseWatchLists([...route().batch.keys()],true)
