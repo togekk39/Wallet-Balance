@@ -97,6 +97,9 @@ final class AssetPacks {
     private String target(String mode) {
         return "system".equals(mode)?system():mode;
     }
+    boolean traditionalChinese() {
+        return "zh-TW".equals(target(prefs.getString("language","system")));
+    }
     private JSONObject dictionary(String code,boolean network) throws Exception {
         if("zh-TW".equals(code))return new JSONObject();
         if("en".equals(code))return english;

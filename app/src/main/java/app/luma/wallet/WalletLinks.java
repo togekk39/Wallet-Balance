@@ -112,7 +112,7 @@ final class WalletLinks {
     }
 
     String options() throws Exception {
-        // Only echo the user's saved value, never suggest the installed APK's untrusted signer.
+        // Untrusted fingerprints stay in the native prompt, outside the WebView.
         JSONObject result=new JSONObject().put("gem",route("gem"));
         for (String wallet:new String[]{"salmon","salmonTest","salmonCommunity"}) {
             String key=pinKey(wallet);
@@ -121,15 +121,32 @@ final class WalletLinks {
         return result.toString();
     }
 
+    SignerReview review(String wallet) throws Exception {
+        String previous=preferences.getString(pinKey(wallet),"");
+        return new SignerReview(wallet,signer(installation(packageFor(wallet))),previous);
+    }
+
+    void confirm(SignerReview shown) throws Exception {
+        // Re-read both inputs. The APK or the saved pin may have changed while the dialog was open.
+        SignerReview current=review(shown.wallet);
+        if (!shown.unchanged(current)) throw new IOException();
+        if (!current.pinned()) savePin(current.wallet,current.signer);
+    }
+
     void pin(String wallet,String value) throws Exception {
+        if (!"".equals(value)) {
+            String installed=review(wallet).signer;
+            if (!matchesPin(value,installed)) throw new IOException();
+            value=installed;
+        }
+        savePin(wallet,value);
+    }
+
+    private void savePin(String wallet,String value) throws Exception {
         String key=pinKey(wallet);
         SharedPreferences.Editor editor=preferences.edit();
-        if ("".equals(value)) editor.remove(key);
-        else {
-            String installed=signer(installation(packageFor(wallet)));
-            if (!matchesPin(value,installed)) throw new IOException();
-            editor.putString(key,installed);
-        }
+        if (value.isEmpty()) editor.remove(key);
+        else editor.putString(key,value);
         if (!editor.commit()) throw new IOException();
     }
 

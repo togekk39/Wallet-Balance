@@ -41,6 +41,31 @@ public class WalletChecksTest {
             assert !matchesPin(candidate,digest);
         assert !matchesPin(digest,fingerprint(new byte[]{97,98,99,0}));
 
+        // The user approves one package, one complete certificate and the pin visible at review time.
+        assert displayFingerprint(digest).equals("BA78 16BF 8F01 CFEA\n4141 40DE 5DAE 2223\n"+
+            "B003 61A3 9617 7A9C\nB410 FF61 F200 15AD");
+        for (String id:new String[]{"salmon","salmonTest","salmonCommunity"}) {
+            SignerReview first=new SignerReview(id,digest,"");
+            assert first.pkg.equals(packageFor(id)) && !first.pinned();
+            assert first.unchanged(new SignerReview(id,digest,""));
+            assert !first.unchanged(new SignerReview(id,GEM_CERT,""));
+            assert !first.unchanged(new SignerReview(id,digest,GEM_CERT));
+            SignerReview replace=new SignerReview(id,digest,GEM_CERT);
+            assert !replace.pinned() && !replace.unchanged(first);
+            assert replace.unchanged(new SignerReview(id,digest,GEM_CERT));
+            assert !replace.unchanged(new SignerReview(id,digest,digest));
+            assert new SignerReview(id,digest,digest).pinned();
+        }
+        assert !new SignerReview("salmonTest",digest,"").unchanged(new SignerReview("salmon",digest,""));
+        for (String id:new String[]{"gem",SALMON_TEST,"anything",null}) {
+            try { new SignerReview(id,digest,""); throw new AssertionError("Unsupported signer prompt"); }
+            catch (IOException expected) { /* selected Salmon variants only */ }
+        }
+        for (String bad:new String[]{null,"","123",digest+"\n","!".concat(digest.substring(1))}) {
+            try { new SignerReview("salmonTest",bad,""); throw new AssertionError("Malformed certificate"); }
+            catch (IOException expected) { /* never present an invalid digest */ }
+        }
+
         // A store, the offline MWA certificate and a manual pin have separate scopes.
         String offline="72f93ce5b571730973014563db7023a821dd42132066a6d5a5e66788b97f7ddb";
         assert acceptsSalmon(SALMON_TEST,offline,"",false);
@@ -76,6 +101,6 @@ public class WalletChecksTest {
         assert !supports(tx,both);
         assert !supports(new byte[0],both);
         assert !supports(new byte[225],both);
-        System.out.println("PASS: Salmon variants, offline MWA signer, package-specific pins, Gem, stores and transaction versions");
+        System.out.println("PASS: Salmon variants, signer review and stale confirmation, package-specific pins, Gem, stores and transaction versions");
     }
 }

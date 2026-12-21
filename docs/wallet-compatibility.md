@@ -1,4 +1,4 @@
-# Luma 1.10.1 Android 錢包相容性
+# Luma 1.10.2 Android 錢包相容性
 
 「交易 → Solana → 連結錢包 → Salmon Wallet」會在同一支手機使用 [Solana Mobile Wallet Adapter（MWA）](https://docs.solanamobile.com/) 請求授權。交易介面、組合、試算與簽署確認都從 Luma 開始。操作與資金風險請看[主網交易說明](trading.md#第一次連線)。
 
@@ -15,7 +15,7 @@
 ## 手機離線簽署的 MWA Test
 
 1. 在 Luma 開啟「交易 → Solana → 連結錢包」，選 [Salmon Wallet · MWA Test](screens/salmon-detected.png)。若剛安裝，點「重新偵測錢包」。Luma 和 Salmon 要安裝在同一個 Android 使用者或工作設定檔下。
-2. 若顯示「已安裝 · 核對簽署憑證」，打開手機的離線簽署工具，找到當時使用的金鑰，複製其**簽署憑證 SHA-256**。切回 Luma，確認套件為 `io.github.togekk39.salmonwallet.mwatest`，貼上指紋並點[核對並儲存憑證](screens/salmon-verification.png)。請勿貼上 APK、ZIP 的雜湊，亦勿輸入私鑰、助記詞或密碼。
+2. 若顯示「已安裝 · 核對簽署憑證」，點選後 Luma 會在 Android 確認視窗顯示套件名稱和完整的**簽署憑證 SHA-256**。確認套件是 `io.github.togekk39.salmonwallet.mwatest`，指紋與當初簽署工具裡的金鑰憑證一致，再按「確認信任」。不用複製、貼上或上傳檔案。按「取消」會保留原設定。
 3. 再次選擇 MWA Test。先在 Salmon 切到 Devnet，使用全新無資產的帳戶，然後在 Luma 按[測試 Devnet 連線](screens/salmon-test.png)。確認來源及網路後授權。Luma 只顯示公開地址，測試結束即捨棄授權權杖，不會要求訊息或交易簽章。錢包內的信任紀錄可在 Salmon 移除。
 4. 「連結 Solana 主網帳戶」是獨立的主網操作，不屬於 Devnet 測試。這個開發版本保留了主網能力，請遵循[測試版安全說明](https://github.com/togekk39/salmon-wallet-android-build/blob/5eb852df16c3dd4316aa1b3692b441bc78739e55/docs/MWA-SAFETY.md)，勿用實際資金操作。
 
@@ -33,9 +33,10 @@
 
 官方版在 Android 11 以上若由 [Google Play](https://play.google.com/store/apps/details?id=io.salmonwallet.app) 或系統內建的 Solana dApp Store 發起並完成安裝，Luma 可自動驗證來源。Android 8 至 10、自行安裝官方 APK 或系統無法確認來源時，需要先設定該版本的簽署憑證指紋。
 
-1. 從獨立可信的發行管道確認 Salmon 的 **Android 簽署憑證 SHA-256**。若有已驗證來源的發行檔，可用 [apksigner 查詢](../BUILD.md#android-直連)。請勿填入 APK 檔案本身的 SHA-256，或直接信任待驗證檔案所顯示的指紋。
-2. 中斷錢包連線後，開啟「交易 → 進階設定」，選擇對應的 Salmon 版本。輸入 64 位十六進位指紋，可含冒號或空格，點「核對並儲存憑證」。Luma 會先比對手機上該套件的簽署憑證，相符才會儲存。
-3. 指紋保存在本機。設定期間即使從商店安裝，也必須符合該指紋。若比對失敗，先向可信來源確認簽署者。點「移除指定憑證」後會恢復自動檢查。
+1. 選擇尚待核對的 Salmon 版本時，Luma 會在 Android 原生視窗顯示該套件的簽署憑證指紋。亦可先中斷錢包連線，在「交易 → 進階設定」選擇對應版本，按[讀取並核對憑證](screens/salmon-verification.png)。尚未確認的指紋只在手機原生視窗中顯示。
+2. 核對簽署工具或可信發行管道提供的憑證指紋。顯示的 64 個十六進位字元分成四行，分組和大小寫不影響比對。也可對已驗證來源的發行檔用 [apksigner 查詢](../BUILD.md#android-直連)。請勿使用 APK 或 ZIP 的檔案雜湊。單從手機讀取憑證無法證明安裝來源可靠。
+3. 核對無誤再按「確認信任」。若與先前信任的憑證不同，視窗會並列新舊指紋。只有確定更換簽署金鑰才按「取代並信任」。Luma 會在你確認時重新檢查已安裝的套件、憑證和原設定，任何一項變更都會中止儲存。儲存不會觸發錢包授權或簽署。
+4. 指紋只保存在本機，適用於同一套件使用相同金鑰簽署的後續更新。進階設定可查看已信任的指紋，或按「移除指定憑證」恢復預設驗證。若偏好自行輸入，可展開「手動核對指紋」並輸入可信來源的 SHA-256，可含冒號或空格。請勿輸入私鑰、助記詞或密碼。
 
 ## 官方來源
 

@@ -1,5 +1,11 @@
 # 驗證範圍
 
+## 1.10.2 直接核對手機上的 Salmon 憑證
+
+- [原生測試](../tests/native/WalletChecksTest.java)檢查完整的 SHA-256 顯示格式、套件白名單及新舊憑證。另以模擬 Android 套件服務驗證確認前更換簽署者、移除套件或改動原設定時，Luma 不會儲存這次信任。
+- [交易介面測試](../tests/trading-ui.cjs)涵蓋從[錢包清單](screens/salmon-detected.png)與[進階設定](screens/salmon-verification.png)觸發原生確認、取消、讀取失敗、憑證變更、各版本獨立信任及手動核對。確認過程不需剪貼簿，也不會自動啟動 MWA。已連線時只能查看設定。
+- UTC 和 Asia/Taipei 各通過 441 項 Node 測試。Android Release 建置與直連資源檢查通過，lint 有 0 個錯誤、2 個既有警告。確認視窗與錢包回覆採用模擬測試，尚未在實體手機上驗收。
+
 ## 1.10.1 手機自行簽署的 Salmon Wallet
 
 - [Android 原生測試](../tests/native/WalletChecksTest.java)核對官方版、MWA Test 和 Community 的套件名稱、各自儲存的指紋及信任來源。另以模擬的 Android 26／35 套件服務測試只安裝自行簽署的 MWA Test、多版本並存、簽章變更與 MWA 入口不符。

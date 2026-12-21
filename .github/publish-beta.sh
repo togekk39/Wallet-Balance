@@ -30,7 +30,7 @@ Android 8.0 以上。已有 Luma Beta 請直接覆蓋更新，保留原有設定
 
 請使用支援 Mobile Wallet Adapter 的 Salmon Wallet Android 1.4.0 或更新版本。在 Luma 選「交易 → Solana → 連結錢包 → Salmon Wallet」。先用空帳戶測試，在錢包內核對主網、帳戶及每次授權或簽署請求。Osmosis 可查行情與試算，無法透過 MWA 簽署。
 
-自行簽署 MWA Test 時，請選「Salmon Wallet · MWA Test」，貼上手機簽署工具的憑證 SHA-256 核對。切換至 Devnet 並選「測試 Devnet 連線」。測試版只適合全新無資產的帳戶，請勿匯入現有助記詞或核准主網交易。
+自行簽署 MWA Test 時，請選「Salmon Wallet · MWA Test」。Luma 會直接讀取手機上的簽署憑證 SHA-256。核對套件名稱和指紋後按「確認信任」，不用複製貼上。信任後不會自動連線。請用全新無資產帳戶測試 Devnet 連線，勿匯入現有助記詞或核准主網交易。
 
 請先閱讀[相容性與待驗證項目]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$sha/docs/wallet-compatibility.md)和[交易風險]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$sha/docs/trading.md)。
 

@@ -1,6 +1,6 @@
 # 連結錢包與主網交易
 
-Luma 1.10.1 在 Android 上透過 Solana Mobile Wallet Adapter（MWA）連結同一支手機上的 Salmon Wallet。請先閱讀[第一次連線](#第一次連線)。即使總覽顯示示範資料，交易使用的仍是主網帳戶。試算不會送單。這一版已做軟體測試，尚未用實體手機與有資金的錢包完成成交或資金移轉驗收。
+Luma 1.10.2 在 Android 上透過 Solana Mobile Wallet Adapter（MWA）連結同一支手機上的 Salmon Wallet。請先閱讀[第一次連線](#第一次連線)。即使總覽顯示示範資料，交易使用的仍是主網帳戶。試算不會送單。這一版已做軟體測試，尚未用實體手機與有資金的錢包完成成交或資金移轉驗收。
 
 ## 組合交易
 
@@ -54,7 +54,7 @@ Luma 1.10.1 在 Android 上透過 Solana Mobile Wallet Adapter（MWA）連結同
 | --- | --- |
 | 尚未安裝 | 請確認兩個 App 在同一個 Android 設定檔下，按「重新偵測錢包」。另請核對[套件名稱](wallet-compatibility.md#三個套件如何區分)。 |
 | 已安裝 · 未偵測到 MWA | 請確認此建置已啟用 MWA，並檢查 Android 是否已停用此 App。 |
-| 已安裝 · 核對簽署憑證 | 點選該版本並核對[安裝來源與簽署憑證](wallet-compatibility.md#安裝來源與簽署憑證)。若已設定指紋，請檢查是否與目前的簽署憑證相符。 |
+| 已安裝 · 核對簽署憑證 | 點選該版本，核對 Luma 自動讀取的[簽署憑證](wallet-compatibility.md#安裝來源與簽署憑證)。確認信任後再點選錢包連線。若未預期變更金鑰，請取消取代。 |
 | 能簽署交易，無法登入 Jupiter | Trigger V2 和 DCA V2 需要額外的訊息簽署權限。請核對錢包提供的權限。 |
 | Gem Wallet | 保留安裝和 MWA 能力檢查。已核對的版本不支援 MWA，詳見[相容性報告](wallet-compatibility.md)。 |
 | 僅支援 Solana 直連 | Luma 目前無法取得 Osmosis 或 IBC 來源鏈的簽署授權。 |

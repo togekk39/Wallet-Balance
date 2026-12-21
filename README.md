@@ -40,7 +40,7 @@ Luma 沿用 wallet-balance 0.9.0 的 YML 結構。用公開地址即可查詢餘
   <img src="docs/screens/trade-limit.png" width="30%" alt="Osmosis 限價試算，未送出委託">
 </p>
 
-**已用手機離線簽署 MWA Test？** 在「連結錢包」選 [Salmon Wallet · MWA Test](docs/wallet-compatibility.md#手機離線簽署的-mwa-test)，以簽署工具裡那把金鑰的憑證 SHA-256 核對。請用全新無資產的帳戶測試 Devnet 連線，勿匯入現有助記詞或核准主網交易。
+**已用手機離線簽署 MWA Test？** 在「連結錢包」選 [Salmon Wallet · MWA Test](docs/wallet-compatibility.md#手機離線簽署的-mwa-test)。Luma 會在手機上直接顯示套件名稱和簽署憑證 SHA-256。核對後按「確認信任」，不用複製貼上。再次點選錢包才能連線。請用全新無資產的帳戶測試 Devnet，勿匯入現有助記詞或核准主網交易。
 
 **Gem Wallet** 保留安裝與連線能力檢查，已查核的版本尚未提供 MWA。**Osmosis** 可查行情、試算及追蹤公開地址上的掛單，現有兩款錢包都無法從 Luma 簽署 Osmosis 或 IBC 交易。詳見[錢包相容性與實機限制](docs/wallet-compatibility.md)。
 

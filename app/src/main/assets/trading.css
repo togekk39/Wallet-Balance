@@ -91,7 +91,9 @@ body:has(.deskShade){overflow:hidden}
 .deskChoice>svg,.deskChoice small{color:var(--muted)}
 .deskChoice small{display:block;font-size:13px;line-height:1.4;margin-top:3px;font-weight:400}
 .deskSheet .note,.deskPrivacy{font-size:13px;line-height:1.55;margin:10px 0 0;color:var(--secondary)}
-.deskPrivacy summary{color:var(--blue);font-weight:600;cursor:pointer}
+.deskPrivacy summary,.manualFingerprint summary{color:var(--blue);font-weight:600;cursor:pointer}
+.manualFingerprint{margin-top:15px;border-top:1px solid var(--line);font-size:14px}
+.manualFingerprint summary{padding:14px 0}
 .deskNotice{color:var(--blue);background:var(--wash);padding:10px 12px;border-radius:12px;margin-bottom:12px;font-size:13px;font-weight:600}
 .deskSheet .deskWait{position:static}
 

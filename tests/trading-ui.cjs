@@ -12,10 +12,10 @@ async function run(){
     p.setDefaultTimeout(14000)
     const errors=[],calls=[]
     let broadcasts=0,edits=0,clears=0,download=false,pending
-    let approval='wait'
+    let approval='wait',trustReply='cancel'
     const options={salmon:'mwa',salmonFingerprint:'',gem:'installed',salmonTest:'missing',salmonTestFingerprint:'',
       salmonCommunity:'missing',salmonCommunityFingerprint:''},launches=[]
-    const fingerprint='ab09'.repeat(16),pinRequests=[]
+    const fingerprint='ab09'.repeat(16),pinRequests=[],trustRequests=[]
     const certificates={salmon:fingerprint,salmonTest:'6f28'.repeat(16),salmonCommunity:'ba10'.repeat(16)}
     p.on('pageerror',e=>errors.push(e.message))
     await p.routeWebSocket('**/*',ws=>{errors.push('unexpected socket');ws.close()})
@@ -141,6 +141,17 @@ async function run(){
     }
     await p.exposeFunction('native',async(op,value)=>{
       if(op==='walletOptions')return JSON.stringify(options)
+      if(op==='salmonTrust'){
+        // Android owns the confirmation dialog. Only the selected wallet ID
+        // goes in, and a successful decision makes its saved pin visible.
+        assert(Object.hasOwn(certificates,value))
+        trustRequests.push(value)
+        if(trustReply==='cancel')return 'cancel'
+        if(trustReply!=='trusted')throw Error(trustReply)
+        options[value+'Fingerprint']=certificates[value]
+        options[value]='mwa'
+        return 'trusted'
+      }
       if(op==='salmonPin'){
         const pin=JSON.parse(value)
         pinRequests.push(pin)
@@ -193,14 +204,25 @@ async function run(){
       window.Luma={appearance:()=>'light',post:async(i,op,v)=>{
         try{const s=await window.native(op,v);window.receive(i,true,btoa(unescape(encodeURIComponent(s))))}
         catch(err){
-          if(!['rejected','wallet-unavailable'].includes(err.message))throw err
+          if(!['rejected','wallet-unavailable','changed'].includes(err.message))throw err
           window.receive(i,false,btoa(err.message))
-        }
+        }finally{if(op==='salmonTrust')window.trustDone=true}
       }}
     })
     const desk=id=>p.locator('[data-desk="'+id+'"]').first()
     const click=id=>desk(id).click()
     const type=(k,text)=>p.locator('[data-field="'+k+'"]').fill(text)
+    const trust=async(id,wallet,answer)=>{
+      const index=trustRequests.length,launchCount=launches.length,pinCount=pinRequests.length
+      trustReply=answer
+      await p.evaluate(()=>{window.trustDone=false})
+      await click(id)
+      await p.waitForFunction(()=>window.trustDone)
+      assert.deepEqual(trustRequests.slice(index),[wallet])
+      assert.equal(pinRequests.length,pinCount)
+      assert.equal(launches.length,launchCount)
+      trustReply='cancel'
+    }
     const start=async(section='ticket')=>{
       await p.goto(origin+'/index.html')
       await p.locator('nav [data-action=trade]').click()
@@ -234,9 +256,17 @@ async function run(){
       assert.equal(download,kind+'Download')
       await click('return');await click('return')
       options[kind]='unverified'
-      await click('connect');await click('wallet:'+kind)
-      assert.equal(await desk('download').count(),0)
-      await click('return');await click('return')
+      await click('connect')
+      if(kind==='salmon'){
+        await trust('wallet:salmon','salmon','cancel')
+        await desk('wallet:salmon').waitFor()
+        assert.equal(options.salmonFingerprint,'')
+      }else{
+        await click('wallet:'+kind)
+        assert.equal(await desk('download').count(),0)
+        await click('return')
+      }
+      await click('return')
       options[kind]='installed'
       await click('connect');await click('wallet:'+kind)
       assert.equal(await desk('accounts').count(),0)
@@ -248,6 +278,11 @@ async function run(){
     await click('settings');await click('salmonIdentity')
     await p.getByText('io.salmonwallet.app',{exact:true}).waitFor()
     await shot('salmon-identity')
+    assert.equal(await p.locator('details.manualFingerprint').evaluate(el=>el.open),false)
+    await trust('trustInstalled','salmon','cancel')
+    await desk('trustInstalled').waitFor()
+    assert.equal(options.salmonFingerprint,'')
+    await p.locator('details.manualFingerprint summary').click()
     await type('fingerprint','XYZ');await click('saveFingerprint')
     await p.locator('.deskError').filter({hasText:'64'}).waitFor()
     assert.deepEqual(pinRequests,[])
@@ -262,9 +297,10 @@ async function run(){
     await click('clearFingerprint')
     await desk('salmonIdentity').waitFor()
     assert.equal(options.salmonFingerprint,'')
-    await click('salmonIdentity');await type('fingerprint',fingerprint)
-    await click('saveFingerprint');await desk('salmonIdentity').waitFor()
-    assert.deepEqual(pinRequests,['0'.repeat(64),fingerprint,'',fingerprint].map(fingerprint=>({wallet:'salmon',fingerprint})))
+    await click('salmonIdentity');await trust('trustInstalled','salmon','trusted')
+    await desk('salmonIdentity').waitFor()
+    assert.equal(options.salmonFingerprint,fingerprint)
+    assert.deepEqual(pinRequests,['0'.repeat(64),fingerprint,''].map(fingerprint=>({wallet:'salmon',fingerprint})))
     assert.deepEqual(launches,[])
     await click('return')
     await type('amount','55')
@@ -318,8 +354,9 @@ async function run(){
     await p.getByText(fingerprint,{exact:true}).waitFor()
     assert.equal(await desk('clearFingerprint').count(),0)
     assert.equal(await desk('saveFingerprint').count(),0)
+    assert.equal(await desk('trustInstalled').count(),0)
     await click('return');await click('return')
-    console.log('PASS: optional Salmon certificate validation, mismatch, save, clear and read-only view while connected')
+    console.log('PASS: Salmon confirmation and cancellation, manual certificate mismatch, save, clear and read-only view while connected')
     await click('accounts')
     assert.equal(await p.locator('.deskId div').innerText(),owner)
     await shot('salmon-connected')
@@ -544,19 +581,32 @@ async function run(){
     assert.deepEqual(await walletNames(),[testName,'Gem Wallet'])
     assert.match(await desk('wallet:salmonTest').innerText(),/已安裝.*核對簽署憑證/)
     await shot('salmon-detected')
-    await click('wallet:salmonTest')
+    await trust('wallet:salmonTest','salmonTest','cancel')
+    await desk('wallet:salmonTest').waitFor()
+    assert.equal(options.salmonTestFingerprint,'')
+    assert.equal(await p.locator('.deskError').count(),0)
+    await click('return')
+    await click('settings');await click('salmonIdentity:salmonTest')
     await p.getByText('io.github.togekk39.salmonwallet.mwatest',{exact:true}).waitFor()
     assert.equal(await p.getByText(fingerprint,{exact:true}).count(),0)
+    assert.equal(await p.getByText(certificates.salmonTest,{exact:true}).count(),0)
+    await desk('trustInstalled').waitFor()
     await shot('salmon-verification')
-    await type('fingerprint',fingerprint);await click('saveFingerprint')
-    await p.locator('.deskError').filter({hasText:'無法核對'}).waitFor()
-    assert.deepEqual(pinRequests.at(-1),{wallet:'salmonTest',fingerprint})
-    assert.equal(options.salmonTestFingerprint,'')
-    await type('fingerprint',certificates.salmonTest.toUpperCase().match(/../g).join(' '))
-    await click('saveFingerprint');await desk('wallet:salmonTest').waitFor()
-    assert.deepEqual(pinRequests.at(-1),{wallet:'salmonTest',fingerprint:certificates.salmonTest})
+    await click('return');await click('return')
+    await click('connect')
+    for(const failure of ['changed','wallet-unavailable']){
+      await trust('wallet:salmonTest','salmonTest',failure)
+      await p.locator('.deskSheet .deskError').waitFor()
+      assert.equal(options.salmonTestFingerprint,'')
+      assert.equal(options.salmonFingerprint,fingerprint)
+      assert.equal(launches.length,previousLaunches)
+    }
+    await trust('wallet:salmonTest','salmonTest','trusted')
+    await desk('wallet:salmonTest').filter({hasText:'非官方測試版'}).waitFor()
+    assert.equal(options.salmonTestFingerprint,certificates.salmonTest)
     assert.equal(options.salmonFingerprint,fingerprint)
     assert.equal(options.salmonCommunityFingerprint,'')
+    assert.equal(await p.evaluate(()=>window.copied),undefined)
     await click('wallet:salmonTest');await desk('probeSalmon').waitFor()
     assert.match(await p.innerText('.deskSheet'),/非官方測試版/)
     await shot('salmon-test')
@@ -574,13 +624,17 @@ async function run(){
     // separate from approving a mainnet account, even after a successful probe.
     options.salmon='mwa'
     options.salmonCommunity='unverified'
+    const oldSigner='aa86'.repeat(16)
+    options.salmonCommunityFingerprint=oldSigner
     await click('connect');await desk('wallet:salmonCommunity').waitFor()
     assert.deepEqual(await walletNames(),['Salmon Wallet',testName,communityName,'Gem Wallet'])
-    await click('wallet:salmonCommunity')
-    await p.getByText('io.github.togekk39.salmonwallet',{exact:true}).waitFor()
-    await type('fingerprint',certificates.salmonCommunity);await click('saveFingerprint')
-    await desk('wallet:salmonCommunity').waitFor()
-    assert.deepEqual(pinRequests.at(-1),{wallet:'salmonCommunity',fingerprint:certificates.salmonCommunity})
+    await trust('wallet:salmonCommunity','salmonCommunity','changed')
+    await p.locator('.deskSheet .deskError').waitFor()
+    assert.equal(options.salmonCommunityFingerprint,oldSigner)
+    assert.equal(options.salmonTestFingerprint,certificates.salmonTest)
+    await trust('wallet:salmonCommunity','salmonCommunity','trusted')
+    await desk('wallet:salmonCommunity').filter({hasText:'直接授權'}).waitFor()
+    assert.equal(options.salmonCommunityFingerprint,certificates.salmonCommunity)
     assert.equal(launches.length,previousLaunches+1)
     await click('wallet:salmonCommunity');await desk('accounts').waitFor()
     await click('accounts');await p.getByText(communityName,{exact:true}).waitFor()
@@ -603,7 +657,7 @@ async function run(){
     assert.equal(options.salmonTestFingerprint,'')
     assert.equal(options.salmonFingerprint,fingerprint)
     assert.equal(options.salmonCommunityFingerprint,certificates.salmonCommunity)
-    console.log('PASS: phone-signed Salmon MWA Test detection, isolated pins, Devnet check, explicit mainnet selection and Community coexistence')
+    console.log('PASS: native Salmon trust, stale certificate rejection, isolated pins, Devnet check, explicit mainnet selection and Community coexistence')
 
     options.salmonTest=options.salmonCommunity='missing'
     await p.addInitScript(()=>{if(window.Luma)window.Luma.language=()=>JSON.stringify({current:'en',mode:'en'})})

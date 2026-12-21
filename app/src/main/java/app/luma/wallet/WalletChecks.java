@@ -36,6 +36,26 @@ final class WalletChecks {
         return wallet+"Fingerprint";
     }
 
+    /** Immutable identity shown by the native trust prompt. Never supplied by the WebView. */
+    static final class SignerReview {
+        final String wallet, pkg, signer, previous;
+
+        SignerReview(String wallet,String signer,String previous) throws IOException {
+            pkg=packageFor(wallet);
+            if (!isSalmon(pkg) || !isFingerprint(signer) || previous==null ||
+                    !previous.isEmpty() && !isFingerprint(previous)) throw new IOException();
+            this.wallet=wallet;
+            this.signer=signer;
+            this.previous=previous;
+        }
+
+        boolean pinned() { return matchesPin(previous,signer); }
+
+        boolean unchanged(SignerReview current) {
+            return pkg.equals(current.pkg) && signer.equals(current.signer) && previous.equals(current.previous);
+        }
+    }
+
     static boolean acceptsSalmon(String pkg,String signer,String pin,boolean trustedStore) {
         if (!isSalmon(pkg) || pin==null || signer==null || !signer.matches("[0-9a-f]{64}")) return false;
         if (!pin.isEmpty()) return matchesPin(pin,signer);
@@ -49,8 +69,21 @@ final class WalletChecks {
         return hex.toString();
     }
 
+    private static boolean isFingerprint(String value) {
+        return value!=null && value.matches("[0-9a-fA-F]{64}");
+    }
+
     static boolean matchesPin(String value,String signer) {
-        return value!=null && value.matches("[0-9a-fA-F]{64}") && value.equalsIgnoreCase(signer);
+        return isFingerprint(value) && value.equalsIgnoreCase(signer);
+    }
+
+    static String displayFingerprint(String hex) {
+        StringBuilder text=new StringBuilder();
+        for (int i=0;i<hex.length();i+=4) {
+            if (i!=0) text.append(i%16==0?'\n':' ');
+            text.append(hex,i,i+4);
+        }
+        return text.toString().toUpperCase(Locale.ROOT);
     }
 
     static boolean acceptsStore(String installer,String initiator,boolean signedByPlay,boolean systemApp) {

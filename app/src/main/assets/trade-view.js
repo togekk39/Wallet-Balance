@@ -156,19 +156,24 @@ const customTitle=()=>t('自訂連線服務','Custom connection services')
 const signerTitle=()=>t('簽署憑證 SHA-256','Signing certificate SHA-256')
 function salmonIdentity(s){
   const kind=s.identityKind
+  const status=s.options[kind]
   const saved=s.options[kind+'Fingerprint']
   const info=idCard(t('Android 套件','Android package'),salmonPackages[kind])+
-    (saved?idCard(t('已指定的憑證','Pinned certificate'),saved):'')
+    (saved?idCard(t('已信任的簽署憑證 SHA-256','Trusted signing certificate SHA-256'),saved):'')
   if(s.sessions.size)return info+note(t('變更憑證前請先中斷錢包連線。','Disconnect wallets before changing the certificate.'))
-  return info+
-    (s.options[kind]==='unverified'?note(saved?
-      t('已安裝，但與已儲存的憑證不符。若未更換簽署金鑰，請先確認安裝來源。','Installed, but the saved certificate does not match. Check the source if you haven’t changed your signing key.'):
-      t('已偵測到 MWA，請先核對簽署憑證。','MWA detected. Verify the signing certificate before connecting.')):'')+
-    note(t('自行簽署時，請從手機簽署工具的金鑰或憑證資訊複製 SHA-256 指紋。其他版本請向可信的發行者核對。勿填 APK 檔案雜湊、私鑰或助記詞。','For your own build, copy the SHA-256 fingerprint from the signing key’s certificate in your phone’s signing tool. Otherwise check with a trusted publisher. Never enter the APK hash, a private key or a seed phrase.'))+
+  const remove=saved?button('clearFingerprint',t('移除指定憑證','Remove pinned certificate'),'soft'):''
+  if(status==='missing'||status==='installed')return info+note(status==='missing'?
+    t('尚未偵測到此版本。請先安裝，再重新開啟設定。','This edition was not detected. Install it and reopen settings.'):
+    t('已安裝，但未偵測到 MWA 入口。','Installed, but no MWA handler was found.'))+remove
+  if(saved&&status==='mwa')return info+note(t('已安裝的版本符合這個指紋。','The installed app matches this fingerprint.'))+remove
+  return info+note(saved?
+      t('無法確認原有憑證。如果你沒有更換簽署金鑰，請勿信任新的憑證。','Could not verify the saved certificate. Do not trust a new one unless you changed signing keys.'):
+      t('Luma 會在手機上顯示已安裝版本的 SHA-256 指紋。只有你確認後才會儲存，不會自動連線。','Review the installed app’s SHA-256 certificate fingerprint on this device. Only your confirmation saves it. No wallet connection will start.'))+
+    main('trustInstalled',t('讀取並核對憑證','Review installed certificate'))+
+    `<details class="manualFingerprint" ${s.manualSigner?'open':''}><summary>${t('手動核對指紋','Verify fingerprint manually')}</summary>`+
+    note(t('請使用簽署工具或可信發行者提供的憑證指紋。勿填 APK 檔案雜湊、私鑰或助記詞。','Use the certificate fingerprint from your signing tool or a trusted publisher. Never enter the APK hash, a private key or a seed phrase.'))+
     field(signerTitle(),'fingerprint','','',t('64 位十六進位字元','64 hexadecimal digits'),'text','text')+
-    note(t('只套用到上方套件。儲存後不會自動連線。','Only applies to this package. Saving does not start a connection.'))+
-    main('saveFingerprint',t('核對並儲存憑證','Verify and save certificate'))+
-    (saved?button('clearFingerprint',t('移除指定憑證','Remove pinned certificate'),'soft'):'')
+    button('saveFingerprint',t('核對並儲存憑證','Verify and save certificate'),'soft')+'</details>'+remove
 }
 const choice=(id,title,detail,glyph='wallet')=>button(id,`<i>${glyph==='gem'?gemIcon:icon(glyph,21)}</i><span><b>${e(title)}</b><small>${e(detail)}</small></span>${icon('right',17)}`,'deskChoice')
 const mainnet=chain=>name(chain)+' Mainnet'
@@ -190,7 +195,7 @@ function connect(s){
   return `<div class="deskNetwork">${icon('globe',16)} ${e(mainnet(s.target))}</div>`+
     editions.map(row).join('')+row('gem')+
     note(available?t('請在錢包內選擇熱錢包帳戶並核准。每筆交易需另外簽署。','Choose a hot wallet account and approve. Each transaction needs a separate signature.'):
-      s.target===SOL&&editions.some(k=>s.options[k]==='unverified')?t('自行簽署的版本，請點選上方錢包核對憑證。','For a self-signed build, select the wallet above to verify its certificate.'):
+      s.target===SOL&&editions.some(k=>s.options[k]==='unverified')?t('點選錢包即可查看簽署憑證，確認信任後再連線。','Select a wallet to review its signing certificate before connecting.'):
       t('目前無法從這支手機直接授權此主網。仍可查行情與試算。','Neither wallet offers a direct app connection to this mainnet here. Quotes are available.'))+
     button('refreshWallets',t('重新偵測錢包','Check for wallets again'),'textbtn')+
     `<details class="deskPrivacy"><summary>${t('連線隱私','Connection privacy')}</summary>`+

@@ -172,7 +172,7 @@ export class TradingDesk {
       this.screen='connect';this.error='';this.paint();return true
     }
     if(this.screen==='custom'||this.screen==='salmonIdentity'){
-      this.screen=this.screen==='custom'?'settings':this.identityFrom
+      this.screen='settings'
       this.error='';this.paint();return true
     }
     if(this.screen==='batch')this.endBatch()
@@ -242,9 +242,32 @@ export class TradingDesk {
   editSigner(kind){
     if(!Object.hasOwn(salmonPackages,kind))return
     this.identityKind=kind
-    this.identityFrom=this.screen
+    this.manualSigner=false
     this.screen='salmonIdentity'
     this.paint(true)
+  }
+  trustInstalled(kind){
+    if(this.sessions.size||!Object.hasOwn(salmonPackages,kind)||
+       !['unverified','mwa'].includes(this.options[kind]))return
+    this.manualSigner=false
+    return this.run(t('正在讀取簽署憑證…','Reading signing certificate…'),async()=>{
+      // Android displays and rechecks the certificate. No digest or package name
+      // is supplied by the page, and approval never opens the wallet.
+      let result
+      try{result=await call('salmonTrust',kind)}
+      catch(err){
+        throw Error(err.message==='changed'?
+          t('憑證或安裝狀態已變更。請重新偵測並核對。','Certificate or installation changed. Check again before trusting.'):
+          t('無法核對簽署憑證。請確認所選版本已安裝，再重新偵測。','Could not verify the certificate. Check that this edition is installed and try again.'))
+      }
+      if(result==='cancel')return
+      check(result==='trusted',t('未確認信任。','Trust was not confirmed.'))
+      this.options=JSON.parse(await call('walletOptions'))
+      check(this.options[kind+'Fingerprint']&&this.options[kind]==='mwa',
+        t('請重新偵測錢包並核對憑證。','Check the wallet and certificate again.'))
+      if(this.screen==='salmonIdentity')this.screen='settings'
+      this.notice=t('已信任此憑證。','Certificate trusted.')
+    })
   }
   chooseWallet(kind,mode=''){
     if(this.wallets.pending||!Object.hasOwn(hotWallets,kind))return
@@ -254,7 +277,7 @@ export class TradingDesk {
     const target=this.target
     this.pairKind=kind
     if(target===SOL&&Object.hasOwn(salmonPackages,kind)&&this.options[kind]==='unverified')
-      return this.editSigner(kind)
+      return this.trustInstalled(kind)
     if(!walletRoute(kind,this.options,target)||kind==='salmonTest'&&!mode){
       this.screen='walletInfo'
       return this.paint()
@@ -465,9 +488,13 @@ export class TradingDesk {
       case 'salmonIdentity':
         if(this.screen==='settings')return this.editSigner(v||'salmon')
         return
+      case 'trustInstalled':
+        if(this.screen==='salmonIdentity')return this.trustInstalled(this.identityKind)
+        return
       case 'saveFingerprint':case 'clearFingerprint':{
         if(this.screen!=='salmonIdentity'||this.sessions.size)return
         const remove=k==='clearFingerprint'
+        this.manualSigner=!remove
         const value=remove?'':query('[data-field=fingerprint]').value.trim().replace(/[\s:]/g,'').toLowerCase()
         return this.run(working,async()=>{
           check(remove||/^[\da-f]{64}$/.test(value),
@@ -475,7 +502,7 @@ export class TradingDesk {
           try{await call('salmonPin',JSON.stringify({wallet:this.identityKind,fingerprint:value}))}
           catch{throw Error(t('無法核對或儲存憑證，請檢查已安裝的版本和憑證來源。','Could not verify or save the certificate. Check the installed version and certificate source.'))}
           this.options=JSON.parse(await call('walletOptions'))
-          this.screen=this.identityFrom
+          this.screen='settings'
           this.notice=remove?t('已移除指定憑證。','Pinned certificate removed.'):t('已核對並儲存憑證。','Certificate verified and saved.')
         })
       }
