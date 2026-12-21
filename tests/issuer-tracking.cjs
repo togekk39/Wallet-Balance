@@ -37,6 +37,13 @@ solana:
       return route.fulfill({path:path.join(__dirname,'../app/src/main/assets',url.pathname)})
     })
     await p.addInitScript(({profile,prices})=>{
+      if(location.search==='?empty'){
+        profile.holdings.solana={}
+        profile.raw=profile.raw.replace('target_pct: 40','target_pct: 70').replace('target_pct: 60','target_pct: 70')
+        prices.entries['USD:nvidia-xstock'].change=10
+        prices.entries['USD:nvidia-ondo-tokenized-stock'].change=2
+        prices.entries['USD:apple-xstock'].change=0
+      }
       window.saved=profile
       window.Luma={appearance:()=>'light',post(id,op,k){
         if(op==='profile')window.saved=JSON.parse(k)
@@ -50,6 +57,18 @@ solana:
       assert(await p.evaluate(()=>document.documentElement.scrollWidth===innerWidth))
       if(process.env.SCREENS)await p.screenshot({path:path.join(process.env.SCREENS,name+'.png'),fullPage:true})
     }
+    await p.goto(origin+'/index.html?empty')
+    await click('pie')
+    const firstGroup=p.locator('.portfolioRow[data-id="p0"]')
+    assert.match(await firstGroup.innerText(),/2 項資產[\s\S]*≈ \+4\.20%/)
+    await click('group','p0')
+    assert.equal(await p.locator('.weightRow').count(),2)
+    assert.deepEqual((await p.locator('.issuerHolding .pos').allTextContents()).sort(),['+10.00%','+2.00%'])
+    await click('back')
+    await click('eye')
+    assert.doesNotMatch(await firstGroup.innerText(),/≈/)
+    await click('group','p0')
+    assert.equal(await p.locator('.issuerHolding .pos').count(),0)
     await p.goto(origin+'/index.html')
     await click('pie')
     await click('group','p0')

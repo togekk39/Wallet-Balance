@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
-import {buildPortfolio} from '../app/src/main/assets/portfolio.js'
+import {buildPortfolio, unheldChange} from '../app/src/main/assets/portfolio.js'
 import {parseConfig} from '../app/src/main/assets/config.js'
 
 const NOW = Date.UTC(2026, 4, 15)
@@ -346,4 +346,43 @@ test('an unpriced issuer cannot display a full allocation or create a balance sc
   assert.equal(zero.positions[0].partial,false)
   assert.equal(zero.positions[0].actual_pct,100)
   assert.equal(zero.score,10)
+})
+
+test('unheld portfolios show indicative changes without creating holding returns', () => {
+  const market = {[a.coingecko]:usd({price:50,change:10}), [b.coingecko]:usd({price:30,change:-6})}
+  const tokens = {a:{...a,target_pct:75},b:{...b,target_pct:25}}
+  const empty = model(tokens, {}, [], market).portfolios[0]
+  assert.equal(unheldChange(empty), 6)
+  assert.equal(empty.change, null)
+  assert.equal(empty.dayPnl, null)
+  assert.equal(unheldChange(model({a,b}, {}, [], market).portfolios[0]), 2)
+  assert.equal(unheldChange(model(tokens, {}, [], {[b.coingecko]:market[b.coingecko]}).portfolios[0]), -6)
+  assert.equal(unheldChange(model(tokens, {}, [], prices).portfolios[0]), null)
+  assert.equal(unheldChange(model(tokens, {a:1}, [], market).portfolios[0]), null)
+  assert.equal(unheldChange(model(tokens, undefined, [], market).portfolios[0]), null)
+})
+
+test('unheld portfolios apply a stock target once across issuers in both views', () => {
+  const c = {symbol:'NVDAon', coingecko:'nvidia-ondo-tokenized-stock'}
+  const tokens = {A:{...a,target_pct:50}, C:{...c,target_pct:50}, B:{...b,target_pct:50}}
+  const market = {
+    [a.coingecko]:usd({price:110,change:10}),
+    [c.coingecko]:usd({price:110,change:10}),
+    [b.coingecko]:usd({price:100,change:0})
+  }
+  const live = {requested:true, get:ticker => ({price:100,change:ticker==='NVDA'?8:0,time:NOW,series:[]})}
+  const book = buildPortfolio(basket(tokens), {solana:{}}, [], quotes(market), 'USD', NOW, {}, live)
+  assert.equal(unheldChange(book.portfolios[0]), 5)
+  assert.equal(unheldChange(book.stockView.portfolios[0]), 4)
+
+  // Average the available token changes within each stock before weighting.
+  const estimate = rules => unheldChange(model(rules, {}, [], market).portfolios[0])
+  market[c.coingecko] = usd({price:102,change:2})
+  assert.equal(estimate({A:a,C:c,B:b}), 3)
+  const shared = {A:{...a,target_pct:75}, C:c, B:{...b,target_pct:25}}
+  assert.equal(estimate(shared), 4.5)
+  assert.equal(estimate({...shared,C:{...c,target_pct:50}}), 3)
+  assert.equal(estimate({...shared,C:{...c,exclude_from_subtotal_and_total:true}}), 7.5)
+  market[c.coingecko] = usd({price:102})
+  assert.equal(estimate(shared), 7.5)
 })
