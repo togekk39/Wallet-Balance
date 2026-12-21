@@ -7,7 +7,7 @@ import {bookView} from './order-book-view.js'
 import {pullToRefresh} from './pull.js'
 import {portals,bulletinFeed,isStockNews} from './bulletins.js'
 import {benchmarks,indexFeed} from './indices.js'
-import {companies,customQuote,editListMembers,newList,searchWatch,updateMemberships,watchlist,watchQuote,watchSettings,watchTargets,liquidityTargets} from './watchlist.js'
+import {companies,customQuote,editListMembers,hasStockToken,newList,searchWatch,updateMemberships,watchlist,watchQuote,watchSettings,watchTargets,liquidityTargets} from './watchlist.js'
 import {marketName} from './market-directory.js'
 import {liquidityInbox,mergeLiquidityReads} from './liquidity.js'
 import {bell,notificationPage,liquidityDetail} from './liquidity-view.js'
@@ -596,6 +596,18 @@ function company(a){
   const name=(a.equity||a.instrument?companies:ticker)[a.instrument?.ticker||a.symbol]
   return typeof name==='string'?name:''
 }
+function stockTokenBadge(a){
+  if(!hasStockToken(a))return ''
+  const label=esc(uiText('股票代幣'))
+  return `<span class="stockTokenBadge" role="img" aria-label="${label}" title="${label}">${icon('coins',16)}</span>`
+}
+function listSymbol(a){
+  const badge=stockTokenBadge(a),symbol=esc(a.symbol)
+  return badge?`<span class="tokenizedTicker"><span>${symbol}</span>${badge}</span>`:symbol
+}
+function missingTokenAverage(a){
+  return hasStockToken(a)?uiText('代幣均價')+' · '+uiText('尚無報價'):uiText('尚無可合併的股票代幣')
+}
 function row(a,context='holdings'){
   const preview=context==='home',market=context==='market'
   const unit=preview?(a.equity?uiText('股等值'):uiText('枚')):esc(a.symbol)
@@ -606,11 +618,11 @@ function row(a,context='holdings'){
   const flags=preview?[a.excluded?uiText('未計入'):'',a.source==='fallback'?uiText('暫用均價'):'',
     a.equity&&a.source!=='stock'&&a.time&&Date.now()-a.time>15*60000?uiText('快取'):'',a.warning?warningText(a):''].filter(Boolean).join(' · '):''
   const quoteNote=market&&a.equity?(a.source==='fallback'?uiText('暫用代幣均價')+' · 24h':
-    !state.equityLive&&!a.members.length?uiText('尚無可合併的股票代幣'):''):''
+    !state.equityLive&&!a.members.length?missingTokenAverage(a):''):''
   const prices=preview&&!known(a.value)&&!a.series.length?icon('right',17):
     spark(series.length>1?series:slice(a.series,30),a.change)+
     `<div class="right"><strong>${details}</strong><small>${pct(a.change)}</small></div>`
-  return btn(a.publicQuote?'watch':a.equity?'equity':'asset',`${mark(a)}<div class="stretch"><strong>${esc(a.symbol)}</strong>
+  return btn(a.publicQuote?'watch':a.equity?'equity':'asset',`${mark(a)}<div class="stretch"><strong>${listSymbol(a)}</strong>
     ${preview&&!known(a.qty)?'':`<small>${desc}</small>`}${preview||market?stockStamp(a):''}${flags||quoteNote?`<small class="warningText">${flags||quoteNote}</small>`:''}</div>
     ${prices}`,a.id,'asset quoteRow'+(a.equity?' equity':''))
 }
@@ -751,7 +763,7 @@ function priceWarnings(){
   const current=route().page==='group'?group(route().id):view().total
   const rows=current.assets.filter(a=>a.warning)
   sheet(uiText('報價偏離警示'),note(uiText('發行商最高價與最低價之差除以均價，或任一代幣報價相對股價的偏離達 ')+spreadLimit+uiText('% 時提醒。均價仍納入所有有效報價。'))+
-    rows.map(a=>actionRow('equity','market',a.symbol,warningText(a),a.id)).join(''))
+    rows.map(a=>actionRow('equity','market',a.symbol,warningText(a),a.id,stockTokenBadge(a)+icon('right',18))).join(''))
 }
 function equityRow(a,allocation=false,showChange=false){
   const holding=privateText(amount(a.qty)+uiText(' 股等值'))
@@ -760,7 +772,7 @@ function equityRow(a,allocation=false,showChange=false){
   const source=sourceLabel(a)
   const stale=a.source!=='stock'&&a.time&&Date.now()-a.time>15*60000
   const info=[source,stale?uiText('快取'):'',a.excluded?uiText('未計入'):''].filter(Boolean).join(' · ')
-  return btn('equity',`${mark(a)}<div class="stretch"><strong>${esc(a.symbol)}</strong>
+  return btn('equity',`${mark(a)}<div class="stretch"><strong>${listSymbol(a)}</strong>
     <small>${holding}</small><small class="sourceText">${info}</small>${stockStamp(a)}
     ${a.warning?`<small class="warningText">! ${warningText(a)}</small>`:''}</div>
     <div class="right"><strong>${value}</strong><small>${money(a.price,true)} / ${uiText('股')}</small>
@@ -850,7 +862,7 @@ function stockTokenInfo(mint){
 function equityHint(a){
   const hint=a.source==='fallback'?uiText('未取得近期股價或匯率，暫用代幣均價。'):
     a.source==='stock'?personal()?uiText('使用 Yahoo Finance 最近成交價，行情可能延遲。'):uiText('此頁使用模擬股價。'):
-    !a.issuers.length&&!state.equityLive?uiText('尚無可合併的股票代幣'):
+    !a.issuers.length&&!state.equityLive?missingTokenAverage(a):
     a.source==='average'?uiText('採各發行商可用報價的算術平均。'):uiText('目前沒有可用報價。')
   return (a.warning?`<div class="priceAlert" role="status"><b>!</b><span>${warningText(a)}</span></div>`:'')+note(hint)
 }
@@ -1075,7 +1087,7 @@ function watchDescription(a){
 function watchIdentity(a,{manual=false,download=false}={}){
   const detail=manual?uiText('手動')+' · '+(a.equity?'Yahoo Finance':'CoinGecko ID'):
     watchDescription(a)+(a.publicQuote&&!a.equity?' · '+a.coingecko:'')
-  return mark(a,download)+`<span class="stretch"><strong dir="auto">${esc(a.symbol)}</strong><small dir="auto">${esc(detail)}</small></span>`
+  return mark(a,download)+`<span class="stretch"><strong dir="auto">${listSymbol(a)}</strong><small dir="auto">${esc(detail)}</small></span>`
 }
 const watchLabel=mode=>mode==='stock'?uiText('股票'):uiText('代幣')
 const editWatchLabel=mode=>uiText('編輯')+(locale.startsWith('zh')?'':' ')+watchLabel(mode)
@@ -1320,7 +1332,7 @@ function chooseWatchLists(ids,clearBatch=false){
     return apply(watch.lists.map(l=>l===list?editListMembers(list,mode,edits):l))
   }
   const copy=watchText(),items=ids.map(watchEntry),mode=items[0].equity?'stock':'token'
-  const subject=items.length===1?watchIdentity(items[0]):esc(items.map(a=>a.symbol).join(' · '))
+  const subject=items.length===1?watchIdentity(items[0]):`<span class="stretch">${items.map(listSymbol).join(' · ')}</span>`
   sheet(copy.title,`<div class="watchChoice subject">${subject}</div>
     <div id="destinations"></div>
     <button type="button" class="textbtn" id="createDestination">${icon('plus',18)}${copy.create}</button>
@@ -1422,7 +1434,7 @@ function allocation(g){
   const slices=slicesOf(g)
   if(!slices.length)return emptyView(uiText('尚無可估值持倉'),personal()&&!state.online?link('prices',uiText('開啟公開行情')):'')
   const legend=slices.slice(0,4).map((a,i)=>btn('openSlice',
-    `<i style="background:${colors[i]}"></i><span class="stretch">${esc(a.symbol)}</span><b>${privateText(pc(a.actual_pct,false))}</b>`,a.id,'legend'))
+    `<i style="background:${colors[i]}"></i><span class="stretch">${listSymbol(a)}</span><b>${privateText(pc(a.actual_pct,false))}</b>`,a.id,'legend'))
   if(slices.length>4){
     const rest=slices.slice(4).reduce((sum,a)=>known(sum)&&known(a.actual_pct)?sum+a.actual_pct:null,0)
     legend.push(btn('allocation',`<i></i><span class="stretch">${uiText('其他')} ${slices.length-4} ${uiText('項')}</span><b>${privateText(pc(rest,false))}</b>`,'','legend'))
@@ -1444,7 +1456,7 @@ function showAllocation(id){
     return
   }
   sheet(uiText('資產分布'),slicesOf(current).map(a=>btn(a.issuerAssets?'openSlice':a.equity?'equity':'asset',
-    `${positionMark(a)}<div class="stretch"><strong>${esc(a.symbol)}</strong><small>${positionValue(a)}</small></div><b>${privateText(pc(a.actual_pct,false))}</b>${icon('right',16)}`,a.id,'asset')).join(''))
+    `${positionMark(a)}<div class="stretch"><strong>${listSymbol(a)}</strong><small>${positionValue(a)}</small></div><b>${privateText(pc(a.actual_pct,false))}</b>${icon('right',16)}`,a.id,'asset')).join(''))
 }
 function changeNote(){
   return (wantsStocks()?uiText('股票漲跌依前收盤價，代幣依 24 小時變化。'):uiText('右側百分比為 24 小時價格變化。'))+uiText('市值變化包含資金進出。')

@@ -3,6 +3,13 @@ import {compareIssuers,instrument,tickerPattern,stockQuote} from './equities.js'
 import {directory,findListings} from './market-directory.js'
 import {confirmedAsset,identity,spotKey} from './price-assets.js'
 import stockTokens from './vendor/stock-tokens.js'
+import stockMints from './vendor/stock-mints.js'
+
+// A directory match identifies a token, not a price source or a live route.
+const tokenizedTickers=new Set([...Object.keys(stockTokens),...stockMints.map(([ticker])=>ticker)])
+export function hasStockToken(a){
+  return !!a.equity&&(a.members?.length>0||tokenizedTickers.has(a.symbol))
+}
 
 // Wallet tokens use their full chain/mint identity. A public quote has no
 // account, balance, mint or transaction history and never enters the portfolio.
