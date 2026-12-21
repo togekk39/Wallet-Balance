@@ -40,6 +40,8 @@ Luma 沿用 wallet-balance 0.9.0 的 YML 結構。用公開地址即可查詢餘
   <img src="docs/screens/trade-limit.png" width="30%" alt="Osmosis 限價試算，未送出委託">
 </p>
 
+**已用手機離線簽署 MWA Test？** 在「連結錢包」選 [Salmon Wallet · MWA Test](docs/wallet-compatibility.md#手機離線簽署的-mwa-test)，以簽署工具裡那把金鑰的憑證 SHA-256 核對。請用全新無資產的帳戶測試 Devnet 連線，勿匯入現有助記詞或核准主網交易。
+
 **Gem Wallet** 保留安裝與連線能力檢查，已查核的版本尚未提供 MWA。**Osmosis** 可查行情、試算及追蹤公開地址上的掛單，現有兩款錢包都無法從 Luma 簽署 Osmosis 或 IBC 交易。詳見[錢包相容性與實機限制](docs/wallet-compatibility.md)。
 
 交易介面隨 APK 安裝，不需要另開網頁、掃描配對碼或設定 Project ID。截圖使用模擬錢包與報價。Jupiter V2 美元觸發和定期定額會把全額預算存進 Privy 託管金庫。使用前請閱讀[連線與主網交易說明](docs/trading.md)。

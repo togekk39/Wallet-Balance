@@ -20,7 +20,7 @@ Windows 使用 `gradlew.bat assembleDebug`。APK 位於 `build/outputs/apk/debug
 
 APK 的 WebView 禁止直接外連。Solana 的原生連線由 Android 開啟已驗證的指定套件，僅在該套件確實能處理 MWA 本機授權時啟用。Salmon Wallet Android 1.4.0 使用 Solana Mobile Wallet Adapter（MWA）。Gem Wallet 保留偵測，已查核的版本未提供 MWA 入口。兩者都需要驗證授權結果，開啟錢包後不能直接視為已連線。`python3 .github/check-direct.py build/outputs/apk/release/Luma-release-unsigned.apk` 會檢查封裝結果，CI 也核對簽署後的版本。
 
-Android 11 以上可自動驗證經 Google Play 或系統內建 Solana dApp Store 安裝的 Salmon。Android 8 至 10、自行安裝 APK 或無法驗證安裝來源時，請依[安裝來源與簽署憑證](docs/wallet-compatibility.md#安裝來源與簽署憑證)設定指紋。若已從獨立可信來源取得同一簽署者的 Salmon 發行檔，可用下列指令取得 `Signer #1 certificate SHA-256 digest`。請勿僅以待驗證的 APK 自行建立信任。
+Android 11 以上可自動驗證經 Google Play 或系統內建 Solana dApp Store 安裝的官方 Salmon。另支援[手機自行簽署的 MWA Test 和社群版](docs/wallet-compatibility.md#手機離線簽署的-mwa-test)。安裝來源或憑證無法自動驗證時，請依[安裝來源與簽署憑證](docs/wallet-compatibility.md#安裝來源與簽署憑證)設定對應套件的指紋。若已從獨立可信來源取得同一簽署者的 Salmon 發行檔，可用下列指令取得 `Signer #1 certificate SHA-256 digest`。請勿僅以待驗證的 APK 自行建立信任。
 
 ```sh
 "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs /path/to/Salmon.apk

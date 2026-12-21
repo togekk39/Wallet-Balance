@@ -2,7 +2,7 @@ import {stockByMint} from './stock-identity.js'
 import {esc as e,icon,mark} from './icons.js'
 import {button,note,section,bar,field,select,facts,idCard,main,tokenMark} from './trade-controls.js'
 import {basketForm,basketPanel,basketTitles} from './basket-view.js'
-import {hotWallets,walletRoute} from './wallet-session.js'
+import {hotWallets,salmonPackages,salmonEditions,walletRoute} from './wallet-session.js'
 import {SOL,OSMO,t,qr,short,units,coins,osmoAssets} from './trade-core.js'
 
 const name=chain=>chain===SOL?'Solana':chain===OSMO?'Osmosis':chain
@@ -155,14 +155,18 @@ function settings(s){
 const customTitle=()=>t('自訂連線服務','Custom connection services')
 const signerTitle=()=>t('簽署憑證 SHA-256','Signing certificate SHA-256')
 function salmonIdentity(s){
-  const saved=s.options.salmonFingerprint
-  const info=idCard(t('Android 套件','Android package'),'io.salmonwallet.app')+
+  const kind=s.identityKind
+  const saved=s.options[kind+'Fingerprint']
+  const info=idCard(t('Android 套件','Android package'),salmonPackages[kind])+
     (saved?idCard(t('已指定的憑證','Pinned certificate'),saved):'')
   if(s.sessions.size)return info+note(t('變更憑證前請先中斷錢包連線。','Disconnect wallets before changing the certificate.'))
   return info+
-    note(t('只有無法自動驗證安裝來源時才需要指定憑證。請向可信的發行者核對簽署憑證指紋。勿填 APK 檔案雜湊、私鑰或助記詞。','Only needed when the install source cannot be verified automatically. Check the signing certificate fingerprint with a trusted publisher. Never enter an APK file hash, private key or seed phrase.'))+
+    (s.options[kind]==='unverified'?note(saved?
+      t('已安裝，但與已儲存的憑證不符。若未更換簽署金鑰，請先確認安裝來源。','Installed, but the saved certificate does not match. Check the source if you haven’t changed your signing key.'):
+      t('已偵測到 MWA，請先核對簽署憑證。','MWA detected. Verify the signing certificate before connecting.')):'')+
+    note(t('自行簽署時，請從手機簽署工具的金鑰或憑證資訊複製 SHA-256 指紋。其他版本請向可信的發行者核對。勿填 APK 檔案雜湊、私鑰或助記詞。','For your own build, copy the SHA-256 fingerprint from the signing key’s certificate in your phone’s signing tool. Otherwise check with a trusted publisher. Never enter the APK hash, a private key or a seed phrase.'))+
     field(signerTitle(),'fingerprint','','',t('64 位十六進位字元','64 hexadecimal digits'),'text','text')+
-    note(t('只信任符合此憑證的 Salmon Wallet，直到你移除設定。','Only installations matching this certificate will be trusted until you remove it.'))+
+    note(t('只套用到上方套件。儲存後不會自動連線。','Only applies to this package. Saving does not start a connection.'))+
     main('saveFingerprint',t('核對並儲存憑證','Verify and save certificate'))+
     (saved?button('clearFingerprint',t('移除指定憑證','Remove pinned certificate'),'soft'):'')
 }
@@ -170,21 +174,25 @@ const choice=(id,title,detail,glyph='wallet')=>button(id,`<i>${glyph==='gem'?gem
 const mainnet=chain=>name(chain)+' Mainnet'
 const gemIcon=`<svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h12l4 6-10 11L2 10zM2 10h20M9 4l-2 6 5 11 5-11-2-6"/></svg>`
 function connect(s){
+  const editions=salmonEditions(s.options)
   const row=kind=>{
     const status=s.options[kind]
     const detail=walletRoute(kind,s.options,s.target)?
-      t('在手機直接授權 · MWA','Approve on this phone · MWA'):
+      kind==='salmonTest'?t('已安裝 · 非官方測試版','Installed · Unofficial test build'):t('在手機直接授權 · MWA','Approve on this phone · MWA'):
       s.target!==SOL?t('僅支援 Solana 直連','Direct connection for Solana only'):
-      status==='unverified'?t('無法驗證官方版本','Cannot verify installation'):
+      status==='unverified'?(kind==='gem'?t('無法驗證官方版本','Cannot verify installation'):
+        t('已安裝 · 核對簽署憑證','Installed · Verify certificate')):
       status==='missing'?t('尚未安裝','Not installed'):
-      t('未偵測到 MWA','MWA unavailable')
+      t('已安裝 · 未偵測到 MWA','Installed · MWA unavailable')
     return choice('wallet:'+kind,hotWallets[kind],detail,kind==='gem'?'gem':'wallet')
   }
   const available=Object.keys(hotWallets).some(k=>walletRoute(k,s.options,s.target))
   return `<div class="deskNetwork">${icon('globe',16)} ${e(mainnet(s.target))}</div>`+
-    row('salmon')+row('gem')+
+    editions.map(row).join('')+row('gem')+
     note(available?t('請在錢包內選擇熱錢包帳戶並核准。每筆交易需另外簽署。','Choose a hot wallet account and approve. Each transaction needs a separate signature.'):
+      s.target===SOL&&editions.some(k=>s.options[k]==='unverified')?t('自行簽署的版本，請點選上方錢包核對憑證。','For a self-signed build, select the wallet above to verify its certificate.'):
       t('目前無法從這支手機直接授權此主網。仍可查行情與試算。','Neither wallet offers a direct app connection to this mainnet here. Quotes are available.'))+
+    button('refreshWallets',t('重新偵測錢包','Check for wallets again'),'textbtn')+
     `<details class="deskPrivacy"><summary>${t('連線隱私','Connection privacy')}</summary>`+
     note(t('連線只在本次使用期間有效。查詢及交易時，節點或交易服務會收到公開地址與請求內容。','The session is temporary. Nodes and trading APIs receive public addresses and query details when used.'))+'</details>'
 }
@@ -195,23 +203,33 @@ function panel(s){
     [t('錢包連線','Wallet connection'),t('直接授權','Direct approval')],
     ['Jupiter',s.config.hasKey?t('自訂','Custom'):t('免金鑰','Keyless')]])+
     choice('custom',customTitle(),'Jupiter API key','sliders')+
-    choice('salmonIdentity',hotWallets.salmon,signerTitle()+' · '+optional())
+    Object.keys(salmonPackages).filter(k=>k==='salmon'||o[k+'Fingerprint']||o[k]&&o[k]!=='missing')
+      .map(k=>choice(k==='salmon'?'salmonIdentity':'salmonIdentity:'+k,hotWallets[k],signerTitle()+' · '+(o[k+'Fingerprint']?t('已指定','Pinned'):optional()))).join('')
   if(screen==='salmonIdentity')return salmonIdentity(s)
   if(screen==='custom')return settings(s)
   if(screen==='connect')return connect(s)
   if(screen==='walletInfo'){
     const kind=s.pairKind
-    if(o[kind]==='unverified')return note(t('無法驗證錢包來源，已停止連線。','Wallet identity could not be verified. Connection stopped.'))+
-      (kind==='salmon'?note(t('請檢查安裝來源。若已向發行者確認簽署憑證，可到「進階設定 → Salmon Wallet」核對。','Check the installation source. If you have verified the signing certificate with the publisher, go to Advanced settings → Salmon Wallet.')):'')
     if(s.target!==SOL)return note(t('目前無法直接授權 Osmosis 或 IBC 來源鏈。你仍可查行情及試算。','Direct approval is unavailable for Osmosis and IBC source chains. You can still get quotes.'))
+    if(o[kind]==='unverified')return note(t('無法驗證錢包來源，已停止連線。','Wallet identity could not be verified. Connection stopped.'))
+    if(kind==='salmonTest'&&o[kind]==='mwa')return idCard(t('Android 套件','Android package'),salmonPackages[kind])+
+      note(t('非官方測試版。請只使用全新、無資產的測試帳戶，勿匯入現有助記詞或核准主網交易。','Unofficial test build. Use a fresh, empty test account. Never import an existing seed phrase or approve mainnet transactions.'))+
+      note(t('在 Salmon 切換至 Devnet 後測試。只會請求公開地址，不會簽署或連結交易帳戶。','Switch Salmon to Devnet first. This check requests a public address only, with no signing or trading session.'))+
+      main('probeSalmon',t('測試 Devnet 連線','Test Devnet connection'))+
+      button('confirmSalmon',t('連結 Solana 主網帳戶','Connect a Solana mainnet account'),'soft')
+    if(kind==='salmonCommunity'||kind==='salmonTest')return idCard(t('Android 套件','Android package'),salmonPackages[kind])+
+      note(t('此版本未提供 MWA 入口。請核對建置版本與安裝狀態。','No MWA handler found. Check this build and installation.'))
     const missing=o[kind]==='missing'
     const reason=kind==='salmon'?
       t('請安裝或更新至支援 MWA 的 Salmon Wallet Android 1.4.0 或更新版本。','Install or update to Salmon Wallet 1.4.0 or later for Android with MWA support.'):
       t('請安裝支援 MWA 的 Gem Wallet Android 版本。仍可在 Luma 追蹤及試算。','A version of Gem Wallet for Android with MWA is required. Tracking and quotes are still available.')
     return note(reason)+(missing||kind==='salmon'?button('download',t('取得 ','Get ')+hotWallets[kind],'soft'):'')
   }
+  if(screen==='probeResult')return section(t('Devnet 連線成功','Devnet connected'))+
+    idCard('Solana Devnet',s.probeAccount)+note(t('測試已結束。未建立主網連線，也未要求簽署。','Check complete. No mainnet session or signature was requested.'))
   if(screen==='pair')return `<div class="deskWait" role="status">${e(s.pairStatus)}</div>`+
-    note(t('請在錢包中核對主網及帳戶，再核准連線。','Check the mainnet and account in your wallet before approving.'))
+    (s.probing?note(t('請在 Salmon 確認 Devnet 和測試帳戶。','Check Devnet and the test account in Salmon.')):
+    note(t('請在錢包中核對主網及帳戶，再核准連線。','Check the mainnet and account in your wallet before approving.')))
   if(screen==='accounts')return [...s.sessions.values()].map(w=>
     section(w.name,button('switch:'+w.chain,t('切換帳戶','Switch account'),'pill'))+
     idCard(mainnet(w.chain)+' · '+short(w.account),w.account)+
@@ -260,7 +278,7 @@ export function pickerRows(s){
 }
 export function tradeView(s){
   const {screen,task}=s
-  const titles={...basketTitles(),edit:t('修改委託','Edit order'),settings:t('進階設定','Advanced settings'),custom:customTitle(),salmonIdentity:hotWallets.salmon,walletInfo:hotWallets[s.pairKind],picker:t('選擇資產','Select asset'),connect:connectLabel(),accounts:t('已連結帳戶','Accounts'),pair:hotWallets[s.pairKind],
+  const titles={...basketTitles(),edit:t('修改委託','Edit order'),settings:t('進階設定','Advanced settings'),custom:customTitle(),salmonIdentity:hotWallets[s.identityKind],walletInfo:hotWallets[s.pairKind],probeResult:hotWallets.salmonTest,picker:t('選擇資產','Select asset'),connect:connectLabel(),accounts:t('已連結帳戶','Accounts'),pair:hotWallets[s.pairKind],
     auth:t('驗證帳戶','Verify wallet'),review:t('核對委託','Review'),result:t('交易回報','Receipt'),cancel:t('確認撤單','Cancel order')}
   const pages=[['ticket',s.sol?t('單筆','Single'):t('下單','Trade')],['orders',t('委託','Orders')]]
   if(s.sol)pages.unshift(['basket',t('組合','Portfolio')])
@@ -268,7 +286,7 @@ export function tradeView(s){
   const contentView=()=>s.section==='basket'?basketForm(s):s.section==='ticket'?orderForm(s):s.section==='orders'?orderList(s):funding(s)
   const message=s.error?`<div class="deskError" role="alert">${e(s.error)}</div>`:
     s.notice?`<div class="deskNotice" role="status">${e(s.notice)}</div>`:''
-  if(['walletInfo','connect','pair'].includes(screen)){
+  if(['walletInfo','connect','pair','probeResult'].includes(screen)){
     const content=panel(s)
     return `<section class="desk"><div inert aria-hidden="true">${chainTabs(s)}${bar('section',pages,s.section,'deskSections')}${contentView()}</div>
       <div class="deskShade"><div class="deskSheet" role="dialog" aria-modal="true" aria-labelledby="walletTitle">

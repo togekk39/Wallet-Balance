@@ -15,8 +15,8 @@ android {
         manifestPlaceholders = [appLabel: beta.isPresent() ? 'Luma Beta' : 'Luma']
         minSdk = 26
         targetSdk = 35
-        versionCode = beta.isPresent() ? beta.get().toInteger() : 46
-        versionName = '1.10.0'
+        versionCode = beta.isPresent() ? beta.get().toInteger() : 47
+        versionName = '1.10.1'
         if (beta.isPresent()) {
             applicationIdSuffix = '.beta'
             // Make builds from different PRs distinguishable in Android's app info.

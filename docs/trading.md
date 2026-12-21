@@ -1,6 +1,6 @@
 # 連結錢包與主網交易
 
-Luma 1.10.0 在 Android 上透過 Solana Mobile Wallet Adapter（MWA）連結同一支手機上的 Salmon Wallet。請先閱讀[第一次連線](#第一次連線)。即使總覽顯示示範資料，連結的錢包仍然是主網帳戶。試算不會送單。這一版已做軟體測試，尚未用實體手機與有資金的錢包完成成交或資金移轉驗收。
+Luma 1.10.1 在 Android 上透過 Solana Mobile Wallet Adapter（MWA）連結同一支手機上的 Salmon Wallet。請先閱讀[第一次連線](#第一次連線)。即使總覽顯示示範資料，交易使用的仍是主網帳戶。試算不會送單。這一版已做軟體測試，尚未用實體手機與有資金的錢包完成成交或資金移轉驗收。
 
 ## 組合交易
 
@@ -40,6 +40,8 @@ Luma 1.10.0 在 Android 上透過 Solana Mobile Wallet Adapter（MWA）連結同
 
 ## 第一次連線
 
+若使用手機離線簽署的非官方測試版，請按[MWA Test 連線步驟](wallet-compatibility.md#手機離線簽署的-mwa-test)測試 Devnet。下列步驟用於官方版的主網交易。
+
 1. 在同一支 Android 手機安裝支援 MWA 的 [Salmon Wallet](https://play.google.com/store/apps/details?id=io.salmonwallet.app) 1.4.0 或更新版本。Android 8 至 10 或自行安裝 APK 時，請先[設定簽署憑證指紋](wallet-compatibility.md#安裝來源與簽署憑證)。第一次請用空帳戶驗證連線。
 2. 開啟 Luma，點「交易 → Solana → 連結錢包」。確認畫面顯示「Solana Mainnet」，選擇標示「在手機直接授權 · MWA」的 Salmon Wallet。這一步會讓 Android 開啟錢包。
 3. 在 Salmon 確認這是自己剛發出的 Luma 連線請求，檢查來源、主網和帳戶，再決定是否核准。若看到「Unverified app claiming to be」，表示 Salmon 未能驗證請求方的身分。請先核對安裝來源，無法確認時拒絕。Luma 不需要你的助記詞、私鑰、PIN 或密碼。
@@ -50,8 +52,9 @@ Luma 1.10.0 在 Android 上透過 Solana Mobile Wallet Adapter（MWA）連結同
 
 | 畫面或情況 | 處理方式 |
 | --- | --- |
-| 尚未安裝、未偵測到 MWA | 在 Google Play 安裝或更新 Salmon，重新開啟「連結錢包」。若仍無法連線，可先在 Luma 試算。 |
-| 無法驗證官方版本 | 請先核對 Salmon 的[安裝來源與簽署憑證](wallet-compatibility.md#安裝來源與簽署憑證)。若已設定指紋，請檢查是否與目前的簽署憑證相符。 |
+| 尚未安裝 | 請確認兩個 App 在同一個 Android 設定檔下，按「重新偵測錢包」。另請核對[套件名稱](wallet-compatibility.md#三個套件如何區分)。 |
+| 已安裝 · 未偵測到 MWA | 請確認此建置已啟用 MWA，並檢查 Android 是否已停用此 App。 |
+| 已安裝 · 核對簽署憑證 | 點選該版本並核對[安裝來源與簽署憑證](wallet-compatibility.md#安裝來源與簽署憑證)。若已設定指紋，請檢查是否與目前的簽署憑證相符。 |
 | 能簽署交易，無法登入 Jupiter | Trigger V2 和 DCA V2 需要額外的訊息簽署權限。請核對錢包提供的權限。 |
 | Gem Wallet | 保留安裝和 MWA 能力檢查。已核對的版本不支援 MWA，詳見[相容性報告](wallet-compatibility.md)。 |
 | 僅支援 Solana 直連 | Luma 目前無法取得 Osmosis 或 IBC 來源鏈的簽署授權。 |

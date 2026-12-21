@@ -25,7 +25,7 @@ final class MobileWallet {
     private final Reply reply;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
-    private static final String MAINNET="solana:mainnet";
+    private static final String MAINNET="solana:mainnet", DEVNET="solana:devnet";
     // Salmon keys the dApp grant by origin, discarding paths.
     private static final Uri IDENTITY=Uri.parse("https://togekk39.github.io");
     private volatile LocalAssociationScenario active;
@@ -44,7 +44,8 @@ final class MobileWallet {
         try {
             JSONObject input=new JSONObject(value);
             String method=input.getString("method");
-            boolean connect="connect".equals(method);
+            boolean probe="probe".equals(method);
+            boolean connect="connect".equals(method) || probe;
             if (!connect && !"transaction".equals(method) && !"message".equals(method)) throw new IllegalArgumentException();
             WalletLinks.Target target;
             try { target=new WalletLinks(app).localTarget(input.getString("wallet")); }
@@ -52,6 +53,8 @@ final class MobileWallet {
                 reply.send(id,false,connect?"wallet-unavailable":"changed");
                 return;
             }
+            if (probe && (token!=null || !WalletChecks.SALMON_TEST.equals(target.activity.getPackageName())))
+                throw new IllegalArgumentException();
             if (!connect && (!target.sameWallet(approved) || account==null || token==null ||
                     !encode(account).equals(input.getString("account")))) {
                 reply.send(id,false,"changed");
@@ -65,7 +68,8 @@ final class MobileWallet {
             request=request>=60000?1000:request+1;
             Intent intent=LocalAssociationIntentCreator.createAssociationIntent(null,scenario.getPort(),scenario.getSession());
             String pkg=target.activity.getPackageName();
-            salmon=WalletChecks.SALMON.equals(pkg);
+            salmon=WalletChecks.isSalmon(pkg);
+            if (salmon) intent.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
             app.startActivityForResult(intent.setPackage(pkg).setComponent(target.activity),request);
             String previous=connect?null:token;
             byte[] expected=connect?null:account;
@@ -80,17 +84,31 @@ final class MobileWallet {
     @SuppressWarnings("deprecation")
     private void transact(LocalAssociationScenario scenario,WalletLinks.Target target,String previous,byte[] expected,String method,byte[] data) {
         try {
-            MobileWalletAdapterClient client=scenario.start().get(25,SECONDS);
+            MobileWalletAdapterClient client=scenario.start().get(45,SECONDS);
+            boolean probe="probe".equals(method);
+            String chain=probe?DEVNET:MAINNET;
             boolean v1=scenario.getSession().getSessionProperties().protocolVersion==SessionProperties.ProtocolVersion.V1;
             MobileWalletAdapterClient.AuthorizationResult auth=v1?
-                client.authorize(IDENTITY,null,"Luma",MAINNET,previous,null,null,null).get(90,SECONDS):
-                previous==null?client.authorize(IDENTITY,null,"Luma","mainnet-beta").get(90,SECONDS):
+                client.authorize(IDENTITY,null,"Luma",chain,previous,null,null,null).get(90,SECONDS):
+                previous==null?client.authorize(IDENTITY,null,"Luma",probe?"devnet":"mainnet-beta").get(90,SECONDS):
                     client.reauthorize(IDENTITY,null,"Luma",previous).get(90,SECONDS);
             if (auth.accounts.length==0 || auth.authToken.isEmpty()) throw new SecurityException();
             MobileWalletAdapterClient.AuthorizationResult.AuthorizedAccount selected=auth.accounts[0];
             byte[] key=selected.publicKey;
             if (key.length!=32 || expected!=null && !Arrays.equals(expected,key) ||
-                    selected.chains!=null && !Arrays.asList(selected.chains).contains(MAINNET)) throw new SecurityException();
+                    selected.chains!=null && !Arrays.asList(selected.chains).contains(chain)) throw new SecurityException();
+            // Devnet verifies discovery and authorization only. Discard the token,
+            // do not publish a signer or allow the address to fund a trading session.
+            if (probe) {
+                if (auth.accounts.length!=1 || Arrays.equals(key,new byte[32])) throw new SecurityException();
+                String result=new JSONObject().put("account",encode(key)).put("chain",DEVNET).toString();
+                main.post(()->{
+                    if (active!=scenario) return;
+                    active=null;
+                    reply.send(pending,true,result);
+                });
+                return;
+            }
             MobileWalletAdapterClient.GetCapabilitiesResult caps=client.getCapabilities().get(15,SECONDS);
             if (v1 && !Arrays.asList(caps.supportedOptionalFeatures).contains("solana:signTransactions") ||
                     selected.features!=null && !Arrays.asList(selected.features).contains("solana:signTransactions"))

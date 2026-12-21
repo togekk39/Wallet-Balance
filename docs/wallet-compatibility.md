@@ -1,4 +1,4 @@
-# Luma 1.10.0 Android 錢包相容性
+# Luma 1.10.1 Android 錢包相容性
 
 「交易 → Solana → 連結錢包 → Salmon Wallet」會在同一支手機使用 [Solana Mobile Wallet Adapter（MWA）](https://docs.solanamobile.com/) 請求授權。交易介面、組合、試算與簽署確認都從 Luma 開始。操作與資金風險請看[主網交易說明](trading.md#第一次連線)。
 
@@ -7,15 +7,34 @@
 | 錢包與網路 | 支援範圍 |
 | --- | --- |
 | Salmon Wallet Android 1.4.0 · Solana | 使用 MWA 直接授權 `solana:mainnet` 帳戶。要求錢包簽署單筆交易並回傳。Jupiter Trigger V2 及 DCA V2 的登入另需簽署訊息。 |
+| Salmon Wallet · MWA Test | 非官方測試版。可單獨測試 Devnet 連線。只用全新空帳戶，勿匯入現有助記詞或核准主網交易。 |
+| Salmon Wallet · Community | 非官方社群版。須有 MWA 入口，且需自行核對這個套件的簽署憑證。 |
 | Gem Wallet Android · Solana | 保留安裝與 MWA 連線能力偵測。已查核的版本沒有 MWA 入口，無法由 Luma 取得交易簽章。 |
 | Osmosis 和 IBC | 目前沒有可用的 Cosmos Direct 簽署錢包。可查行情、試算及追蹤 Osmosis 掛單。Solana 的授權不適用於這些網路。 |
 
+## 手機離線簽署的 MWA Test
+
+1. 在 Luma 開啟「交易 → Solana → 連結錢包」，選 [Salmon Wallet · MWA Test](screens/salmon-detected.png)。若剛安裝，點「重新偵測錢包」。Luma 和 Salmon 要安裝在同一個 Android 使用者或工作設定檔下。
+2. 若顯示「已安裝 · 核對簽署憑證」，打開手機的離線簽署工具，找到當時使用的金鑰，複製其**簽署憑證 SHA-256**。切回 Luma，確認套件為 `io.github.togekk39.salmonwallet.mwatest`，貼上指紋並點[核對並儲存憑證](screens/salmon-verification.png)。請勿貼上 APK、ZIP 的雜湊，亦勿輸入私鑰、助記詞或密碼。
+3. 再次選擇 MWA Test。先在 Salmon 切到 Devnet，使用全新無資產的帳戶，然後在 Luma 按[測試 Devnet 連線](screens/salmon-test.png)。確認來源及網路後授權。Luma 只顯示公開地址，測試結束即捨棄授權權杖，不會要求訊息或交易簽章。錢包內的信任紀錄可在 Salmon 移除。
+4. 「連結 Solana 主網帳戶」是獨立的主網操作，不屬於 Devnet 測試。這個開發版本保留了主網能力，請遵循[測試版安全說明](https://github.com/togekk39/salmon-wallet-android-build/blob/5eb852df16c3dd4316aa1b3692b441bc78739e55/docs/MWA-SAFETY.md)，勿用實際資金操作。
+
+### 三個套件如何區分
+
+| Android 套件 | 來源與驗證 |
+| --- | --- |
+| `io.salmonwallet.app` | 官方版，依下方安裝來源或指定憑證驗證。 |
+| `io.github.togekk39.salmonwallet.mwatest` | [CI 的 MWA 測試版](https://github.com/togekk39/salmon-wallet-android-build/blob/0ba424df9d774e8a4a5f60ee60939e229fae8638/state.json)。使用[專案指定的更新憑證](https://github.com/togekk39/salmon-wallet-android-build/blob/5eb852df16c3dd4316aa1b3692b441bc78739e55/config/mwa-signer.json)時自動核對。另產生金鑰時，需比對那把金鑰的公開憑證。 |
+| `io.github.togekk39.salmonwallet` | [社群建置](https://github.com/togekk39/salmon-wallet-android-build/blob/5eb852df16c3dd4316aa1b3692b441bc78739e55/config/upstream.json)，需指定此套件的簽署憑證。 |
+
+多個版本可並存。每個套件各自保存指定的指紋，只會開啟你選定且通過核對的版本。若更換簽署金鑰或簽章不符，先確認原因，切勿直接解除安裝或清除錢包資料。儲存憑證只確認簽署者，無法保證 APK 內容安全。
+
 ## 安裝來源與簽署憑證
 
-Android 11 以上若由 [Google Play](https://play.google.com/store/apps/details?id=io.salmonwallet.app) 或系統內建的 Solana dApp Store 發起並完成安裝，Luma 可自動驗證來源。Android 8 至 10、自行安裝 APK 或系統無法確認來源時，需要先設定 Salmon 的簽署憑證指紋。
+官方版在 Android 11 以上若由 [Google Play](https://play.google.com/store/apps/details?id=io.salmonwallet.app) 或系統內建的 Solana dApp Store 發起並完成安裝，Luma 可自動驗證來源。Android 8 至 10、自行安裝官方 APK 或系統無法確認來源時，需要先設定該版本的簽署憑證指紋。
 
 1. 從獨立可信的發行管道確認 Salmon 的 **Android 簽署憑證 SHA-256**。若有已驗證來源的發行檔，可用 [apksigner 查詢](../BUILD.md#android-直連)。請勿填入 APK 檔案本身的 SHA-256，或直接信任待驗證檔案所顯示的指紋。
-2. 中斷錢包連線後，開啟「交易 → 進階設定 → Salmon Wallet → 簽署憑證 SHA-256」，輸入 64 位十六進位指紋，點「核對並儲存憑證」。Luma 會先比對手機上 Salmon 的簽署憑證，相符才會儲存。
+2. 中斷錢包連線後，開啟「交易 → 進階設定」，選擇對應的 Salmon 版本。輸入 64 位十六進位指紋，可含冒號或空格，點「核對並儲存憑證」。Luma 會先比對手機上該套件的簽署憑證，相符才會儲存。
 3. 指紋保存在本機。設定期間即使從商店安裝，也必須符合該指紋。若比對失敗，先向可信來源確認簽署者。點「移除指定憑證」後會恢復自動檢查。
 
 ## 官方來源

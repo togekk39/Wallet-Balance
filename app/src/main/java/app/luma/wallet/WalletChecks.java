@@ -8,6 +8,10 @@ import java.util.Locale;
 /** No caller-provided package names, intent URIs or arbitrary transaction versions. */
 final class WalletChecks {
     static final String SALMON="io.salmonwallet.app", GEM="com.gemwallet.android";
+    static final String SALMON_TEST="io.github.togekk39.salmonwallet.mwatest";
+    static final String SALMON_COMMUNITY="io.github.togekk39.salmonwallet";
+    // togekk39/salmon-wallet-android-build@5eb852df16c3dd4316aa1b3692b441bc78739e55/config/mwa-signer.json
+    static final String SALMON_TEST_CERT="72f93ce5b571730973014563db7023a821dd42132066a6d5a5e66788b97f7ddb";
     static final String PLAY="com.android.vending", DAPP_STORE="com.solanamobile.dappstore";
     // Google Play client, android/security-certification-resources, package_whitelists.py.
     static final String PLAY_CERT="f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83";
@@ -16,8 +20,26 @@ final class WalletChecks {
 
     static String packageFor(String wallet) throws IOException {
         if ("salmon".equals(wallet)) return SALMON;
+        if ("salmonTest".equals(wallet)) return SALMON_TEST;
+        if ("salmonCommunity".equals(wallet)) return SALMON_COMMUNITY;
         if ("gem".equals(wallet)) return GEM;
         throw new IOException();
+    }
+
+    static boolean isSalmon(String pkg) {
+        return SALMON.equals(pkg) || SALMON_TEST.equals(pkg) || SALMON_COMMUNITY.equals(pkg);
+    }
+
+    static String pinKey(String wallet) throws IOException {
+        if (!isSalmon(packageFor(wallet))) throw new IOException();
+        // Keep the original Play/dApp Store preference scoped to io.salmonwallet.app.
+        return wallet+"Fingerprint";
+    }
+
+    static boolean acceptsSalmon(String pkg,String signer,String pin,boolean trustedStore) {
+        if (!isSalmon(pkg) || pin==null || signer==null || !signer.matches("[0-9a-f]{64}")) return false;
+        if (!pin.isEmpty()) return matchesPin(pin,signer);
+        return SALMON.equals(pkg) && trustedStore || SALMON_TEST.equals(pkg) && SALMON_TEST_CERT.equals(signer);
     }
 
     static String fingerprint(byte[] certificate) throws Exception {

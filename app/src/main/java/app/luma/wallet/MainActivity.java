@@ -473,7 +473,8 @@ public final class MainActivity extends Activity {
                         if ("walletOptions".equals(op)) { reply(id,true,links.options()); return; }
                         if ("salmonPin".equals(op)) {
                             if (mobile.inUse()) throw new IOException();
-                            links.pin(value);
+                            JSONObject pin=new JSONObject(value);
+                            links.pin((String)pin.get("wallet"),(String)pin.get("fingerprint"));
                             reply(id,true,"");
                             return;
                         }

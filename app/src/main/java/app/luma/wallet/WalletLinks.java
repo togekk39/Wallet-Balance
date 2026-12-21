@@ -20,7 +20,6 @@ import static app.luma.wallet.WalletChecks.*;
 
 /** Only verified, explicitly selected packages may receive a local association. */
 final class WalletLinks {
-    private static final String PIN="salmonFingerprint";
     private final Activity app;
     private final PackageManager pm;
     private final SharedPreferences preferences;
@@ -53,9 +52,13 @@ final class WalletLinks {
     }
 
     @SuppressWarnings("deprecation")
-    private String signer(String pkg) throws Exception {
-        PackageInfo info=pm.getPackageInfo(pkg,Build.VERSION.SDK_INT>=28 ?
+    private PackageInfo installation(String pkg) throws PackageManager.NameNotFoundException {
+        return pm.getPackageInfo(pkg,Build.VERSION.SDK_INT>=28 ?
             PackageManager.GET_SIGNING_CERTIFICATES:PackageManager.GET_SIGNATURES);
+    }
+
+    @SuppressWarnings("deprecation")
+    private String signer(PackageInfo info) throws Exception {
         Signature[] signers=Build.VERSION.SDK_INT>=28 ? info.signingInfo.getApkContentsSigners():info.signatures;
         if (signers==null || signers.length!=1) throw new IOException();
         return fingerprint(signers[0].toByteArray());
@@ -82,45 +85,56 @@ final class WalletLinks {
         } catch (Exception unavailable) { return false; }
     }
 
-    private Target resolve(String pkg) throws Exception {
-        String signer=signer(pkg);
-        if (SALMON.equals(pkg)) {
-            String pin=preferences.getString(PIN,"");
-            if (!(pin.isEmpty()?trustedStore():matchesPin(pin,signer))) throw new IOException();
+    private Target resolve(String wallet) throws Exception {
+        String pkg=packageFor(wallet);
+        PackageInfo info=installation(pkg);
+        Intent association=new Intent(Intent.ACTION_VIEW,Uri.parse("solana-wallet:/v1/associate/local?association=&port=0"))
+            .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(pkg);
+        if (isSalmon(pkg)) association.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+        ComponentName component=association.resolveActivity(pm);
+        if (component==null || !pkg.equals(component.getPackageName())) return null;
+
+        String signer=signer(info);
+        if (isSalmon(pkg)) {
+            String pin=preferences.getString(pinKey(wallet),"");
+            boolean store=SALMON.equals(pkg) && pin.isEmpty() && trustedStore();
+            if (!acceptsSalmon(pkg,signer,pin,store)) throw new IOException();
         } else if (!GEM.equals(pkg) || !(GEM_CERT.equals(signer) || verifiedGemDomain())) {
             throw new IOException();
         }
-        Intent association=new Intent(Intent.ACTION_VIEW,Uri.parse("solana-wallet:/v1/associate/local?association=&port=0"))
-            .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(pkg);
-        ComponentName component=association.resolveActivity(pm);
-        return component!=null && pkg.equals(component.getPackageName()) ? new Target(component,signer) : null;
+        return new Target(component,signer);
     }
 
-    private String route(String pkg) {
-        try { return resolve(pkg)==null?"installed":"mwa"; }
+    private String route(String wallet) {
+        try { return resolve(wallet)==null?"installed":"mwa"; }
         catch (PackageManager.NameNotFoundException missing) { return "missing"; }
         catch (Exception unavailable) { return "unverified"; }
     }
 
     String options() throws Exception {
         // Only echo the user's saved value, never suggest the installed APK's untrusted signer.
-        return new JSONObject().put("gem",route(GEM)).put("salmon",route(SALMON))
-            .put(PIN,preferences.getString(PIN,"")).toString();
+        JSONObject result=new JSONObject().put("gem",route("gem"));
+        for (String wallet:new String[]{"salmon","salmonTest","salmonCommunity"}) {
+            String key=pinKey(wallet);
+            result.put(wallet,route(wallet)).put(key,preferences.getString(key,""));
+        }
+        return result.toString();
     }
 
-    void pin(String value) throws Exception {
+    void pin(String wallet,String value) throws Exception {
+        String key=pinKey(wallet);
         SharedPreferences.Editor editor=preferences.edit();
-        if ("".equals(value)) editor.remove(PIN);
+        if ("".equals(value)) editor.remove(key);
         else {
-            String installed=signer(SALMON);
+            String installed=signer(installation(packageFor(wallet)));
             if (!matchesPin(value,installed)) throw new IOException();
-            editor.putString(PIN,installed);
+            editor.putString(key,installed);
         }
         if (!editor.commit()) throw new IOException();
     }
 
     Target localTarget(String wallet) throws Exception {
-        Target target=resolve(packageFor(wallet));
+        Target target=resolve(wallet);
         if (target==null) throw new IOException();
         return target;
     }

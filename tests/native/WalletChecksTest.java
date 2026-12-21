@@ -7,10 +7,22 @@ import static app.luma.wallet.WalletChecks.*;
 public class WalletChecksTest {
     public static void main(String[] args) throws Exception {
         assert packageFor("salmon").equals("io.salmonwallet.app");
+        assert packageFor("salmonTest").equals("io.github.togekk39.salmonwallet.mwatest");
+        assert packageFor("salmonCommunity").equals("io.github.togekk39.salmonwallet");
+        for (String id:new String[]{"salmon","salmonTest","salmonCommunity"}) {
+            assert isSalmon(packageFor(id));
+            assert pinKey(id).equals(id+"Fingerprint");
+        }
         assert packageFor("gem").equals("com.gemwallet.android");
-        for (String id:new String[]{null,"","SALMON","other",SALMON,"solana-wallet:/v1/associate/local"}) {
+        assert !isSalmon(GEM) && !isSalmon(null);
+        try { pinKey("gem"); throw new AssertionError("Gem cannot be pinned"); }
+        catch (IOException expected) { /* not a Salmon package */ }
+        for (String id:new String[]{null,"","SALMON","salmonTest ","salmonCommunityFingerprint","other",
+                SALMON,SALMON_TEST,SALMON_COMMUNITY,"solana-wallet:/v1/associate/local"}) {
             try { packageFor(id); throw new AssertionError("Unapproved wallet"); }
             catch (IOException expected) { /* closed allowlist */ }
+            try { pinKey(id); throw new AssertionError("Unapproved preference"); }
+            catch (IOException expected) { /* no arbitrary preference names */ }
         }
         assert acceptsStore(PLAY,PLAY,true,false);
         assert !acceptsStore(PLAY,PLAY,false,true);
@@ -29,6 +41,28 @@ public class WalletChecksTest {
             assert !matchesPin(candidate,digest);
         assert !matchesPin(digest,fingerprint(new byte[]{97,98,99,0}));
 
+        // A store, the offline MWA certificate and a manual pin have separate scopes.
+        String offline="72f93ce5b571730973014563db7023a821dd42132066a6d5a5e66788b97f7ddb";
+        assert acceptsSalmon(SALMON_TEST,offline,"",false);
+        assert !acceptsSalmon(SALMON,offline,"",false);
+        assert !acceptsSalmon(SALMON_COMMUNITY,offline,"",true);
+        assert !acceptsSalmon(SALMON_TEST,digest,"",true);
+        assert !acceptsSalmon(SALMON_COMMUNITY,digest,"",true);
+        assert acceptsSalmon(SALMON,digest,"",true);
+        assert !acceptsSalmon(SALMON,digest,"",false);
+        for (String pkg:new String[]{SALMON,SALMON_TEST,SALMON_COMMUNITY}) {
+            assert acceptsSalmon(pkg,digest,digest,false);
+            assert !acceptsSalmon(pkg,offline,digest,true);
+            assert !acceptsSalmon(pkg,digest,null,true);
+            assert !acceptsSalmon(pkg,digest," ",true);
+            assert !acceptsSalmon(pkg,null,"",true);
+            assert !acceptsSalmon(pkg,"bad","",true);
+        }
+        for (String pkg:new String[]{null,GEM,"salmonTest",SALMON_TEST+".other"}) {
+            assert !acceptsSalmon(pkg,offline,offline,true);
+            assert !acceptsSalmon(pkg,offline,"",true);
+        }
+
         Object[] legacy={"legacy"},v0={0},both={"legacy",0};
         byte[] tx=new byte[225];
         tx[0]=2;
@@ -42,6 +76,6 @@ public class WalletChecksTest {
         assert !supports(tx,both);
         assert !supports(new byte[0],both);
         assert !supports(new byte[225],both);
-        System.out.println("PASS: Salmon and Gem targets, store identities, signer pins and transaction versions");
+        System.out.println("PASS: Salmon variants, offline MWA signer, package-specific pins, Gem, stores and transaction versions");
     }
 }

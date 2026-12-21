@@ -2,7 +2,7 @@ import {SOL,coins,check,address,solKey,t} from './trade-core.js'
 import {base58,base64,getTransactionDecoder} from './vendor/protocol.js'
 
 export const unsupported=()=>t('錢包未授權此主網的必要簽署方式。','Wallet did not grant signing for this mainnet.')
-export const unavailable=()=>t('無法開啟錢包，請檢查是否已安裝官方版本。','Wallet unavailable. Check the official app is installed.')
+export const unavailable=()=>t('無法開啟所選錢包，請重新偵測並核對簽署憑證。','Wallet unavailable. Check again and verify its signing certificate.')
 const changed=()=>t('錢包授權已變更，請重新連線。','Wallet session changed. Reconnect.')
 const error=code=>Object.assign(Error(code),{code})
 export function walletError(e){
@@ -54,7 +54,20 @@ export class WalletAdapter {
 }
 
 const transaction='solana_signTransaction',message='solana_signMessage'
-export const hotWallets=Object.freeze({salmon:'Salmon Wallet',gem:'Gem Wallet'})
+export const salmonPackages=Object.freeze({
+  salmon:'io.salmonwallet.app',
+  salmonTest:'io.github.togekk39.salmonwallet.mwatest',
+  salmonCommunity:'io.github.togekk39.salmonwallet'
+})
+export const hotWallets=Object.freeze({
+  salmon:'Salmon Wallet',salmonTest:'Salmon Wallet · MWA Test',
+  salmonCommunity:'Salmon Wallet · Community',gem:'Gem Wallet'
+})
+// Only offer a side build that Android detected. Never substitute it for another app.
+export function salmonEditions(options){
+  const installed=Object.keys(salmonPackages).filter(k=>options[k]&&options[k]!=='missing')
+  return installed.length?installed:['salmon']
+}
 export const walletRoute=(kind,options,chain)=>Object.hasOwn(hotWallets,kind)&&
   chain===SOL&&options?.[kind]==='mwa'
 
@@ -66,8 +79,16 @@ export class SolanaMobileWalletAdapter extends WalletAdapter {
   isAvailable(){return walletRoute(this.kind,this.options,this.chain)}
   async native(method,data){
     const result=JSON.parse(await this.call('mwa',JSON.stringify({wallet:this.kind,method,data,account:this.key})))
-    if(result.chain!=='solana:mainnet'||this.key&&result.account!==this.key)throw error('changed')
+    const chain=method==='probe'?'solana:devnet':'solana:mainnet'
+    if(result.chain!==chain||this.key&&result.account!==this.key)throw error('changed')
     return result
+  }
+  async probe(){
+    check(this.kind==='salmonTest'&&!this.key,unsupported())
+    const grant=await this.native('probe')
+    const address=base58.encode(base64.decode(grant.account))
+    check(solKey(address)&&address!=='1'.repeat(32),unsupported())
+    return address
   }
   async connect(){
     const grant=await this.native('connect')
@@ -95,7 +116,7 @@ export class Wallets {
     this.sessions=new Map()
     Object.assign(this,{onChange,timeout})
   }
-  async connect(adapter){
+  async connect(adapter,{probe=false}={}){
     const {chain}=adapter
     check(!this.pending&&!this.sessions.has(chain)&&adapter.isAvailable(),unsupported())
     adapter.manager=this
@@ -107,8 +128,13 @@ export class Wallets {
       timer=setTimeout(()=>reject(error('timeout')),this.timeout)
     })
     try{
-      await Promise.race([adapter.connect(),stopped])
+      const result=await Promise.race([probe?adapter.probe():adapter.connect(),stopped])
       if(Date.now()>=deadline)throw error('timeout')
+      // An address from the Devnet check never becomes a tradeable session.
+      if(probe){
+        check(this.pending===adapter,unsupported())
+        return result
+      }
       const owner=adapter.getAccount()
       const network=coins.find(coin=>coin.chain===chain)
       check(this.pending===adapter&&(chain===SOL?solKey(owner):network&&address(owner,network.prefix)),unsupported())

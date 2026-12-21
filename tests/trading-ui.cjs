@@ -13,8 +13,10 @@ async function run(){
     const errors=[],calls=[]
     let broadcasts=0,edits=0,clears=0,download=false,pending
     let approval='wait'
-    const options={salmon:'mwa',salmonFingerprint:'',gem:'installed'},launches=[]
+    const options={salmon:'mwa',salmonFingerprint:'',gem:'installed',salmonTest:'missing',salmonTestFingerprint:'',
+      salmonCommunity:'missing',salmonCommunityFingerprint:''},launches=[]
     const fingerprint='ab09'.repeat(16),pinRequests=[]
+    const certificates={salmon:fingerprint,salmonTest:'6f28'.repeat(16),salmonCommunity:'ba10'.repeat(16)}
     p.on('pageerror',e=>errors.push(e.message))
     await p.routeWebSocket('**/*',ws=>{errors.push('unexpected socket');ws.close()})
     await p.route('**/*',async route=>{
@@ -140,10 +142,13 @@ async function run(){
     await p.exposeFunction('native',async(op,value)=>{
       if(op==='walletOptions')return JSON.stringify(options)
       if(op==='salmonPin'){
-        pinRequests.push(value)
-        if(value&&value!==fingerprint)throw Error('wallet-unavailable')
-        options.salmonFingerprint=value
-        options.salmon=value?'mwa':'unverified'
+        const pin=JSON.parse(value)
+        pinRequests.push(pin)
+        const {wallet,fingerprint}=pin
+        assert(Object.hasOwn(certificates,wallet))
+        if(fingerprint&&fingerprint!==certificates[wallet])throw Error('wallet-unavailable')
+        options[wallet+'Fingerprint']=fingerprint
+        options[wallet]=fingerprint?'mwa':'unverified'
         return ''
       }
       if(op==='gemDownload'||op==='salmonDownload'){download=op;assert.equal(value,'');return ''}
@@ -151,6 +156,10 @@ async function run(){
         const {wallet,method,account,data}=JSON.parse(value)
         assert.equal(options[wallet],'mwa')
         launches.push(wallet+'.'+method)
+        if(method==='probe'){
+          assert.deepEqual(JSON.parse(value),{wallet:'salmonTest',method:'probe'})
+          return JSON.stringify({account:grant.account,chain:'solana:devnet'})
+        }
         if(method==='connect'){
           assert.equal(account,undefined)
           assert.equal(data,undefined)
@@ -244,7 +253,7 @@ async function run(){
     assert.deepEqual(pinRequests,[])
     await type('fingerprint','0'.repeat(64));await click('saveFingerprint')
     await p.locator('.deskError').filter({hasText:'無法核對'}).waitFor()
-    assert.deepEqual(pinRequests,['0'.repeat(64)])
+    assert.deepEqual(pinRequests,[{wallet:'salmon',fingerprint:'0'.repeat(64)}])
     assert.equal(options.salmonFingerprint,'')
     await type('fingerprint',fingerprint.toUpperCase().match(/../g).join(':'))
     await click('saveFingerprint');await desk('salmonIdentity').waitFor()
@@ -255,7 +264,7 @@ async function run(){
     assert.equal(options.salmonFingerprint,'')
     await click('salmonIdentity');await type('fingerprint',fingerprint)
     await click('saveFingerprint');await desk('salmonIdentity').waitFor()
-    assert.deepEqual(pinRequests,['0'.repeat(64),fingerprint,'',fingerprint])
+    assert.deepEqual(pinRequests,['0'.repeat(64),fingerprint,'',fingerprint].map(fingerprint=>({wallet:'salmon',fingerprint})))
     assert.deepEqual(launches,[])
     await click('return')
     await type('amount','55')
@@ -522,6 +531,81 @@ async function run(){
     await desk('connect').waitFor()
     console.log('PASS: portfolio funding guard, two reviewed investments, proceeds-capped rebalance and pending DCA deposit without automatic retry')
 
+    // A phone-signed CI build may be the only Salmon installation. Discover it
+    // on refresh and verify its own certificate without opening a wallet.
+    await start()
+    const previousLaunches=launches.length,previousRequests=calls.length
+    const walletNames=()=>p.locator('.deskSheet .deskChoice b').allTextContents()
+    const testName='Salmon Wallet · MWA Test',communityName='Salmon Wallet · Community'
+    options.salmon='missing'
+    await click('connect');await desk('wallet:salmon').waitFor()
+    options.salmonTest='unverified'
+    await click('refreshWallets');await desk('wallet:salmonTest').waitFor()
+    assert.deepEqual(await walletNames(),[testName,'Gem Wallet'])
+    assert.match(await desk('wallet:salmonTest').innerText(),/已安裝.*核對簽署憑證/)
+    await shot('salmon-detected')
+    await click('wallet:salmonTest')
+    await p.getByText('io.github.togekk39.salmonwallet.mwatest',{exact:true}).waitFor()
+    assert.equal(await p.getByText(fingerprint,{exact:true}).count(),0)
+    await shot('salmon-verification')
+    await type('fingerprint',fingerprint);await click('saveFingerprint')
+    await p.locator('.deskError').filter({hasText:'無法核對'}).waitFor()
+    assert.deepEqual(pinRequests.at(-1),{wallet:'salmonTest',fingerprint})
+    assert.equal(options.salmonTestFingerprint,'')
+    await type('fingerprint',certificates.salmonTest.toUpperCase().match(/../g).join(' '))
+    await click('saveFingerprint');await desk('wallet:salmonTest').waitFor()
+    assert.deepEqual(pinRequests.at(-1),{wallet:'salmonTest',fingerprint:certificates.salmonTest})
+    assert.equal(options.salmonFingerprint,fingerprint)
+    assert.equal(options.salmonCommunityFingerprint,'')
+    await click('wallet:salmonTest');await desk('probeSalmon').waitFor()
+    assert.match(await p.innerText('.deskSheet'),/非官方測試版/)
+    await shot('salmon-test')
+    assert.equal(launches.length,previousLaunches)
+    await click('probeSalmon')
+    await p.getByText(owner,{exact:true}).waitFor()
+    assert.match(await p.innerText('.deskSheet'),/Solana Devnet/)
+    await click('return');await desk('wallet:salmonTest').waitFor()
+    assert.deepEqual(launches.slice(previousLaunches),['salmonTest.probe'])
+    await click('return')
+    assert.equal(await desk('accounts').count(),0)
+    assert.equal(calls.length,previousRequests)
+
+    // Each installed package is individually selectable. A Devnet check is
+    // separate from approving a mainnet account, even after a successful probe.
+    options.salmon='mwa'
+    options.salmonCommunity='unverified'
+    await click('connect');await desk('wallet:salmonCommunity').waitFor()
+    assert.deepEqual(await walletNames(),['Salmon Wallet',testName,communityName,'Gem Wallet'])
+    await click('wallet:salmonCommunity')
+    await p.getByText('io.github.togekk39.salmonwallet',{exact:true}).waitFor()
+    await type('fingerprint',certificates.salmonCommunity);await click('saveFingerprint')
+    await desk('wallet:salmonCommunity').waitFor()
+    assert.deepEqual(pinRequests.at(-1),{wallet:'salmonCommunity',fingerprint:certificates.salmonCommunity})
+    assert.equal(launches.length,previousLaunches+1)
+    await click('wallet:salmonCommunity');await desk('accounts').waitFor()
+    await click('accounts');await p.getByText(communityName,{exact:true}).waitFor()
+    await click('disconnect')
+    await click('connect');await click('wallet:salmonTest');await desk('confirmSalmon').waitFor()
+    assert.deepEqual(launches.slice(previousLaunches),['salmonTest.probe','salmonCommunity.connect'])
+    await click('confirmSalmon');await desk('accounts').waitFor()
+    await click('accounts');await p.getByText(testName,{exact:true}).waitFor()
+    await click('disconnect')
+    assert.deepEqual(launches.slice(previousLaunches),['salmonTest.probe','salmonCommunity.connect','salmonTest.connect'])
+    assert.equal(calls.length,previousRequests)
+    await click('settings')
+    for(const wallet of Object.keys(certificates)){
+      await click(wallet==='salmon'?'salmonIdentity':'salmonIdentity:'+wallet)
+      await p.getByText(certificates[wallet],{exact:true}).waitFor()
+      await click('return')
+    }
+    await click('salmonIdentity:salmonTest');await click('clearFingerprint')
+    await desk('salmonIdentity:salmonTest').waitFor()
+    assert.equal(options.salmonTestFingerprint,'')
+    assert.equal(options.salmonFingerprint,fingerprint)
+    assert.equal(options.salmonCommunityFingerprint,certificates.salmonCommunity)
+    console.log('PASS: phone-signed Salmon MWA Test detection, isolated pins, Devnet check, explicit mainnet selection and Community coexistence')
+
+    options.salmonTest=options.salmonCommunity='missing'
     await p.addInitScript(()=>{if(window.Luma)window.Luma.language=()=>JSON.stringify({current:'en',mode:'en'})})
     await start()
     await p.setViewportSize({width:320,height:760})

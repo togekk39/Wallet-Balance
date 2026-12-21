@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {SOL,OSMO,mints,ticket,apiBridge,jupiterLimits} from '../app/src/main/assets/trade-core.js'
-import {Wallets,SolanaMobileWalletAdapter,hotWallets,walletRoute} from '../app/src/main/assets/wallet-session.js'
+import {Wallets,SolanaMobileWalletAdapter,hotWallets,salmonEditions,walletRoute} from '../app/src/main/assets/wallet-session.js'
 import {checkSwapEffects,Jupiter,signSolana} from '../app/src/main/assets/jupiter.js'
 import {base58,base64,ed25519,getTransactionDecoder} from '../app/src/main/assets/vendor/protocol.js'
 
@@ -62,8 +62,45 @@ test('cancelled and timed out grants cannot create late MWA sessions',async()=>{
     assert.deepEqual(calls,['mwa','mwaClear'])
   }
 })
-test('Android only allows direct Solana routes for the two selected wallets',async()=>{
-  assert.deepEqual(Object.keys(hotWallets),['salmon','gem'])
+test('show installed Salmon editions independently and never fall back to another signer',()=>{
+  const options={salmon:'missing',salmonTest:'unverified',salmonCommunity:'missing',gem:'mwa'}
+  assert.deepEqual(salmonEditions(options),['salmonTest'])
+  assert(!walletRoute('salmonTest',options,SOL))
+  options.salmon='mwa'
+  options.salmonCommunity='installed'
+  assert.deepEqual(salmonEditions(options),['salmon','salmonTest','salmonCommunity'])
+  assert(!walletRoute('salmonTest',options,SOL))
+  assert(!walletRoute('salmonCommunity',options,SOL))
+  assert.deepEqual(salmonEditions({salmon:'missing'}),['salmon'])
+})
+test('Devnet probes only return an address, never a signer or mainnet session',async()=>{
+  const calls=[]
+  const wallets=new Wallets(noop)
+  let grant={chain:'solana:devnet',account:base64.encode(key)}
+  const adapter=(kind='salmonTest')=>new SolanaMobileWalletAdapter(kind,{[kind]:'mwa'},async(op,value)=>{
+    if(op==='mwaClear'){calls.push(op);return ''}
+    assert.equal(op,'mwa')
+    assert.deepEqual(JSON.parse(value),{wallet:'salmonTest',method:'probe'})
+    calls.push(op)
+    return JSON.stringify(grant)
+  })
+  const check=adapter()
+  assert.equal(await wallets.connect(check,{probe:true}),owner)
+  assert.equal(check.getAccount(),undefined)
+  assert.deepEqual(check.getCapabilities(),[])
+  assert.equal(wallets.sessions.size,0)
+  await assert.rejects(check.signTransaction(v0()))
+  assert.deepEqual(calls,['mwa','mwaClear'])
+  for(const id of ['salmon','salmonCommunity','gem'])await assert.rejects(wallets.connect(adapter(id),{probe:true}))
+  assert.equal(calls.filter(c=>c==='mwa').length,1)
+  grant.chain=mainnet
+  await assert.rejects(wallets.connect(adapter(),{probe:true}))
+  grant={chain:'solana:devnet',account:base64.encode(new Uint8Array(32))}
+  await assert.rejects(wallets.connect(adapter(),{probe:true}))
+  assert.equal(wallets.sessions.size,0)
+})
+test('Android restricts Solana routes to each explicitly selected wallet package',async()=>{
+  assert.deepEqual(Object.keys(hotWallets),['salmon','salmonTest','salmonCommunity','gem'])
   assert(!walletRoute('other',{other:'mwa'},SOL))
   for(const kind of Object.keys(hotWallets)){
     assert(!walletRoute(kind,{[kind]:'installed'},SOL))

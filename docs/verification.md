@@ -1,5 +1,11 @@
 # 驗證範圍
 
+## 1.10.1 手機自行簽署的 Salmon Wallet
+
+- [Android 原生測試](../tests/native/WalletChecksTest.java)核對官方版、MWA Test 和 Community 的套件名稱、各自儲存的指紋及信任來源。另以模擬的 Android 26／35 套件服務測試只安裝自行簽署的 MWA Test、多版本並存、簽章變更與 MWA 入口不符。
+- [介面測試](../tests/trading-ui.cjs)驗證重新偵測、[已安裝提示](screens/salmon-detected.png)、拒絕錯誤指紋、[儲存正確憑證](screens/salmon-verification.png)後不自動連線、[測試 Devnet](screens/salmon-test.png)與主網授權分開，以及各版本的指紋互不影響。[連線測試](../tests/wallets.test.mjs)確認 Devnet 僅回傳地址，無法用於交易。
+- UTC 與 Asia/Taipei 各通過 441 項 Node 測試。Android Release 建置與直連資源檢查通過。Release lint 回報 0 個錯誤、2 個既有警告。Android 系統及錢包回覆均為模擬，未在實體手機上驗證，也未使用主網資金。
+
 ## 1.10.0 Salmon Wallet Android 直連
 
 - [原生檢查](../tests/native/WalletChecksTest.java)涵蓋指定錢包套件、安裝來源、簽署憑證指紋及 Solana 交易版本。[錢包連線](../tests/wallets.test.mjs)驗證主網、授權、帳戶變更、拒絕與逾時。

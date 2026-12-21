@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <queries>
         <package android:name="io.salmonwallet.app"/>
+        <package android:name="io.github.togekk39.salmonwallet.mwatest"/>
+        <package android:name="io.github.togekk39.salmonwallet"/>
         <package android:name="com.android.vending"/>
         <package android:name="com.solanamobile.dappstore"/>
         <package android:name="com.gemwallet.android"/>
