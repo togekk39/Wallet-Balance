@@ -17,7 +17,7 @@ import {quotePlan,addedQuotes} from './quote-update.js'
 import {stockStream,indexStream,updateStocks,updateIndices} from './stock-stream.js'
 import {stockTokenFeed,routeLifetime} from './stock-tokens.js'
 import {priceTargets,refreshTokens} from './price-router.js'
-import {buildPortfolio, chartHoldings, tokenMovements, receiptExclusions} from './portfolio.js'
+import {buildPortfolio, unheldChange, chartHoldings, tokenMovements, receiptExclusions} from './portfolio.js'
 import {stockQuote,stockIssues,refreshStocks,spreadLimit,quoteAgeDays} from './equities.js'
 import {parseConfig, upsertPortfolio, portableConfig, setHoldingCost} from './config.js'
 import {addAddress,editAddresses,editWalletToken,tokenList,basketChoices,editCurrencies,walletText} from './wallet-forms.js'
@@ -737,7 +737,7 @@ function priceWarnings(){
   sheet(uiText('報價偏離警示'),note(uiText('發行商最高價與最低價之差除以均價，或任一代幣報價相對股價的偏離達 ')+spreadLimit+uiText('% 時提醒。均價仍納入所有有效報價。'))+
     rows.map(a=>actionRow('equity','market',a.symbol,warningText(a),a.id)).join(''))
 }
-function equityRow(a,allocation=false){
+function equityRow(a,allocation=false,showChange=false){
   const holding=privateText(amount(a.qty)+uiText(' 股等值'))
   const value=privateText(money(a.value))
   const weight=a.excluded?uiText('未計入'):privateText(pc(a.actual_pct,false)+' / '+pc(a.target_pct,false))
@@ -748,7 +748,7 @@ function equityRow(a,allocation=false){
     <small>${holding}</small><small class="sourceText">${info}</small>${stockStamp(a)}
     ${a.warning?`<small class="warningText">! ${warningText(a)}</small>`:''}</div>
     <div class="right"><strong>${value}</strong><small>${money(a.price,true)} / ${uiText('股')}</small>
-    <small>${allocation?weight:pct(a.change)}</small></div>${allocation?weightBar(a):''}`,a.id,'asset equity'+(allocation?' weightRow':''))
+    <small>${allocation?weight+(showChange?' · '+pct(a.change):''):pct(a.change)}</small></div>${allocation?weightBar(a):''}`,a.id,'asset equity'+(allocation?' weightRow':''))
 }
 function issuerPrices(a){
   if(!a.issuers.length)return ''
@@ -1423,13 +1423,18 @@ function showAllocation(){
 function changeNote(){
   return (wantsStocks()?uiText('股票漲跌依前收盤價，代幣依 24 小時變化。'):uiText('右側百分比為 24 小時價格變化。'))+uiText('市值變化包含資金進出。')
 }
+function portfolioChange(g){
+  if(known(g.change))return pct(g.change)
+  const estimate=unheldChange(g)
+  return known(estimate)?'≈ '+pct(estimate):pct(null)
+}
 function pies(){
   const g=view().total
   return header(uiText('投資組合'))+viewSwitch()+viewNotice(view().assets)+
     `<section class="composition"><div class="between"><h2>${uiText('資產分布')}</h2>${privacyButton()}</div>
       <strong class="allocationTotal">${privateText(money(g.value))}</strong>${g.partial?uiText('<small>僅計入已報價部位</small>'):''}${allocation(g)}</section>`+
     title(uiText('我的組合'),personal()?btn('basket',icon('plus',17)+uiText('新增'),'','textbtn'):'')+
-    (view().portfolios.map(g=>btn('group',`${ring(g,48)}<div class="stretch"><strong>${esc(g.name)}</strong><small>${g.assets.length} ${uiText('項資產')}${known(g.score)?uiText(' · 平衡 ')+fmt(g.score,1)+'/10':''}</small></div><div class="right"><b>${privateText(money(g.value))}</b><small>${privateText(pct(g.change))}</small></div>${icon('right',16)}`,g.id,'asset portfolioRow')).join('')||emptyView(uiText('建立組合，追蹤多項股票與代幣。'),link('basket',uiText('新增投資組合'))))+
+    (view().portfolios.map(g=>btn('group',`${ring(g,48)}<div class="stretch"><strong>${esc(g.name)}</strong><small>${g.assets.length} ${uiText('項資產')}${known(g.score)?uiText(' · 平衡 ')+fmt(g.score,1)+'/10':''}</small></div><div class="right"><b>${privateText(money(g.value))}</b><small>${privateText(portfolioChange(g))}</small></div>${icon('right',16)}`,g.id,'asset portfolioRow')).join('')||emptyView(uiText('建立組合，追蹤多項股票與代幣。'),link('basket',uiText('新增投資組合'))))+
     note(uiText('跨組合的相同代幣只計入總資產一次。')+changeNote())
 }
 function weightBar(a){
@@ -1439,7 +1444,8 @@ function weightBar(a){
 }
 function overview(g){
   const missing=g.assets.filter(a=>!a.excluded&&incompleteCost(a))
-  const rows=g.assets.map(a=>a.equity?equityRow(a,true):btn('asset',`${mark(a)}<span class="stretch"><strong>${esc(a.symbol)}</strong><small>${privateText(amount(a.qty))} ${uiText('單位')} · ${privateText(money(a.value))}</small></span><b>${a.excluded?uiText('未計入'):privateText(pc(a.actual_pct,false)+' / '+pc(a.target_pct,false))}</b>${weightBar(a)}`,a.id,'asset weightRow')).join('')
+  const showChange=!concealed&&g.assets.every(a=>a.excluded||a.qty===0)
+  const rows=g.assets.map(a=>a.equity?equityRow(a,true,showChange):btn('asset',`${mark(a)}<span class="stretch"><strong>${esc(a.symbol)}</strong><small>${privateText(amount(a.qty))} ${uiText('單位')} · ${privateText(money(a.value))}${showChange?' · '+pct(a.change):''}</small></span><b>${a.excluded?uiText('未計入'):privateText(pc(a.actual_pct,false)+' / '+pc(a.target_pct,false))}</b>${weightBar(a)}`,a.id,'asset weightRow')).join('')
   return header(esc(g.name),true)+graph(g)+viewNotice(g.assets)+
     title(uiText('組合概況'),btn('scoreInfo',icon('info',18),'','quiet',uiText('了解平衡分數')))+
     `<div class="stats">${stat(uiText('總成本')+(g.costPartial?uiText('（部分）'):''),money(g.cost))}${stat(uiText('未實現損益')+(g.pnlPartial?uiText('（部分）'):''),`<span class="${dir(g.pnl)}">${money(g.pnl)}</span>`)}${stat(uiText('平衡分數'),known(g.score)?fmt(g.score,1)+'/10':'—')}</div>`+

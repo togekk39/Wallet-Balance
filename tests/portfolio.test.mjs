@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
-import {buildPortfolio} from '../app/src/main/assets/portfolio.js'
+import {buildPortfolio, unheldChange} from '../app/src/main/assets/portfolio.js'
 import {parseConfig} from '../app/src/main/assets/config.js'
 
 const NOW = Date.UTC(2026, 4, 15)
@@ -290,4 +290,18 @@ test('another issuer cannot cover an inconsistent scaled mint before its first r
     assert.deepEqual(entry.valueSeries.map(p=>p[0]),[t(-1),NOW])
     assert.deepEqual(entry.qtySeries.map(p=>p[0]),[t(-1),NOW])
   }
+})
+
+test('unheld portfolios show indicative changes without creating holding returns', () => {
+  const market = {[a.coingecko]:usd({price:50,change:10}), [b.coingecko]:usd({price:30,change:-6})}
+  const tokens = {a:{...a,target_pct:75},b:{...b,target_pct:25}}
+  const empty = model(tokens, {}, [], market).portfolios[0]
+  assert.equal(unheldChange(empty), 6)
+  assert.equal(empty.change, null)
+  assert.equal(empty.dayPnl, null)
+  assert.equal(unheldChange(model({a,b}, {}, [], market).portfolios[0]), 2)
+  assert.equal(unheldChange(model(tokens, {}, [], {[b.coingecko]:market[b.coingecko]}).portfolios[0]), -6)
+  assert.equal(unheldChange(model(tokens, {}, [], prices).portfolios[0]), null)
+  assert.equal(unheldChange(model(tokens, {a:1}, [], market).portfolios[0]), null)
+  assert.equal(unheldChange(model(tokens, undefined, [], market).portfolios[0]), null)
 })

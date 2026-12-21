@@ -359,6 +359,24 @@ function sumOrNull(assets, key) {
   return number(total)
 }
 
+// Only estimate market movement for confirmed zero balances. Keep it
+// separate from returns and P&L on actual holdings.
+export function unheldChange(group) {
+  const members = group.assets.filter(a => !a.excluded)
+  if (!members.length || members.some(a => a.qty !== 0)) return null
+  const weighted = !group.targetConflict &&
+    members.every(a => known(a.target_pct) && a.target_pct >= 0) &&
+    members.some(a => a.target_pct > 0)
+  let total = 0, sum = 0
+  for (const a of members) {
+    if (!known(a.change)) continue
+    const weight = weighted ? a.target_pct : 1
+    sum += weight * a.change
+    total += weight
+  }
+  return total ? number(sum / total) : null
+}
+
 function group(id, name, members, costs) {
   const included = members.filter(a => !a.excluded)
   const held = included.filter(a => a.qty !== 0)
