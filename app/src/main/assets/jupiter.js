@@ -72,7 +72,7 @@ export async function solStatus(api,id){
   check(typeof id==='string'&&id.length<=88&&base58.decode(id).length===64)
   const [status]=await rpc(api,'getSignatureStatuses',[[id],{searchTransactionHistory:true}])
   if(!['confirmed','finalized'].includes(status?.confirmationStatus))return {pending:true}
-  return {pending:false,failed:status.err!==null}
+  return {pending:false,failed:status.err!==null,slot:status.slot,finalized:status.confirmationStatus==='finalized'}
 }
 export function swapDeadline(expireAt,now=Date.now()){
   const cap=now+20000
@@ -496,9 +496,9 @@ export class Jupiter {
         throw Object.assign(Error(t('送出結果未知，請先查訂單及鏈上紀錄，切勿重複送出。','Unknown result. Check orders and chain before retrying.')),{unknown:true})
       }
       if(res?.status==='Failed')return {id:res.signature||r.requestId,failed:true,chain:SOL}
-      if(res?.status==='Success'&&safeId(res.signature))return {id:res.signature,chain:SOL}
+      if(res?.status==='Success'&&safeId(res.signature))return {id:res.signature,chain:SOL,slot:res.slot}
       if(!uuid(res?.id)||!safeId(res?.txSignature))throw Object.assign(Error(t('結果未知，請先查訂單再操作。','Unknown outcome. Check orders before retrying.')),{unknown:true})
-      return {id:res.txSignature,order:res.id,pending:res.depositConfirmed!==true,chain:SOL}
+      return {id:res.txSignature,order:res.id,pending:res.depositConfirmed!==true,chain:SOL,slot:res.slot}
     }}
   }
   async list(kind,past,page=1){

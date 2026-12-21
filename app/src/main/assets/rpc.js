@@ -125,9 +125,10 @@ async function solanaBalances(config, rpc, owners, options) {
   const uncertain = new Set();
   const rawTotals = new Map();
   const tokenOptions = {...options,rawTotals,hints:balanceHints(options)};
+  const commitment = options.minContextSlot ? {...finalized,minContextSlot:options.minContextSlot} : finalized;
   if (options.audit) Object.assign(options.audit,{recovered:0,lookups:0});
   for (const owner of owners) {
-    const native = await rpc('getBalance', [owner, finalized]);
+    const native = await rpc('getBalance', [owner, commitment]);
     balances['@native'] += quantity(native?.value) / 1e9;
     options.step();
     if (!config.include_spl) continue;
@@ -354,6 +355,7 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
     const current = cursor(source);
     const {before, until} = older ? current.ranges[0] : {until: current.head};
     const params = { ...finalized, limit: pageSize };
+    if (options.minContextSlot) params.minContextSlot = options.minContextSlot;
     if (before) {
       const key = source + ':' + before;
       check(!walked.has(key), '節點重複回傳同一頁交易，已保留進度');

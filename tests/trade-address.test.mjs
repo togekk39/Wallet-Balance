@@ -4,11 +4,35 @@ import {SOL,OSMO} from '../app/src/main/assets/trade-core.js'
 import {base58,bech32} from '../app/src/main/assets/vendor/protocol.js'
 
 globalThis.window={}
-globalThis.document={addEventListener(){}}
+globalThis.document={addEventListener(){},querySelector(){return null}}
 const {TradingDesk}=await import('../app/src/main/assets/trading.js')
 const sol={chain:SOL,account:base58.encode(new Uint8Array(32).fill(7)),name:'Solana',methods:[]}
 const osmo={chain:OSMO,account:bech32.encode('osmo',bech32.toWords(new Uint8Array(20).fill(2))),name:'Osmosis'}
 const copyButtons=desk=>Array.from(desk.render().matchAll(/data-desk="(copy[^"]*)"/g),m=>m[1])
+
+test('a pending sale confirmed after switching tabs refreshes the original chain and signer once',async()=>{
+  const syncs=[],hash='A'.repeat(64)
+  const desk=new TradingDesk({
+    active:()=>false,getAssets:()=>[],onTradeConfirmed:(chain,account)=>syncs.push([chain,account]),
+    api:async()=>({tx_response:{txhash:hash,height:'50',code:0}})
+  })
+  const wallet={...osmo,valid(){}}
+  desk.sessions.set(OSMO,wallet)
+  desk.sessions.set(SOL,sol)
+  desk.reset(OSMO)
+  const send=async()=>({chain:OSMO,id:hash,pending:true})
+  desk.review({tradeAccount:wallet.account,send},wallet,'Sell',[],'sell')
+  await desk.sign()
+  assert.deepEqual(syncs,[])
+  desk.reset(SOL)
+  await desk.action('receipt:0')
+  assert.deepEqual(syncs,[['osmosis',osmo.account]])
+  await desk.action('receipt:0')
+  assert.equal(syncs.length,1)
+  desk.review({send:async()=>({chain:OSMO,id:hash})},wallet,'Cancel',[],'sell')
+  await desk.sign()
+  assert.equal(syncs.length,1)
+})
 
 test('Osmosis deposits copy the displayed recipient regardless of session order and reject stale clicks',async t=>{
   const writes=[]

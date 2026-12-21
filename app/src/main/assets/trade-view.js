@@ -270,7 +270,8 @@ function panel(s){
     const r=s.receipts[0]
     return section(r.status)+note(r.label)+idCard(r.updated?t('訂單編號','Order ID'):t('交易識別碼','Transaction ID'),r.id)+recheck(r,0)+
       (r.order?idCard(t('訂單編號','Order ID'),r.order):'')+
-      note(t('請查驗鏈上紀錄及委託狀態。跨鏈到帳需另外核對，請勿重複送出。持倉可從總覽重新同步。','Verify on-chain status and orders before retrying. Confirm IBC receipt separately. Sync holdings from Overview.'))+
+      note(t('請查驗鏈上紀錄及委託狀態。跨鏈到帳需另外核對，請勿重複送出。','Verify on-chain status and orders before retrying. Confirm IBC receipt separately.'))+
+      (r.tradeAccount&&!r.failed&&!r.pending?note(t('若已追蹤簽署帳戶並記住同步授權，交易確認後會自動同步該鏈。','Once confirmed, trades sync this chain automatically if you track the signing account and have saved sync approval.')):'')+
       main('return',t('返回交易','Back to trading'))
   }
 }

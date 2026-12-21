@@ -23,11 +23,12 @@ const receiptStatus=r=>r.updated?t('已修改委託','Order updated'):r.failed?t
   r.unverified?t('存款已確認，排程待核對','Deposit confirmed, check schedule'):t('已確認','Confirmed')
 
 export class TradingDesk {
-  constructor({active,repaint,getAssets,getPortfolios=()=>[],api=apiBridge(call)}){
+  constructor({active,repaint,getAssets,getPortfolios=()=>[],onTradeConfirmed,api=apiBridge(call)}){
     this.active=active
     this.repaint=repaint
     this.getAssets=getAssets
     this.getPortfolios=getPortfolios
+    this.onTradeConfirmed=onTradeConfirmed
     this.api=jupiterLimits(api)
     this.options={}
     this.generation=0
@@ -372,7 +373,8 @@ export class TradingDesk {
     if(x.input.multiplier)plan.lines.push([t('支付折合顯示單位','Scaled input'),units(x.amount*x.input.multiplier,x.input.d+18)+' '+x.input.symbol])
     if(this.sol&&x.output.multiplier)plan.lines.push([x.output.symbol+t(' 顯示倍率',' display ratio'),units(x.output.multiplier,18)])
     if(['trigger','dca'].includes(f.mode))plan.lines.unshift([t('執行方式','Execution'),t('全額託管，成交價不保證','Custodial deposit, fill price may vary')])
-    this.review(plan,wallet,label,[[x.input.symbol,x.input.id],[x.output.symbol,x.output.id]],f.side)
+    // Only orders carry a trading account. A cancellation also uses the sell button style.
+    this.review({...plan,tradeAccount:wallet.account},wallet,label,[[x.input.symbol,x.input.id],[x.output.symbol,x.output.id]],f.side)
   }
   async prepareFunds(){
     const f=this.f,deposit=f.flow==='deposit',ibc=f.path==='ibc'
@@ -420,9 +422,10 @@ export class TradingDesk {
     if(this.sessions.get(plan.wallet.chain)!==plan.wallet)return
     // A confirmed deposit alone is not evidence of a scheduled DCA order.
     if(plan.leg&&batch.mode==='dca'&&!r.order&&!r.failed)r.unverified=true
-    const receipt={...r,label:nameOf(r.chain)+' · '+plan.label,status:receiptStatus(r)}
+    const receipt={...r,label:nameOf(r.chain)+' · '+plan.label,tradeAccount:plan.tradeAccount}
     this.receipts.unshift(receipt)
     this.receipts.length=Math.min(this.receipts.length,25)
+    this.updateReceipt(receipt)
     if(plan.leg){
       plan.leg.receipt=receipt
       plan.leg.minimum=plan.minimum
@@ -433,6 +436,12 @@ export class TradingDesk {
     if(this.section==='ticket'&&this.sol&&this.f.mode!=='market')this.f.kind=this.f.mode
     this.f.amount=this.f.fundAmount=''
     this.screen='result'
+  }
+  updateReceipt(r){
+    r.status=receiptStatus(r)
+    if(!r.tradeAccount||r.pending||r.failed||r.updated||r.unverified)return
+    const chain=r.chain===SOL?'solana':r.chain===OSMO?'osmosis':null
+    if(chain)this.onTradeConfirmed?.(chain,r.tradeAccount,r.slot,r.finalized)
   }
   async action(id){
     if(this.task||this.wallets.pending&&id!=='return')return
@@ -575,8 +584,9 @@ export class TradingDesk {
         const r=this.receipts[Number(v)]
         check(r?.pending)
         const result=await (r.chain===SOL?solStatus(this.api,r.id):cosmosStatus(this.api,r.chain,r.id))
+        if(!this.receipts.includes(r))return
         Object.assign(r,result)
-        r.status=receiptStatus(r)
+        this.updateReceipt(r)
         if(this.batch)capPurchases(this.batch)
       })
       case 'edit':{

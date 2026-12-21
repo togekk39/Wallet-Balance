@@ -96,7 +96,7 @@ async function trading(token,orders=false,portfolio){
   if(!desk){
     const {TradingDesk}=await import('./trading.js')
     if(!desk)desk=new TradingDesk({
-      active:()=>route().page==='trade',repaint:()=>render(),
+      active:()=>route().page==='trade',repaint:()=>render(),onTradeConfirmed,
       getAssets:()=>personal()?model.assets:[],getPortfolios:()=>personal()?model.portfolios:[]
     })
   }
@@ -173,6 +173,7 @@ function close(){
   if(previousFocus?.isConnected)previousFocus.focus({preventScroll:true})
   previousFocus=null
   sheetAction=null
+  if(tradeSyncs.size)queueMicrotask(flushTradeSyncs)
 }
 function sheet(name,content,ok='',action=null,style=''){
   $('#status').hidden=true
@@ -2375,7 +2376,7 @@ const sourceName={live:'已更新公共清單',cache:'下載失敗，沿用上�
 
 // Fetch before every Solana run, including remembered approvals and retries.
 // Closing the sheet while the GET is pending must not start a wallet query.
-async function approve(only,retry,inspection,{includeOrders=false}={}){
+async function approve(only,retry,inspection,{includeOrders=false,trade}={}){
   if(activeSync)return activeSync.open()
   if(!personal())return start()
   const all=!only
@@ -2402,6 +2403,7 @@ async function approve(only,retry,inspection,{includeOrders=false}={}){
   const plan=syncPlan(cfg,state.approvals,only)
   if(!plan.length)return refreshSheet()
   const jobs=retry?.jobs||plan
+  if(trade)Object.assign(jobs[0],trade)
   const skipped=retry?.skipped||(only?[]:Object.keys(names).filter(k=>cfg[k]?.addresses?.length&&!jobs.some(j=>j.chain===k)))
   if(includeOrders&&only==='osmosis'&&!jobs[0].orders){
     jobs[0].orders=true
@@ -2674,9 +2676,42 @@ function paintDock(jobs,all,count,paused){
   else meter.value=value
 }
 
+// A service already reading balances may have passed the trade's block.
+// Keep one fresh request per chain and recheck the profile when it can run.
+const tradeSyncs=new Map()
+function onTradeConfirmed(chain,account,slot,finalized){
+  if(!personal()||!owners(cfg,chain).includes(account))return
+  const trade=tradeSyncs.get(chain)?.trade||{}
+  if(chain==='solana'){
+    if(!finalized)trade.tradeAt=Date.now()
+    if(typeof slot==='string'&&/^\d+$/.test(slot))slot=Number(slot)
+    if(Number.isSafeInteger(slot)&&slot>(trade.minContextSlot||0))trade.minContextSlot=slot
+  }
+  tradeSyncs.set(chain,{account,trade})
+  flushTradeSyncs()
+}
+function flushTradeSyncs(){
+  if(!tradeSyncs.size||busy||activeSync||!$('#modal').hidden)return
+  const [chain,{account,trade}]=tradeSyncs.entries().next().value
+  tradeSyncs.delete(chain)
+  runAction(()=>{
+    if(!personal()||!owners(cfg,chain).includes(account))return
+    const [job]=syncPlan(cfg,state.approvals,chain)
+    if(!job)return
+    if(job.remembered)return sync([{...job,...trade}],[],false,true)
+    offerTradeSync(chain,trade)
+  })
+}
+// Never use a signing grant as RPC consent or cover the transaction receipt.
+function offerTradeSync(chain,{tradeAt,minContextSlot}){
+  syncResult={label:()=>uiText('同步 ')+names[chain]+' · '+uiText('待確認'),
+    show:()=>runAction(()=>approve(chain,undefined,undefined,{trade:{tradeAt,minContextSlot}}))}
+  showDock(true)
+}
+
 async function sync(jobs,skipped,all,automatic=false){
   if(activeSync)return activeSync.open()
-  const startup=automatic?startupSnapshot():null
+  const startup=automatic&&all?startupSnapshot():null
   const plan={skipped,all,automatic,jobs:jobs.map(job=>({
     ...job,scope:permissionScope(cfg,job.chain,job.endpoint,job.tx,job.orders)
   }))}
@@ -2700,7 +2735,7 @@ function showSavedResult(){
 async function followSync(snapshot,expand=true,startup){
   let {jobs,all,skipped,automatic}=JSON.parse(snapshot.plan)
   // Reattaching to an active service can also precede its first balance save.
-  if(automatic&&startup===undefined)startup=startupSnapshot()
+  if(automatic&&all&&startup===undefined)startup=startupSnapshot()
   const name=names[jobs[0].chain]
   const meter=()=>all?`<div id="progress"><progress id="syncMeter" max="${jobs.length}" value="0" aria-label="${uiText('已完成的鏈')}"></progress><b id="syncCount"></b></div>`:''
   const drawn=new Map()
@@ -2811,12 +2846,16 @@ async function followSync(snapshot,expand=true,startup){
     clearInterval(tick)
     expanded=!!$('#syncLines')
     activeSync=null
+    if(snapshot.paused)tradeSyncs.clear()
+    else if(tradeSyncs.size)queueMicrotask(flushTradeSyncs)
     if(expanded)close()
     clearDock()
     if(route().page!=='trade')render()
   }
   if(!automatic)lazyHistory()
   else if(startup)reconcileStartup(startup).catch(fail)
+  if(automatic&&!all&&jobs[0].needsApproval&&!snapshot.failed&&!snapshot.paused)
+    return offerTradeSync(jobs[0].chain,jobs[0])
   const left=jobs.filter(j=>j.phase!=='done')
   if(!snapshot.failed&&!snapshot.reportFailed&&!left.length&&!skipped.length&&jobs.every(j=>j.remembered&&!j.needsApproval&&!j.warnings.length)){
     if(automatic&&!expanded)return
@@ -3286,6 +3325,7 @@ function onQuoteReturn(){
 function finishAction(){
   busy=false
   if(deferredReturn){deferredReturn=false;onQuoteReturn()}
+  flushTradeSyncs()
 }
 const watchRows=bindWatchRows($('#main'),()=>!busy&&$('#modal').hidden)
 pullToRefresh($('#main'),$('#pull'),

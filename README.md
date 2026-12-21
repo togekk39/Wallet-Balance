@@ -34,6 +34,8 @@ Luma 沿用 wallet-balance 0.9.0 的 YML 結構。用公開地址即可查詢餘
 2. Luma 使用 Solana Mobile Wallet Adapter（MWA）直接請求授權。在 Salmon 核對請求來源、選擇帳戶並核准，回到 Luma 後點右上角的縮寫地址，確認主網和完整地址。第一次請先用空帳戶測試連線。
 3. 選擇組合交易或「單筆」。送出前逐筆核對付款、收款、費用和權限。即使在示範資料畫面，**連結的帳戶仍使用主網資金**。Luma 不要求助記詞、私鑰或錢包密碼。
 
+若簽署帳戶已列入追蹤，買賣確認後會依已記住的授權[自動同步交易所在的鏈](docs/trading.md#交易後同步持倉)。若尚未記住授權，點底部的「同步 Solana · 待確認」即可核對節點和查詢範圍。
+
 <p>
   <img src="docs/screens/wallet-sheet.png" width="30%" alt="連結錢包時檢查 Salmon Wallet 與 Gem Wallet 是否提供 MWA">
   <img src="docs/screens/trade-market.png" width="30%" alt="在 Solana 輸入 150 USDC 買入 NVDAx">
