@@ -64,7 +64,8 @@ function verifyQuote(r,x,owner){
     [t('滑價上限','Max slippage'),r.slippageBps/100+'%'],[t('路由','Route'),r.router||'Jupiter']]
   if(r.feeBps!=null)lines.push([t('路由費率','Route fee'),integer(r.feeBps,0,10000)/100+'%'])
   if(r.priceImpact!=null&&Number.isFinite(+r.priceImpact))lines.push([t('價格影響','Price impact'),Number(r.priceImpact).toFixed(3)+'%'])
-  if(r.rentFeeLamports)lines.push([t('帳戶租金','Rent'),units(integer(r.rentFeeLamports),9)+' SOL'])
+  // For a wallet order the review uses the rent checked against that transaction.
+  if(!owner&&r.rentFeeLamports)lines.push([t('帳戶租金','Rent'),units(integer(r.rentFeeLamports),9)+' SOL'])
   return {r,out,min,lines}
 }
 export async function solStatus(api,id){
@@ -167,40 +168,110 @@ function accountRent(data,code,destination,terms){
   check(rent<=10000000n)
   return rent
 }
+
+// Jupiter can estimate the rent of a 165-byte SPL account even when the
+// receiving Token-2022 account needs more space. Only consider a direct ATA
+// create for this signer and output mint. A v0 lookup may hide the address
+// in the message, so also require the derived address in the simulated CPI.
+async function outputRentAccount(tx,owner,slot,mint){
+  const {staticAccounts:keys,instructions}=getCompiledTransactionMessageDecoder().decode(tx.messageBytes)
+  const program=tokenPrograms[1],address=await ata(owner,mint,program)
+  const expected=[owner,address,owner,mint,tokenSystem,program]
+  for(const [index,ins] of instructions.entries()){
+    const indices=ins.accountIndices||[]
+    if(keys[ins.programAddressIndex]!==associated||indices[0]!==slot||indices[2]!==slot)continue
+    if(ins.data?.length&&(ins.data.length!==1||ins.data[0]>1))continue
+    if(expected.every((key,i)=>indices[i]>=keys.length||keys[indices[i]]===key))
+      return {index,indices,keys,expected}
+  }
+}
+
+function outputRent(sim,account){
+  const {index,indices,keys,expected}=account
+  const [owner,address,,mint,,program]=expected,accountIndex=indices[1]
+  const group=sim.innerInstructions.find(g=>g.index===index)
+  const create=group?.instructions.find(ix=>ix.programId===tokenSystem&&ix.parsed?.type==='createAccount')
+  // An idempotent create can be a no-op. An estimate alone must not
+  // authorize a SOL debit when the receiving account already exists.
+  if(!create)return 0n
+  const {writable=[],readonly=[]}=sim.loadedAddresses||{}
+  const resolved=keys.concat(writable,readonly)
+  const info=create.parsed.info
+  check(Array.isArray(writable)&&Array.isArray(readonly)&&expected.every((key,i)=>resolved[indices[i]]===key)&&
+    create.stackHeight===2&&info?.source===owner&&info.newAccount===address&&info.owner===program&&
+    Number.isSafeInteger(info.space)&&info.space>=165&&info.space<=1024&&
+    Number.isSafeInteger(info.lamports)&&info.lamports>0&&info.lamports<=20000000&&
+    sim.preBalances[accountIndex]===0&&sim.postBalances[accountIndex]===info.lamports&&
+    sim.postTokenBalances.some(row=>row.accountIndex===accountIndex&&row.owner===owner&&row.mint===mint&&row.programId===program),
+    t('無法核對新代幣帳戶或租金，已停止簽署。','Could not verify the new token account or rent. Signing stopped.'))
+  return BigInt(info.lamports)
+}
+
+function checkTokenInstruction(parsed,owner){
+  // Both SPL programs encode a batch as a flat list of parsed instructions.
+  // A batch must never make an otherwise forbidden instruction acceptable.
+  const failed=t('代幣指令含額外授權或無法核對，已停止簽署。','Extra approval or unverified token instruction. Signing stopped.')
+  const items=parsed?.type==='batch'?parsed.info?.instructions:[parsed]
+  check(Array.isArray(items)&&items.length>0,failed)
+  for(const item of items){
+    const {type,info}=item||{}
+    check(info&&typeof info==='object'&&!Array.isArray(info)&&
+      ['transfer','transferChecked','transferCheckedWithFee','syncNative','closeAccount',
+        'initializeImmutableOwner','getAccountDataSize','initializeAccount','initializeAccount2','initializeAccount3',
+        'mintTo','mintToChecked','burn','burnChecked'].includes(type),failed)
+    if(type==='closeAccount'){
+      check(solKey(info.destination)&&solKey(info.owner??info.authority??info.multisigOwner),failed)
+      if(info.owner===owner||info.authority===owner||info.multisigOwner===owner)check(info.destination===owner,failed)
+    }
+  }
+}
+
 // Validate the current simulated balance changes, including routed instructions
 // and v0 lookup tables. Never broadcast from RPC. Fail closed on incomplete data.
-export function checkSwapEffects(sim,owner,slot,x,minimum,fee,rent){
-  const failed=t('無法核對模擬結果、金額或額外授權，已停止簽署。','Could not verify simulation, amounts or permissions. Signing stopped.')
+export function checkSwapEffects(sim,owner,slot,x,minimum,fee,quotedRent,rentAccount){
+  const failed=t('Solana 節點未提供完整的模擬資料，已停止簽署。','Incomplete Solana simulation data. Signing stopped.')
+  if(sim?.err!=null){
+    if(sim.err==='BlockhashNotFound')throw Error(t('交易區塊已過期，請重新預覽。','Blockhash expired. Preview again.'))
+    if(sim.err==='InsufficientFundsForFee'||sim.err.InsufficientFundsForRent)
+      throw Error(t('SOL 不足以支付網路費或帳戶租金，已停止簽署。','Insufficient SOL for fees or rent. Signing stopped.'))
+    throw Error(t('Solana 交易模擬失敗，請確認餘額並重新預覽。','Solana simulation failed. Check balances and preview again.'))
+  }
   check(sim?.err===null&&Array.isArray(sim.preTokenBalances)&&Array.isArray(sim.postTokenBalances)&&
-    Array.isArray(sim.innerInstructions)&&(sim.fee==null||sim.fee===fee),failed)
+    Array.isArray(sim.preBalances)&&Array.isArray(sim.postBalances)&&Array.isArray(sim.innerInstructions),failed)
+  check(sim.fee==null||sim.fee===fee,t('模擬網路費與預覽不符，請重新預覽。','Simulated fee differs from review. Preview again.'))
   for(const group of sim.innerInstructions){
+    check(Array.isArray(group?.instructions),failed)
     for(const ix of group.instructions){
-      if(tokenPrograms.includes(ix.programId)){
-        const {type,info}=ix.parsed||{}
-        check(['transfer','transferChecked','transferCheckedWithFee','syncNative','closeAccount',
-          'initializeImmutableOwner','getAccountDataSize','initializeAccount','initializeAccount2','initializeAccount3',
-          'mintTo','mintToChecked','burn','burnChecked'].includes(type),failed)
-        if(type==='closeAccount'&&(info?.owner===owner||info?.authority===owner))check(info.destination===owner,failed)
-      }
+      check(solKey(ix?.programId),failed)
+      if(tokenPrograms.includes(ix.programId))checkTokenInstruction(ix.parsed,owner)
       if(ix.programId===tokenSystem&&ix.parsed?.info?.source===owner)
-        check(['transfer','createAccount','createAccountWithSeed'].includes(ix.parsed.type),failed)
+        check(['transfer','createAccount','createAccountWithSeed'].includes(ix.parsed.type),
+          t('無法核對 SOL 帳戶指令，已停止簽署。','Unverified SOL account instruction. Signing stopped.'))
     }
   }
   const delta=new Map()
   for(const [list,sign] of [[sim.preTokenBalances,-1n],[sim.postTokenBalances,1n]]){
     for(const row of list){
-      check(solKey(row.owner)&&solKey(row.mint)&&/^\d+$/.test(row.uiTokenAmount?.amount),failed)
+      check(solKey(row?.owner)&&solKey(row.mint)&&typeof row.uiTokenAmount?.amount==='string'&&/^\d+$/.test(row.uiTokenAmount.amount),failed)
       if(row.owner===owner)delta.set(row.mint,(delta.get(row.mint)||0n)+sign*BigInt(row.uiTokenAmount.amount))
     }
   }
-  for(const [mint,amount] of delta)if(mint!==x.input.id)check(amount>=0n,failed)
-  const before=sim.preBalances?.[slot],after=sim.postBalances?.[slot]
-  check(Number.isSafeInteger(before)&&Number.isSafeInteger(after),failed)
+  for(const [mint,amount] of delta)if(mint!==x.input.id)check(amount>=0n,
+    t('模擬發現其他代幣被扣款，已停止簽署。','Simulation debits another token. Signing stopped.'))
+  const before=sim.preBalances[slot],after=sim.postBalances[slot]
+  check(Number.isSafeInteger(before)&&before>=0&&Number.isSafeInteger(after)&&after>=0,failed)
   const sol=BigInt(after)-BigInt(before)+BigInt(slot===0?fee:0)
-  if(x.input.id===SOL_MINT)check(sol<=-x.amount&&sol>=-x.amount-rent&&(delta.get(SOL_MINT)||0n)>=0n,failed)
-  else check(delta.get(x.input.id)===-x.amount&&sol>=-rent,failed)
-  if(x.output.id===SOL_MINT)check(sol>=minimum,failed)
-  else check(delta.get(x.output.id)>=minimum,failed)
+  const rent=rentAccount?outputRent(sim,rentAccount):quotedRent
+  const native=x.input.id===SOL_MINT
+  if(native)check((delta.get(SOL_MINT)||0n)>=0n,
+    t('這筆交易會減少錢包中原有的 WSOL，已停止簽署。','This swap would reduce your existing WSOL balance. Signing stopped.'))
+  check(native?sol<=-x.amount:delta.get(x.input.id)===-x.amount,
+    t('模擬支付數量與委託不符，已停止簽署。','Simulated input differs from the order. Signing stopped.'))
+  check(sol>=-(native?x.amount:0n)-rent,
+    t('模擬扣除的 SOL 超過支付金額、網路費與帳戶租金，已停止簽署。','SOL debit exceeds the payment, fee and rent. Signing stopped.'))
+  check((x.output.id===SOL_MINT?sol:delta.get(x.output.id))>=minimum,
+    t('模擬收到的數量低於最低收款量，請重新預覽。','Simulated proceeds below the minimum. Preview again.'))
+  return rent
 }
 
 // Check the signing slot, lamport transfers, SPL authority operations and V1 terms locally.
@@ -382,12 +453,21 @@ export class Jupiter {
     const tx=getTransactionDecoder().decode(base64.decode(transaction))
     const slot=await inspectSolana(tx,wallet.account,{...terms,lines})
     const readFee=()=>rpc(api,'getFeeForMessage',[base64.encode(tx.messageBytes),{commitment:'processed'}])
-    const fee=await readFee()
+    const simulate=()=>rpc(api,'simulateTransaction',[transaction,{encoding:'base64',sigVerify:false,
+      replaceRecentBlockhash:false,commitment:'processed',innerInstructions:true}])
+    const market=terms.x?.mode==='market'
+    const quotedRent=market&&(!r.rentFeePayer||r.rentFeePayer===owner)?BigInt(integer(r.rentFeeLamports??0,0,20000000)):0n
+    const rentAccount=quotedRent>0n&&terms.x.output.id!==SOL_MINT?
+      await outputRentAccount(tx,owner,slot,terms.x.output.id):undefined
+    const [fee,preview]=await Promise.all([readFee(),rentAccount&&simulate()])
     check(Number.isSafeInteger(fee)&&fee>=0,t('區塊已過期或無法核對費用。','Expired blockhash or fee unavailable.'))
+    const effects=sim=>checkSwapEffects(sim,owner,slot,terms.x,terms.minimum,fee,quotedRent,rentAccount)
+    const rent=rentAccount?effects(preview):quotedRent
+    if(rent)lines.push([t('帳戶租金上限','Maximum account rent'),units(rent,9)+' SOL'])
     lines.push([t('本帳戶網路費（另計租金）','Your network fee, excl. rent'),units(slot===0?fee:0,9)+' SOL'])
-    const market=terms.x?.mode==='market',till=market?swapDeadline(r.expireAt):Date.now()+60000
+    const till=market?swapDeadline(r.expireAt):Date.now()+60000
     const snapshot=()=>JSON.stringify([r.inputMint,r.outputMint,r.inAmount,r.outAmount,r.otherAmountThreshold,
-      r.slippageBps,r.rentFeeLamports,r.lastValidBlockHeight,r.expireAt,terms.x?.bps])
+      r.slippageBps,r.rentFeeLamports,r.rentFeePayer,r.lastValidBlockHeight,r.expireAt,terms.x?.bps])
     const expected=snapshot()
     let used=false
     return {lines,till,minimum:terms.minimum,async send(){
@@ -398,12 +478,10 @@ export class Jupiter {
       check(wallet.account===owner&&(!wallet.chain||wallet.chain===SOL)&&r.transaction===transaction&&requestId===r.requestId)
       const costs=readFee()
       if(market){
-        const simulation=rpc(api,'simulateTransaction',[transaction,{encoding:'base64',sigVerify:false,
-          replaceRecentBlockhash:false,commitment:'processed',innerInstructions:true}])
-        const [current,sim]=await Promise.all([costs,simulation])
-        check(current===fee&&expected===snapshot())
-        check(verifyQuote(r,terms.x,owner).min===terms.minimum)
-        checkSwapEffects(sim,owner,slot,terms.x,terms.minimum,fee,BigInt(integer(r.rentFeeLamports??0,0,20000000)))
+        const [current,sim]=await Promise.all([costs,simulate()])
+        check(current===fee,t('網路費已變更，請重新預覽。','Network fee changed. Preview again.'))
+        check(expected===snapshot()&&verifyQuote(r,terms.x,owner).min===terms.minimum)
+        check(effects(sim)===rent,t('帳戶租金已變更，請重新預覽。','Account rent changed. Preview again.'))
       }else check(await costs===fee)
       wallet.valid()
       expired(till)

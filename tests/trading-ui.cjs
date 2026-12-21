@@ -38,7 +38,7 @@ async function run(){
     const [,usdc,,jup,wbtc,nvda,nvdaOn]=mints
     const balances=new Map([[usdc.id,500000000n],[wbtc.id,100000000n],[jup.id,20000000n]])
     const fills=[],deposits=[],signatures=[]
-    let swap
+    let swap,extraApproval=false
     const spl='TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
     globalThis.isSecureContext=true // Solana Kit browser build, for the Node fixture only
     const [source]=await getProgramDerivedAddress({programAddress:'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
@@ -58,10 +58,14 @@ async function run(){
       if(service==='solana'){
         if(b.method==='simulateTransaction'){
           assert.equal(b.params[1].sigVerify,false)
+          assert.equal(b.params[1].innerInstructions,true)
           const balance=(mint,amount)=>({owner,mint,uiTokenAmount:{amount}})
           assert.equal(b.params[0],swap.transaction)
+          const instructions=[{type:'transfer',info:{source,destination:deposit,authority:owner,amount:swap.inAmount}}]
+          if(extraApproval)instructions.push({type:'approve',info:{owner,delegate:deposit}})
           return {id:1,result:{value:{err:null,preBalances:[12000],postBalances:[7000],
-            preTokenBalances:[balance(swap.inputMint,swap.inAmount)],postTokenBalances:[balance(swap.outputMint,swap.outAmount)],innerInstructions:[]}}}
+            preTokenBalances:[balance(swap.inputMint,swap.inAmount)],postTokenBalances:[balance(swap.outputMint,swap.outAmount)],
+            innerInstructions:[{index:0,instructions:[{programId:spl,parsed:{type:'batch',info:{instructions}}}]}]}}}
         }
         if(b.method==='getSignatureStatuses'){
           assert.deepEqual(b.params[0],[depositSignature])
@@ -367,6 +371,12 @@ async function run(){
     assert.equal(broadcasts,0)
     await shot('trade-review')
     await click('return');assert.equal(broadcasts,0)
+    extraApproval=true
+    await click('preview');await click('sign')
+    await p.locator('.deskError').filter({hasText:'額外授權'}).waitFor()
+    assert.deepEqual(signatures,[])
+    assert.equal(broadcasts,0)
+    extraApproval=false
     await click('preview');await click('sign')
     await p.getByText('test-transaction').waitFor()
     assert.equal(broadcasts,1)
