@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {customQuote,editListMembers,hasStockToken,newList,searchWatch,updateMemberships,watchlist,watchQuote,watchSettings,watchTargets} from '../app/src/main/assets/watchlist.js'
+import {customQuote,editListMembers,newList,searchWatch,updateMemberships,watchlist,watchQuote,watchSettings,watchTargets} from '../app/src/main/assets/watchlist.js'
 import {directory,marketName} from '../app/src/main/assets/market-directory.js'
 import {quotePlan,runQuoteUpdate} from '../app/src/main/assets/quote-update.js'
 import {demo} from '../app/src/main/assets/demo.js'
@@ -13,18 +13,6 @@ const wallet=[
   {id:'arbitrum:@native',chain:'arbitrum',mint:'@native',symbol:'ETH',coingecko:'ethereum',qty:0},
   {id:'solana:unknown',chain:'solana',mint:'unknown',symbol:'unknown',qty:2}
 ]
-
-test('stock badges include both local directories and configured tokens without changing quote targets',()=>{
-  for(const ticker of ['AAF','AVB','brk.b']){
-    const stock=customQuote('stock',ticker)
-    assert.equal(hasStockToken(stock),true,ticker)
-    assert.deepEqual(watchTargets([stock]).candidates,[])
-  }
-  assert.equal(hasStockToken(customQuote('stock','ZZZZZZ')),false)
-  const token={...wallet[1],instrument:{ticker:'ZZZZZZ',issuer:'Custom'}}
-  assert.equal(hasStockToken(watchlist([token]).catalog.stock.get('stock:ZZZZZZ')),true)
-  assert.equal(hasStockToken({...token,symbol:'NVDA'}),false)
-})
 
 test('multi-list additions append missing items once without changing the active list or sibling mode',()=>{
   const first={...newList([],'Tech'),stock:['stock:AMD','stock:NVDA'],token:['coin:solana']}

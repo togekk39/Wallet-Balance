@@ -7,7 +7,7 @@ import {bookView} from './order-book-view.js'
 import {pullToRefresh} from './pull.js'
 import {portals,bulletinFeed,isStockNews} from './bulletins.js'
 import {benchmarks,indexFeed} from './indices.js'
-import {companies,customQuote,editListMembers,hasStockToken,newList,searchWatch,updateMemberships,watchlist,watchQuote,watchSettings,watchTargets,liquidityTargets} from './watchlist.js'
+import {companies,customQuote,editListMembers,newList,searchWatch,updateMemberships,watchlist,watchQuote,watchSettings,watchTargets,liquidityTargets} from './watchlist.js'
 import {marketName} from './market-directory.js'
 import {liquidityInbox,mergeLiquidityReads} from './liquidity.js'
 import {bell,notificationPage,liquidityDetail} from './liquidity-view.js'
@@ -16,6 +16,7 @@ import {bindWatchRows} from './watch-rows.js'
 import {call} from './bridge.js'
 import {quotePlan,addedQuotes} from './quote-update.js'
 import {stockStream,indexStream,updateStocks,updateIndices} from './stock-stream.js'
+import {hasStockMint} from './stock-identity.js'
 import {stockTokenFeed,routeLifetime} from './stock-tokens.js'
 import {priceTargets,refreshTokens} from './price-router.js'
 import {buildPortfolio, unheldChange, chartHoldings, tokenMovements, receiptExclusions, trackedInstrument} from './portfolio.js'
@@ -166,6 +167,7 @@ function close(){
   if($('#modal').hidden)return
   $('#modal').hidden=true
   $('#modal').innerHTML=''
+  if(visibleBadges.size)scheduleBadges()
   document.body.classList.remove('locked')
   for(const el of [$('#main'),$('nav'),$('#syncDock'),$('#quoteDock')])el.removeAttribute('inert')
   if(previousFocus?.isConnected)previousFocus.focus({preventScroll:true})
@@ -183,6 +185,7 @@ function sheet(name,content,ok='',action=null,style=''){
     <div class="body">${content}</div><p id="error" role="alert" hidden></p>
     ${ok?btn('ok',esc(ok),'','primary') : ''}</section>`
   $('#modal').hidden=false
+  if(visibleBadges.size)scheduleBadges()
   $('#modal .sheet').focus({preventScroll:true})
 }
 const canDismissSheet=()=>!busy||!!$('.destinations')
@@ -597,17 +600,14 @@ function company(a){
   return typeof name==='string'?name:''
 }
 function stockTokenBadge(a){
-  if(!hasStockToken(a))return ''
-  const label=esc(uiText('股票代幣'))
-  return `<span class="stockTokenBadge" role="img" aria-label="${label}" title="${label}">${icon('coins',16)}</span>`
+  if(!a.equity||!chainMode()||!hasStockMint(a.symbol))return ''
+  return `<stock-badge data-ticker="${esc(a.symbol)}"></stock-badge>`
 }
 function listSymbol(a){
   const badge=stockTokenBadge(a),symbol=esc(a.symbol)
   return badge?`<span class="tokenizedTicker"><span>${symbol}</span>${badge}</span>`:symbol
 }
-function missingTokenAverage(a){
-  return hasStockToken(a)?uiText('代幣均價')+' · '+uiText('尚無報價'):uiText('尚無可合併的股票代幣')
-}
+const missingTokenAverage=()=>uiText('代幣均價')+' · '+uiText('尚無報價')
 function row(a,context='holdings'){
   const preview=context==='home',market=context==='market'
   const unit=preview?(a.equity?uiText('股等值'):uiText('枚')):esc(a.symbol)
@@ -618,7 +618,7 @@ function row(a,context='holdings'){
   const flags=preview?[a.excluded?uiText('未計入'):'',a.source==='fallback'?uiText('暫用均價'):'',
     a.equity&&a.source!=='stock'&&a.time&&Date.now()-a.time>15*60000?uiText('快取'):'',a.warning?warningText(a):''].filter(Boolean).join(' · '):''
   const quoteNote=market&&a.equity?(a.source==='fallback'?uiText('暫用代幣均價')+' · 24h':
-    !state.equityLive&&!a.members.length?missingTokenAverage(a):''):''
+    !state.equityLive&&!a.members.length?missingTokenAverage():''):''
   const prices=preview&&!known(a.value)&&!a.series.length?icon('right',17):
     spark(series.length>1?series:slice(a.series,30),a.change)+
     `<div class="right"><strong>${details}</strong><small>${pct(a.change)}</small></div>`
@@ -791,10 +791,58 @@ let tokenExpiry
 const tokenText=walletText
 const tokenTitle=()=>tokenText('可交易股票代幣','可交易股票代币','Tradable stock tokens')
 const liquidityLabel=()=>tokenText('流動性','流动性','Liquidity')+' (USD)'
+// Observe the rendered rows, including search results, sheets and recycled
+// watch rows. Never replace a button while the user is pressing or dragging it.
+const visibleBadges=new Set()
+let badgeTimer,badgeDue
+function scheduleBadges(delay=150){
+  // Streaming quotes can rebuild the rows every 250 ms. Keep the earlier wake.
+  const due=Date.now()+delay
+  if(badgeTimer&&badgeDue<=due)return
+  clearTimeout(badgeTimer)
+  badgeDue=due
+  badgeTimer=setTimeout(checkBadges,delay)
+}
+const badgeObserver=new IntersectionObserver(entries=>{
+  for(const {target,isIntersecting} of entries){
+    if(isIntersecting&&target.isConnected){
+      visibleBadges.add(target)
+      target.paint()
+    }else visibleBadges.delete(target)
+  }
+  scheduleBadges()
+})
+customElements.define('stock-badge',class extends HTMLElement{
+  connectedCallback(){
+    this.paint()
+    badgeObserver.observe(this)
+  }
+  disconnectedCallback(){
+    badgeObserver.unobserve(this)
+    if(visibleBadges.delete(this))scheduleBadges()
+  }
+  paint(){
+    const show=chainMode()&&navigator.onLine!==false&&stockTokens.view(this.dataset.ticker)?.rows.length>0
+    if(show===!!this.firstChild)return
+    const label=esc(tokenTitle())
+    this.innerHTML=show?`<span class="stockTokenBadge" role="img" aria-label="${label}" title="${label}">${icon('coins',16)}</span>`:''
+  }
+})
+function checkBadges(){
+  badgeTimer=null
+  if($('#stockTokens')||!chainMode()||document.hidden||navigator.onLine===false||window.Luma?.quoteReturnPending?.())return
+  const tickers=new Set()
+  for(const badge of visibleBadges){
+    badge.paint()
+    if(!badge.closest('[inert]'))tickers.add(badge.dataset.ticker)
+  }
+  const delay=stockTokens.checkList(tickers)
+  if(tickers.size)scheduleBadges(Math.max(0,delay))
+}
 const tokenBasis=()=>tokenText(
-  '股票詳情頁僅列出 mint 與發行商相符、通過 Jupiter 驗證且有流動性的代幣。以 1 USDC 試算買入及賣回，實際成交條件可能改變。',
-  '股票详情页仅列出 mint 与发行商相符、通过 Jupiter 验证且有流动性的代币。以 1 USDC 试算买入及卖回，实际成交条件可能变化。',
-  'Stock details show only liquid, Jupiter-verified tokens with a matching issuer and mint. Both directions are quoted using 1 USDC. Execution terms can change.')
+  'App 會向 Jupiter 查詢清單中可見的股票和個股詳情。只有 mint 與發行商相符、通過驗證、有流動性且以 1 USDC 試算買入及賣回都成功的代幣，才會顯示在詳情並標記於清單。實際成交條件可能改變。',
+  'App 会向 Jupiter 查询列表中可见的股票和个股详情。只有 mint 与发行商相符、通过验证、有流动性且以 1 USDC 试算买入及卖回都成功的代币，才会显示在详情并标记于列表。实际成交条件可能变化。',
+  'Visible stocks in lists and stock details are checked for liquid, Jupiter-verified tokens with a matching issuer and mint. Both directions are quoted using 1 USDC. Execution terms can change.')
 const usdValue=value=>value<.01?'<0.01':fmt(value)
 function tokenPanel(ticker){
   const section=title(tokenTitle())
@@ -827,7 +875,11 @@ function tradableTokens(a){
 function paintStockTokens(){
   clearTimeout(tokenExpiry)
   const panel=$('#stockTokens')
-  if(!panel)return
+  if(!panel){
+    for(const badge of visibleBadges)badge.paint()
+    if(visibleBadges.size)scheduleBadges()
+    return
+  }
   const ticker=panel.dataset.ticker
   panel.innerHTML=tokenPanel(ticker)
   const market=stockTokens.view(ticker)
@@ -839,13 +891,17 @@ function paintStockTokens(){
 }
 function refreshStockTokens(force=false){
   const panel=$('#stockTokens')
-  if(!panel||!chainMode()||document.hidden||navigator.onLine===false||window.Luma?.quoteReturnPending?.()){
-    clearTimeout(tokenExpiry)
-    stockTokens.stop()
-    if(panel&&!document.hidden)paintStockTokens()
+  if(!chainMode()||document.hidden||navigator.onLine===false||window.Luma?.quoteReturnPending?.()){
+    clearTimeout(badgeTimer)
+    badgeTimer=null
+    if(!chainMode()||navigator.onLine===false)stockTokens.stop()
+    else stockTokens.cancel()
+    if(!document.hidden&&(panel||visibleBadges.size))paintStockTokens()
     return
   }
+  if(!panel){clearTimeout(tokenExpiry);return scheduleBadges()}
   stockTokens.refresh(panel.dataset.ticker,force)
+  paintStockTokens()
 }
 window.addEventListener('offline',()=>refreshStockTokens())
 window.addEventListener('online',()=>refreshStockTokens())
@@ -862,7 +918,7 @@ function stockTokenInfo(mint){
 function equityHint(a){
   const hint=a.source==='fallback'?uiText('未取得近期股價或匯率，暫用代幣均價。'):
     a.source==='stock'?personal()?uiText('使用 Yahoo Finance 最近成交價，行情可能延遲。'):uiText('此頁使用模擬股價。'):
-    !a.issuers.length&&!state.equityLive?missingTokenAverage(a):
+    !a.issuers.length&&!state.equityLive?missingTokenAverage():
     a.source==='average'?uiText('採各發行商可用報價的算術平均。'):uiText('目前沒有可用報價。')
   return (a.warning?`<div class="priceAlert" role="status"><b>!</b><span>${warningText(a)}</span></div>`:'')+note(hint)
 }
@@ -3216,7 +3272,8 @@ function onQuoteReturn(){
       if($('#stockTokens'))refreshStockTokens()
     }
   }
-  if($('#stockTokens')&&!stockTokens.view($('#stockTokens').dataset.ticker))paintStockTokens()
+  if(!$('#stockTokens'))scheduleBadges()
+  else if(!stockTokens.view($('#stockTokens').dataset.ticker))paintStockTokens()
 }
 function finishAction(){
   busy=false
