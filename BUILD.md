@@ -136,4 +136,6 @@ Gradle 建置與簽署在不同的執行器上進行。簽署工作結束後會�
 
 ## 更新股票代幣地址
 
+投資組合搜尋與流動性通知共用 `app/src/main/assets/vendor/stock-tokens.js`。下載 [CoinGecko 平台名錄](https://api.coingecko.com/api/v3/coins/list?include_platform=true) 後，執行 `node scripts/stock-tokens.mjs <本機 JSON 路徑>`。核對變更的股票代號、發行商、鏈上地址與 CoinGecko ID，再執行 `node --test tests/basket-tokens.test.mjs tests/liquidity.test.mjs`。
+
 下載 [Jupiter 已驗證清單](https://api.jup.ag/tokens/v2/tag?query=verified) 後，執行 `node scripts/index-stock-tokens.mjs <本機 JSON 路徑>` 產生原生端的 `app/src/main/assets/stock-mints.json` 與前端共用的 `vendor/stock-mints.js`。若只需從現有 JSON 重建前端索引，執行 `node scripts/stock-module.mjs`。發行商的權限地址和代號規則在產生腳本中。發布前檢查新增、移除及更換的 mint，執行 `node --test tests/stock-tokens.test.mjs tests/basket-assets.test.mjs` 及 `tests/native/run.sh`（設定 `ANDROID_JSON_JAR` 指向 Android 相容的 org.json JAR）。股票詳情頁的「可交易股票代幣」只查詢已收錄的地址，交易頁的代幣搜尋結果不會改寫這份清單。

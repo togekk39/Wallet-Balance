@@ -238,15 +238,6 @@ textarea{font:14px/1.5 monospace;overflow-wrap:anywhere}
 @media(min-width:500px){.basket{padding:18px}.rail{gap:16px}.big{font-size:46px}.basket strong{font-size:16px}.basket b{font-size:19px}.asset{min-height:80px}.stats b{font-size:17px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 
-.rule{background:var(--panel);padding:4px 12px;border-radius:16px;margin:8px 0 14px;overflow:hidden}
-.rule label{margin:8px 0 12px;color:var(--secondary);font-size:13px;min-width:0}
-.rule .fields{display:flex;gap:10px;align-items:flex-end}
-.rule .fields label:first-child{flex:1.2}
-.ruleTarget{flex:1;min-width:0}
-.ruleTarget button{font-size:13px;font-weight:550;color:var(--blue);margin-bottom:10px;min-height:42px}
-.ruleWarning{display:block;margin-bottom:10px;color:var(--red)}
-.rule .iconbtn{margin-bottom:14px;color:var(--red)}
-.rule label:not(.search) input:not([type=checkbox]){background:var(--bg);padding:8px;font-size:15px}
 select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);border-radius:12px;background:var(--bg);padding:12px;font:inherit;color:inherit}
 .themeChoice{width:100%;justify-content:flex-start;gap:16px;padding:12px 4px;font-weight:550}
 .themeChoice svg{color:var(--blue)}
@@ -736,7 +727,6 @@ header .pickAction svg{width:40px;height:40px;padding:9px}
 .walletForm summary svg{flex:none;color:var(--muted)}
 .walletForm details[open] summary svg{transform:rotate(180deg)}
 .walletForm details[open] summary{color:var(--blue)}
-.walletForm .rule summary{min-height:40px;color:var(--secondary);font-size:13px}
 .walletForm details label:first-of-type{margin-top:0}
 .walletForm .scope{display:block;margin-top:14px;color:var(--blue);font-size:14px}
 .walletForm .fieldPair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:end}
@@ -759,6 +749,45 @@ header .pickAction svg{width:40px;height:40px;padding:9px}
 .addressRow textarea{margin:4px 0;resize:none;flex:1}
 .addressRow button{background:var(--loss);border-radius:50%}
 .walletForm [aria-invalid=true]{outline:2px solid var(--red)!important;outline-offset:-2px}
+.basketForm{height:92%}
+.basketForm .body{position:relative;flex:1;scroll-padding-top:62px}
+.basketForm .body>label{margin-bottom:8px}
+.portfolioSearchBar{display:flex;align-items:center;gap:10px;position:sticky;top:0;z-index:1;background:var(--bg);padding:5px 0 8px}
+.portfolioSearchBar .search{flex:1;min-width:0;margin:0}
+.portfolioSearchBar .search button{flex:none}
+.basketResult{width:100%;min-height:64px;gap:12px;padding:9px 0;text-align:start}
+.basketResult+.basketResult{border-top:1px solid var(--line)}
+.basketResult .mark{width:36px;height:36px}
+.basketResult .issuer{font-size:13px;color:var(--secondary);margin-inline-start:3px}
+.basketResult small{display:flex;gap:8px;margin-top:3px}
+.basketResult small span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.basketResult small bdi{flex:none}
+.basketResult .pickAction{display:grid;place-items:center}
+.basketResult[aria-pressed=true] .pickAction svg{background:var(--accent);color:white;stroke-width:2.4}
+.basketResult[aria-pressed=true]{cursor:default}
+.basketForm #basketMore{width:100%;min-height:44px}
+.basketForm .ruleHeading{border-top:1px solid var(--line);padding-top:16px;margin:6px 0 10px;gap:4px}
+#ruleCount{color:var(--blue)}
+.rule{background:var(--panel);padding:6px 8px;padding-inline-start:14px;border-radius:16px;margin:8px 0}
+.rule label{margin:8px 0 12px;color:var(--secondary);font-size:13px;min-width:0}
+.rule label:not(.search) input:not([type=checkbox]){background:var(--bg);padding:8px;font-size:15px}
+.rule .fields,.rule .fields label{display:flex;align-items:center;gap:6px}
+.rule .fields label{margin:0;direction:ltr}
+.rule .fields label input.weight:not([type=checkbox]){width:68px;text-align:center;margin:0}
+.ruleTarget{min-width:0}
+.ruleTarget button{color:var(--blue);font-size:13px;min-height:42px}
+.ruleWarning{display:block;margin:6px;color:var(--red)}
+.ruleInfo{flex:1;text-align:start;min-height:54px}
+.ruleInfo svg{color:var(--muted)}
+.ruleInfo[aria-expanded=true] svg{transform:rotate(180deg)}
+.ruleInfo small{margin-top:2px;direction:ltr}
+.ruleInputs{padding-inline-end:6px;border-top:1px solid var(--line)}
+@media(max-width:370px){
+ .basketResult{gap:9px}
+ .portfolioSearchBar .search input::placeholder{font-size:14px}
+ .portfolioSearchBar .search{padding:0 10px;gap:6px}
+ .rule .fields{gap:3px}
+}
 #geckoSuggestion button{margin-bottom:12px}
 .tokenRow strong{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 .tokenRow .mark{width:36px;height:36px}

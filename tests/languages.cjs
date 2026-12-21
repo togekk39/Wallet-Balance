@@ -164,6 +164,12 @@ async function run(){
       await walletFits(action)
       await click('close')
     }
+    await click('walletGroups')
+    await page.fill('#basketSearch','NVDA')
+    await page.locator('.basketResult').first().click()
+    await page.locator('.ruleInfo').click()
+    await walletFits('portfolio search')
+    await click('close')
     await click('languages')
     assert.equal(await page.locator('.localeRow.chosen').count(),1)
     console.log('PASS',code)
