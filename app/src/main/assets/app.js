@@ -18,10 +18,10 @@ import {quotePlan,addedQuotes} from './quote-update.js'
 import {stockStream,indexStream,updateStocks,updateIndices} from './stock-stream.js'
 import {stockTokenFeed,routeLifetime} from './stock-tokens.js'
 import {priceTargets,refreshTokens} from './price-router.js'
-import {buildPortfolio, unheldChange, chartHoldings, tokenMovements, receiptExclusions, trackedInstrument} from './portfolio.js'
+import {buildPortfolio, unheldChange, chartHoldings, tokenMovements, receiptExclusions} from './portfolio.js'
 import {stockQuote,stockIssues,refreshStocks,spreadLimit,quoteAgeDays} from './equities.js'
 import {parseConfig, upsertPortfolio, portableConfig, setHoldingCost} from './config.js'
-import {addAddress,editAddresses,editWalletToken,tokenList,basketChoices,editCurrencies,walletText} from './wallet-forms.js'
+import {addAddress,editAddresses,editWalletToken,tokenList,editPortfolio,editCurrencies,walletText} from './wallet-forms.js'
 import {quoteTokens, getQuote, refreshHistory, backfillHistory, historyDepth, mergePriceFile, canonicalId, compareEnabled, setCompareEnabled} from './quotes.js'
 import {cliBalances, cliCosts, mergeTransactions, transactionPayment} from './chain.js'
 import {solKey,watchedMints} from './spl.js'
@@ -2076,7 +2076,7 @@ function render(enter=false){
   }
 }
 
-async function setRaw(raw,replacing=false,{backups=state.solanaNodes,solanaAuto=state.solanaAuto??null,currency}={}){
+async function setRaw(raw,replacing=false,{backups=state.solanaNodes,solanaAuto=state.solanaAuto??null,currency,toPie=false}={}){
   if(activeSync)throw Error(uiText('正在同步，請先暫停再修改錢包資料'))
   const next=parseConfig(raw)
   const patch=replacing?empty(raw):{raw,review:null,solanaAuto,solanaNodes:solanaBackups(next.solana?.endpoint,backups)}
@@ -2115,6 +2115,10 @@ async function setRaw(raw,replacing=false,{backups=state.solanaNodes,solanaAuto=
     derive()
     if(replacing)desk?.disconnect()
     await allowPrices()
+    if(toPie){
+      navigate('pie','',true)
+      return notify(uiText('已儲存投資組合'))
+    }
     if(route().page==='tokens'||route().page==='asset'&&asset(route().id)){
       close()
       render()
@@ -3750,7 +3754,6 @@ async function action(key,id){
       return sheet(uiText('投資組合'),actionRow('basket','plus',uiText('新增投資組合'))+
         cfg.solana.portfolios.map((p,i)=>actionRow('basket','pen',p.name,Object.keys(p.tokens).length+' '+uiText('項資產'),'p'+i)).join(''))
     case 'basket':return editBasket(id)
-    case 'appendRule':return addRule()
     case 'raw':
       sheet(uiText('編輯 YML'),'<textarea id="yaml" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>'+note(uiText('可修改代幣、權重和手動成本。儲存前會檢查格式。')),uiText('檢查並儲存'),()=>setRaw($('#yaml').value),'source')
       $('#yaml').value=state.raw
@@ -3805,7 +3808,6 @@ document.addEventListener('click',async e=>{
   if(key==='quoteShow')return window.showQuotes()
   if(key==='quoteHide')return call('syncHide').catch(fail)
   if(key==='quoteCancel')return stopQuotes().catch(fail)
-  if(key==='dropRule'){button.closest('.rule').remove();return syncRuleTargets()}
   if(activeSync){
     if(key==='cancel')return call('syncPause',activeSync.id).catch(fail)
     if(key==='syncHide')return call('syncHide').catch(fail)
@@ -3876,117 +3878,6 @@ init()
 // the on-chain holding or transaction history.
 function editBasket(id){
   const index=id===''?-1:Number(id.slice(1))
-  const current=cfg.solana.portfolios[index]
-  const reusable=basketChoices(model.assets)
-  const picker=`<label>${uiText('加入既有代幣')}<select id="reuse"><option value="">${uiText('選擇代幣')}</option>${reusable.map((a,i)=>`<option value="${i}">${esc(a.symbol)} · ${esc(short(a.mint))}</option>`).join('')}</select></label>`
-  sheet(index<0?uiText('新增投資組合'):uiText('編輯投資組合'),`<label>${uiText('組合名稱')}<input id="basketName" value="${esc(current?.name)}" placeholder="${uiText('例如，科技龍頭')}"></label>
-    <div id="rules" data-index="${index}"></div>${picker}${btn('appendRule',icon('plus',18)+uiText('手動新增代幣'),'','soft')}`+
-    note(uiText('目標比重可留空。移除成分只改變這個組合。匯出時會保留未修改的其他欄位。')),uiText('儲存組合'),async()=>{
-    const tokens=Object.create(null)
-    for(const el of document.querySelectorAll('.rule')){
-      const mint=el.querySelector('.mint').value.trim()
-      const symbol=el.querySelector('.symbol').value.trim()
-      const coingecko=el.querySelector('.gecko').value.trim()
-      const target=el.dataset.target.trim()
-      if(el.querySelector('.weight[aria-invalid]')){
-        el.querySelector('.weight').focus()
-        throw Error(targetConflict())
-      }
-      const reject=(field,message)=>{
-        if(field==='mint'||field==='gecko')el.querySelector('details').open=true
-        el.querySelector('.'+field).focus()
-        throw Error(uiText(message))
-      }
-      if(!symbol)reject('symbol','請填寫代幣代號')
-      if(!canonicalId(coingecko))reject('gecko','請填入有效的 CoinGecko ID')
-      if(!mint||/\s/.test(mint)||['__proto__','prototype','constructor','@native','portfolio'].includes(mint)||tokens[mint]||
-        !reusable.some(a=>a.mint===mint)&&!solKey(mint))reject('mint','代幣重複或 Mint 格式有誤')
-      if(cfg.solana.addresses.includes(mint))reject('mint',walletText('這是你的錢包地址，請改填代幣地址。','这是你的钱包地址，请填写代币地址。','This is a wallet address. Enter the token address.'))
-      if(target&&(!/^\d+(\.\d+)?$/.test(target)||+target>100))reject('weight','目標比重請填 0 到 100')
-      tokens[mint]={symbol,coingecko,...(target!==''?{target_pct:+target}:{})}
-    }
-    if(!Object.keys(tokens).length)throw Error(uiText('請加入至少一種代幣'))
-    const name=$('#basketName').value.trim()
-    if(!name)throw Error(uiText('請輸入組合名稱'))
-    const raw=upsertPortfolio(state.raw,index,name,tokens)
-    if(route().page==='wallet')return setRaw(raw)
-    await save({raw,approvals:validApprovals(withNodes(parseConfig(raw),state),state.approvals)},false)
-    derive()
-    navigate('pie','',true)
-    notify(uiText('已儲存投資組合'))
-  },'walletForm')
-  if(current)for(const [mint,rule] of Object.entries(current.tokens))addRule({...rule,mint},true)
-  syncRuleTargets()
-  $('#reuse').onchange=e=>{
-    if(!e.target.value)return
-    const selected=reusable[Number(e.target.value)]
-    e.target.value=''
-    const found=[...document.querySelectorAll('#rules .rule')].find(el=>el.querySelector('.mint').value.trim()===selected.mint)
-    const row=found||addRule(selected)
-    row.scrollIntoView({block:'nearest'})
-    row.querySelector('.ruleTarget :is(input,button)').focus()
-  }
+  editPortfolio({sheet,cfg,index,assets:model.assets,targetConflict,
+    save:(name,tokens)=>setRaw(upsertPortfolio(state.raw,index,name,tokens),false,{toPie:route().page!=='wallet'})})
 }
-// Recompute membership from current inputs, keeping draft values on each row
-// so removing the first issuer transfers the target to the next one.
-function syncRuleTargets(added){
-  const rules=$('#rules'),portfolio=cfg.solana.portfolios[rules.dataset.index]
-  const groups=new Map()
-  for(const node of rules.querySelectorAll('.rule')){
-    const mint=node.querySelector('.mint').value.trim()
-    const rule={...cfg.solana.tokens?.[mint],...portfolio?.tokens[mint],
-      symbol:node.querySelector('.symbol').value.trim(),coingecko:node.querySelector('.gecko').value.trim()}
-    const ticker=!rule.exclude_from_subtotal_and_total&&trackedInstrument(mint,rule)?.ticker
-    const key=ticker||node
-    if(!groups.has(key))groups.set(key,[])
-    const rows=groups.get(key)
-    if(node===added&&rows.length)node.dataset.target=''
-    rows.push(node)
-  }
-  for(const [key,rows] of groups){
-    const shared=rows.length>1
-    const values=new Set(rows.map(row=>row.dataset.target).filter(Boolean))
-    const conflict=values.size>1
-    const value=conflict?'':[...values][0]||''
-    const label=(shared?esc(key):uiText('目標'))+' %'
-    const slot=rows[0].querySelector('.ruleTarget')
-    slot.innerHTML=`<label>${label}<input class="weight" placeholder="${uiText('選填')}" inputmode="decimal" value="${esc(value)}"></label>`
-    const field=slot.querySelector('.weight'),warning=rows[0].querySelector('.ruleWarning')
-    const update=()=>{
-      for(const row of rows)row.dataset.target=field.value.trim()
-      field.removeAttribute('aria-invalid')
-      warning.hidden=true
-    }
-    if(conflict){
-      field.setAttribute('aria-invalid','true')
-      warning.textContent=[...values].map(v=>v+'%').join(' / ')+' · '+targetConflict()
-      warning.hidden=false
-    }else update()
-    field.oninput=()=>{update();$('#error').hidden=true}
-    for(const row of rows.slice(1)){
-      const other=row.querySelector('.ruleTarget')
-      other.innerHTML=`<button type="button">${walletText('共用','共用','Shared')} · ${esc(key)}</button>`
-      other.querySelector('button').onclick=()=>field.focus()
-      row.querySelector('.ruleWarning').hidden=true
-    }
-  }
-}
-function addRule(a={},loading=false){
-  const node=document.createElement('div')
-  node.className='rule'
-  node.dataset.target=a.target_pct??''
-  node.innerHTML=`<div class="fields">
-    <label>${uiText('代號')}<input class="symbol" placeholder="NVDAx" value="${esc(a.symbol)}"></label>
-    <div class="ruleTarget"></div>
-    ${ib('dropRule','delete',uiText('移除成分'))}</div>
-    <small class="ruleWarning" hidden></small>
-    <details ${a.mint?'':'open'}><summary>${a.mint?esc(short(a.mint)):'Solana Mint · CoinGecko ID'}${icon('down',16)}</summary>
-    <label>Solana Mint<input class="mint" autocapitalize="off" spellcheck="false" placeholder="${uiText('代幣鑄造地址')}" value="${esc(a.mint)}"></label>
-    <label>CoinGecko ID<input class="gecko" autocapitalize="off" spellcheck="false" placeholder="nvidia-xstock" value="${esc(a.coingecko)}"></label></details>`
-  $('#rules').appendChild(node)
-  node.oninput=e=>{if(!e.target.matches('.weight'))syncRuleTargets()}
-  if(!loading)syncRuleTargets(node)
-  if(!a.mint)node.scrollIntoView({block:'nearest'})
-  return node
-}
-

@@ -4,7 +4,7 @@ import {editConfig, editToken} from './config.js'
 import {trackedInstrument} from './portfolio.js'
 import {addressChains, secureEndpoint} from './rpc.js'
 import {automaticSolana} from './solana-directory.js'
-import {stable} from './chain.js'
+import {solanaPresets,basketCatalog} from './basket-tokens.js'
 import {canonicalId, tokenSymbols} from './quotes.js'
 import {cosmosDenoms, denomGecko, evmId} from './price-assets.js'
 import {solKey} from './spl.js'
@@ -166,12 +166,7 @@ export function editAddresses({sheet,chain,cfg,names,raw,nodes,save}){
 // Use only exact chain identifiers from the bundled registry, CLI sample
 // and recorded Jupiter assets. Symbols alone are never pricing identities.
 const presets={
-  solana:[
-    [stable.USDC,'USDC','usd-coin'],[stable.USDT,'USDT','tether'],
-    ['Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh','NVDAx','nvidia-xstock'],
-    ['gEGtLTPNQ7jcg25zTetkbmF7teoDLcrfTnQfmn2ondo','NVDAon','nvidia-ondo-tokenized-stock'],
-    ['Xs3oZwbHvqis4NYcf4YKWmEia2eC84wSiVrcYcTqpH8','SPCXx','spacex-xstocks']
-  ],
+  solana:solanaPresets,
   ethereum:[['0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48','USDC','usd-coin',6]],
   arbitrum:[['0xaf88d065e77c8cC2239327C5EDb3A432268e5831','USDC','usd-coin',6]],
   osmosis:Object.values(cosmosDenoms).filter(denomGecko).map(id=>[id,osmosisSymbols[id],denomGecko(id),osmosisDecimals[id]])
@@ -179,13 +174,6 @@ const presets={
 function lookup(chain,mint){
   if(chain==='osmosis'&&Object.prototype.hasOwnProperty.call(osmosisSymbols,mint))return [mint,osmosisSymbols[mint],denomGecko(mint),osmosisDecimals[mint]]
   return presets[chain]?.find(([id])=>keyOf(chain,mint)===keyOf(chain,id))
-}
-export function basketChoices(assets){
-  const choices=assets.filter(a=>a.chain==='solana'&&a.mint!=='@native'&&a.coingecko)
-  for(const [mint,symbol,coingecko] of presets.solana){
-    if(!choices.some(a=>a.mint===mint))choices.push({mint,symbol,coingecko})
-  }
-  return choices
 }
 export function tokenList(cfg,assets,names){
   const entries=[],seen=new Set()
@@ -466,4 +454,227 @@ export function editCurrencies({sheet,units,builtInUnits,cur,raw,save}){
   input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();add()}}
   $('#addUnit').onclick=add
   render(cur)
+}
+
+const shortMint=mint=>mint.length>16?mint.slice(0,6)+'…'+mint.slice(-5):mint
+function basketResult(a){
+  const issuer=a.instrument?.issuer,name=a.name
+  return `<button type="button" class="basketResult" value="${esc(a.mint)}">
+    ${mark(a,false)}<span class="stretch">
+      <strong dir="auto">${esc(a.symbol)}</strong>${issuer?' <span class="issuer">'+esc(issuer)+'</span>':''}
+      <small>${name!==a.symbol?'<span dir="auto">'+esc(name)+'</span>':''}<bdi>${esc(shortMint(a.mint))}</bdi></small>
+    </span><span class="pickAction" role="img"></span></button>`
+}
+
+// Recompute membership from current inputs, keeping draft values on each row
+// so removing the first issuer transfers the target to the next one.
+function syncRuleTargets(rules,cfg,portfolio,targetConflict){
+  const groups=new Map()
+  for(const node of rules.querySelectorAll('.rule')){
+    const mint=node.querySelector('.mint').value.trim()
+    const rule={...cfg.solana.tokens?.[mint],...portfolio?.tokens[mint],
+      symbol:node.querySelector('.symbol').value.trim(),coingecko:node.querySelector('.gecko').value.trim()}
+    const ticker=!rule.exclude_from_subtotal_and_total&&trackedInstrument(mint,rule)?.ticker
+    const key=ticker||node
+    if(!groups.has(key))groups.set(key,[])
+    const rows=groups.get(key)
+    rows.push(node)
+  }
+  for(const [key,rows] of groups){
+    const shared=rows.length>1
+    const values=new Set(rows.map(row=>row.dataset.target).filter(Boolean))
+    const conflict=values.size>1
+    const value=conflict?'':[...values][0]||''
+    const label=shared?esc(key):esc(rows[0].querySelector('.ruleInfo strong').textContent)
+    const slot=rows[0].querySelector('.ruleTarget')
+    slot.innerHTML=`<label><input class="weight" aria-label="${label} · ${uiText('目標')} %" placeholder="—" inputmode="decimal" value="${esc(value)}">%</label>`
+    const field=slot.querySelector('.weight'),warning=rows[0].querySelector('.ruleWarning')
+    const update=()=>{
+      for(const row of rows)row.dataset.target=field.value.trim()
+      field.removeAttribute('aria-invalid')
+      delete field.dataset.conflict
+      warning.hidden=true
+    }
+    if(conflict){
+      field.dataset.conflict='true'
+      field.setAttribute('aria-invalid','true')
+      warning.textContent=[...values].map(v=>v+'%').join(' / ')+' · '+targetConflict()
+      warning.hidden=false
+    }else update()
+    field.oninput=()=>{update();$('#error').hidden=true}
+    for(const row of rows.slice(1)){
+      const other=row.querySelector('.ruleTarget')
+      other.innerHTML=`<button type="button">${t('共用','共用','Shared')} · ${esc(key)}</button>`
+      other.querySelector('button').onclick=()=>field.focus()
+      row.querySelector('.ruleWarning').hidden=true
+    }
+  }
+}
+function expandRule(node,open){
+  node.querySelector('.ruleInputs').hidden=!open
+  node.querySelector('.ruleInfo').setAttribute('aria-expanded',open)
+}
+function addRule(rows,a={}){
+  const node=document.createElement('div')
+  node.className='rule'
+  node.dataset.target=a.target_pct??''
+  const input=(key,label,value,placeholder)=>
+    `<label>${label}<input class="${key}" ${off} value="${esc(value)}" placeholder="${esc(placeholder)}"></label>`
+  node.innerHTML=`<div class="fields">
+    <button type="button" class="ruleInfo"><span class="stretch"><strong dir="auto"></strong><small></small></span>${icon('down',16)}</button>
+    <div class="ruleTarget"></div>
+    <button type="button" class="iconbtn neg">${icon('delete',18)}</button></div>
+    <small class="ruleWarning" hidden></small>
+    <div class="ruleInputs">
+      ${input('symbol',uiText('代號'),a.symbol,'NVDAx')}
+      ${input('mint','Solana Mint',a.mint,uiText('代幣鑄造地址'))}
+      ${input('gecko','CoinGecko ID',a.coingecko,'nvidia-xstock')}
+    </div>`
+  const info=node.querySelector('.ruleInfo'),inputs=node.querySelector('.ruleInputs')
+  function describe(){
+    const symbol=node.querySelector('.symbol').value.trim()||uiText('手動新增代幣')
+    const mint=node.querySelector('.mint').value.trim()
+    info.querySelector('strong').textContent=symbol
+    info.querySelector('small').textContent=shortMint(mint)||'Solana Mint'
+    node.querySelector('.iconbtn').setAttribute('aria-label',uiText('移除成分')+' · '+symbol)
+  }
+  info.onclick=()=>{
+    expandRule(node,inputs.hidden)
+    node.scrollIntoView({block:'nearest'})
+  }
+  inputs.oninput=describe
+  expandRule(node,!a.mint)
+  describe()
+  rows.append(node)
+  return node
+}
+
+function readRules(rows,choices,addresses,targetConflict){
+  const tokens=Object.create(null)
+  for(const el of rows.children){
+    const value=key=>el.querySelector('.'+key).value.trim()
+    const mint=value('mint'),symbol=value('symbol'),coingecko=value('gecko'),target=el.dataset.target.trim()
+    const conflict=el.querySelector('.weight[data-conflict]')
+    if(conflict)invalid(conflict,targetConflict())
+    const reject=(key,message)=>{
+      if(key!=='weight')expandRule(el,true)
+      invalid(el.querySelector('.'+key)||el.querySelector('.ruleTarget button'),message)
+    }
+    if(!symbol)reject('symbol',uiText('請填寫代幣代號'))
+    if(!canonicalId(coingecko))reject('gecko',uiText('請填入有效的 CoinGecko ID'))
+    if(!mint||/\s/.test(mint)||['__proto__','prototype','constructor','@native','portfolio'].includes(mint)||tokens[mint]||
+      !choices.has(mint)&&!solKey(mint))reject('mint',uiText('代幣重複或 Mint 格式有誤'))
+    if(addresses.includes(mint))reject('mint',t('這是你的錢包地址，請改填代幣地址。','这是你的钱包地址，请填写代币地址。','This is a wallet address. Enter the token address.'))
+    if(target&&(!/^\d+(\.\d+)?$/.test(target)||+target>100))reject('weight',uiText('目標比重請填 0 到 100'))
+    tokens[mint]={symbol,coingecko,...(target!==''?{target_pct:+target}:{})}
+  }
+  if(!Object.keys(tokens).length)invalid($('#basketSearch'),uiText('請加入至少一種代幣'))
+  return tokens
+}
+
+export function editPortfolio({sheet,cfg,index,assets,save,targetConflict}){
+  const current=cfg.solana.portfolios[index],{choices,search}=basketCatalog(assets)
+  const placeholder=t('搜尋股票代號、公司或代幣','搜索股票代码、公司或代币',uiText('搜尋股票、代幣或發行商'))
+  const copy=watchText()
+  sheet(index<0?uiText('新增投資組合'):uiText('編輯投資組合'),
+    field('basketName',uiText('組合名稱'),current?.name,uiText('例如，科技龍頭'))+
+    `<div class="between" id="basketHeading"><b>Solana ${uiText('代幣')}</b>${button('appendRule',icon('plus',16)+uiText('手動新增代幣'))}</div>
+    <div class="portfolioSearchBar">
+      <div class="search">${icon('search',20)}
+        <input type="search" id="basketSearch" ${off} aria-label="${placeholder}" placeholder="${placeholder}" enterkeyhint="search">
+        <button type="button" id="clearBasketSearch" aria-label="${uiText('清除搜尋')}" hidden>${icon('searchClear',19)}</button>
+      </div>${button('basketLess',uiText('收合'))}
+    </div>
+    <div id="basketResults"></div>
+    <div class="between" id="basketEmpty" hidden>${hint(uiText('找不到符合的')+' Solana '+uiText('代幣'))}</div>
+    ${button('basketMore','')}
+    <div class="between ruleHeading"><b role="status">${copy.added} <span id="ruleCount"></span></b>
+      <small>${uiText('目標')} % · ${optional()}</small></div>
+    <div id="rules"></div>`+
+    hint(uiText('目標比重可留空。移除成分只改變這個組合。匯出時會保留未修改的其他欄位。')),
+    uiText('儲存組合'),()=>{
+      const name=get('basketName')
+      if(!name)invalid($('#basketName'),uiText('請輸入組合名稱'))
+      return save(name,readRules(rows,choices,cfg.solana.addresses,targetConflict))
+    },'walletForm basketForm')
+  const rows=$('#rules'),fieldSearch=$('#basketSearch'),results=$('#basketResults')
+  const clear=$('#clearBasketSearch'),more=$('#basketMore'),less=$('#basketLess')
+  const body=$('.body'),tools=$('.portfolioSearchBar'),empty=$('#basketEmpty'),manual=$('#appendRule')
+  for(const [mint,rule] of Object.entries(current?.tokens||{}))addRule(rows,{...rule,mint})
+
+  const syncTargets=()=>syncRuleTargets(rows,cfg,current,targetConflict)
+  syncTargets()
+
+  // The form owns the draft. Searching and paging never replace typed inputs.
+  function selection(){
+    const selected=new Set([...rows.querySelectorAll('.mint')].map(el=>el.value.trim()))
+    $('#ruleCount').textContent=rows.childElementCount
+    for(const b of results.querySelectorAll('button')){
+      const added=selected.has(b.value)
+      if(b.getAttribute('aria-pressed')===String(added))continue
+      b.setAttribute('aria-pressed',added)
+      b.setAttribute('aria-disabled',added)
+      const action=b.querySelector('.pickAction')
+      action.innerHTML=icon(added?'check':'plus',20)
+      action.setAttribute('aria-label',added?copy.added:copy.add)
+    }
+  }
+  let matches,limit
+  function render(reset=true){
+    if(reset){
+      // Leave room for existing positions until the user searches or browses.
+      limit=!fieldSearch.value.trim()&&rows.childElementCount?0:4
+      matches=search(fieldSearch.value)
+    }
+    clear.hidden=!fieldSearch.value
+    less.hidden=limit<=4
+    more.hidden=limit>=matches.length
+    more.innerHTML=uiText(limit?'顯示更多':'選擇代幣')+icon('down',16)
+    results.innerHTML=matches.slice(0,limit).map(basketResult).join('')
+    empty.hidden=matches.length>0
+    const heading=empty.hidden?$('#basketHeading'):empty
+    if(manual.parentNode!==heading)heading.append(manual)
+    selection()
+    if(reset){
+      // A phone keyboard can leave space for just the search and two results.
+      const top=results.offsetTop-tools.offsetHeight
+      const bottom=results.offsetTop+(empty.hidden?results:empty).offsetHeight
+      body.scrollTop=fieldSearch.value&&bottom>body.clientHeight?top:Math.min(body.scrollTop,top)
+    }
+  }
+  results.onclick=e=>{
+    const b=e.target.closest('button')
+    if(!b||b.getAttribute('aria-disabled')==='true')return
+    clearError()
+    addRule(rows,choices.get(b.value))
+    syncTargets()
+    selection()
+  }
+  fieldSearch.oninput=()=>render()
+  fieldSearch.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)fieldSearch.blur()}
+  clear.onclick=()=>{fieldSearch.value='';render();fieldSearch.focus()}
+  more.onclick=()=>{limit+=20;render(false)}
+  less.onclick=()=>render()
+  manual.onclick=()=>{
+    clearError()
+    const row=addRule(rows)
+    syncTargets()
+    selection()
+    row.querySelector('.symbol').focus()
+    row.scrollIntoView({block:'nearest'})
+  }
+  rows.onclick=e=>{
+    const drop=e.target.closest('.iconbtn')
+    if(!drop)return
+    clearError()
+    drop.closest('.rule').remove()
+    syncTargets()
+    selection()
+  }
+  body.oninput=e=>{
+    clearError()
+    if(e.target.closest('.ruleInputs'))syncTargets()
+    if(e.target.classList.contains('mint'))selection()
+  }
+  render()
 }

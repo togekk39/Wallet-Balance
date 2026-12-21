@@ -13,17 +13,25 @@ const aliases={
 }
 const fold=s=>s.toLowerCase().replace(/['’]/g,'').replace(/[.-]/g,' ')||s
 const indexes={}
-export function directory(mode){
-  if(!indexes[mode]){
-    const index=new Map()
-    for(const row of mode==='stock'?stocks():tokens()){
-      const key=row[0],symbol=mode==='stock'?key:row[1],name=row[row.length-1]
-      index.set(key,{symbol,name,code:fold(symbol),title:fold(name),id:fold(key),
-        alias:aliases[key]?.toLowerCase()})
-    }
-    indexes[mode]=index
+// Small pickers only need to index the listings they can actually offer.
+// Keep that subset local to the picker, even when the full index is cached.
+export function directory(mode,keys){
+  const full=indexes[mode]
+  if(full&&!keys)return full
+  const index=new Map()
+  if(full){
+    for(const key of keys)if(full.has(key))index.set(key,full.get(key))
+    return index
   }
-  return indexes[mode]
+  for(const row of mode==='stock'?stocks():tokens()){
+    const key=row[0]
+    if(keys&&!keys.has(key))continue
+    const symbol=mode==='stock'?key:row[1],name=row[row.length-1]
+    index.set(key,{symbol,name,code:fold(symbol),title:fold(name),id:fold(key),
+      alias:aliases[key]?.toLowerCase()})
+  }
+  if(!keys)indexes[mode]=index
+  return index
 }
 export const marketName=a=>a.equity?directory('stock').get(a.symbol)?.name:
   directory('token').get(canonicalId(a.coingecko))?.name
@@ -31,16 +39,16 @@ export const marketName=a=>a.equity?directory('stock').get(a.symbol)?.name:
 // Price ticks can repaint the board several times for the same query. Cache
 // only the last public matches per mode, never the wallet or its selection.
 const last={}
-export function findListings(mode,term){
+export function findListings(mode,term,subset){
   const q=fold(term)
-  if(last[mode]?.q===q)return last[mode].hits
+  if(!subset&&last[mode]?.q===q)return last[mode].hits
   const hits=new Map()
-  for(const [key,{code,title,id,alias}] of directory(mode)){
+  for(const [key,{code,title,id,alias}] of subset||directory(mode)){
     if(mode==='stock'&&code===q)hits.set(key,0)
     else if(code===q||id===q||title===q||alias?.split(' ').includes(q))hits.set(key,1)
     else if(code.startsWith(q)||title.startsWith(q)||id.startsWith(q))hits.set(key,2)
     else if(title.includes(q)||code.includes(q)||id.includes(q)||alias?.includes(q))hits.set(key,3)
   }
-  last[mode]={q,hits}
+  if(!subset)last[mode]={q,hits}
   return hits
 }
