@@ -597,6 +597,10 @@ function company(a){
   return typeof name==='string'?name:''
 }
 function row(a,context='holdings'){
+  return btn(a.publicQuote?'watch':a.equity?'equity':'asset',mark(a)+rowContent(a,context),
+    a.id,'asset quoteRow'+(a.equity?' equity':''))
+}
+function rowContent(a,context){
   const preview=context==='home',market=context==='market'
   const unit=preview?(a.equity?uiText('股等值'):uiText('枚')):esc(a.symbol)
   const desc=market?esc(watchDescription(a)):
@@ -610,9 +614,9 @@ function row(a,context='holdings'){
   const prices=preview&&!known(a.value)&&!a.series.length?icon('right',17):
     spark(series.length>1?series:slice(a.series,30),a.change)+
     `<div class="right"><strong>${details}</strong><small>${pct(a.change)}</small></div>`
-  return btn(a.publicQuote?'watch':a.equity?'equity':'asset',`${mark(a)}<div class="stretch"><strong>${esc(a.symbol)}</strong>
+  return `<div class="stretch"><strong>${esc(a.symbol)}</strong>
     ${preview&&!known(a.qty)?'':`<small>${desc}</small>`}${preview||market?stockStamp(a):''}${flags||quoteNote?`<small class="warningText">${flags||quoteNote}</small>`:''}</div>
-    ${prices}`,a.id,'asset quoteRow'+(a.equity?' equity':''))
+    ${prices}`
 }
 function sourceLabel(a){
   return ({stock:personal()?uiText('股票報價'):uiText('示範股價'),average:uiText('代幣均價'),fallback:uiText('暫用代幣均價'),none:uiText('尚無報價')})[a.source]
@@ -3248,6 +3252,19 @@ function lazyHistory(){
     if(relevant()&&!updating()&&!customWindow())loadPrices().catch(fail)
   },indexScreen()?100:200)
 }
+// Only user actions change watchlist membership or search results. Keep each
+// logo connected so a quote refresh never restarts lazy image loading.
+const paintedQuotes=new WeakMap()
+function paintMarketQuotes(){
+  for(const button of document.querySelectorAll('#results .quoteRow')){
+    const html=rowContent(watchItem(button.dataset.id),'market')
+    if(paintedQuotes.get(button)===html)continue
+    const logo=button.querySelector('.mark')
+    while(logo.nextSibling)logo.nextSibling.remove()
+    logo.insertAdjacentHTML('afterend',html)
+    paintedQuotes.set(button,html)
+  }
+}
 function renderMarket(){
   // A background quote update must not replace the active order form.
   if(route().page==='trade')return
@@ -3256,7 +3273,7 @@ function renderMarket(){
   if(route().page==='market'){
     if(touchingBoard){route().repaint=true;return}
     if(watchRows.active)return
-    $('#results').innerHTML=marketRows()
+    paintMarketQuotes()
     paintIndices()
     return
   }
