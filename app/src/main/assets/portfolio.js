@@ -322,8 +322,8 @@ function combinedHistory(assets) {
   return series
 }
 
-// Only allocation and scoring combine equivalent stock instruments. Keeping
-// each mint in group.assets preserves independent prices and transactions.
+// Allocation, scoring and zero-balance estimates share the same grouping.
+// Keep each mint in group.assets for independent prices and transactions.
 function weights(assets, total) {
   const rows = new Map()
   let targetConflict = false
@@ -361,17 +361,20 @@ function sumOrNull(assets, key) {
 
 // Only estimate market movement for confirmed zero balances. Keep it
 // separate from returns and P&L on actual holdings.
-export function unheldChange(group) {
-  const members = group.assets.filter(a => !a.excluded)
-  if (!members.length || members.some(a => a.qty !== 0)) return null
-  const weighted = !group.targetConflict &&
-    members.every(a => known(a.target_pct) && a.target_pct >= 0) &&
-    members.some(a => a.target_pct > 0)
+export function unheldChange({assets, allocations, targetConflict}) {
+  if (!allocations.length || assets.some(a => !a.excluded && a.qty !== 0)) return null
+  const weighted = !targetConflict &&
+    allocations.every(a => known(a.target_pct) && a.target_pct >= 0) &&
+    allocations.some(a => a.target_pct > 0)
+  const changes = new Map(assets.map(a => [a.id, a.change]))
   let total = 0, sum = 0
-  for (const a of members) {
-    if (!known(a.change)) continue
-    const weight = weighted ? a.target_pct : 1
-    sum += weight * a.change
+  for (const {ids, target_pct} of allocations) {
+    // Multiple tokens for the same stock share one allocation in token mode.
+    const available = ids.map(id => changes.get(id)).filter(known)
+    if (!available.length) continue
+    const change = available.reduce((sum, value) => sum + value, 0) / available.length
+    const weight = weighted ? target_pct : 1
+    sum += weight * change
     total += weight
   }
   return total ? number(sum / total) : null
