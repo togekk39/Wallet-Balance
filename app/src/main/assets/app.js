@@ -1,5 +1,5 @@
 import {uiText,watchText,bookText,cancelQuoteLabel,locale,packs,languages,launchLabel,launchQuotesLabel,returnQuotesLabel,launchHintText,costWarning,applyLanguage,receiptText,stockText,stockNewsText,streamNotice} from './language.js'
-import {observeLogos} from './lazy-logos.js'
+import {observeLogos,renderWithLogos} from './lazy-logos.js'
 import {themes,themeChoices} from './appearance.js'
 import {orderView} from './order-view.js'
 import {bookKey,bookMarkets,bookFeed} from './order-book.js'
@@ -609,6 +609,10 @@ function listSymbol(a){
 }
 const missingTokenAverage=()=>uiText('代幣均價')+' · '+uiText('尚無報價')
 function row(a,context='holdings'){
+  return btn(a.publicQuote?'watch':a.equity?'equity':'asset',mark(a)+rowContent(a,context),
+    a.id,'asset quoteRow'+(a.equity?' equity':''))
+}
+function rowContent(a,context){
   const preview=context==='home',market=context==='market'
   const unit=preview?(a.equity?uiText('股等值'):uiText('枚')):esc(a.symbol)
   const desc=market?esc(watchDescription(a)):
@@ -622,9 +626,9 @@ function row(a,context='holdings'){
   const prices=preview&&!known(a.value)&&!a.series.length?icon('right',17):
     spark(series.length>1?series:slice(a.series,30),a.change)+
     `<div class="right"><strong>${details}</strong><small>${pct(a.change)}</small></div>`
-  return btn(a.publicQuote?'watch':a.equity?'equity':'asset',`${mark(a)}<div class="stretch"><strong>${listSymbol(a)}</strong>
+  return `<div class="stretch"><strong>${listSymbol(a)}</strong>
     ${preview&&!known(a.qty)?'':`<small>${desc}</small>`}${preview||market?stockStamp(a):''}${flags||quoteNote?`<small class="warningText">${flags||quoteNote}</small>`:''}</div>
-    ${prices}`,a.id,'asset quoteRow'+(a.equity?' equity':''))
+    ${prices}`
 }
 function sourceLabel(a){
   return ({stock:personal()?uiText('股票報價'):uiText('示範股價'),average:uiText('代幣均價'),fallback:uiText('暫用代幣均價'),none:uiText('尚無報價')})[a.source]
@@ -881,7 +885,7 @@ function paintStockTokens(){
     return
   }
   const ticker=panel.dataset.ticker
-  panel.innerHTML=tokenPanel(ticker)
+  renderWithLogos(panel,tokenPanel(ticker))
   const market=stockTokens.view(ticker)
   if(market&&!market.expired){
     const now=Date.now(),expires=market.start+routeLifetime
@@ -2092,7 +2096,7 @@ function render(enter=false){
   if(enter&&!indexScreen())stopIndexStream()
   const searchResults=page==='holdings'?()=>holdingsRows(true):page==='tokens'?tokenRows:page==='browse'?browseRows:marketRows
   if(!enter&&['market','browse','holdings','tokens'].includes(page)&&document.activeElement===$('#search')){
-    $('#results').innerHTML=searchResults()
+    renderWithLogos($('#results'),searchResults())
     if(page==='market')paintIndices()
     else if(page==='holdings')$('#holdingNotices').innerHTML=viewNotice(view().assets)
     return
@@ -2114,7 +2118,7 @@ function render(enter=false){
   const rail=enter?route().rail:$('.rail')?.scrollLeft
   const tabs=$('.watchTabs'),tabLeft=tabs?.scrollLeft,tabFocus=tabs?.contains(document.activeElement)
   $('#main').dataset.page=page
-  $('#main').innerHTML=`<div class="${enter?'enter':''}">${html}</div>`
+  renderWithLogos($('#main'),`<div class="${enter?'enter':''}">${html}</div>`)
   syncBook()
   if(enter&&currentBulletin())queueMicrotask(()=>refreshBulletins())
   if(enter)refreshStockTokens()
@@ -2133,7 +2137,7 @@ function render(enter=false){
       query=field.value
       if(page==='browse')route().limit=40
       $('[data-action="clearQuery"]').hidden=!query
-      $('#results').innerHTML=searchResults()
+      renderWithLogos($('#results'),searchResults())
       if(page==='market')paintIndices()
     }
     field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)field.blur()}
@@ -3317,6 +3321,19 @@ function lazyHistory(){
     if(relevant()&&!updating()&&!customWindow())loadPrices().catch(fail)
   },indexScreen()?100:200)
 }
+// Only user actions change watchlist membership or search results. Keep each
+// logo connected so a quote refresh never restarts lazy image loading.
+const paintedQuotes=new WeakMap()
+function paintMarketQuotes(){
+  for(const button of document.querySelectorAll('#results .quoteRow')){
+    const html=rowContent(watchItem(button.dataset.id),'market')
+    if(paintedQuotes.get(button)===html)continue
+    const logo=button.querySelector('.mark')
+    while(logo.nextSibling)logo.nextSibling.remove()
+    logo.insertAdjacentHTML('afterend',html)
+    paintedQuotes.set(button,html)
+  }
+}
 function renderMarket(){
   // A background quote update must not replace the active order form.
   if(route().page==='trade')return
@@ -3325,7 +3342,7 @@ function renderMarket(){
   if(route().page==='market'){
     if(touchingBoard){route().repaint=true;return}
     if(watchRows.active)return
-    $('#results').innerHTML=marketRows()
+    paintMarketQuotes()
     paintIndices()
     return
   }
@@ -3680,11 +3697,11 @@ async function action(key,id){
     case 'watchChoose':return chooseWatchLists([id])
     case 'watchMore':
       route().limit=(route().limit||40)+40
-      $('#results').innerHTML=browseRows()
+      renderWithLogos($('#results'),browseRows())
       break
     case 'watchBatch':
       route().batch=route().batch?null:new Map()
-      $('#results').innerHTML=browseRows()
+      renderWithLogos($('#results'),browseRows())
       break
     case 'watchPick':{
       const {batch,id:mode}=route()
@@ -3692,7 +3709,7 @@ async function action(key,id){
       const checked=batch.get(id)??member
       if(checked===member)batch.set(id,!checked)
       else batch.delete(id)
-      $('#results').innerHTML=browseRows()
+      renderWithLogos($('#results'),browseRows())
       break
     }
     case 'watchBatchAdd':return chooseWatchLists([...route().batch.keys()],true)

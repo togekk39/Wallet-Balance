@@ -3744,10 +3744,23 @@ solana:
    await p.waitForFunction(()=>window.stockRequests?.length)
    const subscription=await p.evaluate(()=>window.stockRequests.at(-1))
    assert.deepEqual(JSON.parse(subscription.symbols),['AAPL'])
-   await p.evaluate(token=>window.onStockEvent(token,'ticks',0,[
-     {code:'AAPL',price:120,previous:100,time:Date.now()-100}
-   ]),subscription.token)
-   await p.waitForSelector('#results strong:text("$120.00")')
+   const appleLogo=p.locator('#results .quoteRow[data-id="stock:AAPL"] .mark img')
+   const pushApple=async price=>{
+     await p.evaluate(({token,price})=>window.onStockEvent(token,'ticks',0,[
+       {code:'AAPL',price,previous:100,time:Date.now()-100}
+     ]),{token:subscription.token,price})
+     await p.waitForSelector('#results strong:text("$'+price+'.00")')
+   }
+   const logo=await appleLogo.elementHandle()
+   await pushApple(120)
+   await pushApple(121)
+   assert(await logo.evaluate(img=>img.isConnected))
+   await p.fill('#search','apple')
+   const searchLogo=await appleLogo.elementHandle()
+   await pushApple(119)
+   assert(await searchLogo.evaluate(img=>img.isConnected))
+   assert.match(await p.innerText('#results'),/\+19.00%/)
+   await click('clearQuery')
    await click('priceSource','mean')
    assert.equal(await p.evaluate(()=>window.stockRequests.at(-1).symbols),'')
    assert.match(await p.innerText('#results'),/24h 漲跌/)
