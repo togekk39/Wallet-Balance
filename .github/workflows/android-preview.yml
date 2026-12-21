@@ -2,7 +2,7 @@ name: Android Preview
 
 on:
   push:
-    branches: [main, codex/luma-android]
+    branches: [main, codex/luma-android, codex/walletconnect-trading]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -10,21 +10,54 @@ on:
 permissions:
   contents: read
 
+# Allocate version codes against the last published APK, one push at a time.
+# PR-only checks do not compete for the release queue.
 concurrency:
-  group: android-preview-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: android-preview-${{ github.event_name == 'pull_request' && github.ref || 'beta' }}
+  queue: max
 
 jobs:
-  build:
-    # The in-repository Android PR already builds on push.
-    if: github.event_name != 'pull_request' || github.head_ref != 'codex/luma-android' || github.event.pull_request.head.repo.full_name != github.repository
+  plan:
+    if: >-
+      !github.event.deleted &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name != github.repository ||
+       (github.head_ref != 'codex/luma-android' && github.head_ref != 'codex/walletconnect-trading'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 5
     outputs:
-      signing_input_id: ${{ steps.stage.outputs.artifact-id }}
+      targets: ${{ steps.plan.outputs.targets }}
     steps:
       - uses: actions/checkout@v6
         with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test commit ordering and version allocation
+        run: python3 tests/beta-plan.py
+      - name: Plan a version for every pushed commit
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=''
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            previous=$(.github/previous-beta.sh "$RUNNER_TEMP/previous-beta")
+          fi
+          code=${previous##* }
+          PREVIOUS_CODE="${code:-0}" python3 .github/beta-plan.py
+
+  build:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.targets) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.sha }}
           persist-credentials: false
       - uses: actions/setup-java@v5
         with:
@@ -40,12 +73,22 @@ jobs:
           node-version: '22'
       - name: Test wallet logic
         run: node --test tests/*.test.mjs
+      - name: Test Android portfolio and MWA flows with simulated wallet responses
+        run: |
+          npm ci --prefix trading --ignore-scripts --no-audit
+          export NODE_PATH="$PWD/trading/node_modules"
+          export CHROMIUM="$(command -v google-chrome)"
+          node tests/issuer-tracking.cjs
+          node tests/basket-ui.cjs
+          node tests/trading-ui.cjs
       - name: Ensure Android SDK 35
         run: |
           if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
           fi
-      - name: Build and lint beta
+      - name: Build and lint unsigned beta
+        env:
+          BETA_CODE: ${{ matrix.code }}
         shell: bash
         run: |
           # Shared runners sometimes receive HTTP 429 from Maven Central.
@@ -54,7 +97,7 @@ jobs:
             export LUMA_CENTRAL_MIRROR=google
           fi
           build_apk() {
-            ./gradlew assembleRelease lintRelease -PlumaBetaCode="$((1000 + GITHUB_RUN_NUMBER))" --no-daemon
+            ./gradlew assembleRelease lintRelease -PlumaBetaCode="$BETA_CODE" --no-daemon
           }
           set -o pipefail
           if ! build_apk 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then
@@ -63,40 +106,52 @@ jobs:
             unset LUMA_CENTRAL_MIRROR
             build_apk
           fi
-      # Only transfer APKs that are eligible for signing. Forks and Dependabot
-      # still run the tests, build and lint without access to the beta identity.
-      - name: Transfer APK to isolated signer
-        id: stage
+          # The download action flattens a single matching artifact. Bind the
+          # revision to the file itself, including when just one build passed.
+          cp build/outputs/apk/release/Luma-release-unsigned.apk "build/${{ matrix.sha }}.apk"
+          python3 .github/check-direct.py "build/${{ matrix.sha }}.apk"
+      - uses: actions/upload-artifact@v6
+        # The signer accepts only this repository's trusted builds.
         if: >-
           github.actor != 'dependabot[bot]' &&
           ((github.event_name != 'pull_request' &&
-            (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/luma-android')) ||
+            (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/luma-android' ||
+             github.ref == 'refs/heads/codex/walletconnect-trading')) ||
            (github.event_name == 'pull_request' &&
             github.event.pull_request.head.repo.full_name == github.repository &&
             github.event.pull_request.user.login != 'dependabot[bot]'))
-        uses: actions/upload-artifact@v6
         with:
-          name: beta-signing-input
-          path: build/outputs/apk/release/Luma-release-unsigned.apk
+          name: unsigned-beta-${{ matrix.sha }}
+          path: build/${{ matrix.sha }}.apk
           if-no-files-found: error
           retention-days: 1
 
   sign:
-    needs: build
-    if: needs.build.outputs.signing_input_id != ''
+    needs: [plan, build]
+    # A failed matrix job does not prevent releasing other tested commits.
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && github.actor != 'dependabot[bot]' &&
+      ((github.event_name != 'pull_request' &&
+        (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/luma-android' ||
+         github.ref == 'refs/heads/codex/walletconnect-trading')) ||
+       (github.event_name == 'pull_request' && needs.build.result == 'success' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.user.login != 'dependabot[bot]'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
     steps:
       - uses: actions/checkout@v6
         with:
-          # Never run signing scripts or install dependencies from the PR.
+          # Never run signing scripts or install dependencies from a PR.
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@v7
         with:
-          artifact-ids: ${{ needs.build.outputs.signing_input_id }}
+          pattern: unsigned-beta-*
           merge-multiple: true
-          path: build/outputs/apk/release
+          path: build/unsigned
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -105,55 +160,76 @@ jobs:
           python3 -m pip install --only-binary=:all: --require-hashes -r .github/signing-requirements.txt
           python3 tests/signing.py
       - name: Sign only with the persistent beta identity
+        id: sign
         env:
+          BUILD_RESULT: ${{ needs.build.result }}
+          TARGETS: ${{ needs.plan.outputs.targets }}
           LUMA_BETA_SIGNING_SEED: ${{ secrets.LUMA_BETA_SIGNING_SEED }}
-        run: .github/sign-beta.sh
-      - name: Verify beta package, certificate and version code
-        env:
-          # Public signing certificate fingerprint of Luma Beta (1108).
-          BETA_CERT_SHA256: 680c9ef2f02185dcb35084c7143451186dbcc655aaa4dfcb48768779b24d8c29
         run: |
-          identity=$(.github/check-update.sh build/beta/Luma-beta.apk)
-          if [[ "$identity" != "$BETA_CERT_SHA256 $((1000 + GITHUB_RUN_NUMBER))" ]]; then
-            echo "::error::Unexpected beta certificate or version code. Check the original LUMA_BETA_SIGNING_SEED and build number."
-            exit 1
-          fi
+          mkdir -p build/outputs/apk/release build/signed
+          while read -r sha expected; do
+            input="build/unsigned/$sha.apk"
+            if [[ ! -f "$input" ]]; then
+              if [[ "$BUILD_RESULT" == success ]]; then
+                echo "::error::Missing APK for successful build $sha"
+                exit 1
+              fi
+              echo "::warning::No successful build for $sha"
+              continue
+            fi
+            cp "$input" build/outputs/apk/release/Luma-release-unsigned.apk
+            .github/sign-beta.sh
+            # Public certificate fingerprint of Luma Beta 1108.
+            identity=$(.github/check-update.sh build/beta/Luma-beta.apk)
+            if [[ "$identity" != "680c9ef2f02185dcb35084c7143451186dbcc655aaa4dfcb48768779b24d8c29 $expected" ]]; then
+              echo "::error::Unexpected beta certificate or version code."
+              exit 1
+            fi
+            mv build/beta "build/signed/$sha"
+          done < <(jq -r '.[] | [.sha, .code] | @tsv' <<< "$TARGETS")
+          compgen -G 'build/signed/*/Luma-beta.apk' > /dev/null || exit 1
+          echo "signed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v6
         id: upload
+        if: steps.sign.outputs.signed == 'true'
         with:
           name: signed-beta
-          path: |
-            build/beta/Luma-beta.apk
-            build/beta/Luma-beta.apk.sha256
+          path: build/signed/
           if-no-files-found: error
           retention-days: 14
-      - name: Link signed APK in run summary
+
+      - name: Link signed APKs in run summary
         env:
           ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
-        run: echo "[下載已簽署的 Luma Beta $((1000 + GITHUB_RUN_NUMBER))（ZIP）]($ARTIFACT_URL)" >> "$GITHUB_STEP_SUMMARY"
+        run: echo "[下載已簽署的 Luma Beta（ZIP）]($ARTIFACT_URL)" >> "$GITHUB_STEP_SUMMARY"
 
   cleanup:
     needs: [build, sign]
-    if: always() && needs.build.outputs.signing_input_id != ''
+    if: always() && needs.sign.result != 'skipped'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: write
     steps:
-      - name: Remove temporary signing input even if signing failed
+      - name: Remove temporary signing inputs even if signing failed
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_ID: ${{ needs.build.outputs.signing_input_id }}
         run: |
-          [[ "$INPUT_ID" =~ ^[0-9]+$ ]]
-          gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$INPUT_ID"
+          ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
+            --jq '.artifacts[] | select(.name | test("^unsigned-beta-[a-f0-9]{40}$")) | .id')
+          for id in $ids; do
+            [[ "$id" =~ ^[0-9]+$ ]]
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+          done
 
   publish:
-    needs: sign
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/luma-android')
+    needs: [plan, sign]
+    if: >-
+      !cancelled() && needs.sign.result == 'success' &&
+      needs.sign.outputs.signed == 'true' && github.event_name != 'pull_request'
     concurrency: luma-beta-publish
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
@@ -164,33 +240,8 @@ jobs:
         with:
           name: signed-beta
           path: apk
-      - name: Verify update compatibility and publish phone download
+      - name: Verify update compatibility and publish in commit order
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          cd apk
-          sha256sum -c Luma-beta.apk.sha256
-          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq '.[] | select(.draft == false and (.tag_name | startswith("android-beta-"))) | .tag_name')
-          previous=$(sed -n '1p' <<< "$tags")
-          args=()
-          if [[ -n "$previous" ]]; then
-            gh release download "$previous" --repo "$GITHUB_REPOSITORY" --pattern Luma-beta.apk --dir previous
-            args+=(previous/Luma-beta.apk)
-          fi
-          identity=$(../.github/check-update.sh Luma-beta.apk "${args[@]}")
-          tag="android-beta-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag/Luma-beta.apk"
-          cat > "$RUNNER_TEMP/notes.md" <<NOTES
-          [下載 Luma Beta APK]($url)
-
-          Android 8.0 以上。已有 Luma Beta 請直接更新，保留本機資料。
-          初次從 Luma Preview 轉移可保留兩個 App。請先從舊版匯出 YML，再到 Beta 匯入。交易與行情快取不會自動轉移。
-
-          版本代碼 ${identity##* } · 簽署憑證 SHA-256 ${identity% *}
-          來源分支 $GITHUB_REF_NAME · 提交 $GITHUB_SHA
-          NOTES
-          gh release create "$tag" Luma-beta.apk Luma-beta.apk.sha256 \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "Luma Beta · ${identity##* }" --notes-file "$RUNNER_TEMP/notes.md"
-          cat "$RUNNER_TEMP/notes.md" >> "$GITHUB_STEP_SUMMARY"
+          TARGETS: ${{ needs.plan.outputs.targets }}
+        run: .github/publish-beta.sh

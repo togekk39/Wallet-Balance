@@ -43,6 +43,7 @@ final class Vault {
     }
     private AtomicFile slot(String name) throws IOException {
         if (!name.equals("profile") && !name.equals("prices") && !name.equals("sync") &&
+                !name.equals("trading") && !name.equals("baskets") &&
                 !name.equals("jupiter") && !name.equals("compare")) throw new IOException();
         return new AtomicFile(new File(directory, name + ".bin"));
     }
@@ -164,6 +165,8 @@ final class Vault {
         ks.deleteEntry(ALIAS);
         slot("profile").delete();
         slot("prices").delete();
+        slot("trading").delete();
+        slot("baskets").delete();
         slot("jupiter").delete();
         slot("compare").delete();
         forgetSync();

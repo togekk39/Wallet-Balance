@@ -116,6 +116,10 @@ h1 .mark{width:36px;height:36px}
 .portfolioRow>.uiIcon{color:var(--muted);flex:none}
 .weightRow{flex-wrap:wrap;row-gap:11px;padding-bottom:15px}
 .weightRow>b{font-size:13px}
+.issuerHoldings{padding-inline-start:16px;border-bottom:1px solid var(--line);margin-bottom:4px}
+.issuerHolding{min-height:56px;padding:8px 0}
+.issuerHolding .mark{width:32px;height:32px}
+.issuerHolding b,.issuerHolding strong{font-size:14px}
 .weightBar{position:relative;height:6px;background:var(--line);flex:1 0 100%;border-radius:6px}
 .weightBar span{display:block;height:100%;background:var(--blue);border-radius:inherit}
 .weightBar i{position:absolute;width:2px;height:12px;top:-3px;margin-left:-1px;border-radius:2px;background:var(--ink);box-shadow:0 0 0 1px var(--bg)}
@@ -238,7 +242,9 @@ textarea{font:14px/1.5 monospace;overflow-wrap:anywhere}
 .rule label{margin:8px 0 12px;color:var(--secondary);font-size:13px;min-width:0}
 .rule .fields{display:flex;gap:10px;align-items:flex-end}
 .rule .fields label:first-child{flex:1.2}
-.rule .fields label:nth-child(2){flex:1}
+.ruleTarget{flex:1;min-width:0}
+.ruleTarget button{font-size:13px;font-weight:550;color:var(--blue);margin-bottom:10px;min-height:42px}
+.ruleWarning{display:block;margin-bottom:10px;color:var(--red)}
 .rule .iconbtn{margin-bottom:14px;color:var(--red)}
 .rule label:not(.search) input:not([type=checkbox]){background:var(--bg);padding:8px;font-size:15px}
 select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);border-radius:12px;background:var(--bg);padding:12px;font:inherit;color:inherit}

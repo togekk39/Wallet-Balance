@@ -4,6 +4,7 @@ import android.Manifest;
 import android.content.pm.PackageManager;
 import java.util.function.Consumer;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.KeyguardManager;
 import android.content.*;
 import android.database.Cursor;
@@ -11,6 +12,9 @@ import android.net.Uri;
 import android.os.*;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.TypefaceSpan;
 import android.util.Base64;
 import android.view.*;
 import android.webkit.*;
@@ -49,6 +53,8 @@ public final class MainActivity extends Activity {
     private Vault vault;
     private AssetPacks packs;
     private final ExecutorService artwork = Executors.newFixedThreadPool(2);
+    private final MobileWallet mobile=new MobileWallet(this,this::reply);
+    private AlertDialog signerDialog;
     private int pickerId = -1;
     private String exportText;
     private volatile boolean pricesAllowed;
@@ -188,6 +194,7 @@ public final class MainActivity extends Activity {
         });
     }
     @Override protected void onDestroy() {
+        mobile.destroy();
         unregisterReceiver(screen);
         pricesAllowed = false;
         indicesAllowed = false;
@@ -200,6 +207,11 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
     private void disposeWeb() {
+        if (signerDialog!=null) {
+            signerDialog.dismiss();
+            signerDialog=null;
+        }
+        mobile.clear();
         tokenSearch=null;
         stocksAllowed=false;
         booksAllowed=false;
@@ -317,6 +329,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int mode, int result, Intent data) {
         super.onActivityResult(mode,result,data);
+        if (mobile.returned(mode)) return;
         int id=pickerId;
         pickerId=-1;
         String output=exportText;
@@ -396,6 +409,56 @@ public final class MainActivity extends Activity {
             } catch (Exception e) { reply(id,false,"暫時無法取得行情"); }
         });
     }
+    private static void appendFingerprint(SpannableStringBuilder text,String label,String digest) {
+        text.append("\n\n").append(label).append("\n\u2066")
+            .append(WalletChecks.displayFingerprint(digest),new TypefaceSpan("monospace"),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            .append('\u2069');
+    }
+
+    private boolean canTrustSigner() {
+        return resumed && web!=null && !isFinishing() && !isDestroyed() && !mobile.inUse();
+    }
+
+    private void trustSigner(int id,WalletLinks links,String wallet) throws Exception {
+        if (!canTrustSigner()) throw new IOException();
+        WalletChecks.SignerReview shown=links.review(wallet);
+        if (shown.pinned()) { reply(id,true,"trusted"); return; }
+        boolean zh=packs.traditionalChinese(), replace=!shown.previous.isEmpty();
+        SpannableStringBuilder text=new SpannableStringBuilder("\u2066"+shown.pkg+"\u2069");
+        if (replace) {
+            text.append(zh?"\n\n簽署憑證已變更。若未預期更換金鑰，請取消。":
+                "\n\nThe signer changed. Cancel if you did not expect a key change.");
+            appendFingerprint(text,zh?"原信任的憑證 SHA-256":"Previously trusted SHA-256",shown.previous);
+        }
+        appendFingerprint(text,zh?"已安裝的簽署憑證 SHA-256":"Installed certificate SHA-256",shown.signer);
+        text.append(zh?"\n\n請與簽署工具或可信來源核對。讀取憑證無法證明 App 來源可靠。":
+            "\n\nCompare with your signing tool or a trusted source. Reading this certificate does not verify the app’s origin.");
+        int theme="light".equals(appearance)?android.R.style.Theme_Material_Light_Dialog_Alert:
+            android.R.style.Theme_Material_Dialog_Alert;
+        AlertDialog prompt=new AlertDialog.Builder(this,theme)
+            .setTitle(zh?"信任 Salmon 簽署憑證？":"Trust this Salmon signer?")
+            .setMessage(text)
+            .setNegativeButton(zh?"取消":"Cancel",null)
+            .setPositiveButton(replace?(zh?"取代並信任":"Replace and trust"):(zh?"確認信任":"Trust"),(dialog,which)->{
+                if (signerDialog!=dialog) return;
+                signerDialog=null;
+                try {
+                    if (!canTrustSigner()) throw new IOException();
+                    links.confirm(shown);
+                    reply(id,true,"trusted");
+                } catch (Exception changed) { reply(id,false,"changed"); }
+            })
+            .setOnDismissListener(dialog->{
+                if (signerDialog!=dialog) return;
+                signerDialog=null;
+                reply(id,true,"cancel");
+            }).create();
+        prompt.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        prompt.show();
+        prompt.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+        signerDialog=prompt;
+    }
+
     private final class Bridge implements LocalWeb.Bridge {
         @JavascriptInterface public boolean streamStocks(int token,String symbols) {
             return stockChannel.subscribe(token,symbols,()->pricesAllowed && stocksAllowed && !quoteReturn.pending());
@@ -458,6 +521,39 @@ public final class MainActivity extends Activity {
                 downloads.execute(() -> {
                     try { reply(id,true,NodeReader.solanaDirectory()); }
                     catch (Exception e) { reply(id,false,"無法更新 Solana 公共節點清單"); }
+                });
+                return;
+            }
+            if (op.matches("walletOptions|salmonTrust|salmonPin|salmonDownload|gemDownload|mwa|mwaClear")) {
+                runOnUiThread(() -> {
+                    try {
+                        if (isDestroyed() || web==null) return;
+                        WalletLinks links=new WalletLinks(MainActivity.this);
+                        if ("walletOptions".equals(op)) { reply(id,true,links.options()); return; }
+                        if (signerDialog!=null) throw new IOException();
+                        if ("salmonTrust".equals(op)) { trustSigner(id,links,value); return; }
+                        if ("salmonPin".equals(op)) {
+                            if (mobile.inUse()) throw new IOException();
+                            JSONObject pin=new JSONObject(value);
+                            links.pin((String)pin.get("wallet"),(String)pin.get("fingerprint"));
+                            reply(id,true,"");
+                            return;
+                        }
+                        if ("mwa".equals(op)) { mobile.start(id,value); return; }
+                        if ("mwaClear".equals(op)) { mobile.clear(); reply(id,true,""); return; }
+                        reply(id,true,links.open(op,value));
+                    } catch (Exception e) { reply(id,false,"wallet-unavailable"); }
+                });
+                return;
+            }
+            if ("tradeRequest".equals(op)) {
+                downloads.execute(() -> {
+                    try {
+                        String config=vault.read("trading");
+                        String key=config.isEmpty()?"":new JSONObject(config).optString("key","");
+                        reply(id,true,Trading.request(value,key));
+                    } catch (Trading.Failure e) { reply(id,false,"HTTP "+e.status,e.status,e.retryAfterMs); }
+                    catch (Exception e) { reply(id,false,"trade-unavailable"); }
                 });
                 return;
             }
@@ -582,11 +678,25 @@ public final class MainActivity extends Activity {
                             else bulletinsAllowed=enabled;
                             out=enabled?"yes":"no";
                             break;
+                        case "tradeConfig":
+                            String stored=vault.read("trading");
+                            JSONObject config=stored.isEmpty()?new JSONObject():new JSONObject(stored);
+                            if (!value.isEmpty()) {
+                                config=Trading.configure(config,value);
+                                vault.write("trading",config.toString());
+                            }
+                            out=Trading.configuration(config);
+                            break;
                         case "read":
-                            if (!"prices".equals(value)&&!"profile".equals(value)) throw new IOException();
+                            if (!"prices".equals(value) && !"profile".equals(value) && !"baskets".equals(value))
+                                throw new IOException();
                             out=vault.read(value);
                             break;
                         case "display": vault.updateDisplay(value); break;
+                        case "baskets":
+                            if (value.length()>32768) throw new IOException();
+                            vault.write(op,value);
+                            break;
                         case "profile": case "prices": vault.write(op,value); break;
                         case "list": out=listFolder(value); break;
                         case "file":

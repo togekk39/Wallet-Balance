@@ -1,6 +1,7 @@
 import {uiText} from './language.js'
 import {CASH,stablePayment,cleanSum} from './chain.js'
 import {instrument, compareIssuers} from './equities.js'
+import {stockByMint} from './stock-identity.js'
 import {bound,startTolerance,exchangeTolerance} from './chart.js'
 import {symbols as osmosisSymbols} from './vendor/osmosis.js'
 import {denomGecko} from './price-assets.js'
@@ -26,6 +27,13 @@ const positive = x => known(x) && x > 0
 const own = (obj, key) => obj != null && Object.prototype.hasOwnProperty.call(obj, key)
 const byTime = (a, b) => a[0] - b[0]
 const byValue = (a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity)
+
+// A configured Solana mint identifies its issuer even with a custom display
+// symbol. Keep user-specified share conversions and support unlisted issuers.
+export function trackedInstrument(mint, rule) {
+  const listed = stockByMint(mint)
+  return listed ? {ticker:listed.ticker, issuer:listed.issuer, ratio:rule.shares_per_token ?? 1} : instrument(rule)
+}
 
 // A present chain is a complete balance response, so an omitted mint has
 // quantity zero. A missing chain (e.g. before first sync) has no known amounts.
@@ -75,7 +83,7 @@ function descriptors(config, holdings) {
     const base = rule.peg?.base ?? rule.symbol
     const coingecko = rule.coingecko || (asset.chain==='osmosis'&&!rule.peg&&denomGecko(asset.mint)) || bases.get(base) || null
     const multiplier = !rule.coingecko && rule.peg ? rule.peg.ratio : 1
-    const underlying = instrument(rule)
+    const underlying = sol && asset.quoteApproved ? trackedInstrument(asset.mint,rule) : instrument(rule)
     const stock = !!underlying || /xstock|ondo-tokenized/i.test(coingecko)
     return {
       ...asset, coingecko, multiplier, pegged:!!rule.peg&&!rule.coingecko, stock, instrument:underlying,
@@ -336,9 +344,11 @@ function weights(assets, total) {
     r.ids.push(a.id)
     if (r.ids.length > 1) r.symbol = stock
     r.value = known(a.value) && known(r.value) ? r.value + a.value : null
-    if (a.target_pct !== null) {
-      if (r.target_pct !== null && r.target_pct !== a.target_pct) targetConflict = true
-      r.target_pct = a.target_pct
+    if (a.target_pct !== null && !r.targetConflict) {
+      if (r.target_pct !== null && r.target_pct !== a.target_pct) {
+        r.targetConflict = targetConflict = true
+        r.target_pct = null
+      } else r.target_pct = a.target_pct
     }
   }
   const allocations = [...rows.values()].sort(byValue)
@@ -389,6 +399,21 @@ function group(id, name, members, costs) {
   const assets = members.map(a => ({
     ...a, actual_pct: !a.excluded && known(a.value) && positive(value) ? 100 * a.value / value : null
   })).sort(byValue)
+  const allocation = weights(assets, partial ? null : value)
+  // The allocation view groups the same share across issuers. Keep the raw
+  // assets intact for mint-specific quotes, history and order preparation.
+  let positions = assets
+  if (allocation.allocations.length < included.length) {
+    const byId = new Map(assets.map(a => [a.id, a]))
+    positions = allocation.allocations.map(row => {
+      if (row.ids.length === 1) return byId.get(row.ids[0])
+      const issuerAssets = row.ids.map(id => byId.get(id))
+      // A partial quote can contribute to the priced subtotal, but cannot
+      // establish the stock's weight or justify a comparison to its target.
+      return {...row, id:'issuers:' + row.symbol, issuerAssets, partial:!known(row.value),
+        value:sumOrNull(issuerAssets,'value'), actual_pct:known(row.value) ? sumOrNull(issuerAssets,'actual_pct') : null}
+    }).concat(assets.filter(a => a.excluded)).sort(byValue)
+  }
   const counted = held.filter(a => a.costQty !== 0)
   const basis = counted.map(a => costs.get(a.id))
   const eligible = counted.filter(a => !a.excludePnl)
@@ -403,13 +428,13 @@ function group(id, name, members, costs) {
   const historyMode = modes.size > 1 ? 'mixed' : historyAssets[0]?.historyMode ?? 'none'
   const valueSeries = combinedHistory(historyAssets)
   return {
-    id, name, assets, value, partial, valueSeries, historyMode,
+    id, name, assets, positions, value, partial, valueSeries, historyMode,
     historyPartial: partial || historic.length !== historyAssets.length ||
       historyAssets.some(a => a.historyPartial) || valueSeries.length < 2,
     cost: sumOrNull(basis, 'cost'), costPartial: basis.some(a => a.cost === null),
     pnl: sumOrNull(pnlRows, 'pnl'), pnlPartial: pnlRows.some(a => a.pnl === null),
     change, dayPnl, dayPartial: dayRows.length !== eligible.length,
-    ...weights(assets, partial ? null : value)
+    ...allocation
   }
 }
 
@@ -499,7 +524,7 @@ function stockView(total, portfolios, costs, displayTx, prices, now) {
         costQty,ignoredQty,pnlValue:includedValue,
         excluded:members[0].excluded,excludePnl:!eligible.length,hideCost,
         cost:hideCost?null:cost,pnl:hideCost?null:pnl,hasMovements:members.some(a=>a.hasMovements),
-        target_pct:targets.size===1?[...targets][0]:null})
+        target_pct:targets.size===1?[...targets][0]:null, targetConflict:targets.size>1&&!members[0].excluded})
     }
     const result=group(g.id,g.name,rows,basis)
     if(conflict){result.targetConflict=true;result.score=null}

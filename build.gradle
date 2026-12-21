@@ -2,10 +2,6 @@ plugins {
     id 'com.android.application' version '8.9.3'
 }
 
-dependencies {
-    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
-}
-
 android {
     namespace = 'app.luma.wallet'
     compileSdk = 35
@@ -19,8 +15,8 @@ android {
         manifestPlaceholders = [appLabel: beta.isPresent() ? 'Luma Beta' : 'Luma']
         minSdk = 26
         targetSdk = 35
-        versionCode = beta.isPresent() ? beta.get().toInteger() : 41
-        versionName = '1.8.0'
+        versionCode = beta.isPresent() ? beta.get().toInteger() : 48
+        versionName = '1.10.2'
         if (beta.isPresent()) {
             applicationIdSuffix = '.beta'
             // Make builds from different PRs distinguishable in Android's app info.
@@ -33,7 +29,14 @@ android {
     }
 
     compileOptions {
+        coreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_1_8
         targetCompatibility = JavaVersion.VERSION_1_8
     }
+}
+
+dependencies {
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
+    implementation 'com.solanamobile:mobile-wallet-adapter-clientlib:2.1.1'
 }

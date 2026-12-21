@@ -1,6 +1,7 @@
 import {locale, uiText, watchText} from './language.js'
 import {esc, icon, mark} from './icons.js'
 import {editConfig, editToken} from './config.js'
+import {trackedInstrument} from './portfolio.js'
 import {addressChains, secureEndpoint} from './rpc.js'
 import {automaticSolana} from './solana-directory.js'
 import {stable} from './chain.js'
@@ -212,7 +213,22 @@ const flagLabels=()=>({
 })
 const optional=()=>uiText('選填')
 const get=id=>$('#'+id).value.trim()
-function tokenFields(chain,entry,cfg,cur,concealed){
+function sharedTarget(entry,cfg){
+  const {chain,mint,rule,group=-1}=entry
+  if(chain!=='solana'||!rule)return
+  const tokens=(group>=0?cfg.solana.portfolios[group]:cfg.solana).tokens
+  const tickerFor=id=>{
+    const item={...cfg.solana.tokens[id],...tokens[id]}
+    return !item.exclude_from_subtotal_and_total&&trackedInstrument(id,item)?.ticker
+  }
+  const ticker=tickerFor(mint)
+  if(!ticker)return
+  const peers=Object.keys(tokens).filter(id=>id!==mint&&tickerFor(id)===ticker)
+  if(!peers.length)return
+  const values=new Set([mint,...peers].map(id=>tokens[id].target_pct).filter(Number.isFinite))
+  return {ticker,peers,conflict:values.size>1,value:values.size===1?[...values][0]:undefined}
+}
+function tokenFields(chain,entry,cfg,cur,concealed,shared){
   const sol=chain==='solana',evm=isEvm(chain),cosmos=!sol&&!evm
   const {mint='',group=-1,rule={}}=entry
   const base=group>=0?cfg.solana.tokens[mint]:null
@@ -232,8 +248,10 @@ function tokenFields(chain,entry,cfg,cur,concealed){
     `<label>${idLabel}<textarea id="tokenId" rows="2" ${off} placeholder="${sol?uiText('代幣鑄造地址'):evm?'0x…':'ibc/…'}">${esc(mint)}</textarea></label>`+
     (cosmos||entry.rule?'':hint(t('請向發行商核對代幣地址，勿貼上自己的錢包地址。','请向发行商核对代币地址，勿粘贴自己的钱包地址。','Use the token address from its issuer. Keep wallet addresses out of this field.')))+
     '<div class="fieldPair">'+field('tokenSymbol',uiText('代號'),rule.symbol,cosmos?optional():'USDC')+
-    (sol?field('target_pct',uiText('目標')+' %',rule.target_pct,optional(),'decimal'):
+    (sol?field('target_pct',uiText('目標')+' %',shared?shared.value:rule.target_pct,optional(),'decimal'):
       field('decimals',t('小數位數','小数位数','Decimals'),rule.decimals,evm?'18':optional(),'numeric'))+'</div>'+
+    (shared?hint(esc(shared.ticker)+' · '+(shared.conflict?t('原有目標不同，請重新設定共用比重。','原有目标不同，请重新设置共用比重。','Targets differ. Set a new shared target.'):
+      t('同一檔股票的不同發行商共用這個目標比重。','同一只股票的不同发行商共用这个目标比重。','All issuers of this stock share this target.'))):'')+
     field('tokenGecko',t('報價代號（CoinGecko ID）','报价代码（CoinGecko ID）','Price ID on CoinGecko'),rule.coingecko,cosmos?optional():'usd-coin')+
     '<div id="geckoSuggestion"></div>'+
     (sol?more(uiText('手動成本')+(cost&&!concealed?' · '+esc(cost.currency):''),costFields)+
@@ -316,6 +334,7 @@ function tokenChanges(chain,entry,cfg,names){
 
 export function editWalletToken({sheet,confirmBox,entry={},cfg,names,cur,concealed,raw,save}){
   const {rule,group=-1}=entry
+  const shared=sharedTarget(entry,cfg)
   const initial=entry.chain||Object.keys(names).find(k=>cfg[k]?.addresses?.length)||'solana'
   const scope=group<0?names[initial]:names[initial]+' · '+cfg.solana.portfolios[group].name
   const heading=entry.chain?`<b class="scope">${esc(scope)}</b>`:
@@ -324,7 +343,17 @@ export function editWalletToken({sheet,confirmBox,entry={},cfg,names,cur,conceal
   sheet(rule?t('編輯代幣','编辑代币','Edit token'):t('新增代幣','添加代币','Add token'),
     heading+'<div id="tokenFields"></div>',uiText('儲存'),()=>{
       const update=tokenChanges($('#tokenChain')?.value||initial,entry,cfg,names)
-      const updated=editToken(raw,update)
+      let updated=editToken(raw,update)
+      if(shared){
+        const item={...cfg.solana.tokens[update.mint],...rule,...update.changes}
+        if(!item.exclude_from_subtotal_and_total&&trackedInstrument(update.mint,item)?.ticker===shared.ticker){
+          if(shared.conflict&&!get('target_pct'))invalid($('#target_pct'),t('請重新設定共用比重。','请重新设置共用比重。','Set a new shared target.'))
+          const value=get('target_pct')?+get('target_pct'):null
+          if(shared.conflict||value!==(shared.value??null)){
+            for(const mint of shared.peers)updated=editToken(updated,{chain:'solana',group,previous:mint,mint,changes:{target_pct:value}})
+          }
+        }
+      }
       return save($('#enableSpl')?.checked?editConfig(updated,[{path:['include_spl'],value:true}]):updated)
     },'walletForm')
   const container=$('#tokenFields')
@@ -334,7 +363,7 @@ export function editWalletToken({sheet,confirmBox,entry={},cfg,names,cur,conceal
     container.textContent=''
     if(drafts.has(chain))return container.append(drafts.get(chain))
     const panel=document.createElement('div')
-    panel.innerHTML=tokenFields(chain,entry,cfg,cur,concealed)
+    panel.innerHTML=tokenFields(chain,entry,cfg,cur,concealed,shared)
     container.append(panel)
     drafts.set(chain,panel)
     const id=$('#tokenId'),symbol=$('#tokenSymbol'),gecko=$('#tokenGecko'),decimals=$('#decimals')

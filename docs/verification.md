@@ -1,5 +1,38 @@
 # 驗證範圍
 
+## 1.10.2 直接核對手機上的 Salmon 憑證
+
+- [原生測試](../tests/native/WalletChecksTest.java)檢查完整的 SHA-256 顯示格式、套件白名單及新舊憑證。另以模擬 Android 套件服務驗證確認前更換簽署者、移除套件或改動原設定時，Luma 不會儲存這次信任。
+- [交易介面測試](../tests/trading-ui.cjs)涵蓋從[錢包清單](screens/salmon-detected.png)與[進階設定](screens/salmon-verification.png)觸發原生確認、取消、讀取失敗、憑證變更、各版本獨立信任及手動核對。確認過程不需剪貼簿，也不會自動啟動 MWA。已連線時只能查看設定。
+- UTC 和 Asia/Taipei 各通過 441 項 Node 測試。Android Release 建置與直連資源檢查通過，lint 有 0 個錯誤、2 個既有警告。確認視窗與錢包回覆採用模擬測試，尚未在實體手機上驗收。
+
+## 1.10.1 手機自行簽署的 Salmon Wallet
+
+- [Android 原生測試](../tests/native/WalletChecksTest.java)核對官方版、MWA Test 和 Community 的套件名稱、各自儲存的指紋及信任來源。另以模擬的 Android 26／35 套件服務測試只安裝自行簽署的 MWA Test、多版本並存、簽章變更與 MWA 入口不符。
+- [介面測試](../tests/trading-ui.cjs)驗證重新偵測、[已安裝提示](screens/salmon-detected.png)、拒絕錯誤指紋、[儲存正確憑證](screens/salmon-verification.png)後不自動連線、[測試 Devnet](screens/salmon-test.png)與主網授權分開，以及各版本的指紋互不影響。[連線測試](../tests/wallets.test.mjs)確認 Devnet 僅回傳地址，無法用於交易。
+- UTC 與 Asia/Taipei 各通過 441 項 Node 測試。Android Release 建置與直連資源檢查通過。Release lint 回報 0 個錯誤、2 個既有警告。Android 系統及錢包回覆均為模擬，未在實體手機上驗證，也未使用主網資金。
+
+## 1.10.0 Salmon Wallet Android 直連
+
+- [原生檢查](../tests/native/WalletChecksTest.java)涵蓋指定錢包套件、安裝來源、簽署憑證指紋及 Solana 交易版本。[錢包連線](../tests/wallets.test.mjs)驗證主網、授權、帳戶變更、拒絕與逾時。
+- [交易操作](../tests/trading-ui.cjs)在 Chromium 載入 APK 內的介面，以模擬 Android 和 MWA 回覆驗證[選擇錢包](screens/wallet-sheet.png)、[核對帳戶](screens/salmon-connected.png)、指定憑證、交易與訊息簽署、定期定額及再平衡。切換到 [Osmosis](screens/osmosis-sheet.png) 時不會向 Salmon 要求簽署。
+- [複製收款地址](../tests/trade-address.test.mjs)模擬先連 Solana 和先連 Osmosis 兩種順序。入金頁及各帳戶按鈕都只複製畫面上的地址。切換或中斷帳戶後，舊按鈕不會寫入剪貼簿。
+- UTC 與 Asia/Taipei 各通過 439 項 Node 測試。Android Release 建置、原生測試及直連資源檢查通過。Release lint 回報 0 個錯誤、2 個警告。尚未使用實體手機或主網資金驗證，詳見[實機驗收步驟](wallet-compatibility.md#實機驗收步驟)。
+
+## 1.9.1 同股共用目標
+
+- [持倉及編輯](../tests/issuer-tracking.cjs)用兩個組合驗證代幣與股票兩種模式。NVDAx、NVDAon 共用一個目標和一個合計占比，各自保留數量與成本資訊。涵蓋舊目標衝突、移除與重新加入、保存 YML、個別代幣編輯，以及改動一個組合時保留另一個組合的目標。
+- [發行商對應](../tests/basket-assets.test.mjs)逐一比對前端與原生端的股票代號、mint 和發行商。[配置轉移](../tests/basket-ui.cjs)從 APK 的測試資料帶入 NVDAx、NVDAon，選擇買入 NVDAon。匯入配置後離線加入第三家發行商再移除其中一家。重開後檢查買入選擇和比重。[儲存測試](../tests/basket-store.test.mjs)涵蓋舊版預算轉換及無效的跨股票合併。
+- [交易預覽](../tests/trading-ui.cjs)模擬 NVDAx 市值 90 USDC、NVDAon 市值 30 USDC，NVDA 和 JUP 各占目標 50%。JUP 市值 120 USDC 時不用交易，60 USDC 時[兩家各減碼 25%](screens/basket-issuer-rebalance.png)，180 USDC 時只買選定的 NVDAon。另驗證整體加碼和[定期定額](screens/basket-issuers.png)各只分配一次 NVDA 的預算。
+- 完整 Node 測試在 UTC 和 Asia/Taipei 各通過 449 項。Android Release 建置完成，lint 回報 0 個錯誤、2 個警告。使用 Chromium、模擬錢包回覆和報價驗證，未在實體手機或主網下單。
+
+## 1.9.0 組合交易
+
+- [配置與分配](../tests/basket.test.mjs)、[儲存與匯入](../tests/basket-store.test.mjs)和[批次交易](../tests/basket-orders.test.mjs)涵蓋比重、最小單位取整、定期定額預算、錢包餘額、報價失敗和逐筆進度。完整 Node 測試於 UTC 和 Asia/Taipei 各通過 433 項。
+- [跨頁操作](../tests/basket-ui.cjs)從 Android 測試橋接載入追蹤組合，離線試算，複製並貼上配置，再儲存、重新載入與移除。檢查繁中、英文及 320 像素寬度下的畫面。
+- [交易操作](../tests/trading-ui.cjs)以模擬錢包和報價確認 100 USDC 分成兩筆，第一筆完成時[第二筆仍待確認](screens/basket-partial.png)。[再平衡](screens/basket-rebalance.png)先賣出估值 40 USDC 的 WBTC，賣款尚未反映時會暫停，之後最多動用最低收款 39.8 USDC 買入 JUP，保留原有 USDC。[定期定額](screens/basket-schedule.png)測試涵蓋存款待確認與缺少排程編號，兩者都不會自動重送。
+- 原生端回覆均為模擬。Android Release 建置、原生測試與直連資源檢查通過，Release lint 回報 0 個錯誤、2 個警告。本次未在實體手機或主網執行交易。
+
 ## 股票代幣流動性通知（2026-12-19 UTC）
 
 - [流動性測試](../tests/liquidity.test.mjs)核對名錄的合約格式與唯一性、跨清單去重、未持有股票、自訂代幣、共用報價批次和跨鏈同址。另測首次檢查不通知、原本沒有流動性的代幣首次可交易、恢復或重新加入不重複通知、備援價格、過期、缺少欄位、故障和區塊倒退。完整 Node 測試在 UTC 和 Asia/Taipei 各通過 371 項。
@@ -56,7 +89,29 @@
 
 開發環境亦阻擋 Jupiter 文件網站、DEX Screener 文件及 Osmosis 端點文件網站。Jupiter 規格另由官方文件原始碼確認。尚未在實體 Android 手機、個人 Jupiter 金鑰、實際股票拆分生效瞬間或真實斷線切網下測試。SQS 的 UX 報價可用性與 DEX Screener 兩條鏈的正式資料仍待確認。
 
-## 邏輯與資料相容性
+## 1.7.3 錢包直連
+
+1.7.3 版移除中繼服務。最新 Android 錢包支援範圍見[相容性報告](wallet-compatibility.md)，操作測試步驟見[建置說明](../BUILD.md#交易介面測試)。
+
+[1.7.2 舊版](https://github.com/togekk39/Wallet-Balance/blob/c86311e61f86346c23abe59c6edea5f57cf81f1b/docs/wallet-compatibility.md)、[1.7.1 舊版](https://github.com/togekk39/Wallet-Balance/blob/4f3cdce9267edf10e3a4cefa640cae570c3913bd/docs/wallet-compatibility.md) 及以下歷史紀錄僅描述當時的驗收方式。新版已移除中繼連線。
+
+## 1.7.0 交易模組（歷史紀錄）
+
+`node --test tests/*.test.mjs` 共 256 項通過，其中 21 項為新交易測試。測試涵蓋主網和帳戶授權、拒絕變更後的訊息、代幣精度、交易對報價、限價取整、條件單、DCA、修改和取消委託、訂單簿、部分成交、IBC 與交易回報。`tests/native/run.sh` 加入固定服務路徑、方法與配對 URI 的檢查。
+
+1.7.0 版在下方 Playwright 環境執行 `node tests/trading-ui.cjs`。測試關閉瀏覽器 DOM 儲存，攔截 WebSocket，以實際打包的 WalletConnect SDK 產生連線提案及 QR Code。接著以模擬錢包和橋接測試兩條鏈的預覽、拒絕送單、簽署回報、條件單修改、撤單前返回、領款預覽、跨鏈存款入口與中斷連線。測試不連外。另執行 `node tests/ui.cjs` 和 `node tests/languages.cjs` 做既有功能回歸測試。
+
+本次另以公開服務查驗 Jupiter 和 SQS 報價、Token-2022 mint、Osmosis 訂單簿與指定通道，向 Jupiter 取得買賣兩方向的未簽署 V1 訂單並從 Solana RPC 讀取訊息費用。使用一次性空帳戶簽署 Jupiter 登入訊息，查詢空的委託清單後登出。沒有註冊金庫、簽署真實鏈上交易或廣播。開發版及未簽署發行版均建置成功，`lintRelease` 無問題且開發版 APK 通過 `apksigner verify`。
+
+IBC 實測時，Osmosis 的 `channel-0`、`channel-6994`、`channel-750` 和 Celestia 的 `channel-2` 均為開放狀態，對端通道與表列資料一致。測試環境的連線代理對 Cosmos Hub 和 Noble 來源節點回覆 HTTP 403，未能從這兩條來源鏈確認可用餘額和通道。這不代表手機端也會遭拒。發行前須補驗兩條存入路徑。
+
+### 1.7.0 發行前實機驗收清單（已停用中繼）
+
+1. 用已設定來源的 Reown 專案驗證 Android 同機開啟、另一台裝置掃碼、拒絕配對、錢包切換及斷線。檢查重新啟動後需要重新授權。
+2. 在支援的測試錢包核對 Solana 版本化交易、SPL 與 Token-2022、Jupiter 金庫及 Cosmos Direct 的實際簽署畫面。核對地區、發行商限制及服務條款。任何費用、權限或收款地址不符都應拒簽。
+3. 僅在帳戶持有人明確授權的範圍內驗收主網成交、手續費、部分成交領取、訂單取消與退款、跨鏈到帳及逾時處理。這些項目不包含在自動測試中。
+
+## 先前版本的邏輯與資料相容性
 
 使用 Node.js 22.12 以上，在專案根目錄執行以下指令。
 

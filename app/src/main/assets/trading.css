@@ -1,0 +1,164 @@
+.desk{padding-bottom:10px;overflow-wrap:anywhere}
+.desk .pill{flex-shrink:0}
+.deskBar,.deskPair,.deskInline,.deskQuote,.deskSelect,.deskSelect>span:last-child,.deskBox,.deskMeta,.deskFoot,.deskWait{display:flex;align-items:center;gap:8px}
+.deskBar button{flex:1;color:var(--muted);font-weight:600;border-radius:11px;font-size:14px;padding:0 3px}
+.deskChain{background:var(--panel);border:1px solid var(--line);padding:4px;border-radius:16px}
+.deskChain button.on{background:var(--bg);color:var(--ink);box-shadow:0 2px 6px #0b1a3820}
+.deskChain .mark{width:23px;height:23px;font-size:9px}
+.deskSections{border-bottom:1px solid var(--line);margin:6px 0 16px;gap:24px}
+.deskSections button{position:relative;flex:none;min-height:46px;font-size:16px}
+.deskSections .on{color:var(--blue)}
+.deskSections .on:after{content:"";position:absolute;bottom:-1px;left:2px;right:2px;height:3px;background:var(--blue);border-radius:3px}
+.deskPair{gap:10px}
+.deskPair>span{color:var(--muted);font-size:20px;font-weight:400}
+.deskToken{gap:5px;min-width:0;font:700 20px Roboto,Arial,sans-serif;letter-spacing:-.35px}
+.deskToken .mark{width:31px;height:31px;font-size:10px}
+.deskToken b{min-width:0;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.deskToken svg,.deskFlip{color:var(--muted)}
+.deskFlip{margin-left:auto;background:var(--panel);width:38px;border-radius:12px;flex:none}
+.deskFlip svg{transform:rotate(90deg)}
+.deskMeta{margin:5px 0 18px;color:var(--muted);font-size:12px}
+.deskMeta span{border-left:1px solid var(--line);padding-left:8px;font-family:monospace}
+.deskSides{gap:6px;background:var(--panel);padding:4px;border-radius:16px;margin:13px 0 9px}
+.deskSides button{font-size:16px;min-height:42px}
+.deskSides.buy .on,.desk .primary.buy{background:#008267;color:white}
+.deskSides.sell .on,.desk .primary.sell{background:#cb354f;color:white}
+.deskTypes{gap:4px;margin:6px 0 9px}
+.deskTypes .on{background:var(--wash);color:var(--blue)}
+.deskField,.deskSelect{color:var(--secondary);font-size:13px;margin:13px 0}
+.deskBox{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:0 14px;min-height:55px;margin-top:7px}
+.deskBox:focus-within{border-color:var(--blue)}
+.desk label.deskField .deskBox input:not([type=checkbox]){border:none;background:none;flex:1;margin:0;padding:9px 0;outline:0;color:var(--ink);line-height:1.25;min-height:48px}
+.desk label.deskField .deskBox input[inputmode=decimal]{font-size:22px;font-weight:600}
+.desk .deskBox b{font-size:14px;max-width:45%;color:var(--ink)}
+.desk .deskBox input::placeholder{color:var(--muted);opacity:.68}
+.deskSelect,.deskInline,.deskQuote,.deskFacts>div{justify-content:space-between}
+.deskSelect>span:last-child{position:relative;max-width:75%}
+.deskSelect select{font:600 14px Roboto,"Noto Sans TC",sans-serif;background:var(--panel);color:var(--ink);appearance:none;min-height:40px;min-width:0;width:100%;border:1px solid var(--line);border-radius:11px;padding:0 32px 0 13px}
+.deskSelect svg{position:absolute;right:9px;color:var(--muted);pointer-events:none}
+.deskGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:14px 0}
+.deskGrid label{min-width:0;margin:0}
+.deskGrid .deskSelect{display:block}
+.deskGrid .deskSelect>span:last-child{max-width:none;margin-top:7px}
+.deskGrid .deskSelect select{height:55px}
+.deskGrid .deskBox{padding:0 9px}
+.deskGrid .deskBox b{font-size:12px}
+.deskFractions{margin:6px 0 14px}
+.deskFractions button{min-height:36px;background:var(--panel);color:var(--secondary);font-size:13px}
+.deskFractions .on{color:var(--blue);background:var(--wash)}
+.deskQuote{padding:14px 0;border-top:1px solid var(--line);margin-top:14px}
+.deskQuote b{display:block;margin-top:5px;font-size:20px;font-weight:650}
+.desk .primary{min-height:53px;font-size:16px;margin-top:12px}
+.deskFoot{color:var(--muted);justify-content:center;gap:5px;font-size:12px;margin-top:15px}
+.deskOption{width:100%;gap:13px;text-align:left;padding:13px 0;border-bottom:1px solid var(--line)}
+.deskOption small,.deskId div{font-family:monospace;margin-top:4px;word-break:break-all}
+.deskId{padding:12px;background:var(--panel);border-radius:12px;margin:10px 0}
+.deskId div{font-size:13px;line-height:1.45;user-select:text}
+.deskFacts{margin:6px 0 12px;font-size:14px}
+.deskFacts>div{display:flex;padding:10px 0;gap:16px}
+.deskFacts>div+div{border-top:1px solid var(--line)}
+.deskFacts dt{color:var(--secondary);flex:none;max-width:50%}
+.deskFacts dd{font-weight:600;text-align:right;margin:0;min-width:0}
+.deskReview{font-size:22px;font-weight:700;margin:10px 0 12px}
+#deskExpiry{font-size:13px;font-weight:600;color:var(--blue);font-variant-numeric:tabular-nums}
+.desk .primary:disabled{opacity:.45}
+.deskCard{padding:16px;margin:12px 0;border:1px solid var(--line);border-radius:17px}
+.deskCard summary{color:var(--blue);font-size:13px}
+.deskQr{margin:18px auto;width:min(82%,300px);border:1px solid var(--line);border-radius:12px;padding:8px;background:white}
+.deskQr svg{display:block;width:100%;height:auto}
+.deskError,.deskWait{background:var(--loss);color:var(--red);line-height:1.55;border-radius:12px;font-size:14px;margin:4px 0 14px;padding:14px}
+.deskWait{background:var(--wash);color:var(--blue);position:sticky;top:8px;z-index:2}
+.deskWait:before{content:"";width:14px;height:14px;border:2px solid;border-right-color:transparent;flex:none;border-radius:50%;animation:deskSpin .9s linear infinite}
+@keyframes deskSpin{to{transform:rotate(360deg)}}
+@media(max-width:369px){
+  .deskPair{gap:5px}.deskToken{font-size:17px;gap:3px}.deskToken .mark{width:26px;height:26px}
+  .deskTypes button{font-size:13px}.desk .pill{font-size:12px;padding-inline:9px}
+  .desk header h1{font-size:20px}.desk header{gap:5px}.deskSections{gap:12px}
+  .deskGrid{gap:8px}.deskField .deskBox b{font-size:12px}
+}
+.deskShade{position:fixed;inset:0;z-index:180;display:flex;align-items:flex-end;justify-content:center;background:rgba(6,13,26,.48);overscroll-behavior:contain}
+body:has(.deskShade){overflow:hidden}
+.deskSheet{width:min(100%,600px);padding:9px var(--pad) calc(22px + env(safe-area-inset-bottom));border-radius:26px 26px 0 0;border:1px solid var(--line);background:var(--bg);max-height:92%;overflow:auto;overscroll-behavior:contain}
+.deskSheet:before{content:"";display:block;width:38px;height:4px;border-radius:9px;background:var(--line);margin:0 auto 4px}
+.deskSheet .heading{margin:0 0 8px}
+.deskSheet .heading h2{font-size:21px;letter-spacing:-.3px}
+.deskSheet .deskId div{font-family:inherit;word-break:normal;overflow-wrap:anywhere;user-select:all}
+.deskNetwork,.deskChoice{display:flex;align-items:center;gap:8px}
+.deskNetwork{font-size:13px;font-weight:600;color:var(--blue);margin-bottom:14px}
+.deskChoice{width:100%;text-align:left;justify-content:flex-start;padding:13px 12px;margin:9px 0;border:1px solid var(--line);border-radius:16px;gap:12px}
+.deskChoice>i{background:var(--wash);color:var(--blue);border-radius:13px;display:grid;place-items:center;width:40px;height:40px;flex:none}
+.deskChoice>span{flex:1;min-width:0;font-size:16px}
+.deskChoice>svg,.deskChoice small{color:var(--muted)}
+.deskChoice small{display:block;font-size:13px;line-height:1.4;margin-top:3px;font-weight:400}
+.deskSheet .note,.deskPrivacy{font-size:13px;line-height:1.55;margin:10px 0 0;color:var(--secondary)}
+.deskPrivacy summary,.manualFingerprint summary{color:var(--blue);font-weight:600;cursor:pointer}
+.manualFingerprint{margin-top:15px;border-top:1px solid var(--line);font-size:14px}
+.manualFingerprint summary{padding:14px 0}
+.deskNotice{color:var(--blue);background:var(--wash);padding:10px 12px;border-radius:12px;margin-bottom:12px;font-size:13px;font-weight:600}
+.deskSheet .deskWait{position:static}
+
+/* Portfolio allocation editor and per-order progress */
+.basketHead,.basketActions,.basketTools>div,.basketRow,.basketList,.basketWeight{display:flex;align-items:center}
+.basketHead{gap:15px;margin-bottom:14px}
+#basketRing{display:grid;place-items:center;flex:none}
+#basketRing>*{grid-area:1 / 1}
+#basketRing b{font-size:13px;letter-spacing:-.25px}
+.desk .basketTitle{font-size:21px;letter-spacing:-.4px;text-align:left;justify-content:start;max-width:100%;gap:7px}
+.basketTitle svg{color:var(--secondary);flex:none}
+.basketActions,.basketTools>div{gap:16px}
+.basketActions button,.basketTools .textbtn{font-size:13px;gap:5px}
+.basketModes{background:var(--panel);border-radius:15px;padding:4px;gap:4px}
+.basketModes .on{color:white;background:var(--accent)}
+.desk .basketTiming{grid-template-columns:minmax(0,1fr) minmax(0,2.4fr)}
+.desk .basketTiming label.deskField .deskBox input{font-size:14px}
+.basketTools{margin-top:10px;padding-bottom:4px}
+.basketRow{gap:10px;padding:10px 0;border-bottom:1px solid var(--line);font-size:14px;min-height:62px}
+.basketRow .mark{width:34px;height:34px;flex:none;font-size:10px}
+.basketRow i:first-child{width:4px;align-self:stretch;max-height:32px;border-radius:4px;flex:none;margin-block:auto;height:32px}
+.basketRow .stretch small{font-size:11px}
+.basketRow .stretch b,.basketRow .stretch small{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.basketRow>.right{max-width:54%}
+.basketRow button{width:34px;margin-inline:-4px -6px;flex:none}
+.basketShareValue{font-size:13px;font-weight:600;max-width:29%;text-align:right}
+.desk .basketWeight{background:var(--panel);color:var(--secondary);border:1px solid var(--line);border-radius:11px;margin:0;gap:3px;padding-right:7px;width:82px;flex:none}
+.desk .basketWeight:focus-within{border-color:var(--blue)}
+.desk label.basketWeight input:not([type=checkbox]){font-weight:600;text-align:right;border:none;outline:none;color:var(--ink);padding:7px 0 7px 3px;margin:0;font-size:15px}
+#basketHint:not(:empty){font-size:14px;color:var(--blue);font-weight:600;line-height:1.5;margin:12px 0}
+.basketList .deskOption{flex:1;gap:12px}
+.basketList .deskOption small{font-family:inherit;word-break:normal}
+.basketReceipt{font-size:13px;padding:9px 0;color:var(--secondary)}
+.basketReceipt summary{cursor:pointer;color:var(--blue)}
+@media(max-width:420px){
+  .basketRow{gap:7px}
+  .basketRow .mark{width:29px;height:29px}
+  .desk .basketWeight{width:75px;padding-right:5px}
+  .basketRow button{width:29px}
+  .basketActions,.basketTools>div{gap:13px}
+  .deskSections{gap:16px}
+  .deskSections button{font-size:15px}
+}
+@media(max-width:369px){
+  .basketHead{gap:10px}
+  .basketActions,.basketTools>div{gap:10px}
+  .basketActions button{font-size:12px}
+  .basketRow{gap:5px}
+  .basketShareValue{font-size:12px}
+  .basketRow .stretch small{font-size:10px}
+  .deskSections{gap:10px}
+  .deskSections button{font-size:13px}
+}
+.basketPosition{border-bottom:1px solid var(--line)}
+.basketPosition>.basketRow{border:0}
+.basketIssuers,.issuerValues{background:var(--panel);border-radius:13px;margin:0 0 12px;padding:10px 12px;color:var(--secondary);font-size:12px}
+.basketIssuers>div,.issuerValues>div{display:flex;align-items:center;gap:10px;justify-content:space-between}
+.basketIssuers>div+div{border-top:1px solid var(--line)}
+.desk .issuerPick{flex:1;text-align:left;min-width:0;gap:10px;justify-content:flex-start;padding:8px 0;font-size:13px}
+.issuerPick b,.issuerPick small{display:block;overflow-wrap:anywhere}
+.issuerPick small{margin-top:2px;font-size:11px;font-weight:400}
+.issuerRadio{width:16px;height:16px;flex:none;border:1.5px solid var(--muted);border-radius:50%}
+.issuerPick[aria-pressed=true] .issuerRadio{border:5px solid var(--accent)}
+.issuerPick[aria-pressed=true] b{color:var(--blue)}
+.issuerRemove{min-width:34px;color:var(--muted)}
+.issuerValues>div{line-height:1.8;overflow-wrap:anywhere}
+.issuerValues>div>span:last-child{text-align:right}
+.basketConflict{font-size:13px;margin:0 0 8px}
