@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import {SOL,OSMO,mints,ticket,apiBridge,jupiterLimits} from '../app/src/main/assets/trade-core.js'
 import {Wallets,SolanaMobileWalletAdapter,hotWallets,salmonEditions,walletRoute} from '../app/src/main/assets/wallet-session.js'
 import {checkSwapEffects,Jupiter,signSolana} from '../app/src/main/assets/jupiter.js'
-import {base58,base64,ed25519,getTransactionDecoder} from '../app/src/main/assets/vendor/protocol.js'
+import {base58,base64,ed25519,getProgramDerivedAddress,getTransactionDecoder} from '../app/src/main/assets/vendor/protocol.js'
+import {tokenPrograms} from '../app/src/main/assets/spl.js'
 
 globalThis.isSecureContext=true
 const secret=new Uint8Array(32).fill(7),key=ed25519.getPublicKey(secret),owner=base58.encode(key)
@@ -18,9 +19,9 @@ function v0(){
   const program=base58.decode('JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4')
   return base64.encode(new Uint8Array([1,...new Uint8Array(64),128,1,0,1,2,...key,...program,...new Uint8Array(32),1,1,1,0,1,9,0]))
 }
-function signed(transaction){
+function signed(transaction,slot=0){
   const tx=getTransactionDecoder().decode(base64.decode(transaction)),bytes=base64.decode(transaction)
-  bytes.set(ed25519.sign(tx.messageBytes,secret),1)
+  bytes.set(ed25519.sign(tx.messageBytes,secret),1+64*slot)
   return base64.encode(bytes)
 }
 test('Salmon MWA sends only the message bytes for the connected account and rejects unapproved messages',async()=>{
@@ -184,6 +185,139 @@ test('simulated balance deltas reject wrong mint, hidden withdrawals, fee change
     {postTokenBalances:[balance(mints[5].id,'1000')]},{preTokenBalances:[...effects.preTokenBalances,balance(mints[3].id,'1')]},
     {innerInstructions:null},{innerInstructions:[{instructions:[{programId:'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',parsed:{type:'approve'}}]}]}])
     assert.throws(()=>check(patch))
+})
+test('SPL and Token-2022 batches check every instruction, including the close destination',()=>{
+  const transfer={type:'transfer',info:{source:mints[2].id,destination:mints[3].id,authority:owner,amount:String(x.amount)}}
+  const close=destination=>({type:'closeAccount',info:{account:mints[3].id,owner,destination}})
+  for(const programId of tokenPrograms){
+    const batch=instructions=>checkSwapEffects({...effects,innerInstructions:[{index:1,instructions:[
+      {programId,parsed:{type:'batch',info:{instructions}}}
+    ]}]},owner,0,x,995n,5000,0n)
+    batch([transfer,close(owner)])
+    const forbidden=['approve','approveChecked','setAuthority','unknown'].map(type=>[transfer,{type,info:{owner}}])
+    for(const instructions of [undefined,{},[],[null],[transfer,{type:'transfer'}],[transfer,close(mints[4].id)],
+      [transfer,{type:'batch',info:{instructions:[transfer]}}],...forbidden])
+      assert.throws(()=>batch(instructions),/代幣指令/)
+  }
+})
+test('simulation errors identify the failed check without displaying RPC logs',()=>{
+  const check=patch=>checkSwapEffects({...effects,...patch},owner,0,x,995n,5000,0n)
+  for(const [patch,reason] of [[{err:'BlockhashNotFound'},/過期/],[{err:'InsufficientFundsForFee'},/SOL 不足/],
+    [{err:{InstructionError:[1,{Custom:1}]},logs:['private']},/交易模擬失敗/],[{fee:4000},/網路費/],
+    [{postBalances:null},/模擬資料/],[{postBalances:[24999]},/租金/],[{preTokenBalances:[]},/支付數量/],
+    [{postTokenBalances:[]},/最低收款量/]])
+    assert.throws(()=>check(patch),e=>reason.test(e.message)&&!e.message.includes('private'))
+})
+test('a native SOL swap cannot spend existing WSOL or hide its loss behind a rent refund',()=>{
+  const order={...x,input:mints[0],amount:10000n}
+  const check=patch=>checkSwapEffects({...effects,preTokenBalances:[],postBalances:[15000],...patch},owner,0,order,995n,5000,0n)
+  check({})
+  assert.throws(()=>check({preTokenBalances:[balance(mints[0].id,'1')],postBalances:[800000]}),/WSOL/)
+  assert.throws(()=>check({postBalances:[14999]}),/租金/)
+})
+
+// Jupiter estimated rent for 165 bytes. The actual Token-2022 ATA used 179.
+async function rentFixture(sponsored=false){
+  const program=tokenPrograms[1],associated='ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL'
+  const system='11111111111111111111111111111111',mint=x.output.id
+  const [address]=await getProgramDerivedAddress({programAddress:associated,seeds:[owner,program,mint].map(k=>base58.decode(k))})
+  const route='JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4'
+  // With a separate network fee payer, load the ATA and mint from a v0 table.
+  const keys=sponsored?[mints[3].id,owner,system,program,associated,route]:[owner,address,mint,system,program,associated,route]
+  const slot=sponsored?1:0,accountIndex=sponsored?6:1,signers=slot+1
+  const create=sponsored?[4,6,1,6,1,7,2,3,1,1]:[5,6,0,1,0,2,3,4,1,1]
+  const lookups=sponsored?[1,...base58.decode(mints[2].id),1,0,1,1]:[0]
+  const transaction=base64.encode(new Uint8Array([signers,...new Uint8Array(64*signers),128,signers,0,sponsored?4:5,keys.length,
+    ...keys.flatMap(k=>[...base58.decode(k)]),...new Uint8Array(32),2,...create,
+    keys.indexOf(route),2,slot,accountIndex,1,9,...lookups]))
+  const quote={inputMint:x.input.id,outputMint:mint,inAmount:String(x.amount),outAmount:'1000',otherAmountThreshold:'995',
+    swapMode:'ExactIn',taker:owner,slippageBps:50,transaction,requestId:'local',rentFeePayer:owner,rentFeeLamports:754475}
+  const simulation=(lamports=790525)=>({...effects,
+    loadedAddresses:sponsored?{writable:[address],readonly:[mint]}:undefined,
+    preBalances:sponsored?[20000,10000000,1,1,1,1,0,1]:[10000000,0],
+    postBalances:sponsored?[15000,10000000-lamports,1,1,1,1,lamports,1]:[9995000-lamports,lamports],
+    postTokenBalances:[{...balance(mint,'1000'),accountIndex,programId:program}],
+    innerInstructions:[{index:0,instructions:[
+      {programId:system,stackHeight:2,parsed:{type:'createAccount',info:{source:owner,newAccount:address,owner:program,space:179,lamports}}},
+      {programId:program,stackHeight:2,parsed:{type:'initializeAccount3',info:{account:address,mint,owner}}}
+    ]}]})
+  let result=simulation()
+  const calls=[]
+  const j=new Jupiter(async(s,path,body)=>{
+    if(s==='solana'){
+      calls.push(body.method)
+      if(body.method==='getFeeForMessage')return {id:1,result:{value:effects.fee}}
+      assert.equal(body.method,'simulateTransaction')
+      assert.deepEqual(body.params,[transaction,{encoding:'base64',sigVerify:false,replaceRecentBlockhash:false,
+        commitment:'processed',innerInstructions:true}])
+      return {id:1,result:{value:result}}
+    }
+    if(path.startsWith('/swap/v2/order?'))return quote
+    assert.equal(path,'/swap/v2/execute')
+    calls.push('execute')
+    return {status:'Success',signature:'local'}
+  },{chain:SOL,account:owner,valid:noop,signTransaction:async tx=>{
+    calls.push('sign')
+    return {transaction:signed(tx,slot)}
+  }})
+  return {prepare:()=>j.prepare(x,{}),calls,simulation,setResult:sim=>{result=sim}}
+}
+test('Token-2022 rent is shown before confirmation and independently verified again before signing',async()=>{
+  const {prepare,calls}=await rentFixture()
+  const plan=await prepare()
+  assert.deepEqual(plan.lines.filter(([k])=>k.includes('帳戶租金')).map(([,v])=>v),['0.000790525 SOL'])
+  const checks=['getFeeForMessage','simulateTransaction']
+  assert.deepEqual(calls,checks)
+  assert.equal((await plan.send()).id,'local')
+  assert.deepEqual(calls,[...checks,...checks,'sign','execute'])
+})
+test('an existing Token-2022 account cannot justify a SOL debit even within the quote estimate',async()=>{
+  const {prepare,calls,simulation,setResult}=await rentFixture()
+  const existing=simulation()
+  existing.preBalances[1]=existing.postBalances[1]
+  existing.preTokenBalances=[...existing.preTokenBalances,{...existing.postTokenBalances[0],uiTokenAmount:{amount:'0'}}]
+  existing.innerInstructions=[]
+  existing.postBalances[0]=9995000
+  setResult(existing)
+  const plan=await prepare()
+  assert(!plan.lines.some(([k])=>k.includes('帳戶租金')))
+  setResult({...existing,postBalances:[9994999,existing.postBalances[1]]})
+  await assert.rejects(plan.send(),/租金/)
+  assert(!calls.includes('sign'))
+})
+test('sponsored v0 swaps bind the new ATA to the resolved lookup addresses, not the network fee payer',async()=>{
+  const {prepare,simulation,setResult,calls}=await rentFixture(true)
+  const first=await prepare(),bad=simulation()
+  assert(first.lines.some(([k,v])=>k.includes('網路費')&&v==='0 SOL'))
+  bad.loadedAddresses.writable[0]=mints[4].id
+  setResult(bad)
+  await assert.rejects(first.send(),/租金/)
+  assert(!calls.includes('sign'))
+  setResult(simulation())
+  assert.equal((await (await prepare()).send()).id,'local')
+})
+test('unexpected SOL debits, invalid rent evidence or changed rent never reach the wallet',async()=>{
+  const {prepare,calls,simulation,setResult}=await rentFixture()
+  for(const change of [
+    s=>s.postBalances[0]--,s=>s.postBalances[1]--,s=>s.preBalances[1]++,
+    s=>s.postTokenBalances[0].accountIndex=2,s=>s.postTokenBalances[0].programId=tokenPrograms[0],
+    s=>s.innerInstructions[0].index=1,s=>s.innerInstructions[0].instructions[0].stackHeight=3,
+    s=>s.innerInstructions[0].instructions[0].parsed.info.newAccount=mints[5].id,
+    s=>s.innerInstructions[0].instructions[0].parsed.info.source=mints[3].id,
+    s=>s.innerInstructions[0].instructions[0].parsed.info.owner=tokenPrograms[0],
+    s=>s.innerInstructions=[],s=>s.postTokenBalances[0].uiTokenAmount.amount='994'
+  ]){
+    setResult(simulation())
+    const plan=await prepare(),sim=simulation()
+    change(sim)
+    setResult(sim)
+    await assert.rejects(plan.send(),/租金|最低收款量/)
+  }
+  setResult(simulation())
+  const plan=await prepare()
+  setResult(simulation(790526))
+  await assert.rejects(plan.send(),/租金已變更/)
+  assert(!calls.includes('sign')&&!calls.includes('execute'))
 })
 test('Jupiter Swap V2 rechecks fees before signing v0, /execute receives one signed transaction even on timeout',async()=>{
   let fee=5000,signs=0,sends=0
