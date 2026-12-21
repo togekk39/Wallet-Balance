@@ -35,7 +35,7 @@ async function run(){
  }
  const native=async(op,v)=>{
    records.push([op,v])
-   if(op==='stockTokens'||op==='stockTokenRoute')return stockTokenReply(op,v)
+   if(op==='stockTokens'||op==='stockTokenRoute')return stockTokenReply?stockTokenReply(op,v):'[]'
    if(op==='compareKey'){
      if(v)consent.compareKey=v==='delete'?'no':'yes'
      return consent.compareKey||'no'
@@ -1214,6 +1214,8 @@ arbitrum:
      }
      if(mode==='turned off'){await click('wallet');await click('launchQuotes')}
      if(mode==='quotes first')await click('wallet')
+     // The dock is also hidden before the startup worker attaches.
+     await p.waitForSelector('#syncDock')
      releaseChain()
      await p.waitForSelector('#syncDock',{state:'hidden'})
      assert.equal(JSON.parse(store.profile).holdings.solana[mint],1)
@@ -2045,6 +2047,7 @@ solana:
  await p.setViewportSize({width:360,height:800})
  await load()
  await click('viewMode','stock')
+ assert.equal(await p.locator('#topHoldings .equity .stockTokenBadge').count(),0)
  await click('currency')
  for(const unit of ['EUR','TIA','SOL','ATOM','OSMO'])
    assert.equal(await p.locator('[data-action="unit"][data-id="'+unit+'"]').count(),1)
@@ -2060,12 +2063,14 @@ solana:
  assert.equal(await p.locator('#results .asset').count(),2)
  await click('viewMode','stock')
  assert.equal(await p.locator('#results .equity').count(),1)
+ assert.equal(await p.locator('#results .equity .stockTokenBadge').count(),0)
  assert.match(await p.innerText('#results'),/10 股等值/)
  assert.match(await p.innerText('#results'),/\$1,050.00/)
  assert.match(await p.innerText('#results'),/發行商價差 9.52%/)
  await screen('stock-list')
  await click('alerts')
  assert.match(await p.innerText('#modal'),/報價偏離警示/)
+ assert.equal(await p.locator('#modal .stockTokenBadge').count(),0)
  await p.locator('#modal [data-action="equity"][data-id="equity:NVDA"]').click()
  assert.match(await p.innerText('.meanLine'),/\$105.00/)
  assert.equal(await p.locator('[data-action="asset"]').count(),2)
@@ -2949,9 +2954,9 @@ solana:
  }
 
 
- // Discovery is limited to the open stock, including unheld watchlist stocks.
+ // Visible stocks share verified routes with details. A mint alone cannot show a badge.
  {
-   const {NVDA,AAPL}=JSON.parse(text('app/src/main/assets/stock-mints.json')).tickers
+   const {NVDA,AAPL,FTNT}=JSON.parse(text('app/src/main/assets/stock-mints.json')).tickers
    const start=count('stockTokens')
    const seen=[]
    let liquid=true
@@ -2960,6 +2965,7 @@ solana:
      if(op==='stockTokenRoute')return key===NVDA.ondo?'no':'yes'
      if(!key)return ''
      if(!liquid)return '[]'
+     if(key==='FTNT')return JSON.stringify([{mint:FTNT.xstocks,symbol:'FTNTx',issuer:'xStocks',price:75,liquidity:0}])
      if(key==='AAPL')return JSON.stringify([{mint:AAPL.xstocks,symbol:'AAPLx',issuer:'xStocks',price:225,liquidity:501000}])
      assert.equal(key,'NVDA')
      return JSON.stringify([
@@ -2967,7 +2973,7 @@ solana:
        {mint:NVDA.backpack,symbol:'NVDA',issuer:'Backpack Securities',price:144,liquidity:1200000},
        {mint:NVDA.xstocks,symbol:'NVDAx',issuer:'xStocks',price:144.25,liquidity:2650000}])
    }
-   store.profile=JSON.stringify({...eqProfile,stockView:true,watchlist:{mode:'stock',stock:['stock:AAPL']}})
+   store.profile=JSON.stringify({...eqProfile,stockView:true,watchlist:{mode:'stock',stock:['stock:FTNT','stock:AAPL']}})
    store.prices='{}'
    marketReply=url=>url.includes('market_chart')?{prices:[]}:
      {'nvidia-xstock':{usd:100},'nvidia-ondo-tokenized-stock':{usd:110}}
@@ -2996,8 +3002,30 @@ solana:
    await screen('verified-stock-mint')
    await click('close')
    assert(!JSON.stringify(store).includes(NVDA.backpack))
+   await click('back')
+   assert.equal(await p.locator('#topHoldings .stockTokenBadge').count(),1)
+   await click('holdings')
+   assert.equal(await p.locator('#results .stockTokenBadge').count(),1)
+   await click('pie')
+   await click('group','p0')
+   assert.equal(await p.locator('.equity.weightRow .stockTokenBadge').count(),1)
+   assert.equal(await p.locator('.legend .stockTokenBadge').count(),1)
    await click('market')
+   const badge=code=>p.locator('.watchRow [data-id="stock:'+code+'"] .stockTokenBadge')
+   await p.locator('.watchRow').last().evaluate(row=>row.scrollIntoView({block:'center'}))
+   await badge('AAPL').waitFor()
+   assert.equal(await badge('FTNT').count(),0)
+   assert(seen.some(([op,id])=>op==='stockTokens'&&id==='FTNT'))
+   assert(!seen.some(([,id])=>id===FTNT.xstocks))
+   await screen('verified-stock-badges')
+   await p.fill('#search','AAPL')
+   assert(await p.isVisible('.marketResult [data-id="stock:AAPL"] .stockTokenBadge'))
+   await click('clearQuery')
+   await click('watch','stock:FTNT')
+   assert.match(await p.innerText('#stockTokens'),/目前沒有已驗證/)
+   await click('back')
    await click('watch','stock:AAPL')
+   assert.equal(seen.filter(([op,id])=>op==='stockTokens'&&id==='AAPL').length,1)
    await p.waitForSelector('#stockTokens .stockToken')
    assert.match(await p.innerText('#stockTokens'),/AAPLx/)
    assert.doesNotMatch(await p.innerText('#stockTokens'),/NVDA/)
@@ -3005,6 +3033,14 @@ solana:
    await click('refreshStockTokens')
    assert.match(await p.innerText('#stockTokens'),/目前沒有已驗證/)
    assert.equal(await p.locator('#stockTokens .stockToken').count(),0)
+   await click('back')
+   assert.equal(await badge('AAPL').count(),0)
+   await click('watchAdd')
+   await p.fill('#search','NVDA')
+   assert(await p.isVisible('.watchChoice[data-id="stock:NVDA"] .stockTokenBadge'))
+   await p.fill('#search','FTNT')
+   assert.equal(await p.locator('.watchChoice[data-id="stock:FTNT"] .stockTokenBadge').count(),0)
+   await click('back')
    await click('wallet')
    await p.setViewportSize({width:400,height:860})
    marketReply=null
@@ -3606,6 +3642,11 @@ solana:
    assert.deepEqual(await items(),[])
    await click('watchAdd')
    await p.fill('#search','brk.b')
+   assert.equal(await p.locator('[data-id="stock:BRK-B"].watchChoice .stockTokenBadge').count(),0)
+   await p.fill('#search','ZZZZZZ')
+   assert(await p.isVisible('[data-id="stock:ZZZZZZ"].watchChoice'))
+   assert.equal(await p.locator('[data-id="stock:ZZZZZZ"] .stockTokenBadge').count(),0)
+   await p.fill('#search','brk.b')
    await setDirect('stock:BRK-B')
    await p.fill('#search','Apple')
    await setDirect('stock:AAPL')
@@ -3613,8 +3654,9 @@ solana:
    await load()
    await click('market')
    assert.deepEqual(await items(),['stock:BRK-B','stock:AAPL'])
+   assert.equal(await p.locator('.watchRow .stockTokenBadge').count(),0)
    assert.deepEqual({...profile(),watchlist:null},initial)
-   assert.match(await p.innerText('#results'),/尚無可合併的股票代幣/)
+   assert.match(await p.innerText('.watchRow [data-id="stock:BRK-B"].asset'),/代幣均價 · 尚無報價/)
    await click('priceSource','stock')
    assert.match(await p.innerText('#modal'),/暫用代幣均價/)
    await click('close')

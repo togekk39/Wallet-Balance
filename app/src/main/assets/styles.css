@@ -364,6 +364,11 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 .equity .stretch,.equity .right,.observation span,.asset .stretch{overflow-wrap:anywhere}
 .equity .sourceText,.asset .warningText{font-size:12px;font-weight:550}
 .equity .sourceText{color:var(--secondary);white-space:normal}
+.tokenizedTicker{display:inline-flex;align-items:center;max-width:100%;vertical-align:middle}
+.tokenizedTicker>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+stock-badge{display:inline-flex;flex:none}
+.tokenizedTicker .stockTokenBadge{margin-inline-start:4px}
+.stockTokenBadge{display:inline-flex;color:var(--blue)}
 .meanLine{color:var(--blue);font-weight:600}
 #stockTokens .heading{margin-bottom:2px}
 #stockTokens .heading button{color:var(--blue)}

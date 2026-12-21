@@ -5,25 +5,54 @@ const minute=60000
 export const routeLifetime=5*minute
 const positive=v=>Number.isFinite(v)&&v>0
 
-// Discovery is local to the stock detail page. It never contributes to a
-// portfolio, the issuer average, the watchlist or the stored quote cache.
+// The native bridge supports one active search. Share its verified rows
+// between lists and details, never with valuation or persistent storage.
 export function stockTokenFeed(call,paint,now=Date.now){
   let current,retry=0
-  function stop(){
-    if(current?.loading)call('stockTokens','').catch(()=>{})
+  const checked=new Map()
+  function cancel(){
+    if(!current)return
+    call('stockTokens','').catch(()=>{})
+    checked.delete(current.ticker)
     current=null
   }
+  function stop(){
+    cancel()
+    checked.clear()
+  }
   function view(ticker){
-    if(!current||current.ticker!==ticker)return
-    if(now()-current.start>=routeLifetime||now()<current.start)return {expired:true,rows:[]}
-    return current
+    const job=checked.get(ticker)
+    if(!job)return
+    if(now()-job.start>=routeLifetime||now()<job.start)return {expired:true,rows:[]}
+    return job
+  }
+  // Check one visible ticker at a time. Re-evaluate visibility after each
+  // response instead of replaying a queue left behind by scrolling/search.
+  function checkList(tickers){
+    if(current&&!tickers.has(current.ticker))cancel()
+    let next,delay=routeLifetime
+    for(const ticker of tickers){
+      const result=view(ticker)
+      if(!result||result.expired)next??=ticker
+      else delay=Math.min(delay,result.start+routeLifetime-now())
+    }
+    if(next&&!current){
+      if(retry>now())delay=Math.min(delay,retry-now())
+      else refresh(next)
+    }
+    return delay
   }
   async function refresh(ticker,force=false){
     if(typeof ticker!=='string'||!tickerPattern.test(ticker))return stop()
+    if(current&&current.ticker!==ticker)cancel()
     const previous=view(ticker)
-    if(previous?.loading||previous&&!previous.expired&&(!force||previous.retry>now()))return
-    stop()
+    if(previous&&!previous.expired&&(previous.loading||!force||previous.retry>now()))return
+    cancel()
+    for(const key of checked.keys()){
+      if(view(key).expired)checked.delete(key)
+    }
     const job=current={ticker,start:now(),rows:[],loading:true}
+    checked.set(ticker,job)
     paint()
     try{
       if(retry>now()){job.retry=retry;return}
@@ -56,8 +85,12 @@ export function stockTokenFeed(call,paint,now=Date.now){
       if(retry>now())job.retry=retry
       job.failed=true
     }finally{
-      if(current===job){job.loading=false;paint()}
+      if(current===job){
+        job.loading=false
+        current=null
+        paint()
+      }
     }
   }
-  return {view,refresh,stop}
+  return {view,refresh,checkList,cancel,stop}
 }

@@ -101,3 +101,67 @@ test('provider cooldown stops further routes and remains in effect across stocks
   await feed.refresh('AAPL',true)
   assert.equal(feed.view('AAPL').rows.length,1)
 })
+
+test('visible stocks share verified and empty results with details until expiry or a forced recheck',async()=>{
+  let time=100,liquid=true
+  const calls=[]
+  const feed=stockTokenFeed(async(op,id)=>{
+    calls.push([op,id])
+    if(op==='stockTokenRoute')return id===on.mint?'no':'yes'
+    if(id==='FTNT')return JSON.stringify([stock('FTNT','xstocks',0)])
+    return JSON.stringify(liquid?[x,on]:[on])
+  },()=>{},()=>time)
+  const visible=new Set(['FTNT','NVDA'])
+  feed.checkList(visible)
+  feed.checkList(visible)
+  assert.equal(calls.length,1)
+  await Promise.resolve()
+  assert.deepEqual(feed.view('FTNT').rows,[])
+  feed.checkList(visible)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(feed.view('NVDA').rows.map(r=>r.mint),[x.mint])
+  await feed.refresh('FTNT')
+  await feed.refresh('NVDA')
+  assert.deepEqual(calls.map(([,id])=>id),['FTNT','NVDA',x.mint,on.mint])
+  assert.equal(feed.checkList(visible),routeLifetime)
+  liquid=false
+  await feed.refresh('NVDA',true)
+  assert.deepEqual(feed.view('NVDA').rows,[])
+  time+=routeLifetime
+  assert(feed.view('FTNT').expired)
+  feed.checkList(visible)
+  assert.equal(calls.at(-1)[1],'FTNT')
+  await Promise.resolve()
+  feed.stop()
+  assert.equal(feed.view('FTNT'),undefined)
+  assert.equal(feed.view('NVDA'),undefined)
+})
+
+test('detail takes priority over visible rows and a delayed list result cannot mark another ticker',async()=>{
+  let finish
+  const sent=[]
+  const feed=stockTokenFeed(async(op,id)=>{
+    sent.push(id)
+    if(id==='NVDA')return new Promise(resolve=>{finish=resolve})
+    if(op==='stockTokens')return id?JSON.stringify([apple]):''
+    return 'yes'
+  },()=>{})
+  feed.checkList(new Set(['NVDA','AAPL']))
+  await feed.refresh('AAPL')
+  finish(JSON.stringify([x]))
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(sent,['NVDA','','AAPL',apple.mint])
+  assert(!feed.view('NVDA'))
+  assert.equal(feed.view('AAPL').rows.length,1)
+})
+
+test('list checks wait for the shared provider cooldown without caching skipped tickers',async()=>{
+  let time=0
+  const feed=stockTokenFeed(async()=>{throw {status:429,retryAfterMs:90000}},()=>{},()=>time)
+  await feed.refresh('NVDA')
+  assert.equal(feed.checkList(new Set(['AAPL'])),90000)
+  assert(!feed.view('AAPL'))
+  time=90001
+  feed.checkList(new Set(['AAPL']))
+  assert(feed.view('AAPL').loading)
+})
