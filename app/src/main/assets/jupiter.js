@@ -61,7 +61,9 @@ function verifyQuote(r,x,owner){
   check(min<=out&&min>=out*BigInt(10000-bps)/10000n)
   const lines=[[t('預估收到','Est. proceeds'),units(out,x.output.d)+' '+x.output.symbol],
     unitPrice(x,out),[t('最低收到','Minimum'),units(min,x.output.d)+' '+x.output.symbol],
-    [t('滑價上限','Max slippage'),r.slippageBps/100+'%'],[t('路由','Route'),r.router||'Jupiter']]
+    [t('滑價上限','Max slippage'),x.bps/100+'%']]
+  if(bps<x.bps)lines.push([t('Jupiter 報價滑價','Jupiter quoted slippage'),bps/100+'%'])
+  lines.push([t('路由','Route'),r.router||'Jupiter'])
   if(r.feeBps!=null)lines.push([t('路由費率','Route fee'),integer(r.feeBps,0,10000)/100+'%'])
   if(r.priceImpact!=null&&Number.isFinite(+r.priceImpact))lines.push([t('價格影響','Price impact'),Number(r.priceImpact).toFixed(3)+'%'])
   // For a wallet order the review uses the rent checked against that transaction.
