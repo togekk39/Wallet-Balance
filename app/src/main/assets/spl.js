@@ -78,7 +78,7 @@ export async function readTokens(owner, watched, rpc, options) {
   const {hints} = options
   const entries = new Map(), uncertain = new Set(), unresolved = new Map()
   const audit = options.audit
-  let floor = 0
+  let floor = options.minContextSlot || 0
   const slotOf = response => {
     const slot = response?.context?.slot
     if (slot == null) return 0

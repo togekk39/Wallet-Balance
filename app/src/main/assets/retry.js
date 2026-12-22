@@ -136,7 +136,7 @@ export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait
         const reply=await send(backups.length?server.url:url,payload,Math.max(minimum,pace.slow),server)
         if(quota(reply))throw Object.assign(Error(),{status:429})
         const valid=body&&validRpcReply(reply,body.id)
-        const floor=policy?.floor||body?.params?.[2]?.minContextSlot
+        const floor=policy?.floor||body?.params?.[2]?.minContextSlot||body?.params?.[1]?.minContextSlot
         if(floor&&valid&&reply.result?.context?.slot<floor)throw rpcFailure({error:{code:-32016}})
         if(history&&(!valid||!Array.isArray(reply.result)))throw rpcFailure(reply)
         if(detail&&(!valid||reply.result==null)){

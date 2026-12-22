@@ -1,11 +1,13 @@
 // Exercise the bundled Android UI, its MWA bridge and trade requests entirely offline.
 const {chromium}=require('playwright')
+const {EventEmitter,once}=require('node:events')
 const path=require('node:path'),assert=require('node:assert/strict')
 const dir=path.join(__dirname,'../app/src/main/assets')
 const origin='https://appassets.androidplatform.net'
 async function run(){
   const {base58,base64,ed25519,getTransactionDecoder,getProgramDerivedAddress}=await import('../app/src/main/assets/vendor/protocol.js')
   const {SOL,mints}=await import('../app/src/main/assets/trade-core.js')
+  const {permissionScope}=await import('../app/src/main/assets/sync.js')
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM})
   try{
     const p=await browser.newPage({viewport:{width:393,height:880},isMobile:true,hasTouch:true,reducedMotion:'reduce',locale:'zh-TW'})
@@ -28,6 +30,26 @@ async function run(){
     const secret=new Uint8Array(32).fill(7)
     const publicKey=ed25519.getPublicKey(secret)
     const owner=base58.encode(publicKey)
+    const endpoint='https://node.test/'
+    const raw=`include_spl: true
+solana:
+  addresses: [${owner}]
+  endpoint: ${endpoint}
+osmosis:
+  addresses: [osmo1${'x'.repeat(38)}]
+`
+    const profile={raw,holdings:{},rows:[],dates:{},sync:{},costs:{},approvals:{},online:false}
+    const scope=permissionScope({include_spl:true,solana:{addresses:[owner]}},'solana',endpoint,false)
+    const syncs=[],worker=new EventEmitter()
+    let personal=false,finishSync,failSwap=false,checks=0
+    const waitForSync=async count=>{
+      if(!finishSync)await once(worker,'watch',{signal:AbortSignal.timeout(14000)})
+      assert.equal(syncs.length,count)
+    }
+    const completeSync=async count=>{
+      await waitForSync(count)
+      finishSync()
+    }
     const grant={chain:'solana:mainnet',account:base64.encode(publicKey),versions:[0,'legacy'],messages:true}
     // Exercise v0 swaps and legacy deposit transactions through the same MWA session.
     const swapTx=n=>base64.encode(new Uint8Array([1,...new Uint8Array(64),128,1,0,1,2,...publicKey,
@@ -69,7 +91,7 @@ async function run(){
         }
         if(b.method==='getSignatureStatuses'){
           assert.deepEqual(b.params[0],[depositSignature])
-          return {id:1,result:{value:[{confirmationStatus:'confirmed',err:null}]}}
+          return {id:1,result:{value:[{confirmationStatus:++checks===1?'processed':'finalized',slot:98770,err:null}]}}
         }
         const mint=b.method==='getTokenAccountsByOwner'?b.params[1].mint:b.params[0]
         const decimals=mints.find(a=>a.id===mint)?.d
@@ -102,6 +124,7 @@ async function run(){
         assert.notEqual(b.signedTransaction,swap.transaction)
         assert.equal(b.requestId,swap.requestId)
         broadcasts++
+        if(failSwap)return {status:'Failed',signature:'failed-transaction'}
         if(swap.outputMint!==nvda.id){
           const {inputMint,outputMint,inAmount,outAmount}=swap
           fills.push([inputMint,outputMint,inAmount])
@@ -109,7 +132,7 @@ async function run(){
           balances.set(outputMint,balances.get(outputMint)+BigInt(outAmount))
           return {status:'Success',signature:'fill-'+fills.length}
         }
-        return {status:'Success',signature:'test-transaction'}
+        return {status:'Success',signature:'test-transaction',slot:'98765'}
       }
       if(route==='/trigger/v2/auth/challenge')return {type:'message',challenge:'Sign this message to authenticate with Jupiter that you are the owner of '+owner+'.\n\nThis challenge expires at '+new Date(Date.now()+120000).toISOString()+' with the nonce of '+id+'.'}
       if(route==='/trigger/v2/auth/verify')return {accessToken:'example-jupiter-access-token',refreshToken:'refresh',expiresAt:new Date(Date.now()+120000).toISOString()}
@@ -144,6 +167,33 @@ async function run(){
       throw Error('unexpected service call: '+route)
     }
     await p.exposeFunction('native',async(op,value)=>{
+      if(op==='read'&&value==='profile'&&personal)return JSON.stringify(profile)
+      if(op==='syncStart'){
+        const plan=JSON.parse(value)
+        syncs.push(plan)
+        assert.equal(plan.all,false)
+        assert.equal(plan.automatic,true)
+        assert.deepEqual(plan.jobs.map(j=>j.chain),['solana'])
+        const [job]=plan.jobs
+        assert.equal(job.scope,scope)
+        assert.equal(job.tx,false)
+        assert(!value.includes('test-transaction'))
+        const id=String(syncs.length)
+        return JSON.stringify({id,plan:value,token:id})
+      }
+      if(op==='syncWatch'&&value){
+        assert(!finishSync)
+        return new Promise(resolve=>{
+          finishSync=()=>{
+            finishSync=null
+            const plan=syncs.at(-1)
+            plan.jobs[0].phase='done'
+            profile.holdings.solana={'@native':12.345}
+            resolve(JSON.stringify({id:value,plan:JSON.stringify(plan),finished:true}))
+          }
+          worker.emit('watch')
+        })
+      }
       if(op==='walletOptions')return JSON.stringify(options)
       if(op==='salmonTrust'){
         // Android owns the confirmation dialog. Only the selected wallet ID
@@ -330,6 +380,8 @@ async function run(){
     options.gem='installed'
     assert.deepEqual(launches,['salmon.connect','gem.connect'])
     assert.equal(calls.length,0)
+    personal=true
+    profile.approvals.solana={scope,tx:false}
     await start()
     await click('pick:base');await type('search','NVDAx');await click('choose:0')
     await type('amount','150')
@@ -377,10 +429,22 @@ async function run(){
     assert.deepEqual(signatures,[])
     assert.equal(broadcasts,0)
     extraApproval=false
+    assert.equal(syncs.length,0)
     await click('preview');await click('sign')
     await p.getByText('test-transaction').waitFor()
     assert.equal(broadcasts,1)
-    await click('return');await click('mode:limit');await type('price','112')
+    await p.locator('#syncDock:visible').waitFor()
+    assert.equal(syncs.length,1)
+    assert.equal(syncs[0].jobs[0].minContextSlot,98765)
+    assert.equal(await p.locator('#modal:visible').count(),0)
+    await completeSync(1)
+    await p.locator('#syncDock').waitFor({state:'hidden'})
+    await p.getByText('test-transaction').waitFor()
+    await click('return')
+    await p.locator('nav [data-action=home]').click()
+    await p.locator('#topHoldings [data-id="solana:@native"]').filter({hasText:'12.345'}).waitFor()
+    await p.locator('nav [data-action=trade]').click()
+    await click('mode:limit');await type('price','112')
     await click('mode:trigger')
     assert.equal(await p.inputValue('[data-field=price]'),'')
     await p.locator('[data-choice=variant]').selectOption('otoco')
@@ -402,6 +466,7 @@ async function run(){
     assert.equal(edits,0)
     await click('sign');await p.getByText('已修改委託',{exact:true}).waitFor()
     assert.equal(edits,1)
+    assert.equal(syncs.length,1)
     await click('return')
     await click('chain:osmosis-1')
     // An authorized Solana account does not grant any Osmosis permissions.
@@ -462,6 +527,7 @@ async function run(){
       assert.deepEqual(fills.at(-1),[input.id,output.id,amount])
     }
     await approveSwap(usdc,wbtc,'50000000')
+    await p.locator('#syncDock:visible').waitFor()
     await shot('basket-partial')
     await approveSwap(usdc,jup,'50000000')
     assert.equal(await desk('basketNext').count(),0)
@@ -475,6 +541,9 @@ async function run(){
     await desk('basketNext').waitFor()
     await shot('basket-rebalance')
     await approveSwap(wbtc,usdc,'40000000')
+    assert.equal(syncs.length,2)
+    await completeSync(2)
+    await waitForSync(3)
     balances.set(usdc.id,400000000n) // the RPC hasn't reflected the sale yet
     await click('basketNext')
     await p.locator('.deskError').filter({hasText:'USDC'}).waitFor()
@@ -482,6 +551,9 @@ async function run(){
     assert.equal(fills.length,3)
     balances.set(usdc.id,440000000n)
     await approveSwap(usdc,jup,'39800000')
+    await completeSync(3)
+    await completeSync(4)
+    await p.locator('#syncDock').waitFor({state:'hidden'})
     assert.equal(balances.get(usdc.id),400200000n)
     assert.equal(await desk('basketNext').count(),0)
     await click('return')
@@ -501,16 +573,27 @@ async function run(){
     assert.deepEqual(deposits,[])
     await click('sign')
     await desk('receipt:0').waitFor()
+    assert.equal(syncs.length,4)
     assert.deepEqual(signatures.slice(4),['message','transaction'])
     assert.deepEqual(deposits,[[usdc.id,wbtc.id,'100000000',4,604800]])
     assert.equal(await desk('basketNext').count(),0)
     await click('receipt:0')
+    await p.locator('.desk:not([inert])').waitFor()
+    assert.equal(syncs.length,4)
+    await click('receipt:0')
     await desk('basketNext').waitFor()
+    await p.locator('#syncDock:visible').waitFor()
+    assert.equal(syncs.length,5)
+    assert.equal(syncs[4].jobs[0].minContextSlot,98770)
+    assert.equal(syncs[4].jobs[0].tradeAt,undefined)
+    await completeSync(5)
+    await p.locator('#syncDock').waitFor({state:'hidden'})
     assert.equal(deposits.length,1)
     assert.equal(signatures.length,6)
     await click('basketNext')
     await click('sign')
     await p.getByText(/未收到排程編號/).waitFor()
+    assert.equal(syncs.length,5)
     assert.equal(await desk('basketNext').count(),0)
     assert.equal(deposits.length,2)
     assert.equal(signatures.length,7)
@@ -577,6 +660,40 @@ async function run(){
     await click('accounts');await click('disconnect')
     await desk('connect').waitFor()
     console.log('PASS: portfolio funding guard, two reviewed investments, proceeds-capped rebalance and pending DCA deposit without automatic retry')
+
+    // An MWA authorization never grants access to the tracking RPC.
+    const buy=async()=>{
+      await start()
+      await click('pick:base');await type('search','NVDAx');await click('choose:0')
+      await type('amount','150')
+      await click('connect');await click('wallet:salmon')
+      await click('preview');await click('sign')
+      await p.getByText(failSwap?'failed-transaction':'test-transaction').waitFor()
+    }
+    failSwap=true
+    await buy()
+    assert.equal(syncs.length,5)
+    assert.equal(await p.locator('#syncDock:visible').count(),0)
+    failSwap=false
+    profile.approvals={}
+    await buy()
+    await p.locator('#dockLabel').filter({hasText:'同步 Solana · 待確認'}).waitFor()
+    assert.equal(await p.locator('#modal:visible').count(),0)
+    await p.locator('[data-action=syncShow]').click()
+    await p.locator('#remember').waitFor()
+    assert.match(await p.innerText('#modal'),/node\.test/)
+    await p.locator('#modal [data-action=close]').click()
+    assert.equal(syncs.length,5)
+    const otherOwner='B'.repeat(44)
+    profile.raw=raw.replace(owner,otherOwner)
+    profile.approvals.solana={scope:scope.replace(owner,otherOwner),tx:false}
+    await buy()
+    assert.equal(await p.locator('#syncDock:visible').count(),0)
+    personal=false
+    await buy()
+    assert.equal(await p.locator('#syncDock:visible').count(),0)
+    assert.equal(syncs.length,5)
+    console.log('PASS: confirmed trades refresh only the tracked chain, coalesce during sync and respect saved permissions')
 
     // A phone-signed CI build may be the only Salmon installation. Discover it
     // on refresh and verify its own certificate without opening a wallet.

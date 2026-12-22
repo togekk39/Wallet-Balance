@@ -88,9 +88,18 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
   if(!job.balancesSaved){
     const warnings=new Set()
     const spl=chain==='solana'&&config.include_spl
+    // Finalized reads typically lag confirmation by about 32 Solana slots.
+    // Wait in the pausable worker, then enforce the execution slot when known.
+    if(chain==='solana'&&job.tradeAt){
+      const grace=15000
+      const remaining=Math.min(grace,job.tradeAt+grace-now())
+      if(remaining>0)await pause(remaining,signal)
+      checkRunning(signal)
+    }
     const audit={},breakdown={}
     const balances=await readBalances(config,chain,request,{
-      audit,breakdown,orderRequest,previous:current().holdings?.solana,rows:current().rows,recheck:job.recheck,
+      audit,breakdown,orderRequest,previous:current().holdings?.solana,rows:current().rows,
+      recheck:job.recheck,minContextSlot:job.minContextSlot,
       accounts,onWarning:t=>warnings.add(t),
       onBalance:(current,total)=>meter({stage:job.orders&&current>=4*owners(config,chain).length?'orders':'balances',current,total})
     })
@@ -148,7 +157,7 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
       meter(progress)
     }
     const result=await syncTransactions(owner,endpoint,data,request,update,{
-      accounts:accounts[owner]||[],limit:40,memo,drain:true,onMeter,repairOnly,
+      accounts:accounts[owner]||[],limit:40,memo,drain:true,onMeter,repairOnly,minContextSlot:job.minContextSlot,
       owners:list,onRelated:row=>{
         const key=row.owner+'\0'+row.signature
         if(included.has(key))return

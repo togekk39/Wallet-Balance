@@ -995,6 +995,35 @@ test('a lagging RPC cannot silently replace newer inventory with zero balances',
   assert.equal(h.events[3].url,backups[0])
 })
 
+test('after a trade, finalized SOL, SPL and history must reach the execution slot before updating holdings',async()=>{
+  let reads=0
+  const h=harness({solana,include_spl:true},e=>{
+    const options=e.params.at(-1)
+    assert.equal(options.commitment,'finalized')
+    assert.equal(options.minContextSlot,120)
+    if(e.method==='getSignaturesForAddress')return {result:[]}
+    if(e.method==='getBalance'&&++reads===1)return {result:{context:{slot:119},value:1e9}}
+    return {result:{context:{slot:120},value:e.method==='getBalance'?2e9:[]}}
+  })
+  Object.assign(h.jobs[0],{tradeAt:h.options.timing.now(),minContextSlot:120})
+  const state=await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.equal(state.holdings.solana['@native'],2)
+  assert.equal(reads,2)
+  assert(h.events[0].at>100000)
+  assert.deepEqual(h.events.slice(2).map(e=>e.method),['getTokenAccountsByOwner','getTokenAccountsByOwner','getSignaturesForAddress'])
+})
+
+test('pausing during Solana finalization leaves the last snapshot intact',async()=>{
+  const h=harness({solana},success,{holdings:{solana:{'@native':3}}})
+  h.jobs[0].tradeAt=h.options.timing.now()
+  h.options.timing.pause=async()=>h.controller.abort()
+  const state=await h.run()
+  assert.equal(h.jobs[0].phase,'paused')
+  assert.equal(state.holdings.solana['@native'],3)
+  assert.equal(h.events.length,0)
+})
+
 test('old Osmosis LCD approval never grants order access, and opting out persists',async()=>{
   const cfg={osmosis:config.osmosis}
   const scope=permissionScope(cfg,'osmosis',cfg.osmosis.endpoint,false,false)
