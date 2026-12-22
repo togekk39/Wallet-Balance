@@ -91,8 +91,9 @@ async function run(){
         const amount=BigInt(inAmount)
         const outAmount=String(inputMint===nvda.id?amount*6n/5n:outputMint===nvda.id?amount*5n/6n:
           inputMint===nvdaOn.id?amount/10n:outputMint===nvdaOn.id?amount*10n:amount)
+        const slippageBps=outputMint===nvda.id?0:50
         const quote={swapMode:'ExactIn',inputMint,outputMint,inAmount,outAmount,
-          otherAmountThreshold:String(BigInt(outAmount)*995n/1000n),slippageBps:50,router:'metis'}
+          otherAmountThreshold:String(BigInt(outAmount)*BigInt(10000-slippageBps)/10000n),slippageBps,router:'metis'}
         if(!q.has('taker'))return quote
         assert.equal(q.get('taker'),owner)
         swap={...quote,taker:owner,transaction:swapTx(broadcasts),requestId:'local-'+broadcasts}
@@ -335,9 +336,22 @@ async function run(){
     await type('amount','150')
     await p.locator('h1').first().click()
     await shot('trade-market')
+    const slippage=p.locator('[data-choice=bps]')
+    const checkSlippage=async bps=>{
+      const path=calls.findLast(route=>route.startsWith('/swap/v2/order?'))
+      assert.equal(new URL(path,origin).searchParams.get('slippageBps'),bps)
+      const fact=label=>p.locator('.deskFacts').getByText(label,{exact:true}).locator('..').locator('dd').innerText()
+      assert.equal(await fact('滑價上限'),Number(bps)/100+'%')
+      assert.equal(await fact('Jupiter 報價滑價'),'0%')
+      assert.equal(await fact('最低收到'),'1.25 NVDAx')
+    }
+    await slippage.selectOption('30')
     await click('quote')
     await p.locator('#deskOutput').filter({hasText:'1.25 NVDAx'}).waitFor()
+    await checkSlippage('30')
     await shot('trade-quote')
+    await slippage.selectOption('200')
+    assert.equal(await p.locator('#quoteDetails').count(),0)
     assert(!broadcasts)
     await click('connect')
     await desk('wallet:salmon').waitFor()
@@ -368,6 +382,7 @@ async function run(){
     assert.equal(await p.evaluate(()=>window.copied),owner)
     await click('return')
     await click('preview');await desk('sign').waitFor()
+    await checkSlippage('200')
     assert.equal(broadcasts,0)
     await shot('trade-review')
     await click('return');assert.equal(broadcasts,0)

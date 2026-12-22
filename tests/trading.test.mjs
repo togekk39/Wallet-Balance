@@ -70,8 +70,25 @@ test('Jupiter swap quote binds the mints, amount, signer and user slippage',asyn
     return quote
   },x,owner)
   assert.equal(r.min,995000n)
-  for(const patch of [{taker:''},{inputMint:x.output.id},{inAmount:'200'},{otherAmountThreshold:'900000'},{error:'No route'}])
+  assert.equal(new Map(r.lines).get('滑價上限'),'0.5%')
+  assert(!new Map(r.lines).has('Jupiter 報價滑價'))
+  for(const patch of [{taker:''},{inputMint:x.output.id},{inAmount:'200'},{otherAmountThreshold:'900000'},
+    {slippageBps:51},{slippageBps:0},{error:'No route'}])
     await assert.rejects(quoteSwap(async()=>({...quote,...patch}),x,owner))
+})
+test('a stricter Jupiter quote keeps the selected cap separate from quoted slippage',async()=>{
+  const x=ticket({...sol,bps:'200'})
+  for(const [slippageBps,otherAmountThreshold,expected] of [[0,'1000000','0%'],[30,'997000','0.3%']]){
+    const result=await quoteSwap(async(s,path)=>{
+      assert.equal(new URLSearchParams(path.split('?')[1]).get('slippageBps'),'200')
+      return {inputMint:x.input.id,outputMint:x.output.id,inAmount:String(x.amount),outAmount:'1000000',
+        otherAmountThreshold,swapMode:'ExactIn',slippageBps}
+    },x)
+    const lines=new Map(result.lines)
+    assert.equal(lines.get('滑價上限'),'2%')
+    assert.equal(lines.get('Jupiter 報價滑價'),expected)
+    assert.equal(result.min,BigInt(otherAmountThreshold))
+  }
 })
 test('fixed-rate buy/sell orders round output upwards including across decimal scales',()=>{
   const x=ticket({...sol,amount:'1',base:mints[5]})
