@@ -3031,16 +3031,21 @@ solana:
 
  // Visible stocks share verified routes with details. A mint alone cannot show a badge.
  {
-   const {NVDA,AAPL,FTNT}=JSON.parse(text('app/src/main/assets/stock-mints.json')).tickers
+   const {NVDA,AAPL,FTNT,CIBR}=JSON.parse(text('app/src/main/assets/stock-mints.json')).tickers
    const start=count('stockTokens')
    const seen=[]
    let liquid=true
    stockTokenReply=(op,key)=>{
      seen.push([op,key])
-     if(op==='stockTokenRoute')return key===NVDA.ondo?'no':'yes'
+     if(op==='stockTokenRoute'){
+       if(key===NVDA.ondo)return 'no'
+       if(key===CIBR.ondo)return '601700'
+       return key===NVDA.backpack?'1000200':'999500'
+     }
      if(!key)return ''
      if(!liquid)return '[]'
      if(key==='FTNT')return JSON.stringify([{mint:FTNT.xstocks,symbol:'FTNTx',issuer:'xStocks',price:75,liquidity:0}])
+     if(key==='CIBR')return JSON.stringify([{mint:CIBR.ondo,symbol:'CIBRon',issuer:'Ondo',price:117.54}])
      if(key==='AAPL')return JSON.stringify([{mint:AAPL.xstocks,symbol:'AAPLx',issuer:'xStocks',price:225,liquidity:501000}])
      assert.equal(key,'NVDA')
      return JSON.stringify([
@@ -3048,7 +3053,7 @@ solana:
        {mint:NVDA.backpack,symbol:'NVDA',issuer:'Backpack Securities',price:144,liquidity:1200000},
        {mint:NVDA.xstocks,symbol:'NVDAx',issuer:'xStocks',price:144.25,liquidity:2650000}])
    }
-   store.profile=JSON.stringify({...eqProfile,stockView:true,watchlist:{mode:'stock',stock:['stock:FTNT','stock:AAPL']}})
+   store.profile=JSON.stringify({...eqProfile,stockView:true,watchlist:{mode:'stock',stock:['stock:FTNT','stock:AAPL','stock:CIBR']}})
    store.prices='{}'
    marketReply=url=>url.includes('market_chart')?{prices:[]}:
      {'nvidia-xstock':{usd:100},'nvidia-ondo-tokenized-stock':{usd:110}}
@@ -3066,6 +3071,7 @@ solana:
    assert.deepEqual(await p.locator('#stockTokens .stretch small').allTextContents(),['xStocks','Backpack Securities'])
    assert.deepEqual(seen,[['stockTokens','NVDA'],...['xstocks','backpack','ondo'].map(tag=>['stockTokenRoute',NVDA[tag]])])
    assert.match(await p.innerText('#stockTokens'),/2,650,000.00/)
+   assert.deepEqual(await p.locator('#stockTokens .right small').allTextContents(),['往返損失 0.05%','往返收益 0.02%'])
    assert.doesNotMatch(await p.innerText('#stockTokens'),/NVDAon/)
    assert.match(await p.innerText('.meanLine'),/105.00/)
    assert.equal(await p.locator('[data-action=asset]').count(),2)
@@ -3089,6 +3095,7 @@ solana:
    const badge=code=>p.locator('.watchRow [data-id="stock:'+code+'"] .stockTokenBadge')
    await p.locator('.watchRow').last().evaluate(row=>row.scrollIntoView({block:'center'}))
    await badge('AAPL').waitFor()
+   await badge('CIBR').waitFor()
    assert.equal(await badge('FTNT').count(),0)
    assert(seen.some(([op,id])=>op==='stockTokens'&&id==='FTNT'))
    assert(!seen.some(([,id])=>id===FTNT.xstocks))
@@ -3098,6 +3105,17 @@ solana:
    await click('clearQuery')
    await click('watch','stock:FTNT')
    assert.match(await p.innerText('#stockTokens'),/目前沒有已驗證/)
+   await click('back')
+   await click('watch','stock:CIBR')
+   assert.match(await p.innerText('#stockTokens .stockToken'),/CIBRon.*Ondo.*未提供.*往返損失 39\.83%/s)
+   await p.locator('#stockTokens').evaluate(panel=>panel.scrollIntoView({block:'center'}))
+   await screen('cibr-round-trip')
+   await click('stockTokenInfo',CIBR.ondo)
+   assert.equal(await p.innerText('.tokenMint code'),CIBR.ondo)
+   assert.match(await p.innerText('#modal'),/117\.54.*流動性 \(USD\).*未提供.*1 USDC 買入再賣回.*0\.6017 USDC.*往返損失.*39\.83%/s)
+   assert.equal(seen.filter(([op,id])=>op==='stockTokenRoute'&&id===CIBR.ondo).length,1)
+   await screen('cibr-round-trip-detail')
+   await click('close')
    await click('back')
    await click('watch','stock:AAPL')
    assert.equal(seen.filter(([op,id])=>op==='stockTokens'&&id==='AAPL').length,1)

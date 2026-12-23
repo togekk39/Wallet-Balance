@@ -401,9 +401,9 @@ public final class MainActivity extends Activity {
                 if (!valid.getAsBoolean()) throw new IOException();
                 StockTokens.Reader read=path->Markets.stockMarket(path,valid);
                 String result=search?current.search(stockDirectory(),value,read).toString():
-                    current.tradable(value,read)?"yes":"no";
+                    current.roundTripUsdc(value,read);
                 if (!valid.getAsBoolean()) throw new IOException();
-                reply(id,true,result);
+                reply(id,true,result==null?"no":result);
             } catch (Markets.HttpError e) {
                 reply(id,false,"行情服務回應 "+e.status,e.status,e.retryAfterMs);
             } catch (Exception e) { reply(id,false,"暫時無法取得行情"); }

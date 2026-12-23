@@ -37,7 +37,7 @@ class StockTokensTest {
         assert session.search(directory,"ZZZZZZ",never).length()==0;
         try { session.search(directory,"NVDA&query=x",never); throw new AssertionError(); }
         catch (IOException expected) {}
-        try { session.tradable(X,never); throw new AssertionError(); }
+        try { session.roundTripUsdc(X,never); throw new AssertionError(); }
         catch (IOException expected) {}
         JSONObject x=token("NVDA","xstocks"),on=token("NVDA","ondo"),bp=token("NVDA","backpack");
         assert x.getString("id").equals(X);
@@ -54,6 +54,26 @@ class StockTokensTest {
         assert new StockTokens().search(directory,"BRK-B",path->new JSONArray()
             .put(token("BRK-B","xstocks")).toString()).getJSONObject(0).getString("symbol").equals("BRK.Bx");
 
+        // Jupiter can omit liquidity for a verified stock with two public quotes.
+        JSONObject cibr=token("CIBR","ondo");
+        cibr.remove("liquidity");
+        String mint=cibr.getString("id");
+        StockTokens etf=new StockTokens();
+        JSONArray matches=etf.search(directory,"CIBR",path->{
+            assert path.equals("tokens/v2/search?query="+mint);
+            return new JSONArray().put(cibr).toString();
+        });
+        assert matches.length()==1;
+        JSONObject row=matches.getJSONObject(0);
+        assert row.getString("symbol").equals("CIBRon") && row.getString("mint").equals(mint);
+        assert !row.has("liquidity");
+        assert "601700".equals(etf.roundTripUsdc(mint,path->{
+            if (path.equals("swap/v1/quote?inputMint="+USDC+"&outputMint="+mint+"&amount=1000000&slippageBps=50"))
+                return quote(USDC,mint,"1000000","5028520").toString();
+            assert path.equals("swap/v1/quote?inputMint="+mint+"&outputMint="+USDC+"&amount=5028520&slippageBps=50");
+            return quote(mint,USDC,"5028520","601700").put("otherAmountThreshold","598692").toString();
+        }));
+
         // Counterfeits can copy the name, symbol, even the issuer's public
         // authorities. Neither a different verified mint nor a lookalike passes.
         for (Object[] change:new Object[][]{
@@ -67,30 +87,30 @@ class StockTokensTest {
                 {"audit",null},{"audit",new JSONObject().put("isSus","false")},
                 {"audit",new JSONObject().put("isSus",true)},{"tokenProgram","other"},
                 {"freezeAuthority","other"},{"mintAuthority","other"},{"liquidity",0},
-                {"liquidity",null},{"liquidity","40000"},{"usdPrice",-1},{"updatedAt",""},
+                {"liquidity",JSONObject.NULL},{"liquidity",-1},{"liquidity","40000"},{"usdPrice",-1},{"updatedAt",""},
                 {"updatedAt",Instant.now().minusSeconds(901).toString()},
                 {"updatedAt",Instant.now().plusSeconds(120).toString()}}) {
             JSONObject bad=new JSONObject(x.toString()).put((String)change[0],change[1]);
             StockTokens denied=new StockTokens();
             assert denied.search(directory,"NVDA",path->new JSONArray().put(bad).toString()).length()==0:change[0];
-            try { denied.tradable(X,never); throw new AssertionError(); }
+            try { denied.roundTripUsdc(X,never); throw new AssertionError(); }
             catch (IOException expected) {}
         }
         String buy="swap/v1/quote?inputMint="+USDC+"&outputMint="+X+"&amount=1000000&slippageBps=50";
         String sell="swap/v1/quote?inputMint="+X+"&outputMint="+USDC+"&amount=712345&slippageBps=50";
         JSONObject bid=quote(USDC,X,"1000000","712345"),ask=quote(X,USDC,"712345","999500");
         List<String> requests=new ArrayList<>();
-        assert session.tradable(X,path->{ requests.add(path); return (path.equals(buy)?bid:ask).toString(); });
+        assert "999500".equals(session.roundTripUsdc(X,path->{ requests.add(path); return (path.equals(buy)?bid:ask).toString(); }));
         assert requests.equals(List.of(buy,sell));
-        try { session.tradable(X,never); throw new AssertionError(); }
+        try { session.roundTripUsdc(X,never); throw new AssertionError(); }
         catch (IOException expected) {}
         for (String bad:new String[]{"{}",bid.toString(),quote(X,USDC,"712345","0").toString(),
                 quote(X,USDC,"1","20").toString(),quote(X,USDC,"712345","20").put("routePlan",new JSONArray()).toString()}) {
-            assert !matched().tradable(X,path->path.equals(buy)?bid.toString():bad);
+            assert matched().roundTripUsdc(X,path->path.equals(buy)?bid.toString():bad)==null;
         }
-        assert !matched().tradable(X,path->{throw new Markets.HttpError(400);});
-        try { matched().tradable(X,path->{throw new Markets.HttpError(429,120000);}); throw new AssertionError(); }
+        assert matched().roundTripUsdc(X,path->{throw new Markets.HttpError(400);})==null;
+        try { matched().roundTripUsdc(X,path->{throw new Markets.HttpError(429,120000);}); throw new AssertionError(); }
         catch (Markets.HttpError expected) { assert expected.retryAfterMs==120000; }
-        System.out.println("PASS stock mints, issuer verification, positive liquidity and two-way public routes");
+        System.out.println("PASS stock mints, issuer verification, optional liquidity and two-way public routes");
     }
 }

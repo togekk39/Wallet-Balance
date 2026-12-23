@@ -33,22 +33,66 @@ test('only explicit route successes appear, highest liquidity first and without 
   const feed=stockTokenFeed(async(op,id)=>{
     requests.push([op,id])
     if(op==='stockTokens')return JSON.stringify([on,{...apple,liquidity:0},bp,x,x])
-    return id===on.mint?'no':'yes'
+    return id===on.mint?'no':id===x.mint?'999500':'980000'
   },()=>painted.push(feed.view('NVDA').rows.length))
   await feed.refresh('NVDA')
   await feed.refresh('NVDA')
   assert.deepEqual(requests,[['stockTokens','NVDA'],...[x,bp,on].map(q=>['stockTokenRoute',q.mint])])
   assert.deepEqual(feed.view('NVDA').rows.map(q=>q.issuer),['xStocks','Backpack Securities'])
+  assert.deepEqual(feed.view('NVDA').rows.map(q=>q.lossPct),[0.05,2])
   assert(painted.includes(1))
   assert.equal(feed.view('NVDA').loading,false)
   assert.equal(feed.view('AAPL'),undefined)
+})
+
+test('missing liquidity still requires two-way quotes and sorts after reported amounts',async()=>{
+  const cibr=stock('CIBR','ondo')
+  const requests=[]
+  let route='601700'
+  const feed=stockTokenFeed(async(op,id)=>{
+    if(op==='stockTokens')return JSON.stringify(id==='CIBR'?[cibr]:[{...on,liquidity:undefined},bp,x])
+    requests.push(id)
+    return route
+  },()=>{})
+  await feed.refresh('CIBR')
+  assert.deepEqual(requests,[cibr.mint])
+  assert.equal(feed.view('CIBR').rows[0].symbol,'CIBRon')
+  assert.equal(feed.view('CIBR').rows[0].liquidity,undefined)
+  assert.equal(feed.view('CIBR').rows[0].returnedUsdc,0.6017)
+  assert.equal(feed.view('CIBR').rows[0].lossPct,39.83)
+  route='no'
+  await feed.refresh('CIBR',true)
+  assert.deepEqual(feed.view('CIBR').rows,[])
+  route='999500'
+  await feed.refresh('NVDA')
+  assert.deepEqual(requests,[cibr.mint,cibr.mint,x.mint,bp.mint,on.mint])
+  assert.deepEqual(feed.view('NVDA').rows.map(q=>q.mint),[x.mint,bp.mint,on.mint])
+})
+
+test('round-trip loss uses raw USDC on every refresh, including small changes, break-even and gains',async()=>{
+  let output
+  const feed=stockTokenFeed(async op=>op==='stockTokens'?JSON.stringify([x]):output,()=>{})
+  for(const [raw,returnedUsdc,lossPct] of [
+    ['1',0.000001,99.9999],['999999',0.999999,0.0001],['1000000',1,0],['1000200',1.0002,-0.02]
+  ]){
+    output=raw
+    await feed.refresh('NVDA',true)
+    const row=feed.view('NVDA').rows[0]
+    assert.equal(row.returnedUsdc,returnedUsdc)
+    assert.equal(row.lossPct,lossPct)
+  }
+  for(output of ['0','-1','0.6','1e6','yes','9007199254740992',601700]){
+    await feed.refresh('NVDA',true)
+    assert.deepEqual(feed.view('NVDA').rows,[])
+    assert.equal(feed.view('NVDA').failed,true)
+  }
 })
 
 test('stale results, failed rechecks, malformed replies and invalid tickers cannot display a token',async()=>{
   let response=JSON.stringify([x]),time=10,calls=0
   const feed=stockTokenFeed(async op=>{
     calls++
-    return op==='stockTokens'?response:'yes'
+    return op==='stockTokens'?response:'999500'
   },()=>{},()=>time)
   await feed.refresh(x.mint)
   assert.equal(calls,0)
@@ -70,12 +114,12 @@ test('leaving a stock cancels pending route checks and ignores late answers',asy
     sent.push(id)
     if(op==='stockTokens')return id?JSON.stringify(id==='NVDA'?[x,bp]:[apple]):''
     if(id===x.mint)return new Promise(resolve=>{complete=resolve})
-    return 'yes'
+    return '999500'
   },()=>{})
   const first=feed.refresh('NVDA')
   await Promise.resolve()
   await feed.refresh('AAPL')
-  complete('yes')
+  complete('601700')
   await first
   assert.deepEqual(sent,['NVDA',x.mint,'','AAPL',apple.mint])
   assert.deepEqual(feed.view('AAPL').rows.map(r=>r.symbol),['AAPLx'])
@@ -90,7 +134,7 @@ test('provider cooldown stops further routes and remains in effect across stocks
     sent.push(id)
     if(op==='stockTokens')return JSON.stringify(id==='NVDA'?[x,bp,on]:[apple])
     if(id===bp.mint)throw {status:429,retryAfterMs:120000}
-    return 'yes'
+    return '999500'
   },()=>{},()=>time)
   await feed.refresh('NVDA')
   assert.deepEqual(feed.view('NVDA').rows.map(r=>r.symbol),['NVDAx'])
@@ -107,7 +151,7 @@ test('visible stocks share verified and empty results with details until expiry 
   const calls=[]
   const feed=stockTokenFeed(async(op,id)=>{
     calls.push([op,id])
-    if(op==='stockTokenRoute')return id===on.mint?'no':'yes'
+    if(op==='stockTokenRoute')return id===on.mint?'no':'999500'
     if(id==='FTNT')return JSON.stringify([stock('FTNT','xstocks',0)])
     return JSON.stringify(liquid?[x,on]:[on])
   },()=>{},()=>time)
@@ -144,7 +188,7 @@ test('detail takes priority over visible rows and a delayed list result cannot m
     sent.push(id)
     if(id==='NVDA')return new Promise(resolve=>{finish=resolve})
     if(op==='stockTokens')return id?JSON.stringify([apple]):''
-    return 'yes'
+    return '999500'
   },()=>{})
   feed.checkList(new Set(['NVDA','AAPL']))
   await feed.refresh('AAPL')

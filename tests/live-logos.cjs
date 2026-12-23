@@ -47,7 +47,7 @@ solana:
           const result=op==='read'&&key==='profile'?JSON.stringify(profile):
             op==='logos'?JSON.stringify(await window.readPack(key)):
             op==='stockTokens'&&key==='AMD'?JSON.stringify([{symbol:'AMDx',mint:x,issuer:'xStocks',price:100,liquidity:1000}]):
-            op==='stockTokenRoute'?'yes':op==='price'?'{}':''
+            op==='stockTokenRoute'?'999500':op==='price'?'{}':''
           window.receive(id,true,btoa(unescape(encodeURIComponent(result))))
         }
       }

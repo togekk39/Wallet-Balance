@@ -2,6 +2,7 @@ import {tickerPattern} from './equities.js'
 import {validMint} from './price-assets.js'
 
 const minute=60000
+const oneUsdc=1_000_000
 export const routeLifetime=5*minute
 const positive=v=>Number.isFinite(v)&&v>0
 
@@ -62,18 +63,24 @@ export function stockTokenFeed(call,paint,now=Date.now){
       if(current!==job)return
       if(!Array.isArray(tokens))throw Error('format')
       const seen=new Set()
-      for(const token of tokens.sort((a,b)=>b.liquidity-a.liquidity)){
+      // Check tokens with no published liquidity last. Only the two-way
+      // route result can qualify them, just like tokens with a known amount.
+      const candidates=tokens.filter(t=>t.liquidity===undefined||positive(t.liquidity))
+      for(const token of candidates.sort((a,b)=>(b.liquidity??0)-(a.liquidity??0))){
         if(view(ticker)!==job)return
-        if(!validMint(token.mint)||seen.has(token.mint)||!positive(token.liquidity)||
+        if(!validMint(token.mint)||seen.has(token.mint)||
             !positive(token.price)||!token.issuer||!token.symbol)continue
         seen.add(token.mint)
         try{
           const result=await call('stockTokenRoute',token.mint)
           if(view(ticker)!==job)return
-          if(result==='yes'){
-            job.rows.push({...token,checked:now()})
-            paint()
-          }else if(result!=='no')job.failed=true
+          if(result==='no')continue
+          // Only the reverse quote's raw USDC output is comparable to the input.
+          const returned=Number(result)
+          if(!Number.isSafeInteger(returned)||returned<=0||String(returned)!==result)throw Error('format')
+          const lossPct=(oneUsdc-returned)*100/oneUsdc
+          job.rows.push({...token,returnedUsdc:returned/oneUsdc,lossPct,checked:now()})
+          paint()
         }catch(e){
           if(e.status===429||e.retryAfterMs>0||e.status===403||e.status===401)throw e
           job.failed=true

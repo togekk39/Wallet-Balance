@@ -372,7 +372,8 @@ stock-badge{display:inline-flex;flex:none}
 .stockToken{gap:8px}
 .stockToken strong svg{vertical-align:middle;background:var(--profit);border-radius:50%;stroke-width:3}
 .stockToken>.uiIcon{color:var(--muted)}
-.stockToken .stretch small,.stockToken .right strong{white-space:normal;overflow-wrap:anywhere}
+.stockToken small,.stockToken .right strong{white-space:normal;overflow-wrap:anywhere}
+.stockToken .right bdi{display:inline-block}
 .tokenMint{margin-top:15px}
 .tokenMint code{display:block;overflow-wrap:anywhere;user-select:all;margin-top:6px;line-height:1.6}
 @media(max-width:360px){.quoteSwitch button{padding:0 10px}.equity{gap:9px}.equity .mark{height:36px;width:36px}.equity .right strong{font-size:15px}}

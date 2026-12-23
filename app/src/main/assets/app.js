@@ -845,10 +845,13 @@ function checkBadges(){
   if(tickers.size)scheduleBadges(Math.max(0,delay))
 }
 const tokenBasis=()=>tokenText(
-  'App 會向 Jupiter 查詢清單中可見的股票和個股詳情。只有 mint 與發行商相符、通過驗證、有流動性且以 1 USDC 試算買入及賣回都成功的代幣，才會顯示在詳情並標記於清單。實際成交條件可能改變。',
-  'App 会向 Jupiter 查询列表中可见的股票和个股详情。只有 mint 与发行商相符、通过验证、有流动性且以 1 USDC 试算买入及卖回都成功的代币，才会显示在详情并标记于列表。实际成交条件可能变化。',
-  'Visible stocks in lists and stock details are checked for liquid, Jupiter-verified tokens with a matching issuer and mint. Both directions are quoted using 1 USDC. Execution terms can change.')
-const usdValue=value=>value<.01?'<0.01':fmt(value)
+  'App 會向 Jupiter 查詢清單中可見的股票和個股詳情。只有 mint 與發行商相符、通過驗證且以 1 USDC 試算買入及賣回都成功的代幣，才會顯示在詳情並標記於清單。買賣價差可能很大，交易前請確認實際報價。',
+  'App 会向 Jupiter 查询列表中可见的股票和个股详情。只有 mint 与发行商相符、通过验证且以 1 USDC 试算买入及卖回都成功的代币，才会显示在详情并标记于列表。买卖价差可能很大，交易前请确认实际报价。',
+  'For visible stocks and stock details, the app checks Jupiter-verified tokens with a matching issuer and mint. It quotes a 1 USDC purchase and a sale of the resulting tokens. Spreads can be wide. Check the quote before trading.')
+const usdValue=value=>!known(value)?uiText('未提供'):value<.01?'<0.01':fmt(value)
+const roundTripLabel=loss=>loss<0?tokenText('往返收益','往返收益','Round-trip gain'):
+  tokenText('往返損失','往返损失','Round-trip loss')
+const roundTripPercent=loss=>`<bdi class="${dir(-loss)}">${fmt(Math.abs(loss),2,4)}%</bdi>`
 function tokenPanel(ticker){
   const section=title(tokenTitle())
   if(!personal())return section+note(tokenText('示範帳戶不查詢交易路徑。請在個人錢包開啟分鏈報價。','示范账户不查询交易路径。请在个人钱包开启分链报价。','Route checks are off in the demo. Enable chain pricing in a personal wallet.'))
@@ -869,7 +872,8 @@ function tokenPanel(ticker){
     '</span><span>'+liquidityLabel()+'</span></div>'
   return head+columns+rows.map(r=>btn('stockTokenInfo',mark({symbol:r.symbol,instrument:{ticker,issuer:r.issuer}})+
     `<div class="stretch"><strong>${esc(r.symbol)} ${icon('check',15)}</strong><small>${esc(r.issuer)}</small></div>
-    <div class="right"><strong>${esc(usdValue(r.liquidity))}</strong></div>${icon('right',16)}`,r.mint,'asset stockToken')).join('')+
+    <div class="right"><strong>${esc(usdValue(r.liquidity))}</strong>
+      <small>${roundTripLabel(r.lossPct)} ${roundTripPercent(r.lossPct)}</small></div>${icon('right',16)}`,r.mint,'asset stockToken')).join('')+
     (status?`<p class="note" role="status">${status}</p>`:'')+
     (rows.length?note(tokenText('Jupiter 已驗證 · 1 USDC 雙向報價','Jupiter 已验证 · 1 USDC 双向报价','Verified by Jupiter · 1 USDC two-way quotes')+
       ' · '+new Date(rows[0].checked).toLocaleTimeString(locale,{hour:'2-digit',minute:'2-digit',hour12:false})):'')
@@ -917,8 +921,13 @@ function stockTokenInfo(mint){
   sheet(esc(token.symbol),`<div class="observation"><span>${tokenText('發行商','发行商','Issuer')}</span><b>${esc(token.issuer)}</b></div>
     <div class="observation"><span>${uiText('代幣價格')} (USD)</span><b>${fmt(token.price,2,token.price<1?8:2)}</b></div>
     <div class="observation"><span>${liquidityLabel()}</span><b>${esc(usdValue(token.liquidity))}</b></div>
+    <div class="observation"><span>${tokenText('以 1 USDC 買入再賣回','以 1 USDC 买入再卖回','Buy with 1 USDC, then sell')}</span><b dir="ltr">${fmt(token.returnedUsdc,2,6)} USDC</b></div>
+    <div class="observation"><span>${roundTripLabel(token.lossPct)}</span><b>${roundTripPercent(token.lossPct)}</b></div>
     <div class="tokenMint"><small>Solana mint</small><code dir="ltr">${esc(mint)}</code></div>`+
-    note('Jupiter · '+stampFull(token.checked))+note(tokenBasis()))
+    note('Jupiter · '+stampFull(token.checked))+note(tokenText(
+      '依 Jupiter 買入及全數賣回的兩次報價試算，未扣除 Solana 網路費。交易金額和行情變動都可能影響成交結果。',
+      '根据 Jupiter 买入及全部卖回的两次报价试算，未扣除 Solana 网络费。交易金额和行情变化都可能影响成交结果。',
+      'Based on Jupiter quotes to buy and sell back all tokens, excluding Solana network fees. Results can vary with trade size and market conditions.')))
 }
 function equityHint(a){
   const hint=a.source==='fallback'?uiText('未取得近期股價或匯率，暫用代幣均價。'):

@@ -60,28 +60,31 @@ final class StockTokens {
             if (tag==null) continue;
             JSONObject issuer=issuers.getJSONObject(tag);
             String symbol=ticker.replace('-','.')+issuer.getString("suffix");
+            // Tokens V2 can omit liquidity even when both swap routes exist.
+            // Preserve the omission and reject invalid amounts when supplied.
+            Object liquidity=q.opt("liquidity");
             // Never infer verification from the name, symbol or wallet config.
             if (!verified(q,issuers,tag) || !symbol.equals(q.opt("symbol")) ||
                     !directory.getString("program").equals(q.opt("tokenProgram")) ||
                     !contains(issuer.getJSONArray("freezeAuthority"),q.optString("freezeAuthority")) ||
                     issuer.has("mintAuthority") && !issuer.getString("mintAuthority").equals(q.opt("mintAuthority")) ||
-                    !positive(q.opt("liquidity")) || !positive(q.opt("usdPrice")) ||
+                    (liquidity!=null && !positive(liquidity)) || !positive(q.opt("usdPrice")) ||
                     !fresh(q.optString("updatedAt"),now) || !candidates.add(mint)) continue;
             rows.put(new JSONObject().put("mint",mint).put("symbol",symbol).put("issuer",issuer.getString("name"))
-                .put("liquidity",q.getDouble("liquidity")).put("price",q.getDouble("usdPrice")));
+                .put("liquidity",liquidity).put("price",q.getDouble("usdPrice")));
         }
         return rows;
     }
 
-    // Two public ExactIn quotes only. No wallet, signing, transaction
-    // construction or submission. Use raw output units for the reverse leg.
-    boolean tradable(String mint,Reader read) throws Exception {
+    // Return the raw USDC proceeds (6 decimals) of a 1 USDC round trip,
+    // or null if either public ExactIn quote has no usable route.
+    String roundTripUsdc(String mint,Reader read) throws Exception {
         if (!candidates.remove(mint)) throw new IOException();
         try {
             String tokens=quote(USDC,mint,"1000000",read);
-            return tokens!=null && quote(mint,USDC,tokens,read)!=null;
+            return tokens==null?null:quote(mint,USDC,tokens,read);
         } catch (Markets.HttpError error) {
-            if ((error.status==400 || error.status==422) && error.retryAfterMs==0) return false;
+            if ((error.status==400 || error.status==422) && error.retryAfterMs==0) return null;
             throw error;
         }
     }
