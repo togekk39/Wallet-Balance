@@ -36,6 +36,10 @@ async function run(){
  const native=async(op,v)=>{
    records.push([op,v])
    if(op==='stockTokens'||op==='stockTokenRoute')return stockTokenReply?stockTokenReply(op,v):'[]'
+   if(op==='stockRoutes'){
+     if(v)store.stockRoutes=v
+     return store.stockRoutes||''
+   }
    if(op==='compareKey'){
      if(v)consent.compareKey=v==='delete'?'no':'yes'
      return consent.compareKey||'no'
@@ -3031,6 +3035,7 @@ solana:
 
  // Visible stocks share verified routes with details. A mint alone cannot show a badge.
  {
+   delete store.stockRoutes
    const {NVDA,AAPL,FTNT,CIBR}=JSON.parse(text('app/src/main/assets/stock-mints.json')).tickers
    const start=count('stockTokens')
    const seen=[]
@@ -3082,7 +3087,8 @@ solana:
    assert.match(await p.innerText('#modal'),/xStocks[\s\S]*144.25/)
    await screen('verified-stock-mint')
    await click('close')
-   assert(!JSON.stringify(store).includes(NVDA.backpack))
+   assert(!store.profile.includes(NVDA.backpack)&&!store.prices.includes(NVDA.backpack))
+   assert(store.stockRoutes.includes(NVDA.backpack)&&!store.stockRoutes.includes(owner))
    await click('back')
    assert.equal(await p.locator('#topHoldings .stockTokenBadge').count(),1)
    await click('holdings')
@@ -3135,6 +3141,35 @@ solana:
    assert.equal(await p.locator('.watchChoice[data-id="stock:FTNT"] .stockTokenBadge').count(),0)
    await click('back')
    await click('wallet')
+   // Replay the persisted checks from a regular session, then launch after the close.
+   const checked=Date.parse('2026-12-23T18:27:00Z')
+   store.stockRoutes=JSON.stringify(JSON.parse(store.stockRoutes).map(item=>({
+     ...item,start:checked,rows:item.rows.map(row=>({...row,checked}))
+   })))
+   await p.addInitScript(()=>{
+     if(sessionStorage.afterClose)Date.now=()=>Date.parse('2026-12-23T23:00:00Z')
+   })
+   await p.evaluate(()=>sessionStorage.afterClose='yes')
+   const saved=store.stockRoutes,checks=seen.length
+   await load()
+   await p.waitForSelector('#topHoldings .stockTokenBadge.cached')
+   await click('market')
+   await badge('CIBR').waitFor()
+   assert.match(await badge('CIBR').getAttribute('aria-label'),/盤中快取.*2026/)
+   assert.equal(await badge('AAPL').count(),0)
+   await click('watch','stock:CIBR')
+   assert.match(await p.innerText('#stockTokens'),/盤中快取.*2026.*CIBRon.*未提供.*39\.83%/s)
+   assert.equal(seen.length,checks)
+   await p.locator('#stockTokens').evaluate(panel=>panel.scrollIntoView({block:'center'}))
+   await screen('cibr-session-cache')
+   await click('stockTokenInfo',CIBR.ondo)
+   assert.match(await p.innerText('#modal'),/0\.6017 USDC.*盤中快取/s)
+   await click('close')
+   await click('refreshStockTokens')
+   assert.match(await p.innerText('#stockTokens'),/39\.83%.*這次查無雙向報價/s)
+   assert.deepEqual(seen.slice(checks),[['stockTokens','CIBR']])
+   assert.equal(store.stockRoutes,saved)
+   await p.evaluate(()=>delete sessionStorage.afterClose)
    await p.setViewportSize({width:400,height:860})
    marketReply=null
    stockTokenReply=null

@@ -360,6 +360,9 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 stock-badge{display:inline-flex;flex:none}
 .tokenizedTicker .stockTokenBadge{margin-inline-start:4px}
 .stockTokenBadge{display:inline-flex;color:var(--blue)}
+.stockTokenBadge.cached{color:var(--muted)}
+.tokenCache{display:flex;gap:6px;align-items:center;color:var(--secondary);background:var(--panel);font-size:13px;font-weight:550;padding:9px 10px;border-radius:10px;margin:6px 0 12px}
+.tokenCache+.tokenColumns{margin-top:0}
 .meanLine{color:var(--blue);font-weight:600}
 #stockTokens .heading{margin-bottom:2px}
 #stockTokens .heading button{color:var(--blue)}

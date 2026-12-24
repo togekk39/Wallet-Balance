@@ -693,6 +693,14 @@ public final class MainActivity extends Activity {
                             out=vault.read(value);
                             break;
                         case "display": vault.updateDisplay(value); break;
+                        // The quote service can be writing prices while the screen
+                        // finishes a two-way check. Keep their snapshots separate.
+                        case "stockRoutes":
+                            if (!pricesAllowed || marketGrant==Markets.Grant.NONE || value.length()>512*1024)
+                                throw new IOException();
+                            if (value.isEmpty()) out=vault.read(op);
+                            else vault.write(op,value);
+                            break;
                         case "baskets":
                             if (value.length()>32768) throw new IOException();
                             vault.write(op,value);
