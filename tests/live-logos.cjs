@@ -26,11 +26,19 @@ solana:
     page.setDefaultTimeout(5000)
     const errors=[],packs=[]
     page.on('pageerror',e=>errors.push(e.message))
-    await page.route('**/*',route=>{
+    const assets=route=>{
       const url=new URL(route.request().url())
       assert.equal(url.origin,origin)
       return route.fulfill({path:path.join(__dirname,'../app/src/main/assets',url.pathname)})
-    })
+    }
+    await page.route('**/*',assets)
+    let saved=''
+    const routes=await require('./route-service.cjs')(browser,assets,(op,key)=>{
+      if(op==='stockRoutes'){if(key)saved=key;return saved}
+      if(op==='stockTokenRoute')return '999500'
+      return JSON.stringify(key==='AMD'?[{symbol:'AMDx',mint:x,issuer:'xStocks',price:100,liquidity:1000}]:[])
+    },errors)
+    await page.exposeFunction('routes',routes)
     await page.exposeFunction('readPack',name=>{
       packs.push(name)
       assert.equal(name,'marks-'+index['S-AMD'])
@@ -46,8 +54,7 @@ solana:
         async post(id,op,key){
           const result=op==='read'&&key==='profile'?JSON.stringify(profile):
             op==='logos'?JSON.stringify(await window.readPack(key)):
-            op==='stockTokens'&&key==='AMD'?JSON.stringify([{symbol:'AMDx',mint:x,issuer:'xStocks',price:100,liquidity:1000}]):
-            op==='stockTokenRoute'?'999500':op==='price'?'{}':''
+            op.startsWith('quoteRoutes')?await window.routes(op,key):op==='price'?'{}':''
           window.receive(id,true,btoa(unescape(encodeURIComponent(result))))
         }
       }

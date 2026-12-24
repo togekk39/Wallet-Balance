@@ -59,15 +59,13 @@ public final class MainActivity extends Activity {
     private String exportText;
     private volatile boolean pricesAllowed;
     private volatile Markets.Grant marketGrant=Markets.Grant.NONE;
-    private volatile StockTokens tokenSearch;
-    private JSONObject stockDirectory;
     private volatile boolean stocksAllowed;
     private volatile boolean booksAllowed;
     private volatile boolean osmosisBooksAllowed;
     private volatile boolean indicesAllowed;
     private volatile boolean bulletinsAllowed;
     private volatile boolean stockNewsAllowed;
-    private Consumer<String> watch, quoteWatch;
+    private Consumer<String> watch, quoteWatch, routeWatch;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -145,7 +143,6 @@ public final class MainActivity extends Activity {
     }
     private void leaveQuotes() {
         quoteReturn.leave();
-        tokenSearch=null;
         stockChannel.close();
         indexChannel.close();
     }
@@ -183,6 +180,8 @@ public final class MainActivity extends Activity {
         super.onNewIntent(intent);
         if (SyncService.SHOW_SYNC.equals(intent.getAction()) && web != null) {
             web.evaluateJavascript("window.showWalletSync && window.showWalletSync()",null);
+        } else if (QuoteService.SHOW_ROUTES.equals(intent.getAction()) && web != null) {
+            web.evaluateJavascript("window.showRoutes && window.showRoutes()",null);
         } else if (QuoteService.SHOW_QUOTES.equals(intent.getAction()) && web != null) {
             web.evaluateJavascript("window.showQuotes && window.showQuotes()",null);
         }
@@ -212,7 +211,6 @@ public final class MainActivity extends Activity {
             signerDialog=null;
         }
         mobile.clear();
-        tokenSearch=null;
         stocksAllowed=false;
         booksAllowed=false;
         osmosisBooksAllowed=false;
@@ -220,7 +218,9 @@ public final class MainActivity extends Activity {
         indexChannel.close();
         SyncService.detach(watch);
         watch=null;
-        QuoteService.detach(quoteWatch);
+        QuoteService.routes.detach(routeWatch);
+        routeWatch=null;
+        QuoteService.quotes.detach(quoteWatch);
         quoteWatch=null;
         if (web!=null) {
             web.removeJavascriptInterface("Luma");
@@ -260,17 +260,35 @@ public final class MainActivity extends Activity {
         if (isDestroyed() || web==null) return;
         try {
             switch (op) {
+                case "quoteRoutesStart":
+                case "quoteRoutesAdd":
+                case "quoteRoutesRead":
+                    if (!pricesAllowed || marketGrant==Markets.Grant.NONE) throw new IOException();
+                    if (op.equals("quoteRoutesRead")) reply(id,true,QuoteService.routes.changes(value));
+                    else if (op.equals("quoteRoutesAdd")) reply(id,true,QuoteService.routes.add(value));
+                    else {
+                        QuoteSession routes=QuoteService.routes.start(this,value,pricesAllowed,false,false,marketGrant);
+                        reply(id,true,routes.snapshot());
+                        if (!routes.automatic) askForNotifications();
+                    }
+                    break;
+                case "quoteRoutesWatch":
+                    routeWatch=result->reply(id,true,result);
+                    QuoteService.routes.watch(value,routeWatch);
+                    break;
+                case "quoteRoutesCancel": QuoteService.routes.cancel(value); reply(id,true,""); break;
+                case "quoteRoutesAck": QuoteService.routes.acknowledge(value); reply(id,true,""); break;
                 case "quoteStart":
-                    QuoteSession quotes=QuoteService.start(this,value,pricesAllowed,stocksAllowed,indicesAllowed,marketGrant);
+                    QuoteSession quotes=QuoteService.quotes.start(this,value,pricesAllowed,stocksAllowed,indicesAllowed,marketGrant);
                     reply(id,true,quotes.snapshot());
                     if (!quotes.automatic) askForNotifications();
                     break;
                 case "quoteWatch":
                     quoteWatch=result -> reply(id,true,result);
-                    QuoteService.watch(value,quoteWatch);
+                    QuoteService.quotes.watch(value,quoteWatch);
                     break;
-                case "quoteCancel": QuoteService.cancel(value); reply(id,true,""); break;
-                case "quoteAck": QuoteService.acknowledge(value); reply(id,true,""); break;
+                case "quoteCancel": QuoteService.quotes.cancel(value); reply(id,true,""); break;
+                case "quoteAck": QuoteService.quotes.acknowledge(value); reply(id,true,""); break;
                 case "syncStart":
                     String snapshot=SyncService.start(this,value);
                     reply(id,true,snapshot);
@@ -385,30 +403,6 @@ public final class MainActivity extends Activity {
         }
         journal.clear();
     }
-    private synchronized JSONObject stockDirectory() throws Exception {
-        if (stockDirectory==null)
-            stockDirectory=new JSONObject(text(getAssets().open("stock-mints.json"),512*1024));
-        return stockDirectory;
-    }
-    private void stockTokens(int id,boolean search,String value) {
-        if (search) tokenSearch=value.isEmpty()?null:new StockTokens();
-        StockTokens current=tokenSearch;
-        if (search && current==null) { reply(id,true,""); return; }
-        java.util.function.BooleanSupplier valid=()->current!=null && current==tokenSearch &&
-            pricesAllowed && marketGrant!=Markets.Grant.NONE && !quoteReturn.pending();
-        downloads.execute(()->{
-            try {
-                if (!valid.getAsBoolean()) throw new IOException();
-                StockTokens.Reader read=path->Markets.stockMarket(path,valid);
-                String result=search?current.search(stockDirectory(),value,read).toString():
-                    current.roundTripUsdc(value,read);
-                if (!valid.getAsBoolean()) throw new IOException();
-                reply(id,true,result==null?"no":result);
-            } catch (Markets.HttpError e) {
-                reply(id,false,"行情服務回應 "+e.status,e.status,e.retryAfterMs);
-            } catch (Exception e) { reply(id,false,"暫時無法取得行情"); }
-        });
-    }
     private static void appendFingerprint(SpannableStringBuilder text,String label,String digest) {
         text.append("\n\n").append(label).append("\n\u2066")
             .append(WalletChecks.displayFingerprint(digest),new TypefaceSpan("monospace"),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -482,6 +476,9 @@ public final class MainActivity extends Activity {
         }
         @JavascriptInterface public boolean openSync() {
             return SyncService.SHOW_SYNC.equals(getIntent().getAction());
+        }
+        @JavascriptInterface public boolean openRoutes() {
+            return QuoteService.SHOW_ROUTES.equals(getIntent().getAction());
         }
         @JavascriptInterface public boolean openQuotes() {
             return QuoteService.SHOW_QUOTES.equals(getIntent().getAction());
@@ -574,10 +571,6 @@ public final class MainActivity extends Activity {
                 });
                 return;
             }
-            if ("stockTokens".equals(op) || "stockTokenRoute".equals(op)) {
-                stockTokens(id,"stockTokens".equals(op),value);
-                return;
-            }
             if ("price".equals(op) || "indexPrice".equals(op) || "orderBook".equals(op)) {
                 final Markets.Grant grant=marketGrant;
                 downloads.execute(() -> {
@@ -594,7 +587,7 @@ public final class MainActivity extends Activity {
                         }
                         if (!pricesAllowed) throw new IOException();
                         reply(id,true,Markets.download(value,stocksAllowed,grant,
-                            ()->pricesAllowed && grant==marketGrant && !QuoteService.hasSession(),vault::read));
+                            ()->pricesAllowed && grant==marketGrant && !QuoteService.quotes.hasSession(),vault::read));
                     } catch (Markets.HttpError e) {
                         reply(id,false,"行情服務回應 " + e.getMessage(),e.status,e.retryAfterMs);
                     } catch (Exception e) { reply(id,false,"暫時無法取得行情"); }
@@ -608,7 +601,7 @@ public final class MainActivity extends Activity {
                         reply(id,false,"同步中，請等本機資料更新完成");
                         return;
                     }
-                    if (("prices".equals(op) || "clear".equals(op)) && QuoteService.hasSession()) {
+                    if (("prices".equals(op) || "clear".equals(op)) && QuoteService.quotes.hasSession()) {
                         reply(id,false,"正在更新公開行情…");
                         return;
                     }
@@ -644,7 +637,7 @@ public final class MainActivity extends Activity {
                                 throw invalid;
                             } finally {
                                 if (!stocksAllowed) stockChannel.close();
-                                if (marketGrant==Markets.Grant.NONE) tokenSearch=null;
+                                if (marketGrant==Markets.Grant.NONE) runOnUiThread(QuoteService.routes::revoke);
                             }
                             break;
                         case "compareKey": case "jupiterKey":
@@ -693,13 +686,9 @@ public final class MainActivity extends Activity {
                             out=vault.read(value);
                             break;
                         case "display": vault.updateDisplay(value); break;
-                        // The quote service can be writing prices while the screen
-                        // finishes a two-way check. Keep their snapshots separate.
                         case "stockRoutes":
-                            if (!pricesAllowed || marketGrant==Markets.Grant.NONE || value.length()>512*1024)
-                                throw new IOException();
-                            if (value.isEmpty()) out=vault.read(op);
-                            else vault.write(op,value);
+                            if (!pricesAllowed || marketGrant==Markets.Grant.NONE || !value.isEmpty()) throw new IOException();
+                            out=vault.read(op);
                             break;
                         case "baskets":
                             if (value.length()>32768) throw new IOException();
@@ -714,7 +703,7 @@ public final class MainActivity extends Activity {
                             break;
                         case "retain": releaseFolders(value); break;
                         case "clear":
-                            tokenSearch=null;
+                            if (QuoteService.routes.hasSession()) throw new IOException();
                             pricesAllowed=false; stocksAllowed=false; booksAllowed=false; osmosisBooksAllowed=false; indicesAllowed=false; marketGrant=Markets.Grant.NONE;
                             stockChannel.close();
                             indexChannel.close();

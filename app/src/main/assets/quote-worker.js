@@ -7,6 +7,10 @@ import {stockStream,indexStream} from './stock-stream.js'
 // must not use document visibility, screen navigation or throttled timers.
 async function start(){
   const plan=JSON.parse(await call('plan'))
+  if(plan.routes){
+    const {runStockRouteBatch}=await import('./stock-tokens.js')
+    return runStockRouteBatch(call)
+  }
   const cache=JSON.parse(await call('cache')||'{}')
   // The service can check availability but cannot read or change the key.
   if(plan.unit)setCompareEnabled(await call('compareKey').catch(()=>'no')==='yes')

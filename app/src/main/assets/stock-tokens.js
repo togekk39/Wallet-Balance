@@ -5,7 +5,7 @@ import {stockSession,nextStockBoundary} from './stock-session.js'
 const minute=60000
 const oneUsdc=1_000_000
 export const routeLifetime=5*minute
-const historyLifetime=quoteAgeDays*86400000,historyLimit=512
+const historyLifetime=quoteAgeDays*86400000,historyLimit=2048
 const positive=v=>Number.isFinite(v)&&v>0
 
 function routeRow(mint,price,liquidity,returned,checked){
@@ -36,9 +36,9 @@ function snapshot(record,time){
   return {ticker,start,rows:clean,session,expires,cached:true}
 }
 
-// Only the screen owns the encrypted route history. Never feed it into
-// valuation, liquidity alerts, or execution. Live checks expire independently.
-export function stockTokenFeed(call,paint,now=Date.now,storageError=()=>{}){
+// Only the service writes the encrypted history. Both sides validate every
+// observation and derive the display values independently of wallet prices.
+export function stockTokenFeed(call,paint=()=>{},now=Date.now){
   let current,retry=0,history
   const checked=new Map()
   async function load(){
@@ -60,21 +60,32 @@ export function stockTokenFeed(call,paint,now=Date.now,storageError=()=>{}){
     if(item&&(time<item.start||time>=item.expires))history.delete(ticker)
     else return item
   }
-  function remember(job){
+  function remember(job,persist=true){
     const time=now()
-    if(!history||job.failed||job.retry||time>=job.expires)return
+    if(!history||job.failed||job.retry||(persist&&time>=job.expires))return
     const item=snapshot(job,time)
-    if(!item||!item.session&&saved(job.ticker,time)?.session)return
+    const previous=saved(job.ticker,time)
+    if(!item||previous&&(previous.start>item.start||!item.session&&previous.session))return
     for(const [ticker,old] of history)if(time>=old.expires||time<old.start)history.delete(ticker)
     history.delete(job.ticker)
     history.set(job.ticker,item)
     if(history.size>historyLimit)history.delete(history.keys().next().value)
+    if(!persist)return
     const data=JSON.stringify([...history.values()],['ticker','start','rows','mint','price','liquidity','returned','checked'])
-    call('stockRoutes',data).catch(storageError)
+    return call('stockRoutes',data)
+  }
+  function accept(record){
+    const time=now(),item=snapshot(record,time)
+    if(!item)return
+    const {ticker,start,session,rows}=item
+    const expires=Math.min(start+routeLifetime,nextStockBoundary(start))
+    const job={ticker,start,session,rows,expires,failed:!!record.failed,retry:record.retry}
+    if(time<expires)checked.set(ticker,job)
+    if(Number.isFinite(job.retry))retry=Math.max(retry,job.retry)
+    remember(job,false)
   }
   function cancel(){
     if(!current)return
-    call('stockTokens','').catch(()=>{})
     checked.delete(current.ticker)
     current=null
   }
@@ -105,21 +116,19 @@ export function stockTokenFeed(call,paint,now=Date.now,storageError=()=>{}){
     const session=stockSession(time)
     return !session||item.session===session&&(!detail||time-item.start<routeLifetime)
   }
-  function checkList(tickers){
-    if(current&&!tickers.has(current.ticker))cancel()
-    const time=now()
-    let next,delay=nextStockBoundary(time)-time
-    for(const ticker of tickers){
+  function plan(tickers,detail=false,force=false){
+    const time=now(),routes=[]
+    let next=nextStockBoundary(time)
+    for(const ticker of new Set(tickers)){
+      if(!hasStockMint(ticker))continue
       const job=live(ticker,time)
-      if(job)delay=Math.min(delay,job.expires-time)
-      else if(reusable(ticker,time,false))delay=Math.min(delay,history.get(ticker).expires-time)
-      else next??=ticker
+      if(job)next=Math.min(next,job.expires)
+      if(retry>time)next=Math.min(next,retry)
+      else if(!force&&(job||reusable(ticker,time,detail))){
+        if(!job)next=Math.min(next,history.get(ticker).expires)
+      }else routes.push(ticker)
     }
-    if(next&&!current){
-      if(retry>time)delay=Math.min(delay,retry-time)
-      else refresh(next)
-    }
-    return delay
+    return {routes,delay:Math.max(0,next-time)}
   }
   async function refresh(ticker,force=false){
     if(typeof ticker!=='string'||!tickerPattern.test(ticker))return cancel()
@@ -172,10 +181,34 @@ export function stockTokenFeed(call,paint,now=Date.now,storageError=()=>{}){
       if(current===job){
         job.loading=false
         current=null
-        remember(job)
+        await remember(job)
         paint()
       }
     }
   }
-  return {load,view,refresh,checkList,cancel,stop}
+  return {load,view,refresh,plan,accept,result:ticker=>checked.get(ticker),cancel,stop}
+}
+
+// The foreground service owns the queue even if Android replaces the screen.
+// Publish each result only after its encrypted checkpoint has been written.
+export async function runStockRouteBatch(call,now=Date.now){
+  const feed=stockTokenFeed(call,undefined,now)
+  await feed.load()
+  let result='',retry=0
+  for(;;){
+    const ticker=await call('routeNext',result)
+    if(!ticker)return
+    if(!hasStockMint(ticker))throw Error('unknown stock')
+    while(retry>now())await call('routeWait',String(retry))
+    await feed.refresh(ticker,true)
+    let job=feed.result(ticker)
+    // Repeat a check spanning the open/close, or retry once after throttling.
+    if(job.retry||now()>=job.expires){
+      while(job.retry>now())await call('routeWait',String(job.retry))
+      await feed.refresh(ticker,true)
+      job=feed.result(ticker)
+    }
+    retry=job.retry||0
+    result=JSON.stringify(job,['ticker','start','rows','mint','price','liquidity','returned','checked','failed','retry'])
+  }
 }

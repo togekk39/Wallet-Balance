@@ -19,6 +19,8 @@
             android:foregroundServiceType="dataSync" android:stopWithTask="false"/>
         <service android:name=".QuoteService" android:exported="false"
             android:foregroundServiceType="dataSync" android:stopWithTask="false"/>
+        <service android:name=".QuoteService$Routes" android:exported="false"
+            android:foregroundServiceType="dataSync" android:stopWithTask="false"/>
         <activity android:name=".MainActivity" android:launchMode="singleTask" android:exported="true"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode"
             android:windowSoftInputMode="adjustResize">

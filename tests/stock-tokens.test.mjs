@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {validMint} from '../app/src/main/assets/price-assets.js'
 import {tickerPattern} from '../app/src/main/assets/equities.js'
-import {stockTokenFeed,routeLifetime} from '../app/src/main/assets/stock-tokens.js'
+import {stockTokenFeed,routeLifetime,runStockRouteBatch} from '../app/src/main/assets/stock-tokens.js'
 import {stockSession,nextStockBoundary} from '../app/src/main/assets/stock-session.js'
 
 const {issuers,tickers}=JSON.parse(readFileSync(new URL('../app/src/main/assets/stock-mints.json',import.meta.url)))
@@ -108,7 +108,7 @@ test('stale results, failed rechecks, malformed replies and invalid tickers cann
   assert.deepEqual(feed.view('NVDA').rows,[])
 })
 
-test('leaving a stock cancels pending route checks and ignores late answers',async()=>{
+test('aborting a worker check ignores late answers',async()=>{
   let complete
   const sent=[]
   const feed=stockTokenFeed(async(op,id)=>{
@@ -122,7 +122,7 @@ test('leaving a stock cancels pending route checks and ignores late answers',asy
   await feed.refresh('AAPL')
   complete('601700')
   await first
-  assert.deepEqual(sent,['NVDA',x.mint,'','AAPL',apple.mint])
+  assert.deepEqual(sent,['NVDA',x.mint,'AAPL',apple.mint])
   assert.deepEqual(feed.view('AAPL').rows.map(r=>r.symbol),['AAPLx'])
   feed.stop()
   assert(!feed.view('AAPL'))
@@ -140,6 +140,7 @@ test('provider cooldown stops further routes and remains in effect across stocks
   await feed.refresh('NVDA')
   assert.deepEqual(feed.view('NVDA').rows.map(r=>r.symbol),['NVDAx'])
   assert.equal(feed.view('NVDA').retry,120000)
+  assert.deepEqual(feed.plan(['AAPL'],false,true),{routes:[],delay:120000})
   await feed.refresh('AAPL',true)
   assert.deepEqual(sent,['NVDA',x.mint,bp.mint])
   time=120001
@@ -147,68 +148,73 @@ test('provider cooldown stops further routes and remains in effect across stocks
   assert.equal(feed.view('AAPL').rows.length,1)
 })
 
-test('visible stocks share verified and empty results with details until expiry or a forced recheck',async()=>{
+test('the full list is planned before any detail opens and shares both positive and empty checks',async()=>{
   let time=100,liquid=true
   const calls=[]
   const feed=stockTokenFeed(async(op,id)=>{
     calls.push([op,id])
     if(op==='stockTokenRoute')return id===on.mint?'no':'999500'
-    if(id==='FTNT')return JSON.stringify([stock('FTNT','xstocks',0)])
+    if(id==='FTNT')return '[]'
     return JSON.stringify(liquid?[x,on]:[on])
   },()=>{},()=>time)
-  const visible=new Set(['FTNT','NVDA'])
-  feed.checkList(visible)
-  feed.checkList(visible)
-  assert.equal(calls.length,1)
-  await Promise.resolve()
+  const list=['FTNT','NVDA','NVDA','invalid','AAPL...']
+  const {routes}=feed.plan(list)
+  assert.deepEqual(routes,['FTNT','NVDA'])
+  for(const code of routes)await feed.refresh(code)
   assert.deepEqual(feed.view('FTNT').rows,[])
-  feed.checkList(visible)
-  await new Promise(resolve=>setImmediate(resolve))
   assert.deepEqual(feed.view('NVDA').rows.map(r=>r.mint),[x.mint])
   await feed.refresh('FTNT')
   await feed.refresh('NVDA')
   assert.deepEqual(calls.map(([,id])=>id),['FTNT','NVDA',x.mint,on.mint])
-  assert.equal(feed.checkList(visible),routeLifetime)
+  assert.deepEqual(feed.plan(list),{routes:[],delay:routeLifetime})
+  assert.deepEqual(feed.plan(list,false,true).routes,routes)
   liquid=false
   await feed.refresh('NVDA',true)
   assert.deepEqual(feed.view('NVDA').rows,[])
   time+=routeLifetime
-  assert(feed.view('FTNT').expired)
-  feed.checkList(visible)
-  assert.equal(calls.at(-1)[1],'FTNT')
-  await Promise.resolve()
+  assert.deepEqual(feed.plan(list).routes,routes)
   feed.stop()
   assert.equal(feed.view('FTNT'),undefined)
   assert.equal(feed.view('NVDA'),undefined)
 })
 
-test('detail takes priority over visible rows and a delayed list result cannot mark another ticker',async()=>{
-  let finish
-  const sent=[]
-  const feed=stockTokenFeed(async(op,id)=>{
-    sent.push(id)
-    if(id==='NVDA')return new Promise(resolve=>{finish=resolve})
-    if(op==='stockTokens')return id?JSON.stringify([apple]):''
+test('the background worker waits for throttling, commits each result, and continues past one failed stock',async()=>{
+  let time=regular,rateLimited=true,disk=''
+  const queue=['NVDA','CIBR','AAPL'],sent=[],waits=[]
+  const screen=stockTokenFeed(async()=>'',undefined,()=>time)
+  await screen.load()
+  await runStockRouteBatch(async(op,id)=>{
+    if(op==='stockRoutes'){
+      if(id)disk=id
+      return disk
+    }
+    if(op==='routeNext'){
+      if(id){
+        const result=JSON.parse(id)
+        assert.equal(JSON.parse(disk).some(item=>item.ticker===result.ticker),!result.failed)
+        screen.accept(result)
+      }
+      return queue.shift()||''
+    }
+    if(op==='routeWait'){
+      waits.push(+id)
+      time=+id
+      return ''
+    }
+    if(op==='stockTokens'){
+      sent.push(id)
+      if(rateLimited){rateLimited=false;throw {status:429,retryAfterMs:90000}}
+      if(id==='CIBR')throw {status:503}
+      return JSON.stringify([id==='NVDA'?x:apple])
+    }
     return '999500'
-  },()=>{})
-  feed.checkList(new Set(['NVDA','AAPL']))
-  await feed.refresh('AAPL')
-  finish(JSON.stringify([x]))
-  await new Promise(resolve=>setImmediate(resolve))
-  assert.deepEqual(sent,['NVDA','','AAPL',apple.mint])
-  assert(!feed.view('NVDA'))
-  assert.equal(feed.view('AAPL').rows.length,1)
-})
-
-test('list checks wait for the shared provider cooldown without caching skipped tickers',async()=>{
-  let time=0
-  const feed=stockTokenFeed(async()=>{throw {status:429,retryAfterMs:90000}},()=>{},()=>time)
-  await feed.refresh('NVDA')
-  assert.equal(feed.checkList(new Set(['AAPL'])),90000)
-  assert(!feed.view('AAPL'))
-  time=90001
-  feed.checkList(new Set(['AAPL']))
-  assert(feed.view('AAPL').loading)
+  },()=>time)
+  assert.deepEqual(waits,[regular+90000])
+  assert.deepEqual(sent,['NVDA','NVDA','CIBR','AAPL'])
+  assert.deepEqual(JSON.parse(disk).map(r=>r.ticker),['NVDA','AAPL'])
+  assert.equal(screen.view('CIBR').failed,true)
+  assert.equal(screen.view('NVDA').rows[0].lossPct,0.05)
+  assert.equal(screen.view('AAPL').rows[0].mint,apple.mint)
 })
 
 test('US regular sessions follow New York time, holidays, weekends and early closes',()=>{
@@ -266,7 +272,7 @@ test('a restart reuses regular-session checks and only a stale detail needs new 
   assert.equal(first.view('CIBR'),undefined)
   d.time+=60000
   const restarted=await d.launch()
-  restarted.checkList(list)
+  assert.deepEqual(restarted.plan(list).routes,[])
   await restarted.refresh('CIBR')
   const item=restarted.view('CIBR')
   assert(item.cached&&item.session)
@@ -274,7 +280,7 @@ test('a restart reuses regular-session checks and only a stale detail needs new 
   assert.equal(item.rows[0].liquidity,undefined)
   assert.equal(item.rows[0].lossPct,39.83)
   d.time=regular+routeLifetime
-  assert.equal(restarted.checkList(list),close-d.time)
+  assert.equal(restarted.plan(list).delay,close-d.time)
   assert.deepEqual(d.sent,['CIBR',cibr.mint])
   d.tokens=[{...cibr,liquidity:75000}]
   d.route=()=> '997000'
@@ -282,13 +288,13 @@ test('a restart reuses regular-session checks and only a stale detail needs new 
   assert.equal(restarted.view('CIBR').rows[0].lossPct,0.3)
   d.time=close
   const after=await d.launch()
-  assert.equal(after.checkList(list),nextOpen-close)
+  assert.equal(after.plan(list).delay,nextOpen-close)
   await after.refresh('CIBR')
   assert.equal(after.view('CIBR',true).rows[0].liquidity,75000)
   assert.deepEqual(d.sent,['CIBR',cibr.mint,'CIBR',cibr.mint])
   d.time=nextOpen
-  after.checkList(list)
-  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(after.plan(list).routes,['CIBR'])
+  await after.refresh('CIBR')
   assert.equal(d.sent.length,6)
   assert.equal(after.view('CIBR').session,nextOpen)
 })
@@ -359,6 +365,31 @@ test('incomplete, cancelled, rate-limited and cross-session probes leave stored 
   await feed.refresh('NVDA',true)
   assert.equal(d.disk,saved)
   assert.equal(feed.view('NVDA').start,regular)
+})
+
+test('the whole directory fits one batch and valid empty checks do not cycle out of long lists',async()=>{
+  const list=Object.keys(tickers)
+  const records=list.map(ticker=>({ticker,start:regular,rows:[]}))
+  const feed=stockTokenFeed(async()=>JSON.stringify(records),undefined,()=>regular+routeLifetime)
+  await feed.load()
+  assert.deepEqual(feed.plan(list).routes,[])
+  assert.deepEqual(feed.plan(list,false,true).routes,list)
+  const maximum=records.map(record=>({...record,rows:Object.values(tickers[record.ticker]).map(mint=>
+    ({mint,price:Number.MAX_VALUE,liquidity:Number.MAX_VALUE,returned:Number.MAX_SAFE_INTEGER,checked:regular}))}))
+  assert(JSON.stringify(maximum).length<=512*1024)
+})
+
+test('the screen can adopt a checkpoint after the live quote has expired without writing it again',async()=>{
+  const screen=stockTokenFeed(async(op,data)=>{
+    assert.equal(op,'stockRoutes')
+    assert.equal(data,'')
+    return ''
+  },undefined,()=>close)
+  await screen.load()
+  screen.accept({ticker:'CIBR',start:regular,rows:[{mint:cibr.mint,price:117,checked:regular,returned:601700}]})
+  assert.deepEqual(screen.plan(['CIBR']).routes,[])
+  assert.equal(screen.view('CIBR').cached,true)
+  assert.equal(screen.view('CIBR').rows[0].lossPct,39.83)
 })
 
 test('restored observations must be recent, internally consistent and still pinned',async()=>{
