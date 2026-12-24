@@ -82,6 +82,17 @@ final class QuoteSessionTest {
         assert routes.next("{\"ticker\":\"AAPL\",\"rows\":[]}").equals("MSFT");
         assert routes.next("{\"ticker\":\"MSFT\",\"rows\":[]}")==null;
         assert batchJob.done==4 && batchJob.hits==1 && routes.errors==1;
+        QuoteSession.Routes checks=new QuoteSession(batch,true,grant).routes;
+        assert checks.next("").equals("NVDA") && !checks.manualDetail();
+        checks.add("{\"routes\":[\"ECH\"],\"manual\":true,\"priority\":true}");
+        checks.add("{\"routes\":[\"AAPL\"],\"priority\":true}");
+        checks.add("{\"routes\":[\"CIBR\"],\"manual\":true}");
+        assert !checks.manualDetail();
+        assert checks.next("{\"ticker\":\"NVDA\",\"rows\":[]}").equals("AAPL") && !checks.manualDetail();
+        assert checks.next("{\"ticker\":\"AAPL\",\"rows\":[]}").equals("CIBR") && !checks.manualDetail();
+        assert checks.next("{\"ticker\":\"CIBR\",\"rows\":[]}").equals("ECH") && checks.manualDetail();
+        checks.add("{\"routes\":[\"NVDA\"]}");
+        assert checks.next("{\"ticker\":\"ECH\",\"rows\":[]}").equals("NVDA") && !checks.manualDetail();
         System.out.println("PASS: route queue, grants, deduplication, priority, incremental results and private progress");
         System.out.println("PASS: quote consent, private progress, activity reattachment and final result");
     }

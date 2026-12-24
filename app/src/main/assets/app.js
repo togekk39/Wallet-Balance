@@ -603,7 +603,7 @@ function company(a){
   return typeof name==='string'?name:''
 }
 function stockTokenBadge(a){
-  if(!a.equity||!chainMode()||!hasStockMint(a.symbol))return ''
+  if(!a.equity||!chainMode())return ''
   return `<stock-badge data-ticker="${esc(a.symbol)}"></stock-badge>`
 }
 function listSymbol(a){
@@ -887,9 +887,9 @@ function checkBadges(force=false){
   if(tickers.size)scheduleBadges(routeSync.request(tickers,false,force))
 }
 const tokenBasis=()=>tokenText(
-  `App 會在背景向 Jupiter 查詢目前股票清單的全部標的及畫面上的搜尋結果，核對 mint 和發行商，並以 1 USDC 試算買入及賣回。檢查結果會加密快取在裝置上，最多沿用 ${quoteAgeDays} 天。灰色雙幣圖示代表過去有雙向報價，交易前請確認最新報價。`,
-  `App 会在后台向 Jupiter 查询当前股票列表的全部标的及画面上的搜索结果，核对 mint 和发行商，并以 1 USDC 试算买入及卖回。检查结果会加密缓存在设备上，最多沿用 ${quoteAgeDays} 天。灰色双币图标代表过去有双向报价，交易前请确认最新报价。`,
-  `The app checks Jupiter-verified tokens for the entire current stock list and visible search results in the background. It verifies the issuer and mint. It quotes a 1 USDC purchase and sale, then reuses encrypted results on this device for up to ${quoteAgeDays} days. A gray coin icon indicates past quotes. Check current quotes before trading.`)
+  `App 會在背景檢查股票清單和搜尋結果中已收錄的代幣。未收錄的股票可手動將代號送至 Jupiter 搜尋。App 會核對 mint 和發行商，並以 1 USDC 試算買入及賣回。檢查結果會加密快取在裝置上，最多沿用 ${quoteAgeDays} 天。灰色雙幣圖示代表過去有雙向報價，交易前請確認最新報價。`,
+  `App 会在后台检查股票列表和搜索结果中已收录的代币。未收录的股票可手动将代码发送至 Jupiter 搜索。App 会核对 mint 和发行商，并以 1 USDC 试算买入及卖回。检查结果会加密缓存在设备上，最多沿用 ${quoteAgeDays} 天。灰色双币图标代表过去有双向报价，交易前请确认最新报价。`,
+  `The app checks tokens in its directory for your stock list and visible search results in the background. You can manually send other tickers to Jupiter to search for tokens. The app verifies the issuer and mint. It quotes a 1 USDC purchase and sale, then reuses encrypted results on this device for up to ${quoteAgeDays} days. A gray coin icon indicates past quotes. Check current quotes before trading.`)
 const usdValue=value=>!known(value)?uiText('未提供'):value<.01?'<0.01':fmt(value)
 const roundTripLabel=loss=>loss<0?tokenText('往返收益','往返收益','Round-trip gain'):
   tokenText('往返損失','往返损失','Round-trip loss')
@@ -899,27 +899,35 @@ function tokenPanel(ticker){
   if(!personal())return section+note(tokenText('示範帳戶不查詢交易路徑。請在個人錢包開啟分鏈報價。','示范账户不查询交易路径。请在个人钱包开启分链报价。','Route checks are off in the demo. Enable chain pricing in a personal wallet.'))
   if(!chainMode())return section+btn('routePrices',icon('shield',18)+
     tokenText('開啟分鏈報價以查詢已驗證代幣','开启分链报价以查询已验证代币','Enable chain pricing to check verified tokens'),'','watchAccess')
-  if(!hasStockMint(ticker))return section+note(tokenText(
-    '內建清單尚未收錄這檔股票的代幣。','内置列表尚未收录这只股票的代币。','No tokens for this stock in the built-in directory.'))
+  const unlisted=!hasStockMint(ticker)
   const market=tokenMarket(ticker),offline=navigator.onLine===false
-  const refresh=ib('refreshStockTokens','refresh',tokenText('重新查詢股票代幣','重新查询股票代币','Refresh stock tokens'))
+  const refresh=unlisted?'':ib('refreshStockTokens','refresh',tokenText('重新查詢股票代幣','重新查询股票代币','Refresh stock tokens'))
   const head=title(tokenTitle(),'<span class="tokenNetwork">'+icon('shield',15)+'Solana'+(market?.loading||offline?'':refresh)+'</span>')
   if(offline&&!market?.cached)return head+note(uiText('網路中斷或逾時'))
   const rows=market?.rows||[]
   const cached=market?.cached
   const banner=cached?`<div class="tokenCache">${icon('history',16)}<span>${esc(tokenCacheStamp(market))}</span></div>`:''
-  const status=!market||market.expired?tokenText('請重新查詢以確認買賣路徑。','请重新查询以确认买卖路径。','Refresh to check buy and sell routes.'):
+  const check=unlisted&&!offline&&!market?.loading&&!(market?.retry>Date.now())?btn('refreshStockTokens',icon('refresh',18)+
+    tokenText('手動檢查 Jupiter','手动检查 Jupiter','Check Jupiter manually'),'','watchAccess'):''
+  const status=unlisted&&(!market||market.expired)?tokenText(
+    '內建清單尚未收錄。可用股票代號向 Jupiter 查詢代幣，並檢查買賣路徑。',
+    '内置列表尚未收录。可用股票代码向 Jupiter 查询代币，并检查买卖路径。',
+    'This stock is outside the built-in directory. Search Jupiter by ticker to check tokens and routes.'):
+    !market||market.expired?tokenText('請重新查詢以確認買賣路徑。','请重新查询以确认买卖路径。','Refresh to check buy and sell routes.'):
     market.loading?tokenText('正在確認買賣路徑…','正在确认买卖路径…','Checking buy and sell routes…'):
     market.retry>Date.now()?stampFull(market.retry)+' '+uiText('後可重試'):
     market.retry?tokenText('可重新查詢買賣路徑。','可重新查询买卖路径。','You can check routes again.'):
     market.failed?tokenText('部分資料無法驗證，請稍後重試。','部分数据无法验证，请稍后重试。','Some checks failed. Try again later.'):
     market.noRoute?tokenText('這次查無雙向報價，保留盤中紀錄。','这次查无双向报价，保留盘中记录。','No two-way quote this time. Showing the regular session record.'):
+    market.matches===0?tokenText('上次查詢未找到通過驗證且有近期價格的代幣。','上次查询未找到通过验证且有近期价格的代币。','The last check found no verified tokens with a recent price.'):
+    market.matches&&!rows.length?tokenText('上次查詢找到已驗證代幣，但查無雙向報價。','上次查询找到已验证代币，但查无双向报价。','The last check found verified tokens but no two-way quotes.'):
     cached&&!rows.length?tokenText('上次檢查時沒有符合條件的雙向報價。','上次检查时没有符合条件的双向报价。','No qualifying two-way quotes at the last check.'):
     !rows.length?tokenText('目前沒有已驗證且可雙向交易的代幣。','目前没有已验证且可双向交易的代币。','No verified tokens with two-way quotes right now.'):''
   const columns='<div class="between tokenColumns"><span>'+tokenText('代幣 / 發行商','代币 / 发行商','Token / issuer')+
     '</span><span>'+liquidityLabel()+'</span></div>'
   const hint=offline?uiText('網路中斷或逾時'):
     !rows.length&&market?.session===0&&!market.loading&&!market.failed&&!market.retry?
+      unlisted?tokenText('尚無盤中紀錄。可在美股開盤時再手動檢查。','尚无盘中记录。可在美股开盘时再手动检查。','Check manually during US market hours to save a regular session result.'):
       tokenText('尚無盤中紀錄。美股開盤時查看這檔股票，App 就會記錄當時的結果。',
         '尚无盘中记录。美股开盘时查看这只股票，App 就会记录当时的结果。',
         'No regular session record yet. View this stock during US market hours to save a check.'):
@@ -927,12 +935,12 @@ function tokenPanel(ticker){
     rows.length?(market.session?'':outsideSession()+' · ')+
       tokenText('Jupiter 已驗證 · 1 USDC 雙向報價','Jupiter 已验证 · 1 USDC 双向报价','Verified by Jupiter · 1 USDC two-way quotes')+
       ' · '+new Date(rows[0].checked).toLocaleTimeString(locale,{hour:'2-digit',minute:'2-digit',hour12:false}):''
-  return head+banner+columns+rows.map(r=>btn('stockTokenInfo',mark({symbol:r.symbol,instrument:{ticker,issuer:r.issuer}})+
+  return head+banner+(rows.length?columns:'')+rows.map(r=>btn('stockTokenInfo',mark({symbol:r.symbol,instrument:{ticker,issuer:r.issuer}})+
     `<div class="stretch"><strong>${esc(r.symbol)} ${cached?'':icon('check',15)}</strong><small>${esc(r.issuer)}</small></div>
     <div class="right"><strong>${esc(usdValue(r.liquidity))}</strong>
       <small>${roundTripLabel(r.lossPct)} ${roundTripPercent(r.lossPct)}</small></div>${icon('right',16)}`,r.mint,'asset stockToken')).join('')+
     (status?`<p class="note" role="status">${status}</p>`:'')+
-    (hint?note(hint):'')
+    (hint?note(hint):'')+check
 }
 function tradableTokens(a){
   return `<section id="stockTokens" data-ticker="${esc(a.symbol)}">${tokenPanel(a.symbol)}</section>`

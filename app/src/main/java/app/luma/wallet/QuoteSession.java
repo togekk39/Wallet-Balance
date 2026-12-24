@@ -75,7 +75,9 @@ final class QuoteSession {
     final class Routes {
         private final LinkedHashSet<String> pending=new LinkedHashSet<>();
         private final List<JSONObject> completed=new ArrayList<>();
+        private final LinkedHashSet<String> manualDetails=new LinkedHashSet<>();
         private volatile String current;
+        private volatile boolean manualDetail;
         private String priority;
         long retry;
         int errors;
@@ -93,7 +95,10 @@ final class QuoteSession {
                     throw new JSONException("Invalid ticker");
             }
             for (int i=0;i<codes.length();i++) pending.add(codes.getString(i));
-            if (first && !codes.getString(0).equals(current)) priority=codes.getString(0);
+            if (first && !codes.getString(0).equals(current)) {
+                priority=codes.getString(0);
+                if (manual) manualDetails.add(priority);
+            }
             total=done+pending.size();
         }
 
@@ -112,6 +117,9 @@ final class QuoteSession {
             } else if (!value.isEmpty()) throw new JSONException("Unexpected result");
             current=priority!=null?priority:pending.isEmpty()?null:pending.iterator().next();
             priority=null;
+            // An automatic list job may receive manual detail checks while
+            // running. Authorize discovery only for those individual tickers.
+            manualDetail=manualDetails.remove(current);
             return current;
         }
 
@@ -123,6 +131,7 @@ final class QuoteSession {
                 .put("results",new JSONArray(completed.subList(offset,completed.size()))).toString();
         }
 
+        boolean manualDetail() { return manualDetail; }
         boolean checking(String ticker) { return ticker.equals(current); }
     }
 

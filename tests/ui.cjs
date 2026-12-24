@@ -3306,6 +3306,64 @@ solana:
    console.log('PASS: full offscreen route batch, detail priority, independent progress, continuation across tabs and reload, cancellation')
  }
 
+ // An unlisted stock needs an explicit detail check, including after a reload.
+ {
+   const ticker='QATEST',id='stock:'+ticker,tokenMint='1'.repeat(31)+'2'
+   const token={mint:tokenMint,symbol:'QATESTon',issuer:'Ondo',price:33.42}
+   const seen=[]
+   let tokens=[],output='no'
+   stockTokenReply=(op,key)=>{
+     seen.push([op,key])
+     if(op==='stockTokens'){assert.equal(key,ticker);return JSON.stringify(tokens)}
+     assert.equal(key,tokenMint)
+     return output
+   }
+   store.profile=JSON.stringify({...eqProfile,online:true,chainQuotes:true,stockView:false,
+     watchlist:{mode:'stock',stock:[id]}})
+   delete store.stockRoutes
+   store.prices='{}'
+   marketReply=()=>({})
+   await p.setViewportSize({width:360,height:740})
+   await load()
+   await click('market')
+   await click('watch',id)
+   const check=p.locator('#stockTokens [data-action=refreshStockTokens]')
+   await check.waitFor()
+   assert.equal(await check.innerText(),'手動檢查 Jupiter')
+   assert.deepEqual(seen,[])
+   await p.locator('#stockTokens').evaluate(panel=>panel.scrollIntoView({block:'center'}))
+   await screen('stock-manual-check')
+   await click('refreshStockTokens')
+   await check.waitFor()
+   assert.match(await p.innerText('#stockTokens'),/未找到通過驗證且有近期價格/)
+   tokens=[token]
+   await click('refreshStockTokens')
+   await check.waitFor()
+   assert.match(await p.innerText('#stockTokens'),/找到已驗證代幣，但查無雙向報價/)
+   assert.equal(await p.locator('#stockTokens .stockToken').count(),0)
+   output='999500'
+   await click('refreshStockTokens')
+   await p.waitForSelector('#stockTokens .stockToken')
+   assert.match(await p.innerText('#stockTokens'),/QATESTon.*Ondo.*未提供.*0\.05%/s)
+   await click('stockTokenInfo',tokenMint)
+   assert.equal(await p.innerText('.tokenMint code'),tokenMint)
+   await click('close')
+   await click('back')
+   await p.waitForSelector('.watchRow .stockTokenBadge')
+   assert(store.stockRoutes.includes(tokenMint)&&!store.profile.includes(tokenMint)&&!store.prices.includes(tokenMint))
+   await load()
+   await click('market')
+   await p.waitForSelector('.watchRow .stockTokenBadge.cached')
+   await click('watch',id)
+   await check.waitFor()
+   assert.match(await p.innerText('#stockTokens'),/快取.*QATESTon/s)
+   assert.deepEqual(seen.map(([,key])=>key),[ticker,ticker,tokenMint,ticker,tokenMint])
+   await p.setViewportSize({width:400,height:860})
+   stockTokenReply=null
+   marketReply=null
+   console.log('PASS: manual Jupiter discovery, missing verification vs missing route, encrypted cache and stock badge')
+ }
+
  // Public indices and bulletin feeds have independent consent and never use wallet queries.
  const baseRequests=count('query'),basePrices=count('price'),baseIndices=count('indexPrice')
  const profile={raw:`fiat: [TWD]\ninclude_sol_stake: true\nsolana:\n  addresses: [${owner}]\ntia:\n  addresses: [celestia1${'x'.repeat(38)}]\nethereum:\n  addresses: [0x${'a'.repeat(40)}]\n`,

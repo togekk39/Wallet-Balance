@@ -14,7 +14,9 @@ module.exports=async function routeService(browser,assets,native,errors,clock=()
     reply?.(snapshot())
   }
   function add(value){
-    const {routes,priority}=JSON.parse(value)
+    const {routes,priority,manual}=JSON.parse(value)
+    const {tickers}=require('../app/src/main/assets/stock-mints.json')
+    assert(routes.every(code=>tickers[code]||routes.length===1&&priority&&manual))
     assert(routes.length&&routes.every(t=>/^[A-Z]{1,6}(-[A-Z])?$/.test(t)))
     for(const ticker of routes)run.pending.add(ticker)
     if(priority&&run.current!==routes[0])run.priority=routes[0]

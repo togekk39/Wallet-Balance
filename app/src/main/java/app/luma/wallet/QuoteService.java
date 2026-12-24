@@ -272,7 +272,7 @@ public class QuoteService extends Service {
                     if (!task.routes.checking(value)) throw new IOException();
                     search=new StockTokens();
                     if (directory==null) directory=new JSONObject(MainActivity.text(getAssets().open("stock-mints.json"),512*1024));
-                    return search.search(directory,value,read).toString();
+                    return search.search(directory,value,task.routes.manualDetail(),read).toString();
                 case "stockTokenRoute":
                     if (search==null) throw new IOException();
                     String result=search.roundTripUsdc(value,read);

@@ -261,6 +261,63 @@ function device(){
   return state
 }
 
+const unlisted={symbol:'QATESTon',issuer:'Ondo',mint:'1'.repeat(31)+'2',price:33.42}
+test('only explicit detail checks can discover unlisted mints and preserve their regular session',async()=>{
+  const d=device(),feed=await d.launch()
+  const list=['QATEST','QATEST','AAPL...','bad']
+  assert.deepEqual(feed.plan(list).routes,[])
+  assert.deepEqual(feed.plan(list,false,true).routes,[])
+  assert.deepEqual(feed.plan(list,true).routes,[])
+  assert.deepEqual(feed.plan(list,true,true).routes,['QATEST'])
+  await feed.refresh('QATEST')
+  assert.deepEqual(d.sent,[])
+  d.tokens=[]
+  await feed.refresh('QATEST',true)
+  assert.equal(feed.view('QATEST').matches,0)
+  d.tokens=[unlisted]
+  d.route=()=> 'no'
+  await feed.refresh('QATEST',true)
+  assert.equal(feed.view('QATEST').matches,1)
+  assert.deepEqual(feed.view('QATEST').rows,[])
+  d.route=()=> '999500'
+  await feed.refresh('QATEST',true)
+  assert.equal(feed.view('QATEST').rows[0].lossPct,0.05)
+  assert.deepEqual(feed.plan(list),{routes:[],delay:routeLifetime})
+  const saved=d.disk
+  d.time=close
+  const restarted=await d.launch()
+  assert.equal(restarted.view('QATEST',true).rows[0].issuer,'Ondo')
+  assert.deepEqual(restarted.plan(list).routes,[])
+  d.route=()=> 'no'
+  await restarted.refresh('QATEST',true)
+  assert.equal(d.disk,saved)
+  assert.equal(restarted.view('QATEST').noRoute,true)
+  assert.equal(restarted.view('QATEST').rows[0].symbol,'QATESTon')
+  assert.deepEqual(d.sent,['QATEST','QATEST',unlisted.mint,'QATEST',unlisted.mint,'QATEST',unlisted.mint])
+})
+
+test('manual matches cannot replace pinned stocks, borrow their mints or change issuer and class',async()=>{
+  const d=device(),feed=await d.launch()
+  d.tokens=[unlisted]
+  await feed.refresh('QATEST',true)
+  const [item]=JSON.parse(d.disk),[row]=item.rows
+  for(const change of [{ticker:'CIBR'},{ticker:'QATEST-A'},{matches:undefined},{matches:0},{matches:4},
+    {rows:[{...row,verifiedSymbol:'QATESTxx'}]},{rows:[{...row,verifiedSymbol:undefined}]},
+    {rows:[{...row,mint:apple.mint}]},{rows:[{...row,mint:'bad'}]}]){
+    d.disk=JSON.stringify([{...item,...change}])
+    const restarted=await d.launch()
+    assert.equal(restarted.view(change.ticker||'QATEST'),undefined)
+  }
+  d.sent=[]
+  d.tokens=[{...unlisted,issuer:'xStocks'},{...unlisted,symbol:'QATEST.Aon'},{...unlisted,mint:cibr.mint}]
+  await feed.refresh('QATEST',true)
+  assert.equal(feed.view('QATEST').failed,true)
+  d.tokens=[{...unlisted,symbol:'CIBRon'}]
+  await feed.refresh('CIBR',true)
+  assert.equal(feed.view('CIBR').failed,true)
+  assert.deepEqual(d.sent,['QATEST','CIBR'])
+})
+
 test('a restart reuses regular-session checks and only a stale detail needs new quotes',async()=>{
   const d=device(),list=new Set(['CIBR'])
   const first=await d.launch()
@@ -377,6 +434,27 @@ test('the whole directory fits one batch and valid empty checks do not cycle out
   const maximum=records.map(record=>({...record,rows:Object.values(tickers[record.ticker]).map(mint=>
     ({mint,price:Number.MAX_VALUE,liquidity:Number.MAX_VALUE,returned:Number.MAX_SAFE_INTEGER,checked:regular}))}))
   assert(JSON.stringify(maximum).length<=512*1024)
+})
+
+test('manual observations keep the newest checks within the native cache size limit',async()=>{
+  const d=device()
+  // Exercise the size limit before the entry count limit with three issuers.
+  const mints=[unlisted.mint,'1'.repeat(31)+'3','1'.repeat(31)+'4']
+  const records=Array.from({length:1100},(_,i)=>{
+    const ticker='ZZ'+String.fromCharCode(65+Math.floor(i/676),65+Math.floor(i/26)%26,65+i%26)
+    return {ticker,start:regular,matches:3,rows:mints.map((mint,j)=>({
+      mint,verifiedSymbol:ticker+['on','x',''][j],price:150,liquidity:5000,returned:999500,checked:regular
+    }))}
+  })
+  d.disk=JSON.stringify(records)
+  assert(d.disk.length>512*1024)
+  const feed=await d.launch()
+  await feed.refresh('CIBR')
+  assert(d.disk.length<=512*1024)
+  const saved=JSON.parse(d.disk)
+  assert.equal(saved.at(-1).ticker,'CIBR')
+  assert.equal(saved.at(-2).ticker,records.at(-1).ticker)
+  assert(!saved.some(r=>r.ticker===records[0].ticker))
 })
 
 test('the screen can adopt a checkpoint after the live quote has expired without writing it again',async()=>{
