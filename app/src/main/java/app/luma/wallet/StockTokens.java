@@ -6,7 +6,7 @@ import java.time.format.DateTimeParseException;
 import java.util.*;
 import org.json.*;
 
-/** One visible stock. Only bundled Solana mints can reach Jupiter. */
+/** A single stock check. Only exact, verified mints may be quoted. */
 final class StockTokens {
     private static final String USDC="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
     private static final long MINUTE=60000;
@@ -39,11 +39,54 @@ final class StockTokens {
         } catch (DateTimeParseException|ArithmeticException invalid) { return false; }
     }
 
+    private static boolean matches(JSONObject directory,JSONObject token,String tag,String symbol) throws JSONException {
+        JSONObject issuers=directory.getJSONObject("issuers"),issuer=issuers.getJSONObject(tag);
+        return symbol.equals(token.opt("symbol")) && verified(token,issuers,tag) &&
+            directory.getString("program").equals(token.opt("tokenProgram")) &&
+            contains(issuer.getJSONArray("freezeAuthority"),token.optString("freezeAuthority")) &&
+            (!issuer.has("mintAuthority") || issuer.getString("mintAuthority").equals(token.opt("mintAuthority")));
+    }
+
+    // The text search is fuzzy and bounded. Query each exact share class and
+    // suffix separately. Never use a text hit as permission to quote a mint.
+    private static JSONObject discover(JSONObject directory,String ticker,Reader read) throws Exception {
+        JSONObject issuers=directory.getJSONObject("issuers"),tickers=directory.getJSONObject("tickers");
+        Set<String> taken=new HashSet<>();
+        taken.add(USDC);
+        for (Iterator<String> it=tickers.keys();it.hasNext();) {
+            JSONObject pins=tickers.getJSONObject(it.next());
+            for (Iterator<String> tags=pins.keys();tags.hasNext();) taken.add(pins.getString(tags.next()));
+        }
+        JSONObject found=new JSONObject();
+        for (Iterator<String> it=issuers.keys();it.hasNext();) {
+            String tag=it.next(),symbol=ticker.replace('-','.')+issuers.getJSONObject(tag).getString("suffix");
+            JSONArray hits=new JSONArray(read.get("tokens/v2/search?query="+symbol));
+            Set<String> mints=new HashSet<>();
+            for (int i=0;i<hits.length();i++) {
+                JSONObject token=hits.optJSONObject(i);
+                if (token==null || !matches(directory,token,tag,symbol)) continue;
+                String mint=token.optString("id");
+                if (Markets.Grant.mint(mint) && !taken.contains(mint)) mints.add(mint);
+            }
+            // Conflicting verified addresses for one issuer are ambiguous.
+            if (mints.size()==1) found.put(tag,mints.iterator().next());
+        }
+        return found;
+    }
+
     JSONArray search(JSONObject directory,String ticker,Reader read) throws Exception {
+        return search(directory,ticker,false,read);
+    }
+
+    JSONArray search(JSONObject directory,String ticker,boolean manualDetail,Reader read) throws Exception {
         if (!ticker.matches("[A-Z]{1,6}(-[A-Z])?")) throw new IOException();
         JSONArray rows=new JSONArray();
         JSONObject pins=directory.getJSONObject("tickers").optJSONObject(ticker);
-        if (pins==null) return rows;
+        if (pins==null) {
+            if (!manualDetail) return rows;
+            pins=discover(directory,ticker,read);
+        }
+        if (pins.length()==0) return rows;
         JSONObject issuers=directory.getJSONObject("issuers");
         Map<String,String> expected=new LinkedHashMap<>();
         for (Iterator<String> it=pins.keys();it.hasNext();) {
@@ -60,28 +103,27 @@ final class StockTokens {
             if (tag==null) continue;
             JSONObject issuer=issuers.getJSONObject(tag);
             String symbol=ticker.replace('-','.')+issuer.getString("suffix");
-            // Never infer verification from the name, symbol or wallet config.
-            if (!verified(q,issuers,tag) || !symbol.equals(q.opt("symbol")) ||
-                    !directory.getString("program").equals(q.opt("tokenProgram")) ||
-                    !contains(issuer.getJSONArray("freezeAuthority"),q.optString("freezeAuthority")) ||
-                    issuer.has("mintAuthority") && !issuer.getString("mintAuthority").equals(q.opt("mintAuthority")) ||
-                    !positive(q.opt("liquidity")) || !positive(q.opt("usdPrice")) ||
+            // Tokens V2 can omit liquidity even when both swap routes exist.
+            // Preserve the omission and reject invalid amounts when supplied.
+            Object liquidity=q.opt("liquidity");
+            if (!matches(directory,q,tag,symbol) ||
+                    (liquidity!=null && !positive(liquidity)) || !positive(q.opt("usdPrice")) ||
                     !fresh(q.optString("updatedAt"),now) || !candidates.add(mint)) continue;
             rows.put(new JSONObject().put("mint",mint).put("symbol",symbol).put("issuer",issuer.getString("name"))
-                .put("liquidity",q.getDouble("liquidity")).put("price",q.getDouble("usdPrice")));
+                .put("liquidity",liquidity).put("price",q.getDouble("usdPrice")));
         }
         return rows;
     }
 
-    // Two public ExactIn quotes only. No wallet, signing, transaction
-    // construction or submission. Use raw output units for the reverse leg.
-    boolean tradable(String mint,Reader read) throws Exception {
+    // Return the raw USDC proceeds (6 decimals) of a 1 USDC round trip,
+    // or null if either public ExactIn quote has no usable route.
+    String roundTripUsdc(String mint,Reader read) throws Exception {
         if (!candidates.remove(mint)) throw new IOException();
         try {
             String tokens=quote(USDC,mint,"1000000",read);
-            return tokens!=null && quote(mint,USDC,tokens,read)!=null;
+            return tokens==null?null:quote(mint,USDC,tokens,read);
         } catch (Markets.HttpError error) {
-            if ((error.status==400 || error.status==422) && error.retryAfterMs==0) return false;
+            if ((error.status==400 || error.status==422) && error.retryAfterMs==0) return null;
             throw error;
         }
     }

@@ -36,6 +36,10 @@ async function run(){
  const native=async(op,v)=>{
    records.push([op,v])
    if(op==='stockTokens'||op==='stockTokenRoute')return stockTokenReply?stockTokenReply(op,v):'[]'
+   if(op==='stockRoutes'){
+     if(v)store.stockRoutes=v
+     return store.stockRoutes||''
+   }
    if(op==='compareKey'){
      if(v)consent.compareKey=v==='delete'?'no':'yes'
      return consent.compareKey||'no'
@@ -193,7 +197,11 @@ async function run(){
      finish:ok=>window.quoteEvent(task,{finished:true,reason:ok?'':'worker'})
    }
  })
+ let routeTime=0,routeHides=0
+ const routeService=await require('./route-service.cjs')(browser,assets,native,errors,()=>routeTime)
  await p.exposeFunction('native',async(op,value)=>{
+   if(op.startsWith('quoteRoutes'))return routeService(op,value)
+   if(op==='allow'&&(!value.startsWith('{')||!JSON.parse(value).assets))await routeService('revoke')
    assert(!['node','query','delay','orders'].includes(op),'only the foreground service may issue RPCs')
    if(op==='quoteStart'){
      assert(!quoteRun,'only one market update')
@@ -241,7 +249,7 @@ async function run(){
    if(op==='syncAck'){assert.equal(session.id,value);assert(session.finished);session=null;return ''}
    if(op==='syncLast')return last?JSON.stringify(last):''
    if(op==='syncForget'){last=null;return ''}
-   if(op==='syncHide'){if(quoteRun)quoteHides++;return ''}
+   if(op==='syncHide'){if(quoteRun)quoteHides++;else routeHides++;return ''}
    if(op==='display'){
      assert(session)
      display={...display,...JSON.parse(value)}
@@ -268,6 +276,7 @@ async function run(){
     },
     openSync:()=>sessionStorage.notification==='yes',
     openQuotes:()=>sessionStorage.notification==='quotes',
+    openRoutes:()=>sessionStorage.notification==='routes',
     launchSync:()=>localStorage.launchSync!=='off',
     launchQuotes:()=>localStorage.launchQuotes!=='off',
     returnQuotes:()=>localStorage.returnQuotes!=='off',
@@ -3031,16 +3040,22 @@ solana:
 
  // Visible stocks share verified routes with details. A mint alone cannot show a badge.
  {
-   const {NVDA,AAPL,FTNT}=JSON.parse(text('app/src/main/assets/stock-mints.json')).tickers
+   delete store.stockRoutes
+   const {NVDA,AAPL,FTNT,CIBR}=JSON.parse(text('app/src/main/assets/stock-mints.json')).tickers
    const start=count('stockTokens')
    const seen=[]
    let liquid=true
    stockTokenReply=(op,key)=>{
      seen.push([op,key])
-     if(op==='stockTokenRoute')return key===NVDA.ondo?'no':'yes'
+     if(op==='stockTokenRoute'){
+       if(key===NVDA.ondo)return 'no'
+       if(key===CIBR.ondo)return '601700'
+       return key===NVDA.backpack?'1000200':'999500'
+     }
      if(!key)return ''
      if(!liquid)return '[]'
      if(key==='FTNT')return JSON.stringify([{mint:FTNT.xstocks,symbol:'FTNTx',issuer:'xStocks',price:75,liquidity:0}])
+     if(key==='CIBR')return JSON.stringify([{mint:CIBR.ondo,symbol:'CIBRon',issuer:'Ondo',price:117.54}])
      if(key==='AAPL')return JSON.stringify([{mint:AAPL.xstocks,symbol:'AAPLx',issuer:'xStocks',price:225,liquidity:501000}])
      assert.equal(key,'NVDA')
      return JSON.stringify([
@@ -3048,7 +3063,7 @@ solana:
        {mint:NVDA.backpack,symbol:'NVDA',issuer:'Backpack Securities',price:144,liquidity:1200000},
        {mint:NVDA.xstocks,symbol:'NVDAx',issuer:'xStocks',price:144.25,liquidity:2650000}])
    }
-   store.profile=JSON.stringify({...eqProfile,stockView:true,watchlist:{mode:'stock',stock:['stock:FTNT','stock:AAPL']}})
+   store.profile=JSON.stringify({...eqProfile,stockView:true,watchlist:{mode:'stock',stock:['stock:FTNT','stock:AAPL','stock:CIBR']}})
    store.prices='{}'
    marketReply=url=>url.includes('market_chart')?{prices:[]}:
      {'nvidia-xstock':{usd:100},'nvidia-ondo-tokenized-stock':{usd:110}}
@@ -3066,6 +3081,7 @@ solana:
    assert.deepEqual(await p.locator('#stockTokens .stretch small').allTextContents(),['xStocks','Backpack Securities'])
    assert.deepEqual(seen,[['stockTokens','NVDA'],...['xstocks','backpack','ondo'].map(tag=>['stockTokenRoute',NVDA[tag]])])
    assert.match(await p.innerText('#stockTokens'),/2,650,000.00/)
+   assert.deepEqual(await p.locator('#stockTokens .right small').allTextContents(),['往返損失 0.05%','往返收益 0.02%'])
    assert.doesNotMatch(await p.innerText('#stockTokens'),/NVDAon/)
    assert.match(await p.innerText('.meanLine'),/105.00/)
    assert.equal(await p.locator('[data-action=asset]').count(),2)
@@ -3076,7 +3092,8 @@ solana:
    assert.match(await p.innerText('#modal'),/xStocks[\s\S]*144.25/)
    await screen('verified-stock-mint')
    await click('close')
-   assert(!JSON.stringify(store).includes(NVDA.backpack))
+   assert(!store.profile.includes(NVDA.backpack)&&!store.prices.includes(NVDA.backpack))
+   assert(store.stockRoutes.includes(NVDA.backpack)&&!store.stockRoutes.includes(owner))
    await click('back')
    assert.equal(await p.locator('#topHoldings .stockTokenBadge').count(),1)
    await click('holdings')
@@ -3089,6 +3106,7 @@ solana:
    const badge=code=>p.locator('.watchRow [data-id="stock:'+code+'"] .stockTokenBadge')
    await p.locator('.watchRow').last().evaluate(row=>row.scrollIntoView({block:'center'}))
    await badge('AAPL').waitFor()
+   await badge('CIBR').waitFor()
    assert.equal(await badge('FTNT').count(),0)
    assert(seen.some(([op,id])=>op==='stockTokens'&&id==='FTNT'))
    assert(!seen.some(([,id])=>id===FTNT.xstocks))
@@ -3097,7 +3115,19 @@ solana:
    assert(await p.isVisible('.marketResult [data-id="stock:AAPL"] .stockTokenBadge'))
    await click('clearQuery')
    await click('watch','stock:FTNT')
+   await p.waitForSelector('#routeDock',{state:'hidden'})
    assert.match(await p.innerText('#stockTokens'),/目前沒有已驗證/)
+   await click('back')
+   await click('watch','stock:CIBR')
+   assert.match(await p.innerText('#stockTokens .stockToken'),/CIBRon.*Ondo.*未提供.*往返損失 39\.83%/s)
+   await p.locator('#stockTokens').evaluate(panel=>panel.scrollIntoView({block:'center'}))
+   await screen('cibr-round-trip')
+   await click('stockTokenInfo',CIBR.ondo)
+   assert.equal(await p.innerText('.tokenMint code'),CIBR.ondo)
+   assert.match(await p.innerText('#modal'),/117\.54.*流動性 \(USD\).*未提供.*1 USDC 買入再賣回.*0\.6017 USDC.*往返損失.*39\.83%/s)
+   assert.equal(seen.filter(([op,id])=>op==='stockTokenRoute'&&id===CIBR.ondo).length,1)
+   await screen('cibr-round-trip-detail')
+   await click('close')
    await click('back')
    await click('watch','stock:AAPL')
    assert.equal(seen.filter(([op,id])=>op==='stockTokens'&&id==='AAPL').length,1)
@@ -3106,6 +3136,7 @@ solana:
    assert.doesNotMatch(await p.innerText('#stockTokens'),/NVDA/)
    liquid=false
    await click('refreshStockTokens')
+   await p.waitForSelector('[data-action=refreshStockTokens]')
    assert.match(await p.innerText('#stockTokens'),/目前沒有已驗證/)
    assert.equal(await p.locator('#stockTokens .stockToken').count(),0)
    await click('back')
@@ -3117,10 +3148,220 @@ solana:
    assert.equal(await p.locator('.watchChoice[data-id="stock:FTNT"] .stockTokenBadge').count(),0)
    await click('back')
    await click('wallet')
+   // Replay the persisted checks from a regular session, then launch after the close.
+   const checked=Date.parse('2026-12-23T18:27:00Z')
+   store.stockRoutes=JSON.stringify(JSON.parse(store.stockRoutes).map(item=>({
+     ...item,start:checked,rows:item.rows.map(row=>({...row,checked}))
+   })))
+   await p.addInitScript(()=>{
+     if(sessionStorage.afterClose)Date.now=()=>Date.parse('2026-12-23T23:00:00Z')
+   })
+   routeTime=Date.parse('2026-12-23T23:00:00Z')
+   await p.evaluate(()=>sessionStorage.afterClose='yes')
+   const saved=store.stockRoutes,checks=seen.length
+   await load()
+   await p.waitForSelector('#topHoldings .stockTokenBadge.cached')
+   await click('market')
+   await badge('CIBR').waitFor()
+   assert.match(await badge('CIBR').getAttribute('aria-label'),/盤中快取.*2026/)
+   assert.equal(await badge('AAPL').count(),0)
+   await click('watch','stock:CIBR')
+   assert.match(await p.innerText('#stockTokens'),/盤中快取.*2026.*CIBRon.*未提供.*39\.83%/s)
+   assert.equal(seen.length,checks)
+   await p.locator('#stockTokens').evaluate(panel=>panel.scrollIntoView({block:'center'}))
+   await screen('cibr-session-cache')
+   await click('stockTokenInfo',CIBR.ondo)
+   assert.match(await p.innerText('#modal'),/0\.6017 USDC.*盤中快取/s)
+   await click('close')
+   await click('refreshStockTokens')
+   await p.waitForSelector('[data-action=refreshStockTokens]')
+   assert.match(await p.innerText('#stockTokens'),/39\.83%.*這次查無雙向報價/s)
+   assert.deepEqual(seen.slice(checks),[['stockTokens','CIBR']])
+   assert.equal(store.stockRoutes,saved)
+   routeTime=0
+   await p.evaluate(()=>delete sessionStorage.afterClose)
    await p.setViewportSize({width:400,height:860})
    marketReply=null
    stockTokenReply=null
    console.log('PASS: verified stock tokens, route filtering, issuer and mint details, stock and watchlist separation')
+ }
+
+ // Keep the first route pending while the user leaves this tab. No scrolling
+ // or opening details is needed to check the stock at the bottom of the list.
+ {
+   const {tickers}=JSON.parse(text('app/src/main/assets/stock-mints.json'))
+   const codes='AAPL AMD COST NVDA AMZN PLTR TSLA MSFT COIN NFLX GOOG META SPY QQQ CIBR'.split(' ')
+   const list=(id,items)=>({id,name:id,stock:items.map(t=>'stock:'+t),token:[]})
+   const watchlist={mode:'stock',active:'Tech',lists:[list('Tech',codes),list('Other',['NVDA','MSTR'])]}
+   store.profile=JSON.stringify({...eqProfile,online:true,chainQuotes:true,stockView:false,watchlist})
+   delete store.stockRoutes
+   store.prices='{}'
+   marketReply=()=>({})
+   let unblock,hold='AAPL'
+   const lookups=[],swaps=[]
+   stockTokenReply=async(op,id)=>{
+     if(op==='stockTokenRoute'){
+       swaps.push(id)
+       return '999500'
+     }
+     assert(tickers[id],id)
+     lookups.push(id)
+     if(id===hold)await new Promise(resolve=>{unblock=resolve})
+     return JSON.stringify([{mint:tickers[id].ondo,symbol:id+'on',issuer:'Ondo',price:123,liquidity:125000}])
+   }
+   await p.setViewportSize({width:360,height:700})
+   await load()
+   assert.equal(lookups.length,0)
+   await click('market')
+   await p.locator('#routeLabel').filter({hasText:'0/15'}).waitFor()
+   assert(await p.locator('.watchRow').last().evaluate(row=>row.getBoundingClientRect().top>innerHeight))
+   await click('routeShow')
+   assert.match(await p.innerText('#routeProgress'),/股票代幣路徑與流動性.*0\/15.*0 檔有雙向報價/s)
+   await click('close')
+   await click('watch','stock:NVDA')
+   assert.match(await p.innerText('#stockTokens'),/正在確認買賣路徑/)
+   await click('back')
+   await click('watchTab','Other')
+   await p.locator('#routeLabel').filter({hasText:'0/16'}).waitFor()
+   assert.deepEqual(lookups,['AAPL'])
+   hold='COST'
+   unblock()
+   await p.locator('#routeLabel').filter({hasText:'3/16'}).waitFor()
+   assert.deepEqual(lookups.slice(0,3),['AAPL','NVDA','AMD'])
+   await p.waitForSelector('[data-id="stock:NVDA"] .stockTokenBadge')
+   await click('watchTab','Tech')
+   await p.setViewportSize({width:400,height:860})
+   await p.evaluate(()=>scrollTo(0,0))
+   await screen('stock-route-dock')
+   await click('routeShow')
+   await screen('stock-route-progress')
+   const hides=routeHides
+   await click('quoteHide')
+   assert.equal(routeHides,hides+1)
+   await p.evaluate(()=>sessionStorage.notification='routes')
+   await load()
+   await p.evaluate(()=>delete sessionStorage.notification)
+   await p.locator('#routeProgress').filter({hasText:'3/16'}).waitFor()
+   await click('close')
+   await click('wallet')
+   // Both jobs can run together. Cancelling prices leaves routes alone.
+   let releasePrice
+   const blocked=new Promise(resolve=>{releasePrice=resolve})
+   marketReply=async()=>{await blocked;return {}}
+   await click('prices')
+   await click('fetch')
+   await p.waitForSelector('#quoteDock')
+   assert(await p.locator('#routeDock').evaluate(el=>el.getBoundingClientRect().bottom<=
+     document.querySelector('#quoteDock').getBoundingClientRect().top+1))
+   await click('quoteShow')
+   await click('quoteCancel')
+   releasePrice()
+   marketReply=()=>({})
+   assert(await p.isVisible('#routeDock'))
+   hold=null
+   unblock()
+   await p.waitForSelector('#routeDock',{state:'hidden'})
+   assert.equal(lookups.length,16)
+   assert.deepEqual(new Set(lookups),new Set([...codes,'MSTR']))
+   assert.equal(swaps.length,16)
+   assert.equal(JSON.parse(store.stockRoutes).length,16)
+   await click('market')
+   await click('watch','stock:CIBR')
+   assert.match(await p.innerText('#stockTokens'),/CIBRon.*125,000.00.*0\.05%/s)
+   assert.equal(lookups.length,16)
+   // The manual refresh can be cancelled without losing prior checks or
+   // reviving a late worker response on the next screen paint.
+   hold='CIBR'
+   const saved=store.stockRoutes
+   await click('refreshStockTokens')
+   await p.waitForSelector('#routeDock')
+   for(let i=0;i<60&&lookups.length===16;i++)await p.waitForTimeout(50)
+   assert.equal(lookups.length,17)
+   await click('routeShow')
+   await click('routeCancel')
+   await p.waitForSelector('#routeDock',{state:'hidden'})
+   unblock()
+   await p.waitForTimeout(300)
+   assert.equal(swaps.length,16)
+   assert.equal(store.stockRoutes,saved)
+   assert.equal(lookups.length,17)
+   assert.match(await p.innerText('#stockTokens'),/CIBRon/)
+   assert.doesNotMatch(await p.innerText('#stockTokens'),/正在確認買賣路徑/)
+   await click('refreshStockTokens')
+   await p.waitForSelector('#routeDock')
+   for(let i=0;i<60&&lookups.length===17;i++)await p.waitForTimeout(50)
+   assert.equal(lookups.length,18)
+   await click('wallet')
+   await click('prices')
+   await click('disable')
+   await p.waitForSelector('#routeDock',{state:'hidden'})
+   unblock()
+   await click('market')
+   assert.equal(await p.locator('.stockTokenBadge').count(),0)
+   assert.equal(swaps.length,16)
+   assert.equal(store.stockRoutes,saved)
+   await p.setViewportSize({width:400,height:860})
+   stockTokenReply=null
+   marketReply=null
+   console.log('PASS: full offscreen route batch, detail priority, independent progress, continuation across tabs and reload, cancellation')
+ }
+
+ // An unlisted stock needs an explicit detail check, including after a reload.
+ {
+   const ticker='QATEST',id='stock:'+ticker,tokenMint='1'.repeat(31)+'2'
+   const token={mint:tokenMint,symbol:'QATESTon',issuer:'Ondo',price:33.42}
+   const seen=[]
+   let tokens=[],output='no'
+   stockTokenReply=(op,key)=>{
+     seen.push([op,key])
+     if(op==='stockTokens'){assert.equal(key,ticker);return JSON.stringify(tokens)}
+     assert.equal(key,tokenMint)
+     return output
+   }
+   store.profile=JSON.stringify({...eqProfile,online:true,chainQuotes:true,stockView:false,
+     watchlist:{mode:'stock',stock:[id]}})
+   delete store.stockRoutes
+   store.prices='{}'
+   marketReply=()=>({})
+   await p.setViewportSize({width:360,height:740})
+   await load()
+   await click('market')
+   await click('watch',id)
+   const check=p.locator('#stockTokens [data-action=refreshStockTokens]')
+   await check.waitFor()
+   assert.equal(await check.innerText(),'手動檢查 Jupiter')
+   assert.deepEqual(seen,[])
+   await p.locator('#stockTokens').evaluate(panel=>panel.scrollIntoView({block:'center'}))
+   await screen('stock-manual-check')
+   await click('refreshStockTokens')
+   await check.waitFor()
+   assert.match(await p.innerText('#stockTokens'),/未找到通過驗證且有近期價格/)
+   tokens=[token]
+   await click('refreshStockTokens')
+   await check.waitFor()
+   assert.match(await p.innerText('#stockTokens'),/找到已驗證代幣，但查無雙向報價/)
+   assert.equal(await p.locator('#stockTokens .stockToken').count(),0)
+   output='999500'
+   await click('refreshStockTokens')
+   await p.waitForSelector('#stockTokens .stockToken')
+   assert.match(await p.innerText('#stockTokens'),/QATESTon.*Ondo.*未提供.*0\.05%/s)
+   await click('stockTokenInfo',tokenMint)
+   assert.equal(await p.innerText('.tokenMint code'),tokenMint)
+   await click('close')
+   await click('back')
+   await p.waitForSelector('.watchRow .stockTokenBadge')
+   assert(store.stockRoutes.includes(tokenMint)&&!store.profile.includes(tokenMint)&&!store.prices.includes(tokenMint))
+   await load()
+   await click('market')
+   await p.waitForSelector('.watchRow .stockTokenBadge.cached')
+   await click('watch',id)
+   await check.waitFor()
+   assert.match(await p.innerText('#stockTokens'),/快取.*QATESTon/s)
+   assert.deepEqual(seen.map(([,key])=>key),[ticker,ticker,tokenMint,ticker,tokenMint])
+   await p.setViewportSize({width:400,height:860})
+   stockTokenReply=null
+   marketReply=null
+   console.log('PASS: manual Jupiter discovery, missing verification vs missing route, encrypted cache and stock badge')
  }
 
  // Public indices and bulletin feeds have independent consent and never use wallet queries.
