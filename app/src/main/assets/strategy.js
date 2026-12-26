@@ -37,6 +37,15 @@ export function targetPrice(usd,pct){
   return positive(units(scaled/1000000n,18))
 }
 
+function dcaRange(c){
+  if(c.kind==='dca')return {min:c.min,max:c.max}
+  const r=c.reference
+  shape(r,['basis','usd','asOf','calendar','source','currency'])
+  check(r.basis==='dcaBand'&&timestamp(r.asOf)&&r.source==='manual'&&r.currency==='USD'&&r.calendar==='UTC')
+  check(c.min||c.max,t('請填寫至少一個百分比界限。','Enter at least one percentage bound.'))
+  const convert=pct=>pct===''?'':pct==='0'?positive(r.usd):targetPrice(r.usd,pct)
+  return {min:convert(c.min),max:convert(c.max)}
+}
 function validateLeaf(c){
   if(manualPredicate(c.kind))return validateManual(c)
   if(structuredPredicate(c.kind))return check(validateStructured(c),invalid())
@@ -76,15 +85,17 @@ function validateLeaf(c){
       if(c.kind==='otoco'){direction(c.direction);positive(c.price)}
       check(ratePrice(c.tp)>ratePrice(c.sl),t('停利價需高於停損價。','Take profit must exceed stop loss.'))
       break
-    case 'dca':
-      shape(c,['kind','count','interval','min','max','start'])
+    case 'dca':case 'dcaBand':{
+      shape(c,['kind','count','interval','min','max','start',...(c.kind==='dcaBand'?['reference']:[])])
       exactInt(c.count,2,100000)
       exactInt(c.interval,1,525600)
-      if(c.min!=='')positive(c.min)
-      if(c.max!=='')positive(c.max)
-      if(c.min&&c.max)check(ratePrice(c.min)<ratePrice(c.max))
+      const {min,max}=dcaRange(c)
+      if(min!=='')positive(min)
+      if(max!=='')positive(max)
+      if(min&&max)check(ratePrice(min)<ratePrice(max),t('下限必須小於上限。','Minimum must be below maximum.'))
       check(c.start===null||timestamp(c.start),invalid())
       break
+    }
     default:throw Error(invalid())
   }
 }
@@ -133,6 +144,7 @@ function validate(s){
   const c=s.conditions,a=s.action
   let manual=false
   visit(c,leaf=>{
+    if(leaf.kind==='dcaBand')check(s.schemaVersion===2&&leaf.reference.asOf===s.createdAt)
     if(manualPredicate(leaf.kind)||structuredPredicate(leaf.kind))manual=true
     return {result:'unknown'}
   })
@@ -178,11 +190,11 @@ export function compile(s){
       total+=amount
       check(amount<=atomic(s.budget.perOrder)&&total<=atomic(s.budget.total),
         t('分批金額超過上限。','Ladder exceeds the budget.'))
-      const form={base:{...base},quote:{...cash},chain:SOL,mode:c.kind==='dca'?'dca':'trigger',
+      const form={base:{...base},quote:{...cash},chain:SOL,mode:['dca','dcaBand'].includes(c.kind)?'dca':'trigger',
         side:s.action.type,amount:units(amount,input.d),bps:s.action.bps}
-      if(c.kind==='dca'){
+      if(form.mode==='dca'){
         if(c.start!==null)check(c.start>s.createdAt&&c.start<=s.createdAt+30*day)
-        Object.assign(form,{count:c.count,interval:c.interval,min:c.min,max:c.max,
+        Object.assign(form,{count:c.count,interval:c.interval,...dcaRange(c),
           start:c.start===null?'':new Date(c.start).toISOString()})
       }else{
         const terms=priceTerms(c)
@@ -198,7 +210,7 @@ export function compile(s){
       check(input!==cash||amount/rounds>=10000000n,t('每筆或每期至少 10 USDC。','Minimum 10 USDC per order or round.'))
       return {form,...terms}
     })
-    return {mode:['return','ladder'].includes(c.kind)?modes.C:modes.N,orders,total:String(total),reason:c.kind}
+    return {mode:['return','ladder','dcaBand'].includes(c.kind)?modes.C:modes.N,orders,total:String(total),reason:c.kind}
   }catch(e){
     return {mode:modes.X,reason:'invalid_strategy',message:e instanceof TypeError?invalid():e.message,orders:[]}
   }
@@ -227,11 +239,12 @@ export function createStrategy(f,now,id,walletId=null){
     const steps=f.steps.map(l=>({price:l.price,amount:amount(l.amount)}))
     perOrder=String(steps.reduce((m,l)=>BigInt(l.amount)>m?BigInt(l.amount):m,0n))
     conditions={kind,direction:f.direction,steps}
-  }else if(kind==='dca'){
+  }else if(kind==='dca'||kind==='dcaBand'){
     conditions={kind,count:integer(f.count,2,100000),interval:integer(f.interval,1,525600),
       min:f.min,max:f.max,start:f.start?Date.parse(f.start):null}
+    if(kind==='dcaBand')conditions.reference={basis:kind,usd:f.usd,asOf:now,source:'manual',calendar:'UTC',currency:'USD'}
     // Local deadline for initiating a deposit. No synthetic Jupiter DCA expiry.
-    expiresAt=now+day
+    expiresAt=Math.min(now+day,conditions.start??Infinity)
   }else if(kind==='trail')conditions={kind,trail:integer(f.trail,50,9000)}
   else if(kind==='oco')conditions={kind,tp:f.tp,sl:f.sl}
   else if(kind==='otoco')conditions={kind,price:f.price,direction:f.direction,tp:f.tp,sl:f.sl}

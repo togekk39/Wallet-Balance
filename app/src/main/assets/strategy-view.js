@@ -8,7 +8,8 @@ const templates=()=>({
   month:t('本月開盤漲跌幅','From monthly open'),cost:t('持有成本報酬率','Return on cost'),
   price:t('美元觸發','USD trigger'),ladder:t('分批掛單','Fixed ladder'),
   trail:t('移動觸發','Trailing'),oco:t('停利停損 · OCO','TP / SL · OCO'),
-  otoco:t('進場後停利停損 · OTOCO','Entry + TP / SL · OTOCO'),dca:t('定期定額','DCA')
+  otoco:t('進場後停利停損 · OTOCO','Entry + TP / SL · OTOCO'),dca:t('定期定額','DCA'),
+  dcaBand:t('定期定額 · 固定漲跌幅區間','DCA · Fixed % range')
 })
 export const strategyTitles=()=>({strategyEdit:t('建立策略','New strategy'),strategyPreview:t('預覽策略','Strategy preview')})
 const buySell=side=>side==='buy'?t('買入','Buy'):t('賣出','Sell')
@@ -32,7 +33,7 @@ const auditText=event=>({
 
 function editor(f){
   const kind=f.template,base=strategyAssets.find(a=>a.id===f.assetId),input=f.side==='buy'?'USDC':base.symbol
-  const fixed=['spot','week','month','cost'].includes(kind),ladder=kind==='ladder',dca=kind==='dca'
+  const fixed=['spot','week','month','cost'].includes(kind),ladder=kind==='ladder',dca=kind==='dca'||kind==='dcaBand'
   const entry=(label,key,unit,ph)=>field(label,'strategy.'+key,f[key],unit,ph)
   const choice=(label,key,items)=>select('strategy.'+key,f[key],items,label)
   const grid=html=>'<div class="deskGrid">'+html+'</div>'
@@ -54,8 +55,12 @@ function editor(f){
       note(f.side==='buy'?t('從建單後的最低價反彈時買入。','Buy a rebound from the low since creation.'):
         t('從建單後的最高價回落時賣出。','Sell a pullback from the high since creation.'))
   }else if(dca){
+    const band=kind==='dcaBand'
+    const limit=(label,key)=>field(label,'strategy.'+key,f[key],band?'%':'USD',t('選填','Optional'),'text',band?'text':'decimal')
     form+=grid(entry(t('期數','Rounds'),'count','')+entry(t('間隔','Interval'),'interval',t('分鐘','min')))+
-      grid(entry(t('價格下限','Minimum'),'min','USD',t('選填','Optional'))+entry(t('價格上限','Maximum'),'max','USD',t('選填','Optional')))+
+      (band?entry(t('固定參考價','Fixed reference'),'usd','USD')+
+        note(t('輸入相對基準的百分比，例如下限 -5、上限 10。至少填一側，之後不會滾動。','Use signed percentages such as -5 and 10. Set one or both bounds. The reference stays fixed.')):'')+
+      grid(limit(t('價格下限','Minimum'),'min')+limit(t('價格上限','Maximum'),'max'))+
       field(t('首次執行（留空立即開始）','First round (blank for now)'),'strategy.start',f.start,'','','datetime-local','text')+
       note(t('價格區間外可能跳期。每期滑價由 Jupiter 決定。','Rounds may be skipped outside the band. Jupiter sets slippage each round.'))
   }else if(ladder){
@@ -84,7 +89,8 @@ export function strategySummary(s){
   const r=s.conditions.reference,amount=n=>units(n,asset.d)+' '+asset.symbol
   return [[titleOf(s),buySell(form.side)+' '+form.base.symbol+' / USDC'],
     [t('執行方式','Execution'),plan.mode===modes.C?t('固定換算 → Jupiter','Fixed → Jupiter'):t('Jupiter 原生','Jupiter native')],
-    ...(r?[[t('手動基準','Manual reference'),r.usd+' USD · '+s.conditions.pct+'%'],
+    ...(r?[[t('手動基準','Manual reference'),r.usd+' USD · '+(s.conditions.kind==='dcaBand'?
+      [s.conditions.min,s.conditions.max].map(v=>v?v+'%':'—').join(' / '):s.conditions.pct+'%')],
       [t('基準時間','As of'),utc(r.asOf)]]:[]),
     [t('合計預存 / 上限','Deposit / cap'),amount(plan.total)+' / '+amount(s.budget.total)],
     [form.mode==='dca'?t('最晚建單時間','Submit by'):t('到期時間','Expires'),time(s.expiresAt)]]
