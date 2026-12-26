@@ -118,7 +118,10 @@ export function triggerTerms(x,form,now=Date.now()){
   }else{
     check(x.mode==='trigger'&&['single','oco','otoco','trail'].includes(form.variant))
     const type=form.variant==='trail'?'single':form.variant
-    Object.assign(body,{orderType:type,triggerMint:x.base.id,expiresAt:now+integer(form.days,1,365)*86400000})
+    const expiresAt=form.expiresAt??(now+integer(form.days,1,365)*86400000)
+    check(Number.isSafeInteger(expiresAt)&&expiresAt>now&&expiresAt<=now+365*86400000,
+      t('委託已過期或超出有效期限。','Order expired or outside the allowed term.'))
+    Object.assign(body,{orderType:type,triggerMint:x.base.id,expiresAt})
     if(type!=='oco'){
       const trailing=form.variant==='trail'
       body.triggerCondition=trailing?(x.buy?'above':'below'):form.condition
@@ -342,6 +345,7 @@ export async function signSolana(wallet,transaction,terms){
   const tx=getTransactionDecoder().decode(base64.decode(transaction))
   await inspectSolana(tx,wallet.account,terms)
   const message=tx.messageBytes
+  terms?.guard?.()
   wallet.valid()
   const reply=await (wallet.signTransaction?wallet.signTransaction(transaction):wallet.request('solana_signTransaction',{transaction}))
   wallet.valid()
@@ -385,19 +389,30 @@ export class Jupiter {
     this.auth=null
     if(token)this.api('jup',v2+'/auth/logout',{refreshToken:token}).catch(()=>{})
   }
-  async authorized(path,body,patch=false){
+  async authorized(path,body,patch=false,guard){
     this.wallet.valid()
     check(this.auth,t('請先簽署 Jupiter 登入訊息。','Sign the Jupiter login message first.'))
+    const refresh=async()=>{
+      const previous=this.auth
+      const auth=await this.api('jup',v2+'/auth/refresh',{refreshToken:previous.refreshToken},undefined,false,guard)
+      this.wallet.valid()
+      check(this.auth===previous)
+      this.setAuth(auth)
+    }
     try{
-      if(Date.parse(this.auth.expiresAt)<Date.now()+60000){
-        const auth=await this.api('jup',v2+'/auth/refresh',{refreshToken:this.auth.refreshToken})
-        this.wallet.valid()
-        this.setAuth(auth)
+      const due=Date.parse(this.auth.expiresAt)<Date.now()+60000
+      if(due)await refresh()
+      const read=()=>this.api('jup',v2+path,body,this.auth.accessToken,patch,guard)
+      try{return await read()}
+      catch(e){
+        // Only history reads may be repeated. Even vault/register has a side effect.
+        if(due||e.status!==401||body!==undefined||patch||!path.startsWith('/orders/history'))throw e
+        await refresh()
+        return await read()
       }
-      return await this.api('jup',v2+path,body,this.auth.accessToken,patch)
     }catch(e){if(e.status===401)this.logout();throw e}
   }
-  async prepare(x,form){
+  async prepare(x,form,guard){
     const owner=this.wallet.account,api=this.api
     this.wallet.valid()
     const lines=[]
@@ -424,15 +439,15 @@ export class Jupiter {
       const {body,lines:conditions}=triggerTerms(x,form)
       const dca=x.mode==='dca'
       let vault
-      try{vault=await this.authorized('/vault')}
+      try{vault=await this.authorized('/vault',undefined,false,guard)}
       catch(e){
         if(e.status!==404)throw e
-        vault=await this.authorized('/vault/register')
+        vault=await this.authorized('/vault/register',undefined,false,guard)
       }
       check(vault.userPubkey===owner&&solKey(vault.vaultPubkey))
       terms.vault=vault.vaultPubkey
       r=await this.authorized('/deposit/craft',{inputMint:x.input.id,outputMint:x.output.id,userAddress:owner,
-        amount:body.inputAmount,...(dca?{orderType:'dca'}:{orderType:'price',orderSubType:body.orderType})})
+        amount:body.inputAmount,...(dca?{orderType:'dca'}:{orderType:'price',orderSubType:body.orderType})},false,guard)
       check(r.receiverAddress===terms.vault&&r.mint===x.input.id&&String(r.amount)===body.inputAmount&&r.tokenDecimals===x.input.d)
       check(solKey(r.inputTokenAccount)&&r.inputTokenAccount!==owner)
       terms.deposit=r.inputTokenAccount
@@ -444,9 +459,9 @@ export class Jupiter {
       lines.push([t('訂單存款帳戶','Order deposit account'),terms.deposit])
       if(terms.takeProfit)lines.push([t('停利停損帳戶','TP / SL account'),terms.takeProfit])
       execute=depositSignedTx=>this.authorized('/orders/'+(dca?'dca':'price'),{...body,userPubkey:owner,
-        depositRequestId:r.requestId,depositSignedTx})
+        depositRequestId:r.requestId,depositSignedTx},false,guard)
     }
-    return this.signingPlan(r,terms,lines,execute)
+    return this.signingPlan(r,{...terms,guard},lines,execute)
   }
   async signingPlan(r,terms,lines,execute){
     const wallet=this.wallet
@@ -461,13 +476,14 @@ export class Jupiter {
     const quotedRent=market&&(!r.rentFeePayer||r.rentFeePayer===owner)?BigInt(integer(r.rentFeeLamports??0,0,20000000)):0n
     const rentAccount=quotedRent>0n&&terms.x.output.id!==SOL_MINT?
       await outputRentAccount(tx,owner,slot,terms.x.output.id):undefined
+    terms.guard?.()
     const [fee,preview]=await Promise.all([readFee(),rentAccount&&simulate()])
     check(Number.isSafeInteger(fee)&&fee>=0,t('區塊已過期或無法核對費用。','Expired blockhash or fee unavailable.'))
     const effects=sim=>checkSwapEffects(sim,owner,slot,terms.x,terms.minimum,fee,quotedRent,rentAccount)
     const rent=rentAccount?effects(preview):quotedRent
     if(rent)lines.push([t('帳戶租金上限','Maximum account rent'),units(rent,9)+' SOL'])
     lines.push([t('本帳戶網路費（另計租金）','Your network fee, excl. rent'),units(slot===0?fee:0,9)+' SOL'])
-    const till=market?swapDeadline(r.expireAt):Date.now()+60000
+    const till=market?swapDeadline(r.expireAt):Math.min(Date.now()+60000,terms.guard?.deadline??Infinity)
     const snapshot=()=>JSON.stringify([r.inputMint,r.outputMint,r.inAmount,r.outAmount,r.otherAmountThreshold,
       r.slippageBps,r.rentFeeLamports,r.rentFeePayer,r.lastValidBlockHeight,r.expireAt,terms.x?.bps])
     const expected=snapshot()
@@ -487,9 +503,11 @@ export class Jupiter {
       }else check(await costs===fee)
       wallet.valid()
       expired(till)
+      terms.guard?.()
       const signed=await signSolana(wallet,transaction,terms)
       wallet.valid()
       expired(till)
+      terms.guard?.()
       let res
       try{res=await execute(signed)}
       catch(e){
@@ -503,12 +521,12 @@ export class Jupiter {
       return {id:res.txSignature,order:res.id,pending:res.depositConfirmed!==true,chain:SOL,slot:res.slot}
     }}
   }
-  async list(kind,past,page=1){
+  async list(kind,past,page=1,guard){
     const user=this.wallet.account
     this.wallet.valid()
     const dcaV1=kind==='recurring',legacy=kind==='limit'||dcaV1
     const r=dcaV1?await this.api('jup',recurring+'/getRecurringOrders?'+params({user,orderStatus:past?'history':'active',page,recurringType:'time',includeFailedTx:false})):legacy?await this.api('jup',v1+'/getTriggerOrders?'+params({user,orderStatus:past?'history':'active',page})):
-      await this.authorized('/orders/history'+(kind==='dca'?'/dca':'')+'?'+params({state:past?'past':'active',limit:20,offset:(page-1)*20}))
+      await this.authorized('/orders/history'+(kind==='dca'?'/dca':'')+'?'+params({state:past?'past':'active',limit:20,offset:(page-1)*20}),undefined,false,guard)
     if(dcaV1)r.orders=r.time
     check(Array.isArray(r.orders)&&(!legacy||r.user===user))
     const orders=r.orders.map(o=>{

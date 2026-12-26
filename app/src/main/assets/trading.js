@@ -1,6 +1,7 @@
 import {stockMatches} from './stock-identity.js'
 import {hasMint} from './basket-assets.js'
 import {BasketDesk} from './basket-desk.js'
+import {StrategyDesk} from './strategy-desk.js'
 import {nextOrder,nextLeg,strategies,capPurchases} from './basket-orders.js'
 import {call} from './bridge.js'
 import {Wallets,SolanaMobileWalletAdapter,hotWallets,salmonPackages,walletRoute,walletError} from './wallet-session.js'
@@ -38,6 +39,7 @@ export class TradingDesk {
     this.receipts=[]
     this.config={}
     this.baskets=new BasketDesk(this)
+    this.strategies=new StrategyDesk(this,call)
     this.reset(SOL)
     document.addEventListener('visibilitychange',()=>{
       if(!document.hidden&&active()&&['connect','walletInfo'].includes(this.screen)&&!this.task)
@@ -50,6 +52,7 @@ export class TradingDesk {
     document.addEventListener('input',event=>{
       const node=event.target,k=node.dataset.field
       if(!k||!active()||this.task)return
+      if(k.startsWith('strategy.'))return this.strategies.input(k.slice(9),node.value)
       if(k.startsWith('basket')||k.startsWith('weight:'))return this.baskets.input(k,node.value)
       if(k==='search'){
         this.search=node.value
@@ -74,6 +77,7 @@ export class TradingDesk {
     document.addEventListener('change',event=>{
       const k=event.target.dataset.choice
       if(k&&active()&&!this.task){
+        if(k.startsWith('strategy.'))return this.strategies.input(k.slice(9),event.target.value,true)
         if(k==='basketBps')return this.baskets.input(k,event.target.value)
         this.f[k]=event.target.value
         this.history=this.quote=null
@@ -117,7 +121,7 @@ export class TradingDesk {
   disconnect(reset=true){
     this.pairToken=null
     this.wallets.disconnect()
-    if(reset){this.baskets.reset();this.reset(SOL)}
+    if(reset){this.baskets.reset();this.strategies.reset();this.reset(SOL)}
     else this.clear()
     this.receipts=[]
     this.solAssets=[...mints]
@@ -177,7 +181,7 @@ export class TradingDesk {
       this.error='';this.paint();return true
     }
     if(this.screen==='batch')this.endBatch()
-    const previous={basketImport:'basketPaste',basketReplace:'basketSave',basketDelete:'basketLibrary',basketPaste:'basketLibrary'}
+    const previous={strategyPreview:'strategyEdit',basketImport:'basketPaste',basketReplace:'basketSave',basketDelete:'basketLibrary',basketPaste:'basketLibrary'}
     this.screen=this.batch?'batch':previous[this.screen]||''
     this.error=this.notice=''
     this.cancelRow=this.editRow=this.edit=null
@@ -344,20 +348,29 @@ export class TradingDesk {
     this.plan.label=strategies()[batch.mode]+' · '+(batch.legs.indexOf(leg)+1)+'/'+batch.legs.length+' · '+this.plan.label
     this.plan.lines.unshift([t('投資組合','Portfolio'),batch.name])
   }
-  async prepareOrder(form=this.f){
+  async prepareOrder(form=this.f,guard){
     const f={...form},wallet=this.wallet
     check(wallet)
-    await this.resolve(f.base)
-    await this.resolve(f.quote)
+    // Strategy review has just checked both mints and the full remaining budget.
+    if(!guard){
+      await this.resolve(f.base)
+      await this.resolve(f.quote)
+    }
     const x=ticket(f)
     if(this.sol&&['trigger','dca'].includes(f.mode)&&!this.jup.auth){
+      check(!guard)
       triggerTerms(x,f)
       wallet.valid()
       return this.auth(()=>this.batch?this.prepareLeg():this.prepareOrder())
     }
     const label=(x.buy?t('買入','Buy'):t('賣出','Sell'))+' '+x.base.symbol+' · '+modes()[x.mode]
     let plan
-    if(this.sol){
+    if(guard){
+      guard()
+      check(this.sol&&['trigger','dca'].includes(f.mode))
+      plan=await this.jup.prepare(x,f,guard)
+      guard()
+    }else if(this.sol){
       const balance=await solBalance(this.api,wallet.account,x.input)
       wallet.valid()
       const reserve=this.batch?.mode==='rebalance'&&x.buy?this.batch.initial:0n
@@ -374,7 +387,9 @@ export class TradingDesk {
     if(this.sol&&x.output.multiplier)plan.lines.push([x.output.symbol+t(' 顯示倍率',' display ratio'),units(x.output.multiplier,18)])
     if(['trigger','dca'].includes(f.mode))plan.lines.unshift([t('執行方式','Execution'),t('全額託管，成交價不保證','Custodial deposit, fill price may vary')])
     // Only orders carry a trading account. A cancellation also uses the sell button style.
-    this.review({...plan,tradeAccount:wallet.account},wallet,label,[[x.input.symbol,x.input.id],[x.output.symbol,x.output.id]],f.side)
+    const review=[{...plan,tradeAccount:wallet.account},wallet,label,[[x.input.symbol,x.input.id],[x.output.symbol,x.output.id]],f.side]
+    if(guard)return review
+    this.review(...review)
   }
   async prepareFunds(){
     const f=this.f,deposit=f.flow==='deposit',ibc=f.path==='ibc'
@@ -449,6 +464,7 @@ export class TradingDesk {
     const colon=id.indexOf(':'),k=colon<0?id:id.slice(0,colon),v=colon<0?'':id.slice(colon+1)
     const f=this.f,working=t('正在核對資料…','Verifying details…')
     const approving=t('等待錢包簽署，完成後請返回 Luma。','Waiting for signature. Return to Luma after signing.')
+    if(k.startsWith('strategy'))return this.strategies.action(k,v)
     if(k.startsWith('basket')){
       try{await this.baskets.action(k,v)}
       catch(e){this.error=errorText(e);this.paint(true)}
@@ -457,7 +473,11 @@ export class TradingDesk {
     switch(k){
       case 'return':return this.back()
       case 'chain':if(v!==f.chain)this.reset(v);break
-      case 'section':this.clear();this.section=v;break
+      case 'section':
+        this.clear()
+        this.section=v
+        if(v==='strategy')return this.strategies.action('strategyLoad')
+        break
       case 'mode':case 'side':case 'history':case 'path':case 'flow':case 'interval':
         if(f[k]===v)return
         if(k==='mode'){
@@ -607,7 +627,9 @@ export class TradingDesk {
         return this.run(working,()=>this.manage(row,k==='claim'))
       }
       case 'initCancel':return this.run(working,()=>this.manage(this.cancelRow))
-      case 'preview':return this.run(working,()=>this.section==='funds'?this.prepareFunds():this.prepareOrder())
+      case 'preview':
+        if(this.section==='strategy')return
+        return this.run(working,()=>this.section==='funds'?this.prepareFunds():this.prepareOrder())
       case 'sign':return this.run(this.plan?.update?working:approving,()=>this.sign())
     }
     this.paint(['pick','choose','accounts','cancel','edit'].includes(k))

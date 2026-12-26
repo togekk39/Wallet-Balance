@@ -60,6 +60,7 @@ osmosis:
     const [,usdc,,jup,wbtc,nvda,nvdaOn]=mints
     const balances=new Map([[usdc.id,500000000n],[wbtc.id,100000000n],[jup.id,20000000n]])
     const fills=[],deposits=[],signatures=[]
+    let strategyStore='',strategyOrders=0,testingStrategy=false
     let swap,extraApproval=false
     const spl='TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
     globalThis.isSecureContext=true // Solana Kit browser build, for the Node fixture only
@@ -139,6 +140,25 @@ osmosis:
       if(route==='/trigger/v2/auth/verify')return {accessToken:'example-jupiter-access-token',refreshToken:'refresh',expiresAt:new Date(Date.now()+120000).toISOString()}
       if(route==='/trigger/v2/auth/logout')return {}
       if(route==='/trigger/v2/vault')return {userPubkey:owner,vaultPubkey:mints[2].id}
+      if(testingStrategy&&route==='/trigger/v2/deposit/craft'){
+        assert.equal(b.orderType,'price')
+        assert.equal(b.orderSubType,'single')
+        assert.equal(b.amount,'100000000')
+        assert.equal(b.inputMint,usdc.id)
+        assert.equal(b.outputMint,wbtc.id)
+        return {transaction:depositTx,inputTokenAccount:deposit,requestId:id,tokenDecimals:6,
+          amount:b.amount,mint:b.inputMint,receiverAddress:mints[2].id}
+      }
+      if(testingStrategy&&route==='/trigger/v2/orders/price'){
+        assert.equal(b.triggerPriceUsd,95)
+        assert.equal(b.triggerCondition,'below')
+        assert.equal(b.inputAmount,'100000000')
+        assert.equal(b.expiresAt,JSON.parse(strategyStore).entries[0].strategy.expiresAt)
+        assert.equal(JSON.parse(strategyStore).entries[0].legs[0].state,'submitting')
+        assert.notEqual(b.depositSignedTx,depositTx)
+        strategyOrders++
+        return {id,txSignature:depositSignature,depositConfirmed:false}
+      }
       if(route==='/trigger/v2/deposit/craft'){
         assert.equal(token,'example-jupiter-access-token')
         assert.equal(b.orderType,'dca')
@@ -168,6 +188,13 @@ osmosis:
       throw Error('unexpected service call: '+route)
     }
     await p.exposeFunction('native',async(op,value)=>{
+      if(op==='strategies'){
+        if(!value)return strategyStore
+        assert(!/accessToken|refreshToken|example-jupiter|depositSignedTx/.test(value))
+        assert.equal(JSON.parse(value).revision,(strategyStore?JSON.parse(strategyStore).revision:0)+1)
+        strategyStore=value
+        return 'ok'
+      }
       if(op==='read'&&value==='profile'&&personal)return JSON.stringify(profile)
       if(op==='syncStart'){
         const plan=JSON.parse(value)
@@ -808,6 +835,47 @@ osmosis:
     await click('connect')
     await p.getByRole('dialog',{name:'Connect wallet'}).waitFor()
     await shot('wallet-en')
+    await click('return')
+    testingStrategy=true
+    const before=calls.length,signs=signatures.length
+    await click('section:strategy')
+    await click('strategyNew')
+    await p.locator('[data-choice="strategy.assetId"]').selectOption(wbtc.id)
+    await type('strategy.usd','100')
+    await type('strategy.pct','5')
+    await type('strategy.amount','100')
+    await click('strategyPreview')
+    await p.getByText('95 USD',{exact:true}).waitFor()
+    await shot('strategy-preview')
+    await click('strategySave')
+    await p.locator('.strategyCard').waitFor()
+    const sid=JSON.parse(strategyStore).entries[0].strategy.id
+    await click('strategyPause:'+sid)
+    await desk('strategyPause:'+sid).filter({hasText:'Resume'}).waitFor()
+    await start()
+    await click('section:strategy')
+    await desk('strategyPause:'+sid).filter({hasText:'Resume'}).waitFor()
+    await click('strategyPause:'+sid)
+    await desk('strategyPause:'+sid).filter({hasText:'Pause'}).waitFor()
+    assert.equal(calls.length,before)
+    assert.equal(signatures.length,signs)
+    await click('connect');await click('wallet:salmon')
+    await click('strategyReview:'+sid)
+    await desk('authenticate').waitFor()
+    assert.equal(signatures.length,signs)
+    await click('authenticate')
+    await desk('sign').waitFor()
+    assert.deepEqual(signatures.slice(signs),['message'])
+    assert.equal(strategyOrders,0)
+    await shot('strategy-review')
+    await click('sign')
+    await p.getByText(depositSignature,{exact:true}).waitFor()
+    await click('return')
+    assert.equal(await desk('strategyReview:'+sid).count(),0)
+    assert.equal(strategyOrders,1)
+    assert.deepEqual(signatures.slice(signs),['message','transaction'])
+    assert.equal(JSON.parse(strategyStore).entries[0].legs[0].orderId,id)
+    console.log('PASS: strategy preview, pause, reload, separate login and deposit approvals, no repeat')
     assert.deepEqual(errors,[])
     console.log('PASS: Android MWA selection, cancellation, rejection, Gem and Salmon, simulated Salmon trade and message signatures, unsupported Osmosis and logout')
   }finally{await browser.close()}

@@ -111,10 +111,11 @@ export function jupiterLimits(api,now=Date.now,pause=ms=>new Promise(resolve=>se
   const bucket=()=>({next:0,blocked:0,tail:Promise.resolve()})
   const normal=bucket(),execute=bucket()
   let generation=0,keyed=false
-  function limited(service,path,body,token,patch){
+  function limited(service,path,body,token,patch,guard){
+    guard?.()
     if(service!=='jup')return api(service,path,body,token,patch)
     const queue=path==='/swap/v2/execute'?execute:normal
-    const ttl=body===undefined&&!token&&!patch?
+    const ttl=body===undefined&&!token&&!patch&&!guard?
       path.startsWith('/tokens/v2/search?')?60000:path.startsWith('/swap/v2/order?')&&!/[?&]taker=/.test(path)?3500:0:0
     const hit=cache.get(path),epoch=generation
     if(ttl&&hit?.until>now())return Promise.resolve(hit.data)
@@ -128,6 +129,7 @@ export function jupiterLimits(api,now=Date.now,pause=ms=>new Promise(resolve=>se
       const wait=queue.next-now()
       if(wait>0)await pause(wait)
       check(epoch===generation,t('帳戶或服務已變更，請重新操作。','Account or service changed. Try again.'))
+      guard?.()
       queue.next=now()+(queue===execute?55:keyed?1010:2010)
       try{
         const data=await api(service,path,body,token,patch)
