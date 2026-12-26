@@ -169,3 +169,8 @@ body:has(.deskShade){overflow:hidden}
 .strategyCard small{color:var(--muted)}
 .strategyCard summary{padding:9px 0}
 .strategyCard .deskInline b{font-size:16px}
+.strategySignals summary{cursor:pointer;min-height:32px}
+.strategySignals summary b{color:var(--ink);font-size:15px}
+.strategySignals summary span{color:var(--secondary);font-size:13px}
+.strategySignals summary span:after{content:'⌄';margin-left:8px;color:var(--blue)}
+.strategySignals[open] summary span:after{content:'⌃'}

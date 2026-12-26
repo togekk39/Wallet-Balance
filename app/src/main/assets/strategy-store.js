@@ -1,5 +1,6 @@
 import {check,solKey,t} from './trade-core.js'
 import {compile,shape,timestamp} from './strategy.js'
+import {emptyAnalysis,validateCache} from './strategy-alerts.js'
 
 const states=['submitting','unverified','pending','open','active','partial','filled','cancelled','expired',
   'pending_withdraw','withdrawing','failed','unknown']
@@ -38,11 +39,23 @@ function validateEntry(entry){
   }
 }
 export function decodeStore(text){
-  if(!text)return {version:1,revision:0,entries:[]}
+  if(!text)return {version:2,revision:0,entries:[],analysis:emptyAnalysis()}
   check(typeof text==='string'&&text.length<=262144)
   const data=JSON.parse(text)
-  shape(data,['version','revision','entries'])
-  check(data.version===1&&Number.isSafeInteger(data.revision)&&data.revision>=0&&Array.isArray(data.entries)&&data.entries.length<=40)
+  if(data.version===1){
+    shape(data,['version','revision','entries'])
+    check(Array.isArray(data.entries)&&data.entries.length<=40)
+    for(const entry of data.entries){
+      check(entry.strategy.schemaVersion===1)
+      validateEntry(entry)
+      entry.strategy.schemaVersion=2
+    }
+    data.analysis=emptyAnalysis()
+    data.version=2
+  }
+  shape(data,['version','revision','entries','analysis'])
+  check(data.version===2&&Number.isSafeInteger(data.revision)&&data.revision>=0&&Array.isArray(data.entries)&&data.entries.length<=40)
+  validateCache(data.analysis)
   data.entries.forEach(validateEntry)
   check(new Set(data.entries.map(e=>e.strategy.id)).size===data.entries.length)
   return data
@@ -57,7 +70,7 @@ export class StrategyStore {
   }
   async change(data,edit){
     const next=decodeStore(JSON.stringify(data))
-    edit(next.entries)
+    edit(next.entries,next)
     next.revision++
     try{
       const text=JSON.stringify(next)

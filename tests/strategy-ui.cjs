@@ -48,6 +48,11 @@ async function run(){
       await click('section:strategy')
       await p.locator('[data-desk=strategyNew]').waitFor()
       await check('strategy-list')
+      const status=p.locator('.strategySignals')
+      await status.locator('summary').click()
+      assert.match(await status.innerText(),locale==='zh-TW'?/資料不足[\s\S]*未知/:/No verified data[\s\S]*Unknown/)
+      assert.equal(await status.locator('button,input').count(),0)
+      await check('strategy-alerts')
       await click('strategyNew')
       for(const template of ['week','month','cost','trail','oco','otoco','dca','price','ladder']){
         await select(template)

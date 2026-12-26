@@ -124,6 +124,16 @@ function card(desk,entry){
     ${!legs.length?action('Remove',t('刪除草稿','Delete draft'),'textbtn neg'):''}</div></article>`
 }
 
+function analysisStatus(){
+  return `<details class="deskCard strategySignals"><summary class="deskInline">
+    <b>${t('情緒提醒','Sentiment alerts')}</b><span>${t('資料不足','No verified data')}</span></summary>
+    ${note(t('只在前景提醒。現有新聞沒有已核驗的事件及完整時間窗口，無法計分或判斷估值。','Foreground alerts only. The current news feed lacks verified events and complete windows for scoring or valuation.'))}
+    ${facts([[t('新聞 · 7 / 30 日','News · 7 / 30 days'),t('未知','Unknown')],
+      [t('社群 · 7 / 30 日','Social · 7 / 30 days'),t('未知','Unknown')],
+      [t('投資論點','Thesis'),t('尚未建立','Not set')]])}
+    ${note(t('不會建立、修改或取消委託，也不會要求簽署。此版本未載入 AI 模型。','No orders, edits, cancellations or wallet requests. No AI model is loaded.'))}
+  </details>`
+}
 export function strategyView(desk){
   const {draft,preview,data}=desk.strategies
   if(desk.screen==='strategyEdit')return editor(draft)
@@ -141,6 +151,7 @@ export function strategyView(desk){
     note(custody())+
     (entries.length?note(pauseNote())+entries.map(entry=>card(desk,entry)).join(''):
       note(t('可先試算固定漲跌幅、停利停損、階梯與定期定額。儲存草稿不會送單。','Preview fixed returns, exits, ladders and DCA. Saving a draft submits nothing.')))+
+    analysisStatus()+
     '<details class="deskCard"><summary>'+t('可用範圍及限制','Availability and limits')+'</summary>'+
       note(t('此處限 Solana 的 SOL、JUP、WBTC 對 USDC。其他代幣及鏈尚未核實策略交易資格。','Only SOL, JUP and WBTC against USDC on Solana. Other assets and networks are unverified for strategies.'))+
       note(t('滾動漲跌幅、估值更新、時段限制與技術指標尚未支援。無自動補款或循環網格。','Rolling returns, valuation updates, sessions and indicators are unavailable. No auto-funding or repeating grid.'))+

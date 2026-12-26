@@ -1,6 +1,8 @@
 // No wallet or HTTP operations here. A plan is a description, never permission to send.
 import {SOL,mints,solKey,check,raw,units,integer,ratePrice,ticket,t} from './trade-core.js'
 import {triggerTerms} from './jupiter.js'
+import {manualPredicate,validateManual,manualResult} from './sentiment.js'
+import {structuredPredicate,validateStructured,structuredResult} from './strategy-analysis.js'
 
 const day=86400000, maxSol=(1n<<64n)-1n
 const atomic=value=>raw(value,0,maxSol)
@@ -36,6 +38,8 @@ export function targetPrice(usd,pct){
 }
 
 function validateLeaf(c){
+  if(manualPredicate(c.kind))return validateManual(c)
+  if(structuredPredicate(c.kind))return check(validateStructured(c),invalid())
   switch(c.kind){
     case 'price':
       shape(c,['kind','direction','price'])
@@ -102,6 +106,8 @@ function visit(c,read,depth=0,budget={left:64}){
 export function evaluate(conditions,snapshot){
   try{
     return visit(conditions,c=>{
+      if(manualPredicate(c.kind))return manualResult(c,snapshot)
+      if(structuredPredicate(c.kind))return structuredResult(c,snapshot)
       if(!['price','return'].includes(c.kind))return {result:'unknown',reason:'provider_state_required'}
       const {price,now}=snapshot
       if(!price||!timestamp(now)||!timestamp(price.asOf)||price.asOf>now||now-price.asOf>60000||
@@ -122,14 +128,20 @@ function priceTerms(c){
 }
 function validate(s){
   shape(s,['schemaVersion','id','walletId','chainId','providerId','assetId','conditions','action','budget','createdAt','expiresAt'])
-  check(s.schemaVersion===1&&typeof s.id==='string'&&/^[a-zA-Z0-9_-]{1,64}$/.test(s.id)&&
+  check([1,2].includes(s.schemaVersion)&&typeof s.id==='string'&&/^[a-zA-Z0-9_-]{1,64}$/.test(s.id)&&
     timestamp(s.createdAt)&&timestamp(s.expiresAt)&&s.expiresAt>s.createdAt&&s.expiresAt-s.createdAt<=365*day,invalid())
   const c=s.conditions,a=s.action
-  visit(c,()=>({result:'unknown'}))
+  let manual=false
+  visit(c,leaf=>{
+    if(manualPredicate(leaf.kind)||structuredPredicate(leaf.kind))manual=true
+    return {result:'unknown'}
+  })
+  check(!manual||s.schemaVersion===2,invalid())
   if(a.type==='notify'){
     shape(a,['type'])
-    check(s.budget===null&&s.walletId===null&&typeof s.assetId==='string'&&s.assetId.length>0&&s.assetId.length<=128)
-    return
+    check(s.budget===null&&s.walletId===null&&typeof s.assetId==='string'&&/^[A-Za-z0-9:_-]{1,128}$/.test(s.assetId)&&
+      typeof s.chainId==='string'&&typeof s.providerId==='string'&&s.chainId==='local'&&s.providerId==='local')
+    return manual
   }
   shape(a,['type','bps'])
   check(['buy','sell'].includes(a.type)&&(s.walletId===null||solKey(s.walletId)),invalid())
@@ -147,10 +159,12 @@ function validate(s){
     if(r.basis==='cost')check(!buy)
   }
   if(c.kind==='oco'||c.kind==='otoco')check(buy===(c.kind==='otoco'))
+  return manual
 }
 export function compile(s){
   try{
-    validate(s)
+    const manual=validate(s)
+    if(manual)return {mode:modes.M,reason:'analysis_alert_only',orders:[]}
     const base=strategyAssets.find(a=>a.id===s.assetId)
     const c=s.conditions
     if(s.action.type==='notify'||c.op)return {mode:modes.M,reason:c.op?'whole_tree_required':'notify_only',orders:[]}
@@ -222,7 +236,7 @@ export function createStrategy(f,now,id,walletId=null){
   else if(kind==='oco')conditions={kind,tp:f.tp,sl:f.sl}
   else if(kind==='otoco')conditions={kind,price:f.price,direction:f.direction,tp:f.tp,sl:f.sl}
   else conditions={kind,price:f.price,direction:f.direction}
-  const s={schemaVersion:1,id,walletId,chainId:SOL,providerId:'jupiter',assetId:base.id,conditions,
+  const s={schemaVersion:2,id,walletId,chainId:SOL,providerId:'jupiter',assetId:base.id,conditions,
     action:{type:f.side,bps:integer(f.bps,1,500)},budget:{inputMint:input.id,perOrder,total},createdAt:now,expiresAt}
   const plan=compile(s)
   check(plan.orders.length,plan.message||invalid())
