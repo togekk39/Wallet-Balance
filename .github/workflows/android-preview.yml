@@ -81,6 +81,7 @@ jobs:
           node tests/issuer-tracking.cjs
           node tests/basket-ui.cjs
           node tests/trading-ui.cjs
+          node tests/strategy-ui.cjs
       - name: Ensure Android SDK 35
         run: |
           if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then

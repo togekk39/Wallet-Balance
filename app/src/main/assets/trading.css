@@ -162,3 +162,15 @@ body:has(.deskShade){overflow:hidden}
 .issuerValues>div{line-height:1.8;overflow-wrap:anywhere}
 .issuerValues>div>span:last-child{text-align:right}
 .basketConflict{font-size:13px;margin:0 0 8px}
+
+.deskSections:has([data-desk="section:strategy"]){gap:5px;justify-content:space-between}
+.deskSections:has([data-desk="section:strategy"]) button{min-width:0;flex:0 1 auto;font-size:clamp(13px,3.65vw,16px)}
+.strategyCard .mark{width:30px;height:30px}
+.strategyCard small{color:var(--muted)}
+.strategyCard summary{padding:9px 0}
+.strategyCard .deskInline b{font-size:16px}
+.strategySignals summary{cursor:pointer;min-height:32px}
+.strategySignals summary b{color:var(--ink);font-size:15px}
+.strategySignals summary span{color:var(--secondary);font-size:13px}
+.strategySignals summary span:after{content:'⌄';margin-left:8px;color:var(--blue)}
+.strategySignals[open] summary span:after{content:'⌃'}

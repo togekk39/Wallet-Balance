@@ -1,0 +1,228 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {mints,SOL} from '../app/src/main/assets/trade-core.js'
+import {Jupiter} from '../app/src/main/assets/jupiter.js'
+import {createStrategy,compile,targetPrice,evaluate,modes,periodAt} from '../app/src/main/assets/strategy.js'
+import {StrategyStore,decodeStore,newEntry,ForegroundCoordinator,providerState,reconcile} from '../app/src/main/assets/strategy-store.js'
+import {riskGuard,prepareStrategy} from '../app/src/main/assets/strategy-execution.js'
+
+const now=Date.parse('2026-01-02T08:40:22Z'),walletId=mints[3].id
+const draft={assetId:mints[0].id,side:'buy',amount:'60',template:'spot',pct:'5',direction:'below',
+  usd:'100',days:'7',bps:'50',price:'95',tp:'110',sl:'80',count:'3',interval:'60',start:'',min:'',max:'',
+  steps:[{amount:'25',price:'95'},{amount:'35',price:'90'}]}
+const make=(template='spot',more={})=>createStrategy({...draft,template,...more},now,'strategy',walletId)
+const body=(...args)=>compile(make(...args)).orders[0].body
+const bad=(s,reason='invalid_strategy')=>{
+  const plan=compile(s)
+  assert.equal(plan.mode,modes.X)
+  assert.equal(plan.reason,reason)
+  assert.deepEqual(plan.orders,[])
+}
+test('fixed USD snapshot and return on cost preserve exact percentage and UTC period expiry',()=>{
+  assert.equal(targetPrice('100','-5'),'95')
+  assert.equal(targetPrice('100','10'),'110')
+  assert.equal(targetPrice('0.00000012','-0.5'),'0.0000001194')
+  assert.equal(body('cost',{direction:'above',side:'sell',pct:'10'}).triggerPriceUsd,110)
+  for(const pct of ['','0','-100','-101','1e3','1.00001'])assert.throws(()=>targetPrice('100',pct))
+  assert.throws(()=>make('cost',{side:'sell',usd:''}))
+  for(const [basis,start,end] of [['week','2025-12-29','2026-01-05'],['month','2026-01-01','2026-02-01']]){
+    const period=periodAt(basis,now)
+    assert.equal(period.start,Date.parse(start))
+    const s=make(basis,{periodStart:period.start})
+    assert.equal(compile(s).orders[0].body.expiresAt,Date.parse(end))
+    assert.equal(compile(s).mode,modes.C)
+    bad({...s,expiresAt:period.end+1})
+    assert.throws(()=>make(basis,{periodStart:period.start-1}))
+    s.conditions.reference.calendar='NYSE'
+    bad(s)
+  }
+})
+test('native single, OCO, OTOCO, trailing directions, time and conditional DCA preserve parameters',()=>{
+  assert.equal(body('price',{direction:'above'}).triggerCondition,'above')
+  assert.equal(body('price',{side:'sell'}).inputAmount,'60000000000')
+  assert.equal(body('oco',{side:'sell'}).orderType,'oco')
+  assert.equal(body('otoco').tpPriceUsd,110)
+  assert.throws(()=>make('oco'))
+  assert.throws(()=>make('otoco',{sl:'115'}))
+  for(const side of ['buy','sell']){
+    const r=body('trail',{side,trail:'150'})
+    assert.equal(r.triggerCondition,side==='buy'?'above':'below')
+    assert.equal(r.triggerMint,side==='buy'?r.outputMint:r.inputMint)
+    assert.equal(r.triggerPriceUsd,undefined)
+    assert.equal(r.trailingBps,150)
+  }
+  assert.throws(()=>make('trail',{trail:'49'}))
+  const timed=body('dca')
+  assert.equal(timed.orderType,'time_based')
+  assert.equal(timed.intervalSeconds,3600)
+  assert.equal(timed.expiresAt,undefined)
+  const band=body('dca',{min:'85',max:'95'})
+  assert.equal(band.orderType,'price_conditional')
+  assert.equal(band.triggerMint,mints[0].id)
+  assert.equal(body('dca',{min:'90'}).maxPriceUsd,undefined)
+  assert.equal(body('dca',{max:'90'}).minPriceUsd,undefined)
+  const fixed=make('dcaBand',{min:'-5',max:'10'})
+  assert.equal(compile(fixed).mode,modes.C)
+  const range=compile(fixed).orders[0].body
+  assert.deepEqual([range.minPriceUsd,range.maxPriceUsd],[95,110])
+  assert.equal(body('dcaBand',{min:'0'}).minPriceUsd,100)
+  assert.equal(body('dcaBand',{max:'-5'}).minPriceUsd,undefined)
+  assert.equal(make('dcaBand',{max:'10',start:new Date(now+60000).toISOString()}).expiresAt,now+60000)
+  assert.throws(()=>make('dcaBand'))
+  assert.throws(()=>make('dcaBand',{min:'-3',max:'-5'}))
+  bad({...fixed,schemaVersion:1})
+  for(const more of [{amount:'29.999999'},{count:'1'},{interval:'525601'},{start:'2025-01-01'}])
+    assert.throws(()=>make('dca',more))
+})
+test('ladder uses bounded atomic inputs and rejects unsupported actions, mints and hidden fields',()=>{
+  const s=make('ladder')
+  assert.deepEqual(compile(s).orders.map(o=>o.body.inputAmount),['25000000','35000000'])
+  assert.equal(compile(make('ladder',{amount:'9007199254.740993'})).total,'60000000')
+  for(const amount of ['59.999999','60.0000001','10000000000000000000'])assert.throws(()=>make('ladder',{amount}))
+  bad({...s,budget:{...s.budget,perOrder:'34999999'}})
+  bad({...s,conditions:{...s.conditions,repeat:true}})
+  bad({...s,chainId:'osmosis-1'},'unsupported_pair')
+  bad({...s,assetId:mints[5].id},'unsupported_pair')
+  bad({...s,action:{type:'autofund',bps:5}})
+  bad({...s,action:{...s.action,bps:501}})
+  bad({...s,schemaVersion:3})
+  assert.throws(()=>make('dca',{assetId:mints[2].id}))
+})
+test('three valued AND/OR preserve all children, cannot compile a partial strategy',()=>{
+  const s=make('price'),yes=s.conditions,no={...yes,price:'50'},missing={kind:'trail',trail:200}
+  const data={now,assetId:s.assetId,price:{usd:'90',currency:'USD',assetId:s.assetId,asOf:now,source:'fixture'}}
+  for(const [op,child,result] of [['OR',yes,'matched'],['OR',no,'unknown'],['AND',yes,'unknown'],['AND',no,'not_matched']]){
+    const conditions={op,children:[child,missing]}
+    const report=evaluate(conditions,data)
+    assert.equal(report.children.length,2)
+    assert.equal(report.result,result)
+    assert.equal(compile({...s,conditions}).mode,modes.M)
+    assert.throws(()=>riskGuard(newEntry({...s,conditions},now),{}))
+  }
+  bad({...s,conditions:{op:'OR',children:[yes,{kind:'unknown'}]}})
+  assert.equal(evaluate(yes,{...data,now:now+60001}).result,'unknown')
+  assert.equal(evaluate(yes,{...data,assetId:'other'}).result,'unknown')
+})
+test('pre-deposit guard binds explicit consent, current account, full budget, fresh quote and synced order',()=>{
+  const entry=newEntry(make('ladder'),now)
+  entry.syncedAt=now
+  const quote={asOf:now,min:1200n,input:mints[1].id,output:mints[0].id,amount:25000000n,bps:50}
+  const ctx={now,quote,balance:60000000n,walletId,index:0,foreground:true,consent:true}
+  assert.equal(riskGuard(entry,ctx).body.triggerPriceUsd,95)
+  for(const patch of [{foreground:false},{walletId:'changed'},{index:1},{balance:59999999n},{consent:false},
+    {now:entry.strategy.expiresAt},{quote:null},{quote:{...quote,bps:51}},{quote:{...quote,asOf:now-20001}}])
+    assert.throws(()=>riskGuard(entry,{...ctx,...patch}))
+  for(const patch of [{paused:true},{syncedAt:null},{legs:[{state:'submitting'}]}])
+    assert.throws(()=>riskGuard({...entry,...patch},ctx))
+})
+test('partial fills, missed DCA rounds, cancellation and withdrawal stay distinct',()=>{
+  assert.equal(providerState({state:'open',initialInputAmount:'150',remainingInputAmount:'75'}),'partial')
+  assert.equal(providerState({state:'active',roundsFilled:2,numberOfRounds:7}),'active')
+  assert.equal(providerState({state:'ready_to_cancel'}),'pending_withdraw')
+  assert.equal(providerState({state:'withdrawing'}),'withdrawing')
+  const e=newEntry(make(),now)
+  e.legs=[{orderId:'id',state:'open'}]
+  reconcile(e,[],now)
+  assert.equal(e.legs[0].state,'unknown')
+  const row={id:'id',state:'cancelled',kind:'trigger',userPubkey:walletId,inputMint:mints[1].id,outputMint:mints[0].id}
+  reconcile(e,[row],now)
+  assert.equal(e.legs[0].state,'cancelled')
+})
+test('Jupiter 401 refreshes a history read once and never replays a write',async()=>{
+  const calls=[]
+  const auth={accessToken:'test',refreshToken:'test',expiresAt:new Date(Date.now()+300000).toISOString()}
+  const j=new Jupiter(async(_,path)=>{
+    calls.push(path)
+    if(path.endsWith('refresh'))return auth
+    if(calls.length===3)return {orders:[]}
+    throw Object.assign(Error(),{status:401})
+  },{account:walletId,valid(){}})
+  j.setAuth(auth)
+  await j.list('trigger',false)
+  assert.equal(calls.length,3)
+  assert(calls[1].endsWith('refresh'))
+  await assert.rejects(j.authorized('/orders/price',{}))
+  assert.equal(calls.filter(p=>p.endsWith('/price')).length,1)
+  assert.equal(j.auth,null)
+})
+test('foreground work coalesces, is invalidated on pause and can resume without replay',async()=>{
+  const coord=new ForegroundCoordinator()
+  let runs=0,release
+  const task=()=>coord.run('same',async guard=>{runs++;await new Promise(r=>release=r);guard()})
+  const first=task()
+  assert.equal(task(),first)
+  await Promise.resolve()
+  coord.setVisible(false)
+  release()
+  await assert.rejects(first)
+  assert.throws(task)
+  coord.setVisible(true)
+  assert.equal(await coord.run('same',()=>++runs),2)
+})
+
+function simulatedStore(){
+  let value=''
+  return new StrategyStore(async(key,text)=>{
+    assert.equal(key,'strategies')
+    if(!text)return value
+    if(decodeStore(value).revision+1!==decodeStore(text).revision)throw Error()
+    value=text
+    return 'ok'
+  })
+}
+test('encrypted store contract is strict and stale pages cannot overwrite an approval',async()=>{
+  const store=simulatedStore(),empty=await store.read()
+  const entry=newEntry(make(),now)
+  const data=await store.change(empty,rows=>rows.push(entry))
+  await assert.rejects(store.change(empty,rows=>rows.push(entry)))
+  await assert.rejects(store.change(data,rows=>rows[0].token='forbidden'))
+  await assert.rejects(store.change(data,rows=>rows[0].audit.push({event:'x',at:now,index:1})))
+  assert.deepEqual((await store.read()).entries[0],entry)
+  assert.throws(()=>decodeStore('{"version":99}'))
+})
+test('review rechecks route, refuses concurrent writes, handles rejection, and persists timeout before restart',async()=>{
+  for(const outcome of ['reject','timeout','route','offline','conflict','success']){
+    const store=simulatedStore(),at=Date.now()
+    const s=createStrategy(draft,at,'strategy',walletId)
+    await store.change(await store.read(),rows=>rows.push(newEntry(s,at)))
+    let sends=0,quotes=0
+    const api=async(service,path,body)=>{
+      if(service==='solana'){
+        const result=body.method==='getAccountInfo'?
+          {owner:'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',data:{parsed:{type:'mint',info:{decimals:6,isInitialized:true}}}}:
+          [{account:{data:{parsed:{info:{owner:walletId,mint:mints[1].id,state:'initialized',tokenAmount:{decimals:6,amount:'60000000'}}}}}}]
+        return {id:1,result:{value:result}}
+      }
+      assert.match(path,/^\/swap\/v2\/order/)
+      quotes++
+      if(quotes===2&&outcome==='offline')throw Error('offline')
+      if(quotes===2&&outcome==='route')return {error:'no route'}
+      return {inputMint:mints[1].id,outputMint:mints[0].id,swapMode:'ExactIn',inAmount:'60000000',
+        outAmount:'500000',otherAmountThreshold:'499000',slippageBps:50}
+    }
+    const wallet={account:walletId,chain:SOL,valid(){}}
+    const desk={api,wallet,sol:true,section:'strategy',active:()=>true,f:{},jup:{list:async()=>({orders:[]})},
+      review(plan){this.plan=plan},
+      prepareOrder:async()=>[{lines:[],send:async()=>{
+        sends++
+        assert.equal((await store.read()).entries[0].legs[0].state,'submitting')
+        if(outcome==='reject')throw Object.assign(Error(),{rejected:true})
+        if(outcome==='timeout')throw Error('timeout')
+        return {order:'e058f302-8f27-4fdf-843b-be26edc94f16',id:'x'.repeat(88)}
+      }},wallet,'price']}
+    const c={store,desk,foreground:new ForegroundCoordinator(),summary:()=>[]}
+    await prepareStrategy(c,s.id,()=>{})
+    assert.equal(sends,0)
+    if(outcome==='conflict')await store.change(await store.read(),rows=>rows[0].paused=true)
+    if(outcome==='success')await desk.plan.send()
+    else await assert.rejects(desk.plan.send())
+    assert.equal(quotes,2)
+    const [saved]=(await store.read()).entries
+    assert.equal(sends,['route','offline','conflict'].includes(outcome)?0:1)
+    if(['success','timeout'].includes(outcome)){
+      assert.equal(saved.legs[0].state,outcome==='success'?'pending':'unverified')
+      await assert.rejects(prepareStrategy(c,s.id,()=>{}))
+      assert.equal(sends,1)
+    }else assert.equal(saved.legs.length,0)
+  }
+})

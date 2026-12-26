@@ -2,6 +2,7 @@ import {stockByMint} from './stock-identity.js'
 import {esc as e,icon,mark} from './icons.js'
 import {button,note,section,bar,field,select,facts,idCard,main,tokenMark} from './trade-controls.js'
 import {basketForm,basketPanel,basketTitles} from './basket-view.js'
+import {strategyView,strategyTitles} from './strategy-view.js'
 import {hotWallets,salmonPackages,salmonEditions,walletRoute} from './wallet-session.js'
 import {SOL,OSMO,t,qr,short,units,coins,osmoAssets} from './trade-core.js'
 
@@ -91,7 +92,7 @@ function funding(s){
 function orderStatus(state){
   const status=String(state).toLowerCase()
   const text={pending:'等待確認',open:'掛單中',active:'執行中',executing:'成交處理中',filled:'已成交',
-    depositing:'存入中',deposit_failed:'存入失敗',completed:'已完成',cancelled:'已取消',canceled:'已取消',
+    depositing:'存入中',deposit_failed:'存入失敗',completed:'已完成',cancelled:'已取消',canceled:'已取消',partially_filled:'部分成交',partial:'部分成交',
     expired:'已到期',failed:'失敗',closed:'已結束',pending_withdraw:'待退款',ready_to_cancel:'待退款',withdrawing:'提款中'}
   return t(Object.hasOwn(text,status)?text[status]:state,state)
 }
@@ -109,6 +110,7 @@ function showOrder(s,r,i){
     [t('鎖定','Locked'),r.locked+' '+symbol(r.input)],[t('待領','Claimable'),r.claimable+' '+symbol(r.output)]]:
     [[t('投入','Input'),format(r.inputAmountInitial??r.initialInputAmount??r.rawMakingAmount,key)],
       [t('剩餘','Remaining'),format(r.inputAmountRemaining??r.remainingInputAmount??r.rawRemainingMakingAmount,key)]]
+  if(r.kind==='trigger'&&r.orderType==='otoco')lines.push([t('子單','Exit orders'),t('父單成交後生效','Active after entry fills')])
   if(r.kind==='dca')lines.push([t('已完成','Filled'),r.roundsFilled+' / '+r.numberOfRounds],
     [t('下次執行','Next round'),r.nextFillAt?new Date(r.nextFillAt).toLocaleString():'—'])
   if(r.kind==='recurring')lines.push([t('間隔（秒）','Interval (s)'),r.cycleFrequency],[t('每期投入','Per round'),format(r.rawInAmountPerCycle,key)])
@@ -204,6 +206,7 @@ function connect(s){
 function panel(s){
   const {screen,plan,options:o}=s
   if(screen==='batch'||screen.startsWith('basket'))return basketPanel(s)
+  if(screen.startsWith('strategy'))return strategyView(s)
   if(screen==='settings')return facts([
     [t('錢包連線','Wallet connection'),t('直接授權','Direct approval')],
     ['Jupiter',s.config.hasKey?t('自訂','Custom'):t('免金鑰','Keyless')]])+
@@ -262,7 +265,8 @@ function panel(s){
   if(screen==='review')return `<div class="deskReview">${e(plan.label)}</div><div id="deskExpiry"></div>`+
     facts(plan.lines)+idCard(t('簽署帳戶','Signing account')+' · '+name(plan.wallet.chain),plan.wallet.account)+
     plan.ids.map(([label,id])=>idCard(label,id)).join('')+
-    (plan.update?note(t('確認後將直接用已驗證的 Jupiter 登入更新委託，不會再次要求錢包簽署。','Confirmation updates this order using your Jupiter login. No new wallet signature is required.'))+
+    (s.section==='strategy'?note(t('本次只授權這一筆預存。Privy 託管全額，Jupiter 在關閉 Luma 後仍可執行。費用與最終成交價可能改變。','Approve only this deposit. Privy holds the funds. Jupiter can execute with Luma closed. Fees and fill price may change.')):'')+
+    (plan.update?note(t('修改後可能立即成交。確認後直接透過 Jupiter 登入更新，不再要求錢包簽署。','Changes may trigger an immediate fill. Confirmation updates the order using your Jupiter login without a new signature.'))+
       main('sign',t('確認修改','Confirm changes')):
     note(t('請在錢包再次核對金額、收款人、費用及權限。若與上方不符或無法辨識，請拒絕簽署。','Verify amounts, recipients, fees and approvals in your wallet. Reject any mismatch or unknown operation.'))+
     main('sign',icon('lock',17)+t('確認並請求簽署','Confirm and request signature'),plan.side))
@@ -287,9 +291,13 @@ export function tradeView(s){
   const titles={...basketTitles(),edit:t('修改委託','Edit order'),settings:t('進階設定','Advanced settings'),custom:customTitle(),salmonIdentity:hotWallets[s.identityKind],walletInfo:hotWallets[s.pairKind],probeResult:hotWallets.salmonTest,picker:t('選擇資產','Select asset'),connect:connectLabel(),accounts:t('已連結帳戶','Accounts'),pair:hotWallets[s.pairKind],
     auth:t('驗證帳戶','Verify wallet'),review:t('核對委託','Review'),result:t('交易回報','Receipt'),cancel:t('確認撤單','Cancel order')}
   const pages=[['ticket',s.sol?t('單筆','Single'):t('下單','Trade')],['orders',t('委託','Orders')]]
-  if(s.sol)pages.unshift(['basket',t('組合','Portfolio')])
+  Object.assign(titles,strategyTitles())
+  if(s.sol){
+    pages.unshift(['basket',t('組合','Portfolio')])
+    pages.splice(2,0,['strategy',t('策略單','Strategies')])
+  }
   if(!s.sol)pages.push(['funds',t('存提款','Funds')])
-  const contentView=()=>s.section==='basket'?basketForm(s):s.section==='ticket'?orderForm(s):s.section==='orders'?orderList(s):funding(s)
+  const contentView=()=>s.section==='strategy'?strategyView(s):s.section==='basket'?basketForm(s):s.section==='ticket'?orderForm(s):s.section==='orders'?orderList(s):funding(s)
   const message=s.error?`<div class="deskError" role="alert">${e(s.error)}</div>`:
     s.notice?`<div class="deskNotice" role="status">${e(s.notice)}</div>`:''
   if(['walletInfo','connect','pair','probeResult'].includes(screen)){

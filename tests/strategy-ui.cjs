@@ -1,0 +1,105 @@
+// Both locales exercise the bundled WebView without DOM storage or a live provider.
+const path=require('node:path'),assert=require('node:assert/strict')
+const {chromium}=require('playwright')
+const origin='https://appassets.androidplatform.net'
+async function run(){
+  const browser=await chromium.launch({executablePath:process.env.CHROMIUM})
+  try{
+    for(const [locale,width] of [['zh-TW',393],['en',320]]){
+      const p=await browser.newPage({viewport:{width,height:852},isMobile:true,hasTouch:true,locale,reducedMotion:'reduce'})
+      const errors=[],requests=[]
+      p.setDefaultTimeout(5000)
+      p.on('pageerror',e=>errors.push(e.message))
+      await p.route('**/*',route=>{
+        const url=new URL(route.request().url())
+        if(url.origin===origin)return route.fulfill({path:path.join(__dirname,'../app/src/main/assets',url.pathname)})
+        errors.push(url.hostname)
+        return route.abort()
+      })
+      let storage=''
+      await p.exposeFunction('native',async(op,value)=>{
+        if(op==='strategies'){
+          if(!value)return storage
+          storage=value
+          return 'ok'
+        }
+        if(['tradeRequest','walletOptions','mwa'].includes(op))requests.push(op)
+        return ''
+      })
+      await p.addInitScript(locale=>{
+        window.Luma={language:()=>JSON.stringify({mode:locale,current:locale}),appearance:()=>'light',
+          async post(id,op,key){
+            const reply=await window.native(op,key)
+            window.receive(id,true,btoa(unescape(encodeURIComponent(reply))))
+          }}
+      },locale)
+      const click=id=>p.locator('[data-desk="'+id+'"]').first().click()
+      const fill=(key,text)=>p.locator('[data-field="strategy.'+key+'"]').fill(text)
+      const select=value=>p.locator('[data-choice="strategy.template"]').selectOption(value)
+      const check=async name=>{
+        assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0,name)
+        if(locale==='zh-TW'&&process.env.SCREENS){
+          await p.evaluate(()=>window.scrollTo(0,0))
+          await p.screenshot({path:path.join(process.env.SCREENS,name+'.png')})
+        }
+      }
+      await p.goto(origin+'/index.html')
+      await p.locator('nav [data-action=trade]').click()
+      await click('section:strategy')
+      await p.locator('[data-desk=strategyNew]').waitFor()
+      await check('strategy-list')
+      const status=p.locator('.strategySignals')
+      await status.locator('summary').click()
+      assert.match(await status.innerText(),locale==='zh-TW'?/資料不足[\s\S]*未知/:/No verified data[\s\S]*Unknown/)
+      assert.equal(await status.locator('button,input').count(),0)
+      await check('strategy-alerts')
+      await click('strategyNew')
+      for(const template of ['week','month','cost','trail','oco','otoco','dca','price','ladder']){
+        await select(template)
+        await check('strategy-'+template)
+      }
+      await select('dcaBand')
+      await fill('usd','100')
+      await fill('min','-5')
+      await fill('max','10')
+      await fill('amount','100')
+      await click('strategyPreview')
+      await p.getByText('95 – 110',{exact:true}).waitFor()
+      await check('strategy-dca-band')
+      await click('return')
+      await select('ladder')
+      await fill('price.0','95')
+      await fill('price.1','85')
+      await fill('amount.0','25')
+      await fill('amount.1','35')
+      await fill('amount','55')
+      await click('strategyPreview')
+      await p.locator('.deskError').waitFor()
+      assert.equal(storage,'')
+      await fill('amount','60')
+      await click('strategyPreview')
+      await p.getByText('85 USD',{exact:true}).waitFor()
+      await check('strategy-ladder-preview')
+      await click('return')
+      await select('week')
+      await fill('amount','50')
+      await fill('usd','100')
+      await fill('pct','5')
+      await click('strategyPreview')
+      await p.getByText('95 USD',{exact:true}).waitFor()
+      await check('strategy-week-preview')
+      await click('strategySave')
+      await p.locator('.strategyCard').waitFor()
+      await check('strategy-saved')
+      const id=JSON.parse(storage).entries[0].strategy.id
+      await click('strategyRemove:'+id)
+      await p.locator('.strategyCard').waitFor({state:'detached'})
+      assert.equal(JSON.parse(storage).entries.length,0)
+      assert.deepEqual(errors,[])
+      assert.deepEqual(requests,[])
+      console.log('PASS',locale,width,'all strategy forms, ladder cap, fixed weekly open, save/delete, no network or signing')
+      await p.close()
+    }
+  }finally{await browser.close()}
+}
+run().catch(e=>{console.error(e);process.exitCode=1})
