@@ -7,7 +7,7 @@ const topics=['earnings','guidance','consensus','rating','demand','competition',
 const polarity={negative:-1,neutral:0,positive:1}
 const tier={official:3,licensed:2,community:1}
 const materiality={high:3,medium:2,low:1}
-const method='relevance-decay-v1'
+export const method='relevance-decay-v2'
 const id=s=>typeof s==='string'&&/^[a-zA-Z0-9:_-]{1,96}$/.test(s)
 const time=n=>Number.isSafeInteger(n)&&n>0&&n<8640000000000000
 const unit=n=>Number.isFinite(n)&&n>=0&&n<=1
@@ -63,6 +63,14 @@ export function validateEvent(e){
   return true
 }
 
+// Weight the best source that actually supports a cited span. Array order
+// is not evidence of priority. Break equal-tier ties by stable source ID.
+function primary(e){
+  const cited=e.sourceRefs.filter(ref=>e.evidenceSpans.some(span=>span.sourceId===ref.sourceId))
+  return (cited.length?cited:e.sourceRefs.slice()).sort((a,b)=>
+    tier[b.tier]-tier[a.tier]||a.sourceId.localeCompare(b.sourceId,'en'))[0]
+}
+
 // Fail the whole batch before advancing its cursor. Keep retractions, so
 // re-fetching an older copy cannot revive it. Limit retained short evidence.
 export function mergeEvents(previous,batch){
@@ -73,7 +81,7 @@ export function mergeEvents(previous,batch){
   for(const e of [...previous?.events||[],...batch.events]){
     ensure(e.fetchedAt<=batch.fetchedAt)
     if(e.publishedAt<batch.fetchedAt-90*day)continue
-    const key=JSON.stringify([e.underlyingId,e.channel,e.eventId,e.revision,e.contentHash,e.sourceRefs[0].sourceId,e.modelVersion])
+    const key=JSON.stringify([e.underlyingId,e.channel,e.eventId,e.revision,e.contentHash,primary(e).sourceId,e.modelVersion])
     const old=saved.get(key)
     if(old){
       ensure(e.polarity===old.polarity&&e.withdrawn===old.withdrawn&&e.verificationStatus===old.verificationStatus&&
@@ -91,7 +99,7 @@ function eligible(e){
     !['rumor','unknown'].includes(e.claimKind)&&!['price','unknown'].includes(e.topic)&&
     e.effect!=='unknown'&&Object.hasOwn(polarity,e.polarity)&&e.relevance!=='unknown'&&
     Object.hasOwn(materiality,e.materiality)&&
-    (e.channel==='social'||e.sourceRefs[0].tier!=='community')
+    (e.channel==='social'||primary(e).tier!=='community')
 }
 
 // Union transitive aliases, not just adjacent copies. A reprint can share a
@@ -115,16 +123,17 @@ function groups(events){
 }
 function compareId(a,b){return a.eventId<b.eventId?-1:a.eventId>b.eventId?1:0}
 function compareSource(a,b){
-  return weight(b)-weight(a)||compareId(a,b)||a.contentHash.localeCompare(b.contentHash,'en')
+  return weight(b)-weight(a)||compareId(a,b)||a.contentHash.localeCompare(b.contentHash,'en')||
+    primary(a).sourceId.localeCompare(primary(b).sourceId,'en')
 }
-const weight=e=>tier[e.sourceRefs[0].tier]*materiality[e.materiality]*(e.relevance==='direct'?1:0.5)
+const weight=e=>tier[primary(e).tier]*materiality[e.materiality]*(e.relevance==='direct'?1:0.5)
 const freeze=obj=>{
   if(obj&&typeof obj==='object'){Object.values(obj).forEach(freeze);Object.freeze(obj)}
   return obj
 }
 export function aggregate(events,settings){
   const {underlyingId,channel,days,end,asOf,refreshedAt,coveredFrom,coveredTo,coverage,
-    minEvents=2,modelVersion,sourceVersion}=settings
+    minEvents=2,modelVersion,sourceVersion,knownThrough=end}=settings
   const start=end-days*day
   const out={schemaVersion:1,underlyingId,channel,days,start,end,asOf,methodVersion:method,modelVersion,sourceVersion,
     minEvents,coverage:unit(coverage)?coverage:null,freshness:time(refreshedAt)?asOf-refreshedAt:null,
@@ -132,16 +141,21 @@ export function aggregate(events,settings){
     missingChannels:[],conflicts:[],excluded:[],componentContributions:[],sources:[]}
   const missing=reason=>freeze({...out,reason,missingChannels:[channel]})
   if(!id(underlyingId)||!underlyingId.includes(':')||!channels.includes(channel)||![7,30].includes(days)||
-     ![end,start,asOf].every(time)||end>asOf||!id(modelVersion)||!id(sourceVersion)||
+     ![end,start,asOf,knownThrough].every(time)||knownThrough<end||knownThrough>asOf||!id(modelVersion)||!id(sourceVersion)||
      !Number.isInteger(minEvents)||minEvents<2||minEvents>100)return missing('invalid_window')
-  if(!time(refreshedAt)||refreshedAt>asOf||out.freshness>=day||refreshedAt<end)return missing('stale')
+  if(!time(refreshedAt)||refreshedAt>asOf||out.freshness>=day||refreshedAt<knownThrough)return missing('stale')
   if(!time(coveredFrom)||!time(coveredTo)||coveredFrom>start||coveredTo<end||coveredTo>refreshedAt||
     !unit(coverage)||coverage<0.8)return missing('incomplete')
   try{
     ensure(list(events,256,validateEvent))
     const rows=events.filter(e=>e.underlyingId===underlyingId&&e.channel===channel&&e.modelVersion===modelVersion&&
-      e.availableAt<=end&&e.fetchedAt<=asOf&&e.publishedAt<end)
-    for(const group of groups(rows)){
+      e.availableAt<=knownThrough&&e.fetchedAt<=asOf&&e.publishedAt<knownThrough)
+    for(const known of groups(rows)){
+      // Historical values never gain evidence published after their cutoff.
+      // A later retraction/revision can invalidate an old observation when
+      // that window is reused as the baseline of a present-day comparison.
+      const group=known.filter(e=>e.availableAt<=end&&e.publishedAt<end)
+      if(!group.length)continue
       // The original publication dates the story. A correction changes its
       // content, never the start of the impact window.
       const publishedAt=Math.min(...group.map(e=>e.publishedAt))
@@ -150,6 +164,10 @@ export function aggregate(events,settings){
       const latest=group.filter(e=>e.revision===revision)
       const valid=latest.filter(eligible).sort(compareSource)
       const eventId=group.map(e=>e.eventId).sort()[0]
+      if(known.some(e=>!group.includes(e)&&(e.withdrawn||e.revision>revision))){
+        out.excluded.push({eventId,reason:'superseded'})
+        continue
+      }
       if(latest.some(e=>e.withdrawn)){
         out.excluded.push({eventId,reason:'withdrawn'})
         continue

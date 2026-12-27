@@ -1,7 +1,7 @@
 import {check,textBytes} from './trade-core.js'
 import {hex,sha256} from './vendor/protocol.js'
 import {compile,evaluate,modes,shape,timestamp} from './strategy.js'
-import {aggregate,compareWindows,mergeEvents,channels,manualPredicate} from './sentiment.js'
+import {aggregate,compareWindows,mergeEvents,channels,method,manualPredicate} from './sentiment.js'
 import {hardGaps,structuredPredicate} from './strategy-analysis.js'
 
 const day=86400000
@@ -15,8 +15,9 @@ export const emptyAnalysis=()=>({feeds:[],alerts:[]})
 // transition. No free-form provider payload, authorization or wallet session.
 export function validateCache(cache){
   shape(cache,['feeds','alerts'])
-  check(Array.isArray(cache.feeds)&&cache.feeds.length<=12&&Array.isArray(cache.alerts)&&cache.alerts.length<=40)
-  check(new Set(cache.feeds.map(f=>f.underlyingId)).size===cache.feeds.length)
+  check(Array.isArray(cache.feeds)&&cache.feeds.length<=12*channels.length&&Array.isArray(cache.alerts)&&cache.alerts.length<=40)
+  check(new Set(cache.feeds.map(f=>f.underlyingId)).size<=12)
+  const streams=new Set()
   check(new Set(cache.alerts.map(a=>a.strategy.id)).size===cache.alerts.length)
   for(const feed of cache.feeds){
     shape(feed,['underlyingId','batch','snapshots'])
@@ -24,6 +25,13 @@ export function validateCache(cache){
     mergeEvents(null,feed.batch)
     check(feed.batch.events.every(e=>e.underlyingId===feed.underlyingId))
     check(Array.isArray(feed.snapshots)&&feed.snapshots.length<=channels.length*4)
+    // Older caches may have several channels in one batch. On the next
+    // successful refresh each channel gets its own cursor and snapshots.
+    for(const channel of new Set(feed.snapshots.map(s=>s.channel))){
+      const key=feed.underlyingId+'/'+channel
+      check(!streams.has(key))
+      streams.add(key)
+    }
     for(const s of feed.snapshots){
       shape(s,['schemaVersion','channel','start','end','asOf','methodVersion','modelVersion','sourceVersion','quality',
         'value','change','reason','coverage','eventIds','sources','snapshotHash'])
@@ -66,31 +74,60 @@ export function reviewAlert(strategy,snapshot){
   return {mode,rule,gaps,notify:valid&&rule.result==='matched'&&strategy.action.type==='notify',draft:null,orders:[]}
 }
 
+function dependencies(condition,keys=new Set()){
+  if(condition.children)for(const child of condition.children)dependencies(child,keys)
+  if(condition.channel)keys.add(condition.channel+':'+condition.days)
+  if(condition.other)keys.add(condition.other+':'+condition.days)
+  return keys
+}
+
 // Accept already permissioned, structured observations only. A cursor and
 // alert receipt commit in the same Vault revision. Consumers may display
 // notifications only after that write succeeds.
 export function analyze(cache,{underlyingId,batch,windows,rules,now}){
   check(timestamp(now)&&batch.fetchedAt<=now&&code(underlyingId)&&underlyingId.includes(':'))
   check(Array.isArray(windows)&&windows.length&&windows.length<=channels.length*2&&Array.isArray(rules))
-  const previousFeed=cache.feeds.find(f=>f.underlyingId===underlyingId)
-  const merged=mergeEvents(previousFeed?.batch,batch)
-  check(merged.events.every(e=>e.underlyingId===underlyingId))
-  const scores={},previous={},snapshots=[]
-  let complete=true
+  const incoming=mergeEvents(null,batch)
+  check(incoming.events.every(e=>e.underlyingId===underlyingId))
+  const feeds=[],streams=new Map(),scores={},previous={}
+  for(const feed of cache.feeds){
+    if(now-feed.batch.fetchedAt>90*day)continue
+    if(feed.underlyingId!==underlyingId){feeds.push(feed);continue}
+    for(const channel of new Set(feed.snapshots.map(s=>s.channel))){
+      const events=feed.batch.events.filter(e=>e.channel===channel)
+      streams.set(channel,{underlyingId,batch:{...feed.batch,events},snapshots:feed.snapshots.filter(s=>s.channel===channel)})
+    }
+  }
   for(const w of windows){
     shape(w,['channel','days','end','coveredFrom','coveredTo','coverage','minEvents','modelVersion','sourceVersion'])
-    const key=w.channel+':'+w.days
-    check(channels.includes(w.channel)&&!Object.hasOwn(scores,key))
-    const settings={...w,underlyingId,asOf:now,refreshedAt:batch.fetchedAt}
-    const prior=aggregate(merged.events,{...settings,end:w.end-w.days*day})
-    const current=compareWindows(aggregate(merged.events,settings),prior)
-    if(['invalid_window','stale','incomplete','invalid_evidence'].includes(current.reason))complete=false
-    scores[key]=current
-    previous[key]=prior
-    snapshots.push(summary(current),summary(prior))
+    check(channels.includes(w.channel))
   }
-  const feeds=cache.feeds.filter(f=>f.underlyingId!==underlyingId&&now-f.batch.fetchedAt<=90*day)
-  feeds.push({underlyingId,batch:merged,snapshots})
+  for(const channel of new Set(windows.map(w=>w.channel))){
+    const specs=windows.filter(w=>w.channel===channel)
+    const {sourceVersion,modelVersion}=specs[0]
+    const sameVersion=w=>w.sourceVersion===sourceVersion&&w.modelVersion===modelVersion
+    check(specs.every(sameVersion))
+    const saved=streams.get(channel)
+    check(!saved||saved.batch.fetchedAt<=batch.fetchedAt)
+    const reuse=saved?.snapshots.every(s=>sameVersion(s)&&s.methodVersion===method)
+    const events=incoming.events.filter(e=>e.channel===channel&&e.modelVersion===modelVersion)
+    const merged=mergeEvents(reuse?saved.batch:null,{...incoming,events})
+    const snapshots=[]
+    let complete=true
+    for(const w of specs){
+      const key=w.channel+':'+w.days
+      check(!Object.hasOwn(scores,key))
+      const settings={...w,underlyingId,asOf:now,refreshedAt:batch.fetchedAt,knownThrough:batch.fetchedAt}
+      const prior=aggregate(merged.events,{...settings,end:w.end-w.days*day})
+      const current=compareWindows(aggregate(merged.events,settings),prior)
+      if(['invalid_window','stale','incomplete','invalid_evidence'].includes(current.reason))complete=false
+      scores[key]=current
+      previous[key]=prior
+      snapshots.push(summary(current),summary(prior))
+    }
+    if(complete)streams.set(channel,{underlyingId,batch:merged,snapshots})
+  }
+  feeds.push(...streams.values())
   const alerts=cache.alerts.filter(a=>a.strategy.expiresAt>now)
   const notifications=[],reports=[]
   for(const {strategy,cooldown} of rules){
@@ -100,7 +137,8 @@ export function analyze(cache,{underlyingId,batch,windows,rules,now}){
     const index=alerts.findIndex(a=>a.strategy.id===strategy.id)
     const last=alerts[index]
     check(!last||last.lastChecked<=now&&digest(strategy)===digest(last.strategy))
-    const key=digest([strategy.id,Object.keys(scores).sort().map(k=>scores[k]).map(s=>[s.channel,s.days,s.methodVersion,s.modelVersion,s.sourceVersion,
+    const used=dependencies(strategy.conditions)
+    const key=digest([strategy.id,Object.keys(scores).filter(k=>used.has(k)).sort().map(k=>scores[k]).map(s=>[s.channel,s.days,s.methodVersion,s.modelVersion,s.sourceVersion,
       s.componentContributions.map(e=>[e.eventId,e.revision,e.contentHash])])])
     const notify=report.notify&&(!last||last.armed)&&last?.lastKey!==key&&(!last?.lastNotified||now-last.lastNotified>=cooldown)
     // UNKNOWN (including withdrawals) invalidates the displayed match. A gap
@@ -113,7 +151,6 @@ export function analyze(cache,{underlyingId,batch,windows,rules,now}){
     if(notify)notifications.push({strategyId:strategy.id,key,evidence:report.rule})
     reports.push(report)
   }
-  if(!complete)return {cache,notifications:[],reports,scores}
   return {cache:validateCache({feeds,alerts}),notifications,reports,scores}
 }
 

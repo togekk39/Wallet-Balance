@@ -307,3 +307,61 @@ test('multi-window snapshots stay separate, cooldown survives a reversal and inc
   assert.equal(gap.reports[0].rule.result,'unknown')
   assert.equal(gap.notifications.length,0)
 })
+
+test('changing source version discards stale observations before computing a crossing',()=>{
+  const end=now-7*day
+  const events=[1,2].map(i=>event(i,'negative',{publishedAt:end-day,availableAt:end-day,asOf:end-day,fetchedAt:end}))
+  const old=analyze(emptyAnalysis(),{...input,now:end,batch:{events,fetchedAt:end,cursor:'old'},
+    windows:[{...windowSpec,end,coveredTo:end}],rules:[]})
+  const rules=[{strategy:notify(crossingRule),cooldown:day}]
+  const next=analyze(old.cache,{...input,rules,batch:{...batch,events:[event(3,'positive'),event(4,'positive')]},
+    windows:[{...windowSpec,sourceVersion:'licensed-2'}]})
+  assert.equal(next.scores['news:7'].change,null)
+  assert.equal(next.notifications.length,0)
+  assert.deepEqual(next.cache.feeds[0].snapshots[1].eventIds,[])
+  assert.deepEqual(next.cache.feeds[0].batch.events.map(e=>e.eventId),['item3','item4'])
+  assert.equal(old.cache.feeds[0].snapshots[0].sourceVersion,'licensed-1')
+})
+
+test('a later withdrawal invalidates a comparison without inserting future facts in historical scores',()=>{
+  const events=[1,2].map(i=>event(i,'negative',{publishedAt:now-8*day,availableAt:now-8*day,asOf:now-8*day}))
+  const withdrawal=event(5,'negative',{withdrawn:true,revision:2,replaces:'item1'})
+  const rows=[...events,event(3,'positive'),event(4,'positive'),withdrawal]
+  assert.equal(score(rows,{end:now-7*day}).value,0)
+  const r=analyze(emptyAnalysis(),{...input,rules:[{strategy:notify(crossingRule),cooldown:day}],batch:{...batch,events:rows}})
+  assert.deepEqual(r.cache.feeds[0].snapshots[1].eventIds,['item2'])
+  assert.equal(r.scores['news:7'].change,null)
+  assert.equal(r.reports[0].rule.result,'unknown')
+  assert.equal(r.notifications.length,0)
+})
+
+test('a failed social window keeps its cursor and cannot suppress a news-only notification',()=>{
+  const social={...windowSpec,channel:'social'}
+  const cache=analyze(emptyAnalysis(),{...input,windows:[social],rules:[],
+    batch:{...batch,events:positive.map(e=>({...e,channel:'social'}))}}).cache
+  const rules=[...input.rules,{strategy:{...notify({...condition,channel:'social'}),id:'social'},cooldown:day}]
+  const r=analyze(cache,{...input,rules,windows:[windowSpec,{...social,coverage:0}],batch:{...batch,cursor:'new'}})
+  assert.deepEqual(r.notifications.map(n=>n.strategyId),['alert'])
+  assert.equal(r.reports[1].rule.result,'unknown')
+  const cursors=Object.fromEntries(r.cache.feeds.map(f=>[f.snapshots[0].channel,f.batch.cursor]))
+  assert.deepEqual(cursors,{social:'cursor1',news:'new'})
+  assert.equal(analyze(r.cache,input).notifications.length,0)
+})
+
+test('a newly calculated score cannot cover a material event after its window end',()=>{
+  const report=detect({sentiment:score(negative,{end:now-day/4,coveredTo:now-day/4}),
+    risk:{...data.risk,lastMaterialAt:now-3600000}})
+  assert.equal(report.quality,'unknown')
+  assert(report.missingRequiredInputs.includes('new_material_event'))
+  assert(!report.labels.includes('POTENTIAL_UNDERVALUATION'))
+})
+
+test('primary evidence is chosen by cited source tier regardless of reference order',()=>{
+  const e=event(1,'positive'),other=event(3,'positive')
+  const official={...e.sourceRefs[0],tier:'official'},licensed=other.sourceRefs[0]
+  const calculate=(sourceRefs,spans)=>score([event(2),{...e,sourceRefs,evidenceSpans:spans}])
+  const both=[...e.evidenceSpans,...other.evidenceSpans]
+  assert.equal(calculate([official,licensed],both).value,60)
+  assert.deepEqual(calculate([official,licensed],both),calculate([licensed,official],both))
+  assert.equal(calculate([official,licensed],other.evidenceSpans).value,50)
+})

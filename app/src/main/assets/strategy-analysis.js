@@ -69,7 +69,8 @@ export function detectMispricing(data,policy){
       !['user_reference','pe'].includes(valuation.method)||valuation.origin!=='structured'||
       valuation.method==='pe'&&(!positive(valuation.eps)||!positive(valuation.multiple)||
         Math.abs(valuation.eps*valuation.multiple-valuation.value)>1e-8))missing.push('invalid_value')
-    if(current(risk)&&[price,valuation,fundamentals,sentiment].some(s=>!(s?.asOf>=risk.lastMaterialAt)))missing.push('new_material_event')
+    if(current(risk)&&(!(sentiment?.end>=risk.lastMaterialAt)||
+      [price,valuation,fundamentals,sentiment].some(s=>!(s?.asOf>=risk.lastMaterialAt))))missing.push('new_material_event')
   }
   if(missing.length){
     report.invalidationReasons=[...missing]
