@@ -129,6 +129,7 @@ export function jupiterLimits(api,now=Date.now,pause=ms=>new Promise(resolve=>se
       const wait=queue.next-now()
       if(wait>0)await pause(wait)
       check(epoch===generation,t('帳戶或服務已變更，請重新操作。','Account or service changed. Try again.'))
+      if(patch&&guard?.beforeDispatch)await guard.beforeDispatch()
       guard?.()
       queue.next=now()+(queue===execute?55:keyed?1010:2010)
       try{

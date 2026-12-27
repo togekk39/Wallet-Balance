@@ -219,6 +219,15 @@ export function saveSpot(cache, id, currency, price, change, stamp, source) {
   return true
 }
 
+// Strategy windows require raw dated observations, before any chart resampling.
+export function strategyHistory(id,at,cache,get){
+  const from=Math.floor(at/HOUR)*3600-3600,to=Math.floor(at/MIN)*60
+  return request(CG,'/coins/'+id+'/market_chart/range?vs_currency=usd&from='+from+'&to='+to,cache,get)
+}
+export function strategyDays(cache,get){
+  return request(CC,'/v2/histoday?fsym=SOL&tsym=USD&limit=100&aggregate=1',cache,get)
+}
+
 function simplePrices(ids,unit,cache,get){
   const vs=unit==='USD'?'usd':unit.toLowerCase()+',usd'
   return request(CG,'/simple/price?ids='+ids.join(',')+'&vs_currencies='+vs+

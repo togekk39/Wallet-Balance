@@ -94,7 +94,7 @@ const stat=(name,v)=>`<div><small>${name}</small><b>${privateText(v)}</b></div>`
 const navs=[['home','總覽'],['market','行情'],['trade','交易'],['pie','組合'],['wallet','錢包']]
 const tradeLabel=()=>walletText('交易','交易','Trade')
 let desk
-async function trading(token,orders=false,portfolio){
+async function tradingDesk(){
   if(!desk){
     const {TradingDesk}=await import('./trading.js')
     if(!desk)desk=new TradingDesk({
@@ -103,11 +103,16 @@ async function trading(token,orders=false,portfolio){
         cache,online:state.online&&navigator.onLine!==false,ready:activeQuotes?.task,
         assets:chainMode()||!state.online?model.assets:[],
         stocks:stockPermission()?[...new Set(watch.lists.flatMap(list=>list.stock))]:[],
+        fundamental:async key=>JSON.parse(await call('fundamental',key)),
         get:async url=>JSON.parse(await call('price',url))
       }:null,
       getAssets:()=>personal()?model.assets:[],getPortfolios:()=>personal()?model.portfolios:[]
     })
   }
+  return desk
+}
+async function trading(token,orders=false,portfolio){
+  await tradingDesk()
   desk.enter(token,orders,portfolio)
   navigate('trade','',!token&&!orders&&!portfolio)
 }
@@ -4064,6 +4069,14 @@ async function init(){
     const returning=window.Luma?.quoteReturnPending?.()
     if(returning)onQuoteReturn()
     else if(freshLaunch&&launchSettings.launchQuotes)automaticQuotes(true)
+    // Keep trading lazy for users without monitors. Never start wallet login,
+    // strategy workers or a recurring job from the normal quote service.
+    if(personal())call('strategies').then(async text=>{
+      if(text&&JSON.parse(text).entries?.some(e=>e.monitor&&!e.paused)){
+        const trading=await tradingDesk()
+        await trading.strategies.refreshActive()
+      }
+    }).catch(()=>{})
     if(session)return await followSync(JSON.parse(session),!!window.Luma?.openSync?.())
     if(!freshLaunch&&!returning){
       if(!quotes)lazyHistory()

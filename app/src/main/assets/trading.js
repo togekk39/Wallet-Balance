@@ -183,7 +183,7 @@ export class TradingDesk {
     }
     if(this.screen==='batch')this.endBatch()
     const previous={strategyPreview:'strategyEdit',basketImport:'basketPaste',basketReplace:'basketSave',basketDelete:'basketLibrary',basketPaste:'basketLibrary'}
-    this.screen=this.batch?'batch':previous[this.screen]||''
+    this.screen=this.batch?'batch':this.screen==='strategyPreview'&&this.strategies.preview?.capture?'strategyCapture':previous[this.screen]||''
     this.error=this.notice=''
     this.cancelRow=this.editRow=this.edit=null
     this.resume=this.plan=null

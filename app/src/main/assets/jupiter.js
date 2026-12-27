@@ -572,7 +572,7 @@ export class Jupiter {
     if(total!==undefined)check(Number.isSafeInteger(total)&&total>=orders.length)
     return {orders,total,more:legacy?r.totalPages>page:total>page*20}
   }
-  updatePlan(order,fields){
+  updatePlan(order,fields,guard){
     const {id,orderType}=order
     check(order.kind==='trigger'&&order.state==='open'&&order.userPubkey===this.wallet.account&&uuid(id))
     check(['single','oco','otoco'].includes(orderType))
@@ -597,7 +597,8 @@ export class Jupiter {
       lines.push(['TP / SL',body.tpPriceUsd+' / '+body.slPriceUsd+' USD'])
     }
     return {lines,update:true,send:async()=>{
-      const result=await this.authorized('/orders/price/'+id,body,true)
+      guard?.()
+      const result=await this.authorized('/orders/price/'+id,body,true,guard)
       check(result.id===id)
       return {id,updated:true,chain:SOL}
     }}

@@ -43,7 +43,7 @@ public final class MainActivity extends Activity {
         runOnUiThread(()->{if (web!=null && !isDestroyed()) web.evaluateJavascript(script,null);});
     private final StockSocket.Channel stockChannel=StockSocket.INSTANCE.new Channel(false,sendQuote);
     private final StockSocket.Channel indexChannel=StockSocket.INSTANCE.new Channel(true,sendQuote);
-    private boolean resumed;
+    private volatile boolean resumed;
     private final BroadcastReceiver screen=new BroadcastReceiver() {
         @Override public void onReceive(Context context,Intent intent) {
             if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) leaveQuotes();
@@ -550,6 +550,7 @@ public final class MainActivity extends Activity {
                     try {
                         String config=vault.read("trading");
                         String key=config.isEmpty()?"":new JSONObject(config).optString("key","");
+                        if (!resumed && new JSONObject(value).optBoolean("patch")) throw new IOException();
                         reply(id,true,Trading.request(value,key));
                     } catch (Trading.Failure e) { reply(id,false,"HTTP "+e.status,e.status,e.retryAfterMs); }
                     catch (Exception e) { reply(id,false,"trade-unavailable"); }
@@ -570,6 +571,16 @@ public final class MainActivity extends Activity {
                 downloads.execute(() -> {
                     try { reply(id,true,Bulletins.read(value,bulletinsAllowed,stockNewsAllowed)); }
                     catch(Exception e) { reply(id,false,"無法取得公開消息"); }
+                });
+                return;
+            }
+            if ("fundamental".equals(op)) {
+                downloads.execute(() -> {
+                    try {
+                        reply(id,true,Markets.fundamental(value,()->resumed && pricesAllowed && stocksAllowed));
+                    } catch (Markets.HttpError e) {
+                        reply(id,false,"HTTP "+e.status,e.status,e.retryAfterMs);
+                    } catch (Exception e) { reply(id,false,"fundamentals-unavailable"); }
                 });
                 return;
             }

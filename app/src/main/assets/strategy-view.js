@@ -3,9 +3,14 @@ import {eventLines} from './order-history.js'
 import {esc as e,icon} from './icons.js'
 import {button,note,section,field,select,facts,idCard,main,tokenMark} from './trade-controls.js'
 import {t,units,short} from './trade-core.js'
-import {strategyAssets,compile,modes,targetPrice} from './strategy.js'
+import {strategyAssets,compile,evaluate,modes,targetPrice} from './strategy.js'
+import {monitorKind} from './strategy-monitor.js'
+import {monitorEditor,monitorView,explain,bases} from './strategy-monitor-view.js'
+import {pendingEdit,updateCandidate} from './strategy-update.js'
+import {dec,percent} from './strategy-valuation.js'
 
 const templates=()=>({
+  valuation:t('估值','Valuation'),rolling:t('滾動漲跌幅','Rolling return'),
   spot:t('固定漲跌幅','Fixed return'),week:t('本週開盤漲跌幅','From weekly open'),
   month:t('本月開盤漲跌幅','From monthly open'),cost:t('持有成本報酬率','Return on cost'),
   price:t('美元觸發','USD trigger'),ladder:t('分批掛單','Fixed ladder'),
@@ -13,7 +18,9 @@ const templates=()=>({
   otoco:t('進場後停利停損 · OTOCO','Entry + TP / SL · OTOCO'),dca:t('定期定額','DCA'),
   dcaBand:t('定期定額 · 固定漲跌幅區間','DCA · Fixed % range')
 })
-export const strategyTitles=()=>({strategyEdit:t('建立策略','New strategy'),strategyPreview:t('預覽策略','Strategy preview')})
+export const strategyTitles=()=>({strategyEdit:t('建立策略','New strategy'),strategyPreview:t('預覽策略','Strategy preview'),
+  strategyCapture:t('另建固定價格單','Separate fixed order'),
+  strategyPermission:t('更新範圍','Price edit limits')})
 const buySell=side=>side==='buy'?t('買入','Buy'):t('賣出','Sell')
 const time=ms=>new Date(ms).toLocaleString()
 const utc=ms=>new Date(ms).toISOString().slice(0,16).replace('T',' ')+' UTC'
@@ -81,8 +88,9 @@ function editor(f){
   const dir=choice(t('條件','Direction'),'direction',[['below',t('跌至','Below')],['above',t('升至','Above')]])
   const amount=entry(ladder?t('總支付上限','Total cap'):dca?t('全期預存','Total deposit'):t('支付數量','You pay'),'amount',input)
   const pair=choice(kind==='spot'&&f.stocks.length?t('標的','Asset'):t('交易對','Pair'),'assetId',assets)
-  let form=choice(t('策略類型','Template'),'template',Object.entries(templates()))+
-    (stock?pair:grid(pair+(['cost','oco','otoco'].includes(kind)?facts([[t('方向','Side'),buySell(f.side)]]):
+  let form=choice(t('策略類型','Template'),'template',Object.entries(templates()))
+  if(monitorKind(kind))return form+monitorEditor(f)
+  form+=(stock?pair:grid(pair+(['cost','oco','otoco'].includes(kind)?facts([[t('方向','Side'),buySell(f.side)]]):
         choice(t('方向','Side'),'side',['buy','sell'].map(key=>[key,buySell(key)])))))
   if(fixed){
     const label=kind==='cost'?t('每枚平均成本（自行含入費用）','Average unit cost including fees'):
@@ -133,6 +141,9 @@ export function strategySummary(s){
   const plan=compile(s),{form}=plan.orders[0],asset=s.action.type==='buy'?form.quote:form.base
   const r=s.conditions.reference,amount=n=>units(n,asset.d)+' '+asset.symbol
   return [[titleOf(s),buySell(form.side)+' '+form.base.symbol+' / USDC'],
+    ...(s.capture?[[t('已固定基準','Captured basis'),s.capture.snapshot.source+' · '+s.capture.snapshot.values.price+' USD · '+time(s.capture.snapshot.asOf)],
+      [t('獨立固定單','Independent fixed order'),form.price+' USD · '+t('每週最多一次，不續期','Once per week, no renewal')],
+      [t('本期識別碼','Period ID'),s.capture.runId]]:[]),
     [t('執行方式','Execution'),plan.mode===modes.C?t('固定換算 → Jupiter','Fixed → Jupiter'):t('Jupiter 原生','Jupiter native')],
     ...(r?[[r.source==='manual'?t('手動基準','Manual reference'):r.source+' · '+t('固定基準','Fixed reference'),r.usd+' USD · '+(s.conditions.kind==='dcaBand'?
       [s.conditions.min,s.conditions.max].map(v=>v?v+'%':'—').join(' / '):s.conditions.pct+'%')],
@@ -162,7 +173,49 @@ function legDetails(leg,form){
   return lines.length?facts(lines):''
 }
 
+function permissionView(desk){
+  const {permission:p,bounds,data}=desk.strategies
+  const entry=data.entries.find(e=>e.strategy.id===p.id),s=entry.strategy,leg=entry.legs[0]
+  const signal=data.entries.find(e=>e.strategy.id===p.signalId),m=signal.monitor,cur=m.current
+  const from=String(leg.detail?.price??s.conditions.price),to=cur?.target
+  const now=Date.now(),c=signal.strategy.conditions
+  const result=evaluate(c,{now,assetId:s.assetId,price:m.price,basis:cur?.snapshot,invalidated:m.invalidated})
+  const reason=m.reason||m.invalidated||(result.result==='unknown'?result.reason:null)
+  const crossed=result.result==='matched'
+  const canEdit=desk.wallet?.account===s.walletId&&desk.jup?.auth&&desk.jup.pricePermission&&
+    leg.state==='open'&&!reason&&!crossed&&cur?.snapshot.quality==='verified'&&!signal.paused&&!entry.paused&&
+    s.expiresAt>now+60000&&s.expiresAt<=Math.min(cur.snapshot.expiresAt,now+3600000,signal.strategy.expiresAt)
+  const input=(label,key,unit)=>field(label,'strategy.'+key,bounds[key],unit)
+  return facts(strategySummary(s))+idCard(t('訂單','Order'),leg.orderId)+idCard(t('錢包','Wallet'),s.walletId)+
+    facts([[t('原授權基準','Original trigger'),s.conditions.price+' USD'],
+      [t('舊價 → 新價','Old → new'),from+' → '+(to||'—')+' USD'],
+      [t('價差','Change'),to?percent(dec(to).minus(dec(from)),dec(from)).format(4)+'%':'—'],
+      [t('移動基準','Rolling source'),cur?bases()[c.metric]+' · '+cur.snapshot.source+' · '+time(cur.snapshot.asOf):'—'],
+      [t('滑價上限','Slippage cap'),s.action.bps+' bps']])+
+    (reason?note(explain(reason)):crossed?note(t('新價可能立即觸發，已停止改價。請到委託頁刷新後重新核對。','The new price may trigger immediately. Edits blocked. Refresh and review in Orders.')):'')+
+    note(t('只改此單的固定價格，不改投入、方向、mint、滑價或期限。每期一筆。關閉 App 或資料過時仍可能成交，費用、路由與成交價可能改變。','One funded fill. Only the fixed price can change. Amount, side, mints, slippage and expiry stay unchanged. Orders may fill after exit or stale data. Fees, routes and prices may vary.'))+
+    (canEdit?input(t('最低觸發價','Minimum trigger'),'min','USD')+input(t('最高觸發價','Maximum trigger'),'max','USD')+
+      input(t('單次偏移上限','Change per edit'),'stepPct','%')+input(t('相對原價累計上限','Change from original'),'totalPct','%')+
+      input(t('改價冷卻','Cooldown'),'cooldown','min')+
+      main('strategyPermit:'+s.id,t('允許前景有限更新此單','Allow bounded foreground edits')):
+      note(t('僅供預覽。需有明確的資料與帳戶更新資格、未成交普通單和一小時內有效期。請核對委託，或保留提醒。','Preview only. Requires verified data and account permissions, an unfilled single order and expiry within one hour. Review Orders or keep the alert.')))
+}
+function updateControls(desk,entry){
+  const {strategy:s,update:u,legs}=entry
+  if(s.conditions.kind!=='price'||!legs[0]?.orderId)return ''
+  const a=u?.grant
+  const choices=desk.strategies.data.entries.filter(signal=>updateCandidate(entry,signal))
+  return (pendingEdit(entry)?note(t('改價結果待核對，已鎖定。請核對狀態，勿重送。','Price edit locked. Check status. Do not resubmit.')):'')+
+    (a?facts([[t('授權區間','Trigger range'),a.min+' – '+a.max+' USD'],
+      [t('單次／累計上限','Per edit / total'),a.stepPct+'% / '+a.totalPct+'%']])+
+      button('strategyRevoke:'+s.id,t('撤銷更新授權','Revoke edits'),'textbtn neg'):
+      !pendingEdit(entry)&&legs[0].state==='open'?choices.map(w=>button('strategyBounds:'+s.id+':'+w.strategy.id,
+        t('核對改價範圍','Review edit limits')+' · '+e(bases()[w.strategy.conditions.metric])+' · '+e(w.monitor.current?.target||'—'),'textbtn')).join(''):'')+
+    (u?.history.length?facts(u.history.slice(-3).map(r=>[time(r.at)+' · '+r.status,r.from+' → '+r.target+' USD'])):'')
+}
+
 function card(desk,entry,archived=false){
+  if(entry.monitor)return monitorView(entry)
   const {strategy:s,paused,legs,syncedAt,audit}=entry
   const {orders}=compile(s),{form}=orders[0]
   const pending=legs.some(l=>!l.orderId)
@@ -195,9 +248,10 @@ function card(desk,entry,archived=false){
     ${syncedAt?note(t('上次查單 ','Last checked ')+time(syncedAt)):''}
     ${legs.length&&!archived?'<div class="deskInline">'+action('Orders',t('查看委託','Orders'),'textbtn')+
       (desk.wallet&&same?action('Sync',t('核對狀態','Refresh status'),'textbtn'):'')+'</div>':''}
+    ${!archived?updateControls(desk,entry):''}
     ${!archived&&canArchive(entry)?action('Archive',t('歸檔已結案紀錄','Archive closed record'),'textbtn'):''}
     ${next&&!paused?sign:''}
-    <div class="deskInline">${next?action('Pause',paused?t('恢復','Resume'):t('暫停','Pause'),'textbtn'):''}
+    <div class="deskInline">${next||!archived&&entry.update?.grant?action('Pause',paused?t('恢復','Resume'):t('暫停','Pause'),'textbtn'):''}
     ${!legs.length?action('Remove',t('刪除草稿','Delete draft'),'textbtn neg'):''}</div></article>`
 }
 
@@ -213,8 +267,20 @@ function analysisStatus(){
 }
 export function strategyView(desk){
   const {draft,preview,data}=desk.strategies
+  if(desk.screen==='strategyCapture'){
+    const f=desk.strategies.fixed,entry=data.entries.find(e=>e.strategy.id===f.id)
+    const base=strategyAssets.find(a=>a.id===entry.strategy.assetId)
+    return section(base.symbol+' / USDC · '+entry.monitor.current.target+' USD')+
+      note(t('此單只看每枚固定美元價格。後續重算、暫停提醒或關閉 Luma 都不會改價或撤單。每項提醒每個 UTC 週最多一單，最長一小時，並受資料與策略期限限制。','This order uses a fixed USD price per token. Recalculating, pausing or leaving Luma cannot edit or cancel it. One per alert per UTC week. Expires within one hour or earlier with the data or strategy.'))+
+      select('strategy.side',f.side,['buy','sell'].map(v=>[v,buySell(v)]),t('方向','Side'))+
+      field(t('單次及本期預算','Order and period budget'),'strategy.amount',f.amount,f.side==='buy'?'USDC':base.symbol)+
+      select('strategy.bps',f.bps,['10','30','50','100','200','300','500'].map(n=>[n,+n/100+'%']),t('滑價上限','Max slippage'))+
+      note(custody())+main('strategyAcceptFixed:'+f.id,t('接受固定價格並預覽','Accept fixed price and preview'))
+  }
+  if(desk.screen==='strategyPermission')return permissionView(desk)
   if(desk.screen==='strategyEdit')return editor(draft)
   if(desk.screen==='strategyPreview'){
+    if(monitorKind(preview.conditions.kind))return monitorView({strategy:preview,monitor:desk.strategies.calculation},true)
     const {form}=compile(preview).orders[0]
     const heading=form.price?buySell(form.side)+' '+form.base.symbol+' · '+
       (form.condition==='below'?t('跌至 ','Below '):t('升至 ','Above '))+form.price+' USD':titleOf(preview)
@@ -234,8 +300,10 @@ export function strategyView(desk){
     analysisStatus()+
     '<details class="deskCard"><summary>'+t('可用範圍及限制','Availability and limits')+'</summary>'+
       note(t('此處限 Solana 的 SOL、JUP、WBTC 對 USDC。其他代幣及鏈尚未核實策略交易資格。','Only SOL, JUP and WBTC against USDC on Solana. Other assets and networks are unverified for strategies.'))+
-      note(t('滾動漲跌幅、估值更新、時段限制與技術指標尚未支援。無自動補款或循環網格。','Rolling returns, valuation updates, sessions and indicators are unavailable. No auto-funding or repeating grid.'))+
-      note(t('尚未支援美元損益、含費保本賣出、目標市值與完全稀釋估值（FDV），也未核實流通量或完全稀釋供給。','USD profit and loss, break-even sales after fees, target market cap and FDV are unavailable. Supply figures are unverified.'))+
-      note(t('今日開盤、昨日收盤、歷史最高／最低價、指定時刻一次性交易及一次性網格尚未支援。','Today’s open, previous close, historical highs and lows, one-time scheduled trades and one-time grids are unavailable.'))+
+      note(t('估值與滾動漲跌幅可在前景試算。資料失效或關閉 App 不會停止 Jupiter 既有單。無自動補款或循環網格。','Valuation and rolling returns run in the foreground. Stale data and closing Luma do not stop Jupiter orders. No auto-funding or repeating grid.'))+
+      note(t('尚無可核對的共識修訂、營收年增、利潤率變化、FCF 轉正、EPS 上修或財報驚喜事件。','Verified consensus revisions, revenue growth, margin changes, FCF turnarounds, EPS upgrades and earnings surprises are unavailable.'))+
+      note(t('尚未支援美元損益、含費保本賣出、代幣目標市值與完全稀釋估值（FDV）。股票股權市值僅按公司股數試算。','USD profit and loss, break-even sales after fees, token market cap and FDV are unavailable. Equity cap calculations use company shares.'))+
+      note(t('共識變化、營收年增、利潤率、FCF 轉正、EPS 上修及財報驚喜缺少已核實的事件來源，暫停提醒。','Consensus changes, revenue growth, margins, FCF turns, EPS revisions and surprises lack a verified event feed. Alerts unavailable.'))+
+      note(t('今日開盤、昨日收盤與歷史高低點需完整行情。指定時刻交易及一次性網格尚未支援。','Today’s open, previous close and historical extremes require complete data. Scheduled trades and one-time grids are unavailable.'))+
       note(t('請自行核對所在地及資產資格。授權金庫前可改用單筆市價交易。','Check regional and asset eligibility. Market swaps are available without a vault.'))+'</details>'
 }

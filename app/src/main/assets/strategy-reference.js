@@ -9,6 +9,7 @@ import {stockSession,lastStockClose} from './stock-session.js'
 const minute=60000
 // Bind public price IDs to the exact tradable mint, independent of wallet labels.
 const coins=new Map([[SOL_MINT,'solana'],[mints[3].id,'jupiter-exchange-solana'],[mints[4].id,'wrapped-btc-wormhole']])
+export const coinId=assetId=>coins.get(assetId)
 const decimal=new Intl.NumberFormat('en-US',{useGrouping:false,maximumSignificantDigits:8})
 const fresh=(time,now)=>Number.isSafeInteger(time)&&time<=now&&now-time<=minute
 
@@ -47,13 +48,13 @@ function tokenReference(assetId,asset,cache,routed,now){
 
 // Prefer a fresh local USD spot. A missing one gets a single foreground
 // refresh through the same grants, rate limits and adapters as Markets.
-export async function referencePrice(market,assetId,valid,force=false){
+export async function referencePrice(market,assetId,valid,force=false,clock=Date.now){
   if(!market||!valid())return null
   const {cache,assets,stocks,online,get}=market
   const ticker=assetId.slice(6)
   let read,load
   if(assetId.startsWith('stock:')&&stocks.includes(assetId)&&tickerPattern.test(ticker)){
-    read=()=>stockReference(assetId,cache.stocks?.[ticker],Date.now())
+    read=()=>stockReference(assetId,cache.stocks?.[ticker],clock())
     load=()=>refreshStocks([ticker],'USD',cache,get,0,true,valid)
   }else{
     const coingecko=coins.get(assetId)
@@ -61,7 +62,7 @@ export async function referencePrice(market,assetId,valid,force=false){
     const match=assets.find(a=>a.chain==='solana'&&confirmedAsset(a)&&
       (a.mint===assetId||assetId===SOL_MINT&&a.mint==='@native'))
     const asset={chain:'solana',mint:match?.mint??assetId,coingecko,quoteApproved:!!match}
-    read=()=>tokenReference(assetId,asset,cache,!!match,Date.now())
+    read=()=>tokenReference(assetId,asset,cache,!!match,clock())
     load=()=>refreshTokens(priceTargets([asset],!!match),'USD',cache,get,true,{valid,routed:true})
   }
   const cached=read()

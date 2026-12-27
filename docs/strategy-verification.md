@@ -1,5 +1,78 @@
 # 策略單與前景提醒驗收紀錄
 
+## P3 交付報告（2026-12-27 UTC）
+
+**部分完成。** 自選美股可儲存每股試算，股息與歷史報酬可在前景重算。14 種估值公式均有正常及拒絕測試。公開資料尚不能證明持續交易資格，正式環境不開放股票代幣策略或自動改價。有效授權下的單次價格更新只在 mock adapter 驗證。全程未送主網交易、未動用資金、未真實簽署，沒有推送或合併 main。
+
+初始 `origin` 為 `https://github.com/togekk39/Wallet-Balance.git`，`work` 位於 `e0f2aa86391c2a3462f15d303fa37a03c8094888`，工作樹乾淨。工作區與專案無適用的 AGENTS.md。核對 [PR #26](https://github.com/togekk39/Wallet-Balance/pull/26) 已合併，抓取 main 後以 `ba920c060842cb115af84f6d75cb3ca90ad1299c` 建立本機 `codex/p3-dynamic-valuation`。先核對三份策略文件及實際呼叫路徑，再重跑基線。下方 P0–P2 紀錄只作歷史參照。
+
+### 能力與限制
+
+| 標的與條件 | 可試算及提醒 | 可提交或更新 |
+|---|---|---|
+| 自選美股，XNAS、XNYS、ARCX、XASE | 美元每股 14 種固定試算。手填不推送提醒。Nasdaq 正常季配股息、Yahoo 有效歷史可設前景提醒。 | 股票代幣缺可靠對應及資格。禁止綁到其他加密資產，建單和改價均為零。 |
+| SOL、JUP、WBTC | 全天 UTC 的 24h、7d、30d，有效樣本才比較。SOL 可搭配個人 CryptoCompare 金鑰使用日線。 | 只限各自對 USDC 的既有策略交易範圍。可明確採用未達門檻的價格另建短效固定單，沿用原核對及逐筆簽署。無持續滾動委託或自動續期。 |
+| 既有普通固定價格單 | 同資產、同方向的動態經過時間提醒可對照舊價與新價，資料或資格不足時顯示原因。 | 正式環境僅預覽。模擬具有效授權、未成交且仍有效的普通單可經 riskGuard 修改觸發價。DCA、移動、保護單、另建固定換算單均不可自動改價。 |
+| 共識修訂、營收與盈餘事件 | 已驗相同來源、期間、幣別、口徑的兩個共識快照差值。沒有正式事件來源，不顯示臆測結果。 | 僅保留能力狀態。P2 情緒、錯誤定價與論點條件仍全面唯讀。 |
+
+**資料抽查**　讀取 Nasdaq 的 NVDA summary 和 dividends 原始回覆，公告日 2026-11-17，輸入假設目標殖利率 2%，年化每股 1 USD 得 50 USD。公開資料用於試算，不以 fixture 代替供應商。Yahoo 抽查遇 429，盤中、休市及提前收盤以固定時鐘測試。未驗證所有代號可用性。詳見[資料來源、年齡及 Jupiter 契約](strategy-audit.md)。
+
+**操作重現**　在「建立策略 → 估值」選自選美股和上市交易所，選 TTM、填有效截至日、稀釋 EPS 5、20 倍，固定試算得 100 USD。存檔、重開、刷新市價仍是 100。另存副本將 EPS 改 6 得 120。要看拒絕改價，在模擬 SOL 跌至 100 的普通單旁選同向滾動 7 日提醒，基準 110、幅度 5%，按「核對改價範圍」可見 100 → 104.5。無來源與帳戶資格時沒有授權按鈕，市價等於 104.5 時另告知可能立即成交。詳見[完整操作及手機畫面](strategies.md)。
+
+### 實際檔案
+
+以下 JavaScript 檔位於 `app/src/main/assets/`，Java 檔位於 `app/src/main/java/app/luma/wallet/`。
+
+| 路徑 | 本次變更 |
+|---|---|
+| strategy-valuation.js、strategy-returns.js、stock-session.js | 精確分數、估值、價差、FX／股數、交易日曆、歷史取樣與收盤事件。 |
+| strategy-monitor.js、strategy-feed.js、quotes.js、strategy-reference.js | 快照核對、冷卻、來源合併、歷史查詢、現價與收盤價。 |
+| app.js、trading.js、strategy-desk.js、strategy-view.js、strategy-monitor-view.js | 啟動及回前景、編輯與保存、雙語預覽、暫停／恢復、改價範圍與阻擋訊息。 |
+| strategy.js、strategy-store.js | 沿用 evaluate、compile、ForegroundCoordinator，資料槽 v3、版本競爭、歸檔與週期識別。 |
+| strategy-update.js、strategy-execution.js、jupiter.js、trade-core.js | 有限授權、riskGuard、預存保護、更新前查單、限流後重驗與持久化鎖。 |
+| MainActivity.java、Markets.java | 前景生命週期、報價權限、限定 Nasdaq 操作與 PATCH 前景檢查。 |
+| tests/strategy-valuation.test.mjs、tests/strategy-update.test.mjs、tests/strategy-ui.cjs、tests/native/MarketsTest.java | 下表 V、E、U3 及原生權限測試。 |
+| docs/strategies.md、docs/strategy-audit.md、docs/strategy-verification.md | 操作、來源、契約與驗收。三張 Chromium 截圖為 docs/screens/strategy-valuation.png、strategy-rolling.png、strategy-edit-blocked.png。 |
+
+### 本次命令與結果
+
+在專案根目錄執行。Node 24.22.3、Playwright 1.62.1、Chromium、OpenJDK 21、Android SDK 35、Build Tools 35.0.0、Gradle Wrapper 8.11.1。原生測試設定 `ANDROID_JSON_JAR` 指向 Android 相容 org.json，`STOCK_SOCKET_CLASSPATH` 含 OkHttp 4.12.0、Okio 3.6.0、Kotlin stdlib 1.9.10。
+
+| 檢查 | 觀察結果 |
+|---|---|
+| 變更前 `TZ=UTC node --test tests/*.test.mjs` | 517／517 通過。 |
+| 變更後 `TZ=UTC node --test tests/*.test.mjs`、`TZ=Asia/Taipei node --test tests/*.test.mjs` | 兩個時區各 556／556，無略過。涵蓋價格單、預存、查單、報價、P2 唯讀、夏令時間和 P3。 |
+| `node --test tests/strategy-valuation.test.mjs tests/strategy-update.test.mjs` | V 22、E 17。初測曾發現報價使用系統時間，改為共用注入時鐘。末次修訂日期顯示、撤權及空快照阻擋後，以 UTC、Asia/Taipei 各驗 39／39。 |
+| `CHROMIUM=/usr/bin/chromium node tests/strategy-ui.cjs` | U3 通過。393 px 繁中、320 px 英文，模擬 bridge、錢包與資料。驗證建立、重開、改價、資料缺漏、固定空快照拒存、刷新、暫停、獨立固定草稿、改價遭拒、無水平溢出。交易及簽署呼叫為零。繁中畫面另設定 SCREENS 匯出。 |
+| `node tests/issuer-tracking.cjs`、`node tests/basket-ui.cjs`、`node tests/trading-ui.cjs` | 使用相同 Chromium，三套通過。涵蓋發行商、組合、模擬錢包、預存與取消。 |
+| `tests/native/run.sh` | 通過，含 73 項 Markets URL／權限、74 項 NodeReader、錢包審核、交易白名單、生命週期和選用 StockSocket。 |
+| `./gradlew assembleRelease lintRelease --no-daemon --max-workers 3` | 成功。lint 0 錯誤、2 項既有警告，分別是 build.gradle 的 AGP 版本及 StockSocket.java:127 的 scheduleAtFixedRate。Gradle 無法初始化本機使用統計，未影響產物。 |
+| `python3 .github/check-direct.py build/outputs/apk/release/Luma-release-unsigned.apk` | 通過。另以 Python zipfile 比對工作樹與 APK 內全部 84 個 JS 檔，內容相同。APK 未簽署。 |
+
+### P3 驗收矩陣
+
+下表均為虛構測試值。V、E 使用固定時鐘，E 透過真正的 Jupiter client 加上模擬傳輸層，計算呼叫次數與檢查請求內容。
+
+| 案例 | 證據及結果 |
+|---|---|
+| 20 倍、EPS 5 → 6 | V、U3 通過。固定為 100，動態核驗快照為 120，保留兩版與原因。手填只可另存，無股票單。 |
+| EPS 無效 | V 通過。零、負、未來、過期、期間、單位、幣別、調整或標的不符皆停。更正、同日重編、拆股與重大事項失效不被重抓清除。 |
+| 全部估值方法 | V 對 14 個公式逐一測正例與反例。涵蓋 PEG 百分點、普通股息分母、EV 橋接、歷史正樣本、產業排除、同業及共識統計口徑。 |
+| 參考 100、現價 80 | V 通過。折價 20%，上行 25%。 |
+| FX 與拆股 | V 通過。100 EUR × 1.1 × 0.5 與 50 EUR × 1.1 × 1 均為 55 USD。核對反向匯率、過期和時間差。 |
+| 代幣溢價 | V 通過。換算市價 50、報價 55 得 10%，超限保留每股試算並阻擋交易。合格數學換算也不授予下單資格。 |
+| 週初與滾動 | V、E、U3 通過。固定 95、滾動 104.50，驗跨週、交易日與 168 小時、缺口、重複與未來樣本。獨立固定單有本期預算、週識別及效期上限。 |
+| 美股日曆及晚到回應 | V、U3 與 strategy-reference.test.mjs 通過。正常時段、最近收盤、假日、提前收盤、夏令時間、切換與手改不覆寫，股票零送單。 |
+| 合格普通單 | E 通過。PATCH 僅一次，只帶 single 及 104.5。並行修訂競爭僅一方成功，重開後查單確認，同價與同快照不重送。 |
+| 阻擋改價 | E、U3 通過。價格穿越、累計或單次超限、部分或全部成交、過期、缺認證、排隊中撤權、換帳戶、餘額不足、DCA／保護／移動單均未自動更新。 |
+| 逾時與背景 | E 通過。已發送未明保留 pending，已回覆保留 acknowledged，重開先查單，證據一致後 confirmed。沒有第二次 PATCH。 |
+| AND／OR 混合 | E 及 sentiment.test.mjs 通過。遍歷含未命中分支的整棵樹，編譯為 M，既有價格授權不能解鎖。建立、改價、撤單、預存和簽名均為零。 |
+| 遷移及離線 | V、E 與原策略回歸通過。v1／v2 保有原設定，無新增權限。離線保留上次成功時間、數值及 UNKNOWN 原因。舊單仍能查詢、管理。 |
+
+**未驗範圍**　沒有真實資金、主網寫入、錢包簽署、實機 Keystore、第三方撮合與退款測試。沒有已核實的財報及共識訂閱、完整公司行動歷史、合格股票代幣映射、可保證的交易失效機制或公開客戶端商用授權。資料源、地區資格和法遵需在正式上線前另行確認。未啟動 P4。
+
+## P0–P2 歷史驗收
+
 本次範圍為 P0–P2。基線為 `origin/main` 的 `e0f2aa86391c2a3462f15d303fa37a03c8094888`。在 [Draft PR #26](https://github.com/togekk39/Wallet-Balance/pull/26) 的 `codex/luma-strategy-p0-p2` 分支修訂 `39bc5b1`，本機 `work` 的程式與測試提交為 `2a9f932939a3b6f4be8cac468dc6c6a92d9f33e6`。另以獨立提交更新說明與畫面。
 
 **本輪離線反例均已通過。** [現況稽核](strategy-audit.md)列出 Jupiter V2 官方契約、授權要求和未核實事項。未進行真實交易、正式帳戶驗證、沙盒或實機測試。未啟用新資料來源、模型、自架服務或背景分析。
@@ -121,7 +194,7 @@ N 為 Jupiter 原生，C 為固定換算，F 為前景更新，M 為前景提醒
 | 2.1 FDV | P1 C | strategy-view.js、U | 通過未支援提示。缺稀釋供給口徑。 |
 | 2.1 到期、退回資金 | P1 N | 編譯、狀態 K1、K6、J | 通過本機到期及模擬狀態，鏈上退款未測。 |
 | 2.1 指定時刻一次交易 | P1 M | strategy-view.js、U | 通過未支援提示。無定時執行入口。 |
-| 2.1 限交易時段 | P3 F/M | strategy-view.js、U | 尚未到期，現有 stock-session.js 無法限制第三方掛單。 |
+| 2.1 限交易時段 | P3 F/M | stock-session.js、V | 前景比較按正常時段，無法限制第三方已掛單。 |
 | 2.1 滑價 | P1 N | 編譯、風控 K3、K5、J | 通過價格單檢查，DCA 由 Jupiter 決定。 |
 | 2.2 固定停利或停損 | P1 N | 編譯 K2、J | 通過 single。 |
 | 2.2 移動賣出 | P1 N | 編譯 K2 | 通過 inputMint、below。 |
@@ -130,7 +203,7 @@ N 為 Jupiter 原生，C 為固定換算，F 為前景更新，M 為前景提醒
 | 2.2 分段停損 | P1 C | 編譯 K3、K5、U | 通過獨立下跌門檻與上限。 |
 | 2.2 OCO | P1 N | 編譯 K2、J | 通過賣出方向與價序。 |
 | 2.2 OTOCO | P1 N | 編譯 K2、J | 通過父單與固定子單欄位，未測實際啟用。 |
-| 2.2 依真實進場成本退出 | P3 F/M | 無 | 尚未到期，需實際成交記錄。 |
+| 2.2 依真實進場成本退出 | X | 無 | 需可核實的實際成交記錄，本次未開放。 |
 | 2.2 移動與連動組合 | P1 X | 編譯 K2、K3 | 不適用，trailing 僅 single。 |
 | 2.2 單輪進出 | P1 N | 編譯 K2、J | 通過 OTOCO 參數。 |
 | 2.2 多輪反手 | P1 X | 編譯 K3 | 不適用，未允許自動反手。 |
@@ -144,20 +217,20 @@ N 為 Jupiter 原生，C 為固定換算，F 為前景更新，M 為前景提醒
 | 2.3 固定階梯 | P1 C | 編譯、風控 K3、K5、U | 通過 2–8 筆同向分批。 |
 | 2.3 金字塔 | P1 C | 編譯 K3、U | 通過自訂各階數量，不重複加倍。 |
 | 2.3 等額分時 | P1 N | 編譯 K2 | 通過固定 DCA 期數及間隔，沒有 TWAP 成交保證。 |
-| 2.3 動態 DCA | P3 M | 無 | 尚未到期，沒有自動改額或撤單重建。 |
+| 2.3 動態 DCA | X | E | 不改 DCA 金額，不撤單重建。 |
 | 2.3 多資產固定 DCA | P1 C | basket-orders.js B、W | 通過既有組合路徑。 |
 | 2.3 無限補款 | P1 X | 編譯 K2、K3 | 不適用，拒絕額外欄位及無限預算。 |
 | 2.3 VWAP | P1 X | 無 | 不適用，無成交量下單引擎。 |
 | 2.3 一次性網格 | P1 C | strategy-view.js、U | 通過未支援提示。單向階梯可用，未開放雙向一次性網格。 |
 | 2.3 循環網格 | P1 X | 編譯 K3 | 不適用，拒絕 repeat。 |
-| 2.4 今開、昨收、週月開盤 | P1 C | 編譯 K1、U | 通過 UTC 週月。美股休市時以最近收盤價試算。以今開、昨收為指定基準送單仍未支援。 |
-| 2.4 週跌幅 | P1 C | 編譯 K1、U | 通過固定週初；滾動七日待 P3。 |
-| 2.4 歷史高低點 | P1 C | strategy-view.js、U | 通過未支援提示。未取得可信的歷史區間極值。 |
-| 2.4 滾動報酬 | P3 F | 無 | 尚未到期，需歷史快照。 |
-| 2.4 週期重設 | P3 F | 編譯 K1 | 尚未到期，現有週月單到期即止。 |
-| 2.4 連續日及收盤事件 | P7 M | 無 | 尚未到期。 |
-| 2.4 盤中高低點反轉 | P1 N／P7 F | 編譯 K2 | 通過建單後移動水位，固定盤中窗口尚未到期。 |
-| 2.4 每週限制次數 | P1 C／P3 F | 風控 K5、K10 | 通過每張固定週單一次提交，無週期重建。 |
+| 2.4 今開、昨收、週月開盤 | P3 F/M、另建 C | strategy-returns.js、V、E、U3 | 美股與 SOL 有完整資料時才計算，SOL 日線須個人金鑰。 |
+| 2.4 週跌幅 | P3 F/M、另建 C | strategy-returns.js、V、E、U3 | 固定週初與滾動 168 小時分開，另建單需簽署。 |
+| 2.4 歷史高低點 | P3 F/M、另建 C | strategy-returns.js、V、E、U3 | 僅固定已完成的 N 日極值，缺任一資料即停。 |
+| 2.4 滾動報酬 | P3 F/M、另建 C | strategy-returns.js、V、E、U3 | 24／168／720 小時與美股 N 交易日，缺口不補。 |
+| 2.4 週期重設 | P3 F/M | strategy-returns.js、V、E、U3 | 前景重算進入新週期，舊固定單到期即止。 |
+| 2.4 連續日及收盤事件 | P3 F/M | strategy-returns.js、V、E、U3 | 逐一核對收盤序列，僅提醒。 |
+| 2.4 盤中高低點反轉 | P3 F/M | strategy-returns.js、V、E、U3 | 美股正常時段完整分鐘線只供提醒。P1 原生移動單從建單後計。 |
+| 2.4 每週限制次數 | P3 F/M、另建 C | strategy-returns.js、V、E、U3 | 同提醒每個 UTC 週限一次獨立固定草稿或單，需明確確認及簽署。 |
 | 2.5 指定支撐／壓力位突破 | P7 C | 無 | 尚未到期，需可核驗的技術資料。 |
 | 2.5 Fibonacci 回撤價位 | P7 C | 無 | 尚未到期，需可核驗的技術資料。 |
 | 2.5 ATR 固定停損距離 | P7 C | 無 | 尚未到期，需可核驗的技術資料。 |
@@ -171,22 +244,22 @@ N 為 Jupiter 原生，C 為固定換算，F 為前景更新，M 為前景提醒
 | 2.5 K 線型態 | P7 M | 無 | 尚未到期，需可核驗的技術資料。 |
 | 2.5 多指標組合 AND／OR | P7 M | 無 | 尚未到期，需可核驗的技術資料。 |
 | 2.5 跨資產相關、配對交易、跨交易所套利、跨鏈套利 | P7 X | 無 | 不適用，不實作自動套利。 |
-| 2.6 Trailing P/E（TTM） | P3 C/F | 無 | 尚未到期，需 P3 財務口徑與有效期。 |
-| 2.6 Forward P/E | P3 C/F | 無 | 尚未到期，需 P3 財務口徑與有效期。 |
-| 2.6 P/S | P3 C/F | 無 | 尚未到期，需 P3 財務口徑與有效期。 |
-| 2.6 P/B | P3 C/F | 無 | 尚未到期，需 P3 財務口徑與有效期。 |
-| 2.6 P/FCF | P3 C/F | 無 | 尚未到期，需 P3 財務口徑與有效期。 |
-| 2.6 股息殖利率 | P3 C/F | 無 | 尚未到期，需 P3 財務口徑與有效期。 |
-| 2.6 PEG | P3 C/F | 無 | 尚未到期，需 P3 財務口徑與有效期。 |
-| 2.6 EV/EBITDA | P3 C/F | 無 | 尚未到期，需 P3 財務口徑與有效期。 |
-| 2.6 目標股權市值 | P3 C/F | 無 | 尚未到期，需 P3 財務口徑與有效期。 |
-| 2.6 分析師共識目標價折價幅度 | P4 C/F | 無 | 尚未到期，需共識或結構化事件。 |
-| 2.6 DCF 內在價值折價／安全邊際 | P3 C/F | 無 | 尚未到期，需 P3 財務口徑與有效期。 |
-| 2.6 低於歷史平均／中位數本益比 | P3 C/F | 無 | 尚未到期，需 P3 財務口徑與有效期。 |
-| 2.6 低於產業平均估值 | P3 C/F | 無 | 尚未到期，需 P3 財務口徑與有效期。 |
-| 2.6 低於特定競爭對手的即時估值 | P3 F/M | 無 | 尚未到期，需 P3 財務口徑與有效期。 |
-| 2.6 市場共識目標價變化 | P4 F/M | 無 | 尚未到期，需共識或結構化事件。 |
-| 2.6 營收年增率、利潤率、FCF 轉正、EPS 上修、財報優於預期 | P4 M | 無 | 尚未到期，需共識或結構化事件。 |
+| 2.6 Trailing P/E（TTM） | P3 M | strategy-valuation.js、V | 每股試算通過。正 TTM 稀釋 EPS，已驗固定及模擬更新。 |
+| 2.6 Forward P/E | P3 M | strategy-valuation.js、V | 每股試算通過。FY1、NTM 正預估 EPS 分開。 |
+| 2.6 P/S | P3 M | strategy-valuation.js、V | 每股試算通過。正每股營收乘倍數。 |
+| 2.6 P/B | P3 M | strategy-valuation.js、V | 每股試算通過。最近一季正每股淨值。 |
+| 2.6 P/FCF | P3 M | strategy-valuation.js、V | 每股試算通過。正每股自由現金流，拒負值。 |
+| 2.6 股息殖利率 | P3 F/M | strategy-feed.js、V、U3 | Nasdaq 正常季配股息與手填試算。停配、特別股息、過期或無法核實時停止。 |
+| 2.6 PEG | P3 M | strategy-valuation.js、V | 每股試算通過。驗成長率來源、期間及百分點。 |
+| 2.6 EV/EBITDA | P3 M | strategy-valuation.js、V | 每股試算通過。同期間橋接到普通股價值後除稀釋股數。 |
+| 2.6 目標股權市值 | P3 M | strategy-valuation.js、V | 每股試算通過。只使用公司股數。 |
+| 2.6 分析師共識目標價折價幅度 | P3 M | strategy-valuation.js、V | 每股試算通過。12M 均值、中位數、高低值明確。 |
+| 2.6 DCF 內在價值折價／安全邊際 | P3 M | strategy-valuation.js、V | 每股試算通過。保存模型假設及使用者提供的內在價值。 |
+| 2.6 低於歷史平均／中位數本益比 | P3 M | strategy-valuation.js、V | 每股試算通過。正樣本、年數與統計口徑。 |
+| 2.6 低於產業平均估值 | P3 M | strategy-valuation.js、V | 每股試算通過。限同口徑 P/E，保留產業、成員、異常值規則。 |
+| 2.6 低於特定競爭對手的即時估值 | P3 M | strategy-valuation.js、V | 每股試算通過。手填同業 TTM EPS、近期報價與時間，無跨資產原生單。 |
+| 2.6 市場共識目標價變化 | P3／P4 M | consensusChange、V | 同口徑前後值比較通過，缺已授權的正式修訂來源。 |
+| 2.6 營收年增率、利潤率、FCF 轉正、EPS 上修、財報優於預期 | P4 M | strategy-view.js | 明示事件來源未支援，不換算為固定價格。 |
 | 2.7 指定券商／分析師上修或下修目標價 | P4 M | 無 | 尚未到期，缺同口徑修訂資料。 |
 | 2.7 七天內 N 家獨立券商上修／下修目標價 | P4 M | 無 | 尚未到期，缺同口徑修訂資料。 |
 | 2.7 同一分析師新舊目標價變化超過 X% | P4 M | 無 | 尚未到期，缺同口徑修訂資料。 |
@@ -230,7 +303,7 @@ N 為 Jupiter 原生，C 為固定換算，F 為前景更新，M 為前景提醒
 | 14.1 sentiment.event | P2 M | S3、S5 | 通過獨立事件數與時效。 |
 | 14.1 analyst.revision | P2 M | S12 | 通過結構化前後證據介面，P4 才會取得真實資料。 |
 | 14.1 fundamental.trend | P2 M | S7、S12 | 通過已驗證方向，缺資料不推論穩定。 |
-| 14.1 valuation.discount | P2 M | S6、S12 | 通過折價判斷，正式估值待 P3。 |
+| 14.1 valuation.discount | P2／P3 M | S6、S12、V | 驗證折價率及上行差幅的分母，手填不作交易依據。 |
 | 14.1 market.relative_return | P2 M | S12 | 通過指定基準與期間檢查。 |
 | 14.1 market.stress | P2 M | S6、S12 | 通過獨立壓力欄位。 |
 | 14.1 mispricing.signal | P2 M | S6、S9 | 通過候選標籤，沒有預測機率。 |
@@ -253,12 +326,12 @@ N 為 Jupiter 原生，C 為固定換算，F 為前景更新，M 為前景提醒
 
 | 項目 | 階段 | 程式與案例 | 結果與界限 |
 |---|---|---|---|
-| 18.1 100 美元基準、週月與交易日 | P1 | strategy.js K1、U | 通過 95／110 及 UTC 期末，拒絕錯誤交易日曆，滾動待 P3。 |
+| 18.1 100 美元基準、週月與交易日 | P1／P3 | K1、V、U3 | 已驗 UTC 期末、美東交易日、固定 95 與滾動 104.50。 |
 | 18.2 連動、移動、到期、部分成交、跳期、查單、撤單、退款、401 與無路由 | P1 | jupiter.js、狀態 K2、K3、K6、K7、K10–K14、J、J1–J3 | 通過模擬，未測真實撮合、跳期及提款。 |
 | 18.3 最小單位、費用、滑價、預算及保密 | P1 | 風控 K3、K5、K9–K11、K15、W | 通過整數上限、交易核對與已知憑證排除。 |
 | 18.4 前景與重啟 | P1–P2 | strategy-store.js K8、K10、S11、W | 通過中止、重入與防重。實體 Android 切換未測。 |
 | 18.5 離線、多分頁、拒簽、切換、過期及暫停 | P1 | strategy-execution.js K5、K7–K10、K13、K15、W | 通過，模擬版本競爭與網路中斷。 |
-| 18.6 估值與更新授權 | P3 | strategy-analysis.js S7、jupiter.js J | 尚未到期。已驗證無效 EPS 與手動更新，動態 PATCH 未開發。 |
+| 18.6 估值與更新授權 | P3 | V、E、U3 | 通過試算及模擬價格更新，實際股票訂單及自動更新未開放。 |
 | 18.7 事件新舊值、衝突、注入與過時 | P2／P4／P6 | sentiment.js S2–S5、S12 | 通過結構資料檢查，未驗證模型理解或券商真實事件。 |
 | 18.8 模型安裝、記憶體與停止 | P6 | strategy-store.js K8 | 尚未到期。無推論 runtime，僅驗證通用取消。 |
 | 18.9 UNKNOWN、模擬隔離、跨鏈及回測 | P2／P7／P9 | strategy.js K4、S9、S11 | 通過三值邏輯及交易隔離，跨鏈及回測尚未到期。 |
@@ -288,6 +361,8 @@ N 為 Jupiter 原生，C 為固定換算，F 為前景更新，M 為前景提醒
 | 19.24 投資論點缺漏與違反 | P2 | evaluateThesis S8 | 通過，只有明訂且已核驗的條件能判為失效。 |
 | 19 額外檢查 | P1／P2／P6 | J、K2、K5、S2、S4、S7 | 通過最小額、費用檢查、資料新鮮度、重大公告失效與結構證據檢查。未測模型輸出與實際供應商權限。 |
 
-## 後續依賴
+## P4 相依項（尚未啟動）
 
-下一階段 P3 需要已授權、可回溯的財報、價格、股數和公司行動資料，可靠的 underlying 與 token 換算，以及正式帳戶的 Trigger V2 權限、資產資格與費用核對。先補足資料與安全界線，再處理滾動基準、估值及有限更新授權。未啟動 P3–P9。
+- 取得可保存歷史版本與首次可用時間的正式共識、財報及事件資料授權，核對配額、可用地區及公開客戶端條款。
+- 統一公司、機構、分析師、期間及幣別識別，保留修訂前後值、來源連結、撤回、更正、去重及增量游標。資料不足時維持 UNKNOWN。
+- 若未來要擴大交易能力，另須核實發行人、公司行動、股數與 FX 映射、交易對資格、到期保障、費用及產品與法律審查。現有提醒不繼承任何交易權限。

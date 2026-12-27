@@ -3,6 +3,8 @@ import {SOL,mints,solKey,check,raw,units,integer,ratePrice,ticket,t} from './tra
 import {triggerTerms} from './jupiter.js'
 import {manualPredicate,validateManual,manualResult} from './sentiment.js'
 import {structuredPredicate,validateStructured,structuredResult} from './strategy-analysis.js'
+import {monitorKind,checkRule,monitorResult,compute} from './strategy-monitor.js'
+import {digest} from './strategy-valuation.js'
 
 const day=86400000, maxSol=(1n<<64n)-1n
 const atomic=value=>raw(value,0,maxSol)
@@ -47,6 +49,7 @@ function dcaRange(c){
   return {min:convert(c.min),max:convert(c.max)}
 }
 function validateLeaf(c){
+  if(monitorKind(c.kind))return checkRule(c)
   if(manualPredicate(c.kind))return validateManual(c)
   if(structuredPredicate(c.kind))return check(validateStructured(c),invalid())
   switch(c.kind){
@@ -118,6 +121,7 @@ function visit(c,read,depth=0,budget={left:64}){
 export function evaluate(conditions,snapshot){
   try{
     return visit(conditions,c=>{
+      if(monitorKind(c.kind))return monitorResult(c,snapshot)
       if(manualPredicate(c.kind))return manualResult(c,snapshot)
       if(structuredPredicate(c.kind))return structuredResult(c,snapshot)
       if(!['price','return'].includes(c.kind))return {result:'unknown',reason:'provider_state_required'}
@@ -139,17 +143,32 @@ function priceTerms(c){
   return {price:targetPrice(c.reference.usd,c.pct),direction:c.pct.startsWith('-')?'below':'above'}
 }
 function validate(s){
-  shape(s,['schemaVersion','id','walletId','chainId','providerId','assetId','conditions','action','budget','createdAt','expiresAt'])
+  const captured=Object.hasOwn(s,'capture')
+  shape(s,['schemaVersion','id','walletId','chainId','providerId','assetId','conditions','action','budget','createdAt','expiresAt',
+    ...(captured?['capture']:[])])
   check([1,2].includes(s.schemaVersion)&&typeof s.id==='string'&&/^[a-zA-Z0-9_-]{1,64}$/.test(s.id)&&
     timestamp(s.createdAt)&&timestamp(s.expiresAt)&&s.expiresAt>s.createdAt&&s.expiresAt-s.createdAt<=365*day,invalid())
   const c=s.conditions,a=s.action
   let manual=false
   visit(c,leaf=>{
     if(leaf.kind==='dcaBand')check(s.schemaVersion===2&&leaf.reference.asOf===s.createdAt)
-    if(manualPredicate(leaf.kind)||structuredPredicate(leaf.kind))manual=true
+    if(monitorKind(leaf.kind)||manualPredicate(leaf.kind)||structuredPredicate(leaf.kind))manual=true
     return {result:'unknown'}
   })
   check(!manual||s.schemaVersion===2,invalid())
+  if(captured){
+    const r=s.capture
+    shape(r,['rule','snapshot','monitorId','calculatedAt','validUntil','runId','periodBudget'])
+    const week=periodAt('week',s.createdAt)
+    check(c.kind==='price'&&s.schemaVersion===2&&a.type!=='notify'&&r.rule.kind==='rolling'&&
+      r.rule.underlyingId===s.assetId&&r.rule.period==='UTC'&&r.snapshot.quality==='reported'&&
+      ['CoinGecko','CryptoCompare'].includes(r.snapshot.source)&&r.rule.direction===c.direction&&
+      timestamp(r.calculatedAt)&&r.calculatedAt<=s.createdAt&&timestamp(r.validUntil)&&
+      compute(r.rule,r.snapshot,r.calculatedAt).target===c.price&&r.periodBudget===s.budget.total&&
+      typeof r.monitorId==='string'&&/^[a-zA-Z0-9_-]{1,64}$/.test(r.monitorId)&&
+      r.runId===digest([r.monitorId,week.start,'fixed'])&&
+      s.expiresAt<=Math.min(r.validUntil,r.snapshot.expiresAt,week.end,s.createdAt+3600000),invalid())
+  }
   if(a.type==='notify'){
     shape(a,['type'])
     check(s.budget===null&&s.walletId===null&&typeof s.assetId==='string'&&/^[A-Za-z0-9:_-]{1,128}$/.test(s.assetId)&&
@@ -212,7 +231,7 @@ export function compile(s){
       check(input!==cash||amount/rounds>=10000000n,t('每筆或每期至少 10 USDC。','Minimum 10 USDC per order or round.'))
       return {form,...terms}
     })
-    return {mode:['return','ladder','dcaBand'].includes(c.kind)?modes.C:modes.N,orders,total:String(total),reason:c.kind}
+    return {mode:s.capture||['return','ladder','dcaBand'].includes(c.kind)?modes.C:modes.N,orders,total:String(total),reason:c.kind}
   }catch(e){
     return {mode:modes.X,reason:'invalid_strategy',message:e instanceof TypeError?invalid():e.message,orders:[]}
   }
@@ -259,5 +278,24 @@ export function createStrategy(f,now,id,walletId=null){
     action:{type:f.side,bps:integer(f.bps,1,500)},budget:{inputMint:input.id,perOrder,total},createdAt:now,expiresAt}
   const plan=compile(s)
   check(plan.orders.length,plan.message||invalid())
+  return s
+}
+
+// Explicit, independent single-price semantics. The monitor has no path to
+// submit this draft. The user still reviews and signs the ordinary deposit.
+export function capturePrice(entry,terms,now,id,walletId=null){
+  const {strategy:w,monitor:m}=entry,c=w.conditions
+  check(!entry.paused&&!m.reason&&!m.invalidated&&w.action.type==='notify'&&c.kind==='rolling'&&
+    c.period==='UTC'&&m.current?.target&&w.expiresAt>now&&terms.acceptFixed===true,invalid())
+  const {target,snapshot,at}=m.current
+  check(evaluate(c,{now,assetId:w.assetId,basis:snapshot,price:m.price}).result==='not_matched',
+    t('已達門檻或缺少新報價，請刷新後重新核對。','Already crossed or missing a quote. Refresh and review.'))
+  const s=createStrategy({template:'price',assetId:w.assetId,side:terms.side,days:'1',bps:terms.bps,
+    amount:terms.amount,price:target,direction:c.direction},now,id,walletId)
+  const week=periodAt('week',now)
+  s.expiresAt=Math.min(w.expiresAt,week.end,snapshot.expiresAt,now+3600000)
+  s.capture={rule:c,snapshot,calculatedAt:at,monitorId:w.id,validUntil:w.expiresAt,
+    runId:digest([w.id,week.start,'fixed']),periodBudget:s.budget.total}
+  check(s.expiresAt>now+60000&&compile(s).orders.length===1,invalid())
   return s
 }
