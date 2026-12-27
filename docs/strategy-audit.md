@@ -18,11 +18,38 @@
 
 ## API 與資料授權
 
-[官方 GitHub OpenAPI](https://github.com/Jupiter-DevRel/docs/tree/main/openapi) 的 trigger.yaml、recurring.yaml 均為 1.0.0，只能核對 V1 的查詢、建立、取消與 execute 路徑。本環境未開放 [Trigger 開發文件](https://developers.jup.ag/docs/trigger)（CONNECT 403），api.jup.ag/trigger/v2/openapi.json 回 404。**尚未獨立核實最新 V2 契約、權限與正式服務**。以下為既有程式、測試和[交易說明](trading.md)的交集，正式發布前須以官方現行 schema 和帳戶方案再核對，特別是 token extensions、最低單額、費率、配額、退款、地區與資格限制。未找到已確認可用的 sandbox。
+### Jupiter 官方契約
 
-- V2 前綴為 /trigger/v2。auth/challenge → 外部錢包簽訊息 → auth/verify（access_refresh）。既有實作會在過期前 refresh，401 清除登入。可安全重查讀取，不能自動重送寫入。vault 或 vault/register → deposit/craft → 逐筆簽署 → orders/price 或 orders/dca。查 orders/history 或 orders/history/dca，取消及退款為 cancel 和 confirm-cancel 兩步。
-- single、trailing（50–9000 bps）、OCO、OTOCO 使用美元觸發。價格單有 expiresAt。開放中的價格單才有人工作業的價格、移動距離或滑價編輯，DCA 不做 PATCH。每單或每期約 10 USD、DCA 至少 2 期、間隔 1–525600 分鐘為本機既有限制，實際仍需 Jupiter 接受。路由成功不能證明 Trigger 資格，部分成交或到期不代表退款。
-- Jupiter、Solana RPC 及各鏈節點沿用原生 HTTP，無瀏覽器 CORS 依賴。trade-core.jupiterLimits 對一般請求間隔 2010 ms，已設 key 時為 1010 ms，429 遵循 Retry-After。這是客戶端節流，服務方案可能更嚴格。行情、FX、股票、指數、路徑來源與快取口徑詳 [PRICES.md](../PRICES.md)，權限與交易獨立。Google News、治理公告與論壇只沿用原顯示目的。沒有證據授權把各來源全文或即時資料商用、轉散布或用於推論，P1/P2 不擴大上述用途，不新增資料供應商或共用祕密。
+2026-12-26 UTC 讀取 [Trigger 文件](https://developers.jup.ag/docs/trigger)及 [OpenAPI 3.0.0 原檔](https://developers.jup.ag/docs/openapi-spec/trigger/v2/trigger.yaml)。Trigger API 版本為 2.0.0，原檔 SHA-256 為 `9ad0db0b6f08ff96302b7a9d63bcfa31138e3a20cc1cb0d563555e3ffa5f3cb1`，兩次下載相同。此服務仍為 [beta](https://developers.jup.ag/docs/trigger/best-practices)，變更版本需再驗證。[舊版 GitHub OpenAPI](https://github.com/Jupiter-DevRel/docs/tree/main/openapi) 的 trigger.yaml、recurring.yaml 僅用於 V1 相容性。
+
+`api.jup.ag/trigger/v2` 的 18 個操作均要求 `x-api-key`。以使用者自有金鑰為限，TradingDesk.auth 在登入訊息前檢查設定，Trading.request 也拒絕缺少金鑰的 V2 請求。Android 加密保留此設定。V1、Recurring V1 與市價功能各循原有檢查。[一般限流](https://developers.jup.ag/docs/portal/rate-limits)的 Keyless 與 Free 是每 60 秒 30、60 次，按組織共用滾動額度。Swap execute 另計。trade-core.jupiterLimits 分流，一般間隔 2010／1010 毫秒，遇 429 等待 Retry-After。正式方案和地區資格仍須逐帳戶確認。
+
+| 操作與官方說明 | 欄位及限制 | 本版核對 |
+|---|---|---|
+| [登入](https://developers.jup.ag/docs/trigger/authentication) | POST auth 下的 challenge、verify、refresh、logout、logout-all。挑戰 5 分鐘，選 access_refresh，access 有效 15 分鐘，refresh 輪替，未使用 30 天或最長 90 天失效。 | 外部錢包簽署訊息，JWT 只留記憶體。到期前更新，歷史查詢 401 可更新後重試一次，寫入不重放。登出單一工作階段。沒有使用 logout-all。憑證過期不會停止已建立委託。 |
+| [金庫](https://developers.jup.ag/docs/trigger/deposit) | GET vault，404 後 GET vault/register，POST deposit/craft。核對交易對、userAddress、最小單位 amount。價格單需 orderSubType，DCA 省略。 | 每錢包一座 Privy 託管金庫。核對金庫、收款代幣帳戶、精度和金額。缺可驗證的 inputTokenAccount 時拒簽，OTOCO 另需 outputTokenAccount。建立時帶單次 depositRequestId、depositSignedTx、userPubkey。無收益型預存。 |
+| [價格單](https://developers.jup.ag/docs/trigger/create-order) | POST orders/price。至少 10 USD，expiresAt 用未來 UTC 毫秒。single 固定 triggerPriceUsd 與 trailingBps 互斥，移動距離 50–9000 bps，below 對 inputMint，above 對 outputMint。 | OCO、OTOCO 均核對 TP 高於 SL，OTOCO 待父單成交才啟用子單。使用者自訂滑價限 1–500 bps，比官方 0–10000 bps 保守。觸發價不保證成交價或實收量。 |
+| [價格單修改](https://developers.jup.ag/docs/trigger/manage-orders) | PATCH orders/price/{orderId}。只限 open，按類型傳價格、移動距離、TP／SL 或滑價。 | 手動核對，不能改方向、金額、期限、mint 或互換固定與移動，立即觸發的移動距離可被拒。禁止情緒模組更新。 |
+| [定期定額](https://developers.jup.ag/docs/trigger/dca) | POST orders/dca。每錢包同時 10 張，含 depositing、active、executing、withdrawing。每期目前 10 USD，容差 0.20 USD，至少 2 期，60–31536000 秒。 | 建單及簽署前各查名額。time_based 或 price_conditional，後者用非穩定幣腿作 triggerMint。首期可延後最多 30 天，餘數併末期。本機最多 100000 期。無原地編輯。 |
+| [價格查單](https://developers.jup.ag/docs/trigger/order-history)與 [DCA 查單](https://developers.jup.ag/docs/trigger/dca-history) | GET orders/history、orders/history/dca，可依 state 分頁。價單採 orderState、rawState，DCA 採 state、displayState。 | 核對目前及歷史委託、部分成交、跳期及提款事件。DCA 跳期保留完成期數，下次時間順延。keeper 決定當期滑價並支付每次成交的網路及優先費，swap 費反映在輸出，V2 無 integrator fee。未使用 GET orders/history/dca/{id}。 |
+| [取消及提款](https://developers.jup.ag/docs/trigger/dca-cancel) | 價格單與 DCA 各使用 POST orders/{類型}/cancel/{id}，外部錢包簽署後 POST orders/{類型}/confirm-cancel/{id}。 | 價格單到期退款失敗可留在 pending_withdraw。DCA 可由 withdrawing 續辦，只退未執行部分。確認回覆不保證最終入帳。遇逾時或無法確認的拒單，保存可用的交易識別碼，先查單與鏈上結果，禁止盲目重送。 |
+
+Token-2022 含 transfer-fee、transfer-hook 時，官方只允許核可的例外。此版沒有可核實的例外名冊，偵測到這些擴充時停止預存。策略範圍限 SOL、JUP、WBTC 各對 USDC。可取得市價路由無法證明單一 mint 的 Trigger 資格。未使用正式帳戶、沙盒或真實資金，未核實個別地區、實際撮合及退款到帳。
+
+### 其他來源的使用邊界
+
+既有來源經原生 HTTP 或原生串流存取，WebView 不直接跨域讀取。原先的用途、快取、報價時間和批量見 [PRICES.md](../PRICES.md)。以下區分技術存取與商業授權，所有缺少合約佐證的來源都不開放新推論、全文留存或外部再散布。
+
+| 來源 | 本期使用、限制及授權證據 |
+|---|---|
+| Jupiter Price、Swap、Solana RPC | 依原設定提供報價、餘額、精度與簽署前查驗。以本次請求開始時間和供應商期限的較早上限約束報價，最長 20 秒。金鑰和 RPC 存取無法證明行情再授權。 |
+| DEX Screener、Osmosis SQS、CoinGecko | 原有鏈別行情與換算，分鏈、分批及顯示時點沿用原邏輯。不替代 Trigger 交易前查價。方案費率和商用轉散布權未核實。 |
+| Yahoo Finance、CryptoCompare、Kraken | 既有串流、歷史或參考報價，沿用使用者設定與時效提示。沒有經核實的交易所資料再授權，停用正式估值與滾動基準。 |
+| xStocks、Ondo、指數與發行商資料 | 限既有映射、查詢與顯示。未提供可供新策略使用的公司行動、流通量、稀釋供給與地區資格證明。 |
+| Google News、治理公告及論壇 | 僅保留原顯示用途。未確認全文商用、再散布、模型分析及可回溯資料時點。P2 僅用合成結構化事件測規則，正式畫面保持資料不足。 |
+
+### 初始分期計畫
+
 - P1 預計增加 strategy*.js、擴充交易頁、沿用 Jupiter 與外部錢包、在 MainActivity/Vault 接入版本化儲存。P2 增加純資料與規則模組、提醒狀態、測試及說明。真實估值與事件待 P3–P5，前景模型待 P6，進階跨鏈、草稿與回測待 P7–P9。
 
 ## 基線與驗收方式
