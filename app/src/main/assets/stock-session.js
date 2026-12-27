@@ -49,6 +49,14 @@ export function stockSession(time){
   return session&&time>=session.open&&time<session.close?session.open:0
 }
 
+export function lastStockClose(time){
+  for(let i=0;i<=7;i++){
+    const session=hours(time-i*day)
+    if(session&&session.close<=time)return session.close
+  }
+  return 0
+}
+
 export function nextStockBoundary(time){
   const session=hours(time)
   if(time<session?.open)return session.open

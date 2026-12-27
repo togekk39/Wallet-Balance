@@ -60,7 +60,8 @@ function validateLeaf(c){
       const r=c.reference
       shape(r,['basis','usd','asOf','calendar','source','currency'])
       check(['spot','cost','week','month'].includes(r.basis)&&timestamp(r.asOf)&&
-        r.source==='manual'&&r.currency==='USD'&&r.calendar==='UTC',invalid())
+        (r.source==='manual'||r.basis==='spot'&&['Jupiter','CoinGecko','CryptoCompare'].includes(r.source))&&
+        r.currency==='USD'&&r.calendar==='UTC',invalid())
       targetPrice(r.usd,c.pct)
       break
     }
@@ -167,7 +168,8 @@ function validate(s){
     if(['week','month'].includes(r.basis)){
       const period=periodAt(r.basis,s.createdAt)
       check(r.asOf===period.start&&s.expiresAt<=period.end,invalid())
-    }else check(r.asOf===s.createdAt,invalid())
+    }else if(r.source==='manual')check(r.asOf===s.createdAt,invalid())
+    else check(s.schemaVersion===2,invalid())
     if(r.basis==='cost')check(!buy)
   }
   if(c.kind==='oco'||c.kind==='otoco')check(buy===(c.kind==='otoco'))
@@ -225,15 +227,19 @@ export function createStrategy(f,now,id,walletId=null){
   const kind=f.template
   let conditions,expiresAt=now+integer(f.days,1,365)*day,perOrder=total
   if(['spot','week','month','cost'].includes(kind)){
-    let asOf=now
-    if(['week','month'].includes(kind)){
+    let asOf=now,source='manual'
+    if(kind==='spot'&&f.reference){
+      check(f.reference.assetId===base.id&&f.reference.usd===f.usd&&!f.reference.closed,invalid())
+      asOf=f.reference.asOf
+      source=f.reference.source
+    }else if(['week','month'].includes(kind)){
       const p=periodAt(kind,now)
       asOf=p.start
       expiresAt=p.end
       check(f.periodStart===asOf,t('週期已變更，請重新核對開盤基準。','Period changed. Check the opening price again.'))
     }
     check(['above','below'].includes(f.direction)&&typeof f.pct==='string'&&!f.pct.startsWith('-'))
-    conditions={kind:'return',reference:{basis:kind,usd:f.usd,asOf,source:'manual',calendar:'UTC',currency:'USD'},
+    conditions={kind:'return',reference:{basis:kind,usd:f.usd,asOf,source,calendar:'UTC',currency:'USD'},
       pct:(f.direction==='below'?'-':'')+f.pct}
   }else if(kind==='ladder'){
     const steps=f.steps.map(l=>({price:l.price,amount:amount(l.amount)}))

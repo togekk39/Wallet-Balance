@@ -14,6 +14,7 @@
 | P1 驗收補充 `64e2f0e` | strategy.js、strategy-view.js、tests/strategy.test.mjs、tests/strategy-ui.cjs 支援固定百分比區間與首期時限。 |
 | 分批與 V2 修訂 `a8f8206` | 在原交易流程核對資金、條件、報價及名額。order-history.js 正規化狀態及事件。補上簽署前失敗復原、鏈上查證及唯讀歸檔。 |
 | 情緒修訂 `2a9f932` | 依通道和版本管理快取與游標。撤回影響現行比較，重大事件檢查涵蓋時間，依有佐證的來源決定權重。 |
+| 固定參考價 | strategy-reference.js 透過既有行情授權讀取美元快照。自選美股依 stock-session.js 的美東交易時段與最近收盤時間試算，未擴充可送單範圍。 |
 | 使用與驗收文件 | README.md、docs/strategies.md、本紀錄及 docs/screens/strategy-*.png。 |
 
 交易策略以精確整數字串儲存投入上限，BigInt 計算。每個固定計畫的整個有效期共用一次預算，階數或 DCA 期數固定，未授予重複扣款、續期、補款或動態更新權限。每筆送出前，重新檢查錢包、查單時間、剩餘預算、路由、餘額及有效期。策略識別碼、階次、同一裝置的 Vault 修訂號及簽署前的持久化保留紀錄共同防重。草稿清除、裝置遺失或跨裝置無法提供全球冪等保證。結果不明時不自動解鎖，查單頁數有限，詳見[使用指南](strategies.md)。
@@ -22,18 +23,19 @@
 
 ## 重現方式與結果
 
-從 repo 根目錄執行。Node 24.22.3、OpenJDK 21、Android SDK 35、Build Tools 35.0.0、Gradle Wrapper 8.11.1、Playwright 與 Chromium。Android 原生測試需將 ANDROID_JSON_JAR 指向 Android 相容 org.json，本次也以 Gradle 解析的 OkHttp 4.12.0、Okio 3.6.0、Kotlin stdlib 2.1.0 設定 STOCK_SOCKET_CLASSPATH。瀏覽器請設定 CHROMIUM 指向安裝的執行檔。專案沒有獨立 JS 型別檢查腳本。未執行遠端 CI、簽發或發布。
+從 repo 根目錄執行。Node 24.22.3、OpenJDK 21、Android SDK 35、Build Tools 35.0.0、Gradle Wrapper 8.11.1、Playwright 與 Chromium。Android 原生測試需將 ANDROID_JSON_JAR 指向 Android 相容 org.json，本次也以 Gradle 解析的 OkHttp 4.12.0、Okio 3.6.0、Kotlin stdlib 2.1.0 設定 STOCK_SOCKET_CLASSPATH。瀏覽器請設定 CHROMIUM 指向安裝的執行檔。專案沒有獨立 JS 型別檢查腳本。表中為本機測試，未簽發或發布。
 
 | 命令 | 結果與證據 |
 |---|---|
-| `TZ=UTC node --test tests/*.test.mjs` | 通過 510，失敗 0，跳過 0。修改前 474，P1 初次驗收 484。 |
-| `TZ=Asia/Taipei node --test tests/*.test.mjs` | 通過 510，失敗 0，跳過 0。 |
+| `TZ=UTC node --test tests/*.test.mjs` | 通過 517，失敗 0，跳過 0。修改前 474，P1 初次驗收 484。 |
+| `TZ=Asia/Taipei node --test tests/*.test.mjs` | 通過 517，失敗 0，跳過 0。 |
 | `node --test tests/strategy.test.mjs tests/sentiment.test.mjs` | 以下 K、S 測試共 33 項，亦收錄在完整套件內。 |
+| `node --test tests/strategy-reference.test.mjs` | 7 項通過，涵蓋美元現價、來源與時間、失效報價、開盤與收盤、夏令時間、假日、提前收盤及查價取消。 |
 | `tests/native/run.sh` | 通過，含交易白名單、權限、簽署者、同步、生命週期與選用 StockSocket。使用 Android 測試替身，未在實機測試 Keystore。 |
 | `python3 tests/beta-plan.py` | 2 項通過。 |
 | `node tests/issuer-tracking.cjs`、`node tests/basket-ui.cjs` | 通過，涵蓋發行商、持倉配置、跨頁及儲存。 |
 | `node tests/trading-ui.cjs` | 通過。代號 W，模擬 MWA 和 Jupiter，確認重開後暫停狀態、主動登入 1 次、確認預存簽署 1 次、送單 1 次。 |
-| `node tests/strategy-ui.cjs` | 通過。代號 U，393 px 繁中、320 px 英文，核對範本、超額阻擋、區間、草稿、能力提示、部分成交、唯讀歸檔及情緒資料不足，零交易或錢包請求。可設 SCREENS 取得[畫面](strategies.md)。 |
+| `node tests/strategy-ui.cjs` | 通過。代號 U，393 px 繁中、320 px 英文，核對預填價格、手動覆寫、跨標的遲到回應、收盤試算、範本、超額阻擋、區間、草稿、能力提示、部分成交、唯讀歸檔及情緒資料不足，零交易或錢包請求。可設 SCREENS 取得[畫面](strategies.md)。 |
 | `node tests/languages.cjs` | 通過，既有 23 種語言切換與離線重載。交易介面沿用繁中與英文 fallback，未新增其他翻譯。 |
 | `./gradlew assembleRelease lintRelease --offline --no-daemon --max-workers=4` | 通過，未簽署 release。lint 有 0 錯誤、2 項警告，分別為既有 AGP 版本及 StockSocket 的 scheduleAtFixedRate。 |
 | `python3 .github/check-direct.py build/outputs/apk/release/Luma-release-unsigned.apk` | 通過，APK 仍禁止 WebView 直接連線及錢包 relay。 |
@@ -111,7 +113,7 @@ N 為 Jupiter 原生，C 為固定換算，F 為前景更新，M 為前景提醒
 | 2.1 限價買賣 | P1 N | 編譯 K2、J | 通過美元觸發。V1 精確比率另保留。 |
 | 2.1 突破買、跌破賣 | P1 N | 編譯 K2 | 通過雙向條件。 |
 | 2.1 定價加減碼 | P1 N | 編譯 K2、風控 K5 | 通過固定輸入。 |
-| 2.1 設定價漲跌幅 | P1 C | 編譯 K1、W | 通過手動固定價。 |
+| 2.1 設定價漲跌幅 | P1 C | 編譯 K1、strategy-reference.test.mjs、U、W | 通過美元現價預填、手動改價、固定快照與美股收盤試算。 |
 | 2.1 成本報酬 | P1 C | 編譯 K1 | 通過手動平均成本，未自動匹配批次。 |
 | 2.1 目標損益金額 | P1 C | strategy-view.js、U | 通過未支援提示。缺指定部位變動與費用證據。 |
 | 2.1 保本價 | P1 C | strategy-view.js、U | 通過未支援提示。缺可驗證的總費用。 |
@@ -148,7 +150,7 @@ N 為 Jupiter 原生，C 為固定換算，F 為前景更新，M 為前景提醒
 | 2.3 VWAP | P1 X | 無 | 不適用，無成交量下單引擎。 |
 | 2.3 一次性網格 | P1 C | strategy-view.js、U | 通過未支援提示。單向階梯可用，未開放雙向一次性網格。 |
 | 2.3 循環網格 | P1 X | 編譯 K3 | 不適用，拒絕 repeat。 |
-| 2.4 今開、昨收、週月開盤 | P1 C | 編譯 K1、U | 通過 UTC 週月，今開、昨收顯示未支援。未核實交易所假日資料。 |
+| 2.4 今開、昨收、週月開盤 | P1 C | 編譯 K1、U | 通過 UTC 週月。美股休市時以最近收盤價試算。以今開、昨收為指定基準送單仍未支援。 |
 | 2.4 週跌幅 | P1 C | 編譯 K1、U | 通過固定週初；滾動七日待 P3。 |
 | 2.4 歷史高低點 | P1 C | strategy-view.js、U | 通過未支援提示。未取得可信的歷史區間極值。 |
 | 2.4 滾動報酬 | P3 F | 無 | 尚未到期，需歷史快照。 |

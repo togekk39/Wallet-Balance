@@ -99,6 +99,12 @@ async function trading(token,orders=false,portfolio){
     const {TradingDesk}=await import('./trading.js')
     if(!desk)desk=new TradingDesk({
       active:()=>route().page==='trade',repaint:()=>render(),onTradeConfirmed,
+      getStrategyMarket:()=>personal()?{
+        cache,online:state.online&&navigator.onLine!==false,ready:activeQuotes?.task,
+        assets:chainMode()||!state.online?model.assets:[],
+        stocks:stockPermission()?[...new Set(watch.lists.flatMap(list=>list.stock))]:[],
+        get:async url=>JSON.parse(await call('price',url))
+      }:null,
       getAssets:()=>personal()?model.assets:[],getPortfolios:()=>personal()?model.portfolios:[]
     })
   }

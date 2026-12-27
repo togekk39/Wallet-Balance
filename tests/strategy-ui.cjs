@@ -16,8 +16,16 @@ async function run(){
         errors.push(url.hostname)
         return route.abort()
       })
-      let storage=''
+      let storage='',profile,prices
+      const market=[]
       await p.exposeFunction('native',async(op,value)=>{
+        if(op==='read'&&profile)return JSON.stringify(value==='profile'?profile:prices)
+        if(op==='price'){
+          market.push(value)
+          const last_updated_at=prices.entries['USD:solana'].time/1000
+          return JSON.stringify({'jupiter-exchange-solana':{usd:0.425,last_updated_at},
+            'wrapped-btc-wormhole':{usd:92000,last_updated_at}})
+        }
         if(op==='strategies'){
           if(!value)return storage
           storage=value
@@ -30,6 +38,12 @@ async function run(){
         window.Luma={language:()=>JSON.stringify({mode:locale,current:locale}),appearance:()=>'light',
           async post(id,op,key){
             const reply=await window.native(op,key)
+            if(!window.releasePrice&&op==='price'&&key.includes('jupiter-exchange-solana')){
+              await new Promise(resolve=>window.releasePrice=resolve)
+            }
+            if(op==='price'&&key.includes('wrapped-btc-wormhole')){
+              await new Promise(resolve=>window.releaseBtc=resolve)
+            }
             window.receive(id,true,btoa(unescape(encodeURIComponent(reply))))
           }}
       },locale)
@@ -54,6 +68,9 @@ async function run(){
       assert.equal(await status.locator('button,input').count(),0)
       await check('strategy-alerts')
       await click('strategyNew')
+      const usd=p.locator('[data-field="strategy.usd"]')
+      assert.equal(await usd.inputValue(),'')
+      assert.equal(await p.locator('[data-desk=strategyRefresh]').count(),0)
       for(const template of ['week','month','cost','trail','oco','otoco','dca','price','ladder']){
         await select(template)
         await check('strategy-'+template)
@@ -126,7 +143,71 @@ async function run(){
       await check('strategy-archived')
       assert.deepEqual(errors,[])
       assert.deepEqual(requests,[])
+      assert.deepEqual(market,[])
       console.log('PASS',locale,width,'all strategy forms, ladder cap, fixed weekly open, save/delete, partial fill, read-only archive, no network or signing')
+
+      // A personal profile with public USD spots and an approved US watchlist.
+      storage=''
+      const close=Date.parse('2026-11-27T18:00:00Z'),now=close+3600000,asOf=now-10000
+      await p.clock.setFixedTime(new Date(now))
+      profile={raw:'fiat: [TWD, USD]\nsolana:\n  addresses: []\n  tokens: {}\n',currency:'TWD',
+        holdings:{},costs:{},dates:{},rows:[],sync:{},receipts:{},approvals:{},cooldowns:{},
+        online:true,equityApproved:true,equityLive:true,watchlist:{mode:'stock',stock:['stock:NVDA']}}
+      prices={entries:{'USD:solana':{time:asOf,spotChecked:asOf,observedAt:asOf,spotSource:'CoinGecko',series:[[asOf,125.5]]}},
+        stocks:{NVDA:{time:close,price:210.5,previous:199,closed:true,series:[[close,210.5]]}}}
+      await p.reload()
+      await p.locator('nav [data-action=trade]').click()
+      await click('section:strategy')
+      await click('strategyNew')
+      const pair=p.locator('[data-choice="strategy.assetId"]')
+      const side=p.locator('[data-choice="strategy.side"]')
+      const notice=p.locator('#strategyReference')
+      assert.equal(await usd.inputValue(),'125.5')
+      assert.match(await notice.innerText(),/CoinGecko/)
+      await check('strategy-spot')
+      await click('strategyRefresh')
+      await notice.getByText(locale==='zh-TW'?/更新失敗/:/Refresh failed/).waitFor()
+      assert.equal(await usd.inputValue(),'125.5')
+      await fill('amount','50')
+      await fill('pct','5')
+      await click('strategyPreview')
+      await p.getByText('119.225 USD',{exact:true}).waitFor()
+      await click('strategySave')
+      await p.locator('.strategyCard').waitFor()
+      const ref=JSON.parse(storage).entries[0].strategy.conditions.reference
+      assert.deepEqual([ref.usd,ref.source,ref.asOf],['125.5','CoinGecko',asOf])
+      await click('strategyNew')
+      await pair.selectOption({label:'JUP / USDC'})
+      await p.waitForFunction(()=>!!window.releasePrice)
+      assert.equal(await usd.inputValue(),'')
+      await fill('usd','0.4')
+      await p.evaluate(()=>window.releasePrice())
+      await side.selectOption('sell')
+      assert.equal(await usd.inputValue(),'0.4')
+      assert.match(await notice.innerText(),locale==='zh-TW'?/手動輸入/:/Manual entry/)
+      await select('week')
+      assert.equal(await usd.inputValue(),'')
+      await select('spot')
+      await p.waitForFunction(()=>document.querySelector('[data-field="strategy.usd"]').value==='0.425')
+      await pair.selectOption({label:'WBTC / USDC'})
+      await p.waitForFunction(()=>!!window.releaseBtc)
+      await pair.selectOption('stock:NVDA')
+      await p.evaluate(()=>window.releaseBtc())
+      assert.equal(await usd.inputValue(),'210.5')
+      assert.match(await notice.innerText(),locale==='zh-TW'?/最近收盤價/:/Last close/)
+      await fill('pct','5')
+      await p.locator('[data-choice="strategy.direction"]').selectOption('below')
+      assert.equal(await p.locator('#stockTarget').innerText(),'199.975 USD')
+      assert.equal(await p.locator('[data-desk=strategyPreview],[data-desk=strategySave]').count(),0)
+      await check('strategy-close')
+      await select('cost')
+      assert.equal(await usd.inputValue(),'')
+      assert.equal(await pair.locator('option[value^="stock:"]').count(),0)
+      assert.deepEqual(market.map(url=>new URL(url).searchParams.get('ids')),
+        ['solana','jupiter-exchange-solana','jupiter-exchange-solana','wrapped-btc-wormhole'])
+      assert.deepEqual(requests,[])
+      assert.deepEqual(errors,[])
+      console.log('PASS',locale,width,'USD reference, manual override, saved source and timestamp, early close, no stock orders')
       await p.close()
     }
   }finally{await browser.close()}

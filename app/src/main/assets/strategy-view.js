@@ -3,7 +3,7 @@ import {eventLines} from './order-history.js'
 import {esc as e,icon} from './icons.js'
 import {button,note,section,field,select,facts,idCard,main,tokenMark} from './trade-controls.js'
 import {t,units,short} from './trade-core.js'
-import {strategyAssets,compile,modes} from './strategy.js'
+import {strategyAssets,compile,modes,targetPrice} from './strategy.js'
 
 const templates=()=>({
   spot:t('固定漲跌幅','Fixed return'),week:t('本週開盤漲跌幅','From weekly open'),
@@ -38,25 +38,63 @@ const auditText=event=>({
   unverified:t('結果未明','Outcome unknown'),submitted:t('已送出，待核對','Submitted, verify status'),failed:t('失敗','Failed')
 })[event]
 
+function referenceHint(f){
+  const r=f.reference
+  const text=f.pending?t('正在查詢美元價格…','Looking up the USD price…'):
+    r?(r.closed?t('最近收盤價','Last close'):t('現價','Current price'))+' · '+r.source+' · '+time(r.asOf):
+    f.usd?t('手動輸入','Manual entry'):
+    f.canQuote?t('查無可用報價，請重試或手動輸入。','Price unavailable. Retry or enter it manually.'):
+      t('開啟公開行情可自動帶入價格，也可手動輸入。','Enable public quotes to fill the price or enter it manually.')
+  return '<div class="deskInline"><div class="stretch">'+note(text)+'</div>'+
+    (f.canQuote&&!f.pending?button('strategyRefresh',t('重新查價','Refresh price'),'textbtn'):'')+'</div>'+
+    (f.refreshFailed?note(t('更新失敗，已保留原值。','Refresh failed. Kept the existing value.')):'')
+}
+
+function stockTarget(f){
+  if(!f.usd||!f.pct)return '—'
+  const invalid=t('請核對價格與幅度','Check price and magnitude')
+  if(f.pct.startsWith('-'))return invalid
+  try{
+    return targetPrice(f.usd,(f.direction==='below'?'-':'')+f.pct)+' USD'
+  }catch{return invalid}
+}
+
+// Update only the derived fields so an arriving price never interrupts typing.
+export function updateReference(f,fill=false){
+  const hint=document.querySelector('.desk #strategyReference')
+  if(!hint)return
+  if(fill)document.querySelector('.desk [data-field="strategy.usd"]').value=f.usd
+  hint.innerHTML=referenceHint(f)
+  const target=document.querySelector('.desk #stockTarget')
+  if(target)target.textContent=stockTarget(f)
+}
+
 function editor(f){
-  const kind=f.template,base=strategyAssets.find(a=>a.id===f.assetId),input=f.side==='buy'?'USDC':base.symbol
+  const kind=f.template,stock=kind==='spot'&&f.stocks.includes(f.assetId)
+  const base=strategyAssets.find(a=>a.id===f.assetId),input=f.side==='buy'?'USDC':base?.symbol
+  const assets=strategyAssets.map(a=>[a.id,a.symbol+' / USDC'])
+  if(kind==='spot')for(const id of f.stocks)assets.push([id,id.slice(6)+t(' · 美股試算',' · US stock preview')])
   const fixed=['spot','week','month','cost'].includes(kind),ladder=kind==='ladder',dca=kind==='dca'||kind==='dcaBand'
   const entry=(label,key,unit,ph)=>field(label,'strategy.'+key,f[key],unit,ph)
   const choice=(label,key,items)=>select('strategy.'+key,f[key],items,label)
   const grid=html=>'<div class="deskGrid">'+html+'</div>'
   const dir=choice(t('條件','Direction'),'direction',[['below',t('跌至','Below')],['above',t('升至','Above')]])
   const amount=entry(ladder?t('總支付上限','Total cap'):dca?t('全期預存','Total deposit'):t('支付數量','You pay'),'amount',input)
+  const pair=choice(kind==='spot'&&f.stocks.length?t('標的','Asset'):t('交易對','Pair'),'assetId',assets)
   let form=choice(t('策略類型','Template'),'template',Object.entries(templates()))+
-    grid(choice(t('交易對','Pair'),'assetId',strategyAssets.map(a=>[a.id,a.symbol+' / USDC']))+
-      (['cost','oco','otoco'].includes(kind)?facts([[t('方向','Side'),buySell(f.side)]]):
-        choice(t('方向','Side'),'side',['buy','sell'].map(key=>[key,buySell(key)]))))
+    (stock?pair:grid(pair+(['cost','oco','otoco'].includes(kind)?facts([[t('方向','Side'),buySell(f.side)]]):
+        choice(t('方向','Side'),'side',['buy','sell'].map(key=>[key,buySell(key)])))))
   if(fixed){
     const label=kind==='cost'?t('每枚平均成本（自行含入費用）','Average unit cost including fees'):
       f.periodStart?t('本期開盤價','Opening price'):t('設定當下的參考價','Reference price now')
     form+=entry(label,'usd','USD')+
-      note((f.periodStart?utc(f.periodStart)+' · ':'')+
-        t('手動輸入並核對資料。價格固定，不隨市場滾動。','Verify your manual input. This snapshot does not roll.'))+
+      (kind==='spot'?'<div id="strategyReference" role="status">'+referenceHint(f)+'</div>'+
+        note(t('可修改參考價。設定後價格固定，不隨行情變動。','You can edit this price. It stays fixed as the market moves.')):
+        note((f.periodStart?utc(f.periodStart)+' · ':'')+
+          t('手動輸入並核對資料。價格固定，不隨市場滾動。','Verify your manual input. This snapshot does not roll.')))+
       grid(dir+entry(t('幅度（正數）','Magnitude'),'pct','%'))
+    if(stock)return form+section(t('每股試算價','Price per share'),'<output id="stockTarget">'+e(stockTarget(f))+'</output>')+
+      note(t('美股僅供試算，無法建立委託。','US stocks are for calculation only. Orders are unavailable.'))
   }else if(kind==='trail'){
     form+=entry(t('追蹤距離（50–9000）','Trail (50–9000)'),'trail','bps')+
       note(f.side==='buy'?t('從建單後的最低價反彈時買入。','Buy a rebound from the low since creation.'):
@@ -96,9 +134,9 @@ export function strategySummary(s){
   const r=s.conditions.reference,amount=n=>units(n,asset.d)+' '+asset.symbol
   return [[titleOf(s),buySell(form.side)+' '+form.base.symbol+' / USDC'],
     [t('執行方式','Execution'),plan.mode===modes.C?t('固定換算 → Jupiter','Fixed → Jupiter'):t('Jupiter 原生','Jupiter native')],
-    ...(r?[[t('手動基準','Manual reference'),r.usd+' USD · '+(s.conditions.kind==='dcaBand'?
+    ...(r?[[r.source==='manual'?t('手動基準','Manual reference'):r.source+' · '+t('固定基準','Fixed reference'),r.usd+' USD · '+(s.conditions.kind==='dcaBand'?
       [s.conditions.min,s.conditions.max].map(v=>v?v+'%':'—').join(' / '):s.conditions.pct+'%')],
-      [t('基準時間','As of'),utc(r.asOf)]]:[]),
+      [t('基準時間','As of'),r.source==='manual'?utc(r.asOf):time(r.asOf)]]:[]),
     [t('合計預存 / 上限','Deposit / cap'),amount(plan.total)+' / '+amount(s.budget.total)],
     [form.mode==='dca'?t('最晚建單時間','Submit by'):t('到期時間','Expires'),time(s.expiresAt)]]
 }

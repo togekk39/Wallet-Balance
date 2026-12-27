@@ -24,11 +24,12 @@ const receiptStatus=r=>r.updated?t('已修改委託','Order updated'):r.failed?t
   r.unverified?t('存款已確認，排程待核對','Deposit confirmed, check schedule'):t('已確認','Confirmed')
 
 export class TradingDesk {
-  constructor({active,repaint,getAssets,getPortfolios=()=>[],onTradeConfirmed,api=apiBridge(call)}){
+  constructor({active,repaint,getAssets,getPortfolios=()=>[],getStrategyMarket=()=>null,onTradeConfirmed,api=apiBridge(call)}){
     this.active=active
     this.repaint=repaint
     this.getAssets=getAssets
     this.getPortfolios=getPortfolios
+    this.getStrategyMarket=getStrategyMarket
     this.onTradeConfirmed=onTradeConfirmed
     this.api=jupiterLimits(api)
     this.options={}
