@@ -122,6 +122,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed=true;
+        if (web!=null) web.evaluateJavascript("window.onStrategyVisibility?.(true)",null);
         checkQuoteReturn(hasWindowFocus());
     }
     @Override public void onWindowFocusChanged(boolean focused) {
@@ -130,6 +131,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onPause() {
         resumed=false;
+        if (web!=null) web.evaluateJavascript("window.onStrategyVisibility?.(false)",null);
         checkQuoteReturn(false);
         super.onPause();
     }
@@ -690,6 +692,7 @@ public final class MainActivity extends Activity {
                             if (!pricesAllowed || marketGrant==Markets.Grant.NONE || !value.isEmpty()) throw new IOException();
                             out=vault.read(op);
                             break;
+                        case "strategies": out=vault.strategies(value); break;
                         case "baskets":
                             if (value.length()>32768) throw new IOException();
                             vault.write(op,value);

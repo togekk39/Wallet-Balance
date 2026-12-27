@@ -48,7 +48,8 @@ export class WalletAdapter {
       return result
     }catch(e){
       if(['timeout','changed','unsupported'].includes(e.code||e.message))this.listeners.get('disconnect')?.()
-      throw Error(walletError(e))
+      const rejected=[4001,5000,5001,5002,5003,'rejected','cancel'].includes(e.code||e.message)
+      throw Object.assign(Error(walletError(e)),{rejected})
     }finally{clearTimeout(timer);this.cancelRequest=null}
   }
 }

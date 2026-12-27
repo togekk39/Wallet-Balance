@@ -20,6 +20,8 @@ public class TradingTest {
         assert !new JSONObject(Trading.configuration(restored)).getBoolean("hasKey");
         deny(()->Trading.configure(saved,"{\"key\":\"bad header\"}"));
         assert new Trading.Failure(429,"7").retryAfterMs==7000;
+        deny(()->Trading.request(new JSONObject().put("service","jup").put("path","/trigger/v2/auth/challenge")
+            .put("body","{}").toString(),""));
         String[] get={"/tokens/v2/search?query=SOL","/swap/v2/order?inputMint=SOL&amount=100",
             "/trigger/v1/getTriggerOrders?user=123","/trigger/v2/vault","/trigger/v2/vault/register",
             "/trigger/v2/orders/history/dca?state=past","/trigger/v2/orders/history?state=active",

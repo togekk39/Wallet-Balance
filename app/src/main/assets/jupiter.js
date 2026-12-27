@@ -28,10 +28,11 @@ export async function mintInfo(api,mint){
   const parsed=result?.data?.parsed
   check(tokenPrograms.includes(result?.owner)&&parsed?.type==='mint'&&parsed.info?.isInitialized===true)
   const d=integer(parsed.info.decimals,0,18)
+  const restricted=parsed.info.extensions?.some(e=>['transferHook','transferFeeConfig'].includes(e.extension))
   const state=parsed.info.extensions?.find(e=>e.extension==='scaledUiAmountConfig')?.state
-  if(!state)return {d}
+  if(!state)return restricted?{d,restricted:true}:{d}
   const multiplier=String(Number(state.newMultiplierEffectiveTimestamp)*1000<=Date.now()?state.newMultiplier:state.multiplier)
-  return {d,multiplier:raw(multiplier,18)}
+  return {d,multiplier:raw(multiplier,18),...(restricted?{restricted:true}:{})}
 }
 export async function solBalance(api,owner,asset){
   if(asset.id===SOL_MINT){
@@ -73,7 +74,9 @@ function verifyQuote(r,x,owner){
 export async function solStatus(api,id){
   check(typeof id==='string'&&id.length<=88&&base58.decode(id).length===64)
   const [status]=await rpc(api,'getSignatureStatuses',[[id],{searchTransactionHistory:true}])
-  if(!['confirmed','finalized'].includes(status?.confirmationStatus))return {pending:true}
+  if(!['confirmed','finalized'].includes(status?.confirmationStatus)||
+    !(status.err===null||typeof status.err==='string'&&status.err.length>0||
+      status.err&&typeof status.err==='object'&&!Array.isArray(status.err)&&Object.keys(status.err).length))return {pending:true}
   return {pending:false,failed:status.err!==null,slot:status.slot,finalized:status.confirmationStatus==='finalized'}
 }
 export function swapDeadline(expireAt,now=Date.now()){
@@ -118,7 +121,10 @@ export function triggerTerms(x,form,now=Date.now()){
   }else{
     check(x.mode==='trigger'&&['single','oco','otoco','trail'].includes(form.variant))
     const type=form.variant==='trail'?'single':form.variant
-    Object.assign(body,{orderType:type,triggerMint:x.base.id,expiresAt:now+integer(form.days,1,365)*86400000})
+    const expiresAt=form.expiresAt??(now+integer(form.days,1,365)*86400000)
+    check(Number.isSafeInteger(expiresAt)&&expiresAt>now&&expiresAt<=now+365*86400000,
+      t('委託已過期或超出有效期限。','Order expired or outside the allowed term.'))
+    Object.assign(body,{orderType:type,triggerMint:x.base.id,expiresAt})
     if(type!=='oco'){
       const trailing=form.variant==='trail'
       body.triggerCondition=trailing?(x.buy?'above':'below'):form.condition
@@ -342,7 +348,9 @@ export async function signSolana(wallet,transaction,terms){
   const tx=getTransactionDecoder().decode(base64.decode(transaction))
   await inspectSolana(tx,wallet.account,terms)
   const message=tx.messageBytes
+  terms?.guard?.()
   wallet.valid()
+  terms?.onRequest?.()
   const reply=await (wallet.signTransaction?wallet.signTransaction(transaction):wallet.request('solana_signTransaction',{transaction}))
   wallet.valid()
   let sig
@@ -353,6 +361,11 @@ export async function signSolana(wallet,transaction,terms){
   }else sig=base58.decode(reply.signature)
   check(sig?.length===64&&ed25519.verify(sig,message,base58.decode(wallet.account)))
   return base64.encode(getTransactionEncoder().encode({...tx,signatures:{...tx.signatures,[wallet.account]:sig}}))
+}
+
+export function checkDcaCapacity(page){
+  check(!page.more&&page.orders.length<10&&(page.total??page.orders.length)<10,
+    t('每個錢包最多 10 張進行中的 DCA 委託，請先核對現有委託。','A wallet can have up to 10 active DCA orders. Check existing orders first.'))
 }
 
 export class Jupiter {
@@ -385,19 +398,30 @@ export class Jupiter {
     this.auth=null
     if(token)this.api('jup',v2+'/auth/logout',{refreshToken:token}).catch(()=>{})
   }
-  async authorized(path,body,patch=false){
+  async authorized(path,body,patch=false,guard){
     this.wallet.valid()
     check(this.auth,t('請先簽署 Jupiter 登入訊息。','Sign the Jupiter login message first.'))
+    const refresh=async()=>{
+      const previous=this.auth
+      const auth=await this.api('jup',v2+'/auth/refresh',{refreshToken:previous.refreshToken},undefined,false,guard)
+      this.wallet.valid()
+      check(this.auth===previous)
+      this.setAuth(auth)
+    }
     try{
-      if(Date.parse(this.auth.expiresAt)<Date.now()+60000){
-        const auth=await this.api('jup',v2+'/auth/refresh',{refreshToken:this.auth.refreshToken})
-        this.wallet.valid()
-        this.setAuth(auth)
+      const due=Date.parse(this.auth.expiresAt)<Date.now()+60000
+      if(due)await refresh()
+      const read=()=>this.api('jup',v2+path,body,this.auth.accessToken,patch,guard)
+      try{return await read()}
+      catch(e){
+        // Only history reads may be repeated. Even vault/register has a side effect.
+        if(due||e.status!==401||body!==undefined||patch||!path.startsWith('/orders/history'))throw e
+        await refresh()
+        return await read()
       }
-      return await this.api('jup',v2+path,body,this.auth.accessToken,patch)
     }catch(e){if(e.status===401)this.logout();throw e}
   }
-  async prepare(x,form){
+  async prepare(x,form,guard){
     const owner=this.wallet.account,api=this.api
     this.wallet.valid()
     const lines=[]
@@ -423,16 +447,19 @@ export class Jupiter {
     }else{
       const {body,lines:conditions}=triggerTerms(x,form)
       const dca=x.mode==='dca'
+      check(!x.input.restricted&&!x.output.restricted,
+        t('此代幣的轉帳擴充功能未核實可用於 Trigger。','Token transfer extensions are not verified for Trigger.'))
+      if(dca&&!guard)checkDcaCapacity(await this.list('dca',false))
       let vault
-      try{vault=await this.authorized('/vault')}
+      try{vault=await this.authorized('/vault',undefined,false,guard)}
       catch(e){
         if(e.status!==404)throw e
-        vault=await this.authorized('/vault/register')
+        vault=await this.authorized('/vault/register',undefined,false,guard)
       }
       check(vault.userPubkey===owner&&solKey(vault.vaultPubkey))
       terms.vault=vault.vaultPubkey
       r=await this.authorized('/deposit/craft',{inputMint:x.input.id,outputMint:x.output.id,userAddress:owner,
-        amount:body.inputAmount,...(dca?{orderType:'dca'}:{orderType:'price',orderSubType:body.orderType})})
+        amount:body.inputAmount,...(dca?{orderType:'dca'}:{orderType:'price',orderSubType:body.orderType})},false,guard)
       check(r.receiverAddress===terms.vault&&r.mint===x.input.id&&String(r.amount)===body.inputAmount&&r.tokenDecimals===x.input.d)
       check(solKey(r.inputTokenAccount)&&r.inputTokenAccount!==owner)
       terms.deposit=r.inputTokenAccount
@@ -444,9 +471,9 @@ export class Jupiter {
       lines.push([t('訂單存款帳戶','Order deposit account'),terms.deposit])
       if(terms.takeProfit)lines.push([t('停利停損帳戶','TP / SL account'),terms.takeProfit])
       execute=depositSignedTx=>this.authorized('/orders/'+(dca?'dca':'price'),{...body,userPubkey:owner,
-        depositRequestId:r.requestId,depositSignedTx})
+        depositRequestId:r.requestId,depositSignedTx},false,guard)
     }
-    return this.signingPlan(r,terms,lines,execute)
+    return this.signingPlan(r,{...terms,guard},lines,execute)
   }
   async signingPlan(r,terms,lines,execute){
     const wallet=this.wallet
@@ -461,35 +488,53 @@ export class Jupiter {
     const quotedRent=market&&(!r.rentFeePayer||r.rentFeePayer===owner)?BigInt(integer(r.rentFeeLamports??0,0,20000000)):0n
     const rentAccount=quotedRent>0n&&terms.x.output.id!==SOL_MINT?
       await outputRentAccount(tx,owner,slot,terms.x.output.id):undefined
+    terms.guard?.()
     const [fee,preview]=await Promise.all([readFee(),rentAccount&&simulate()])
     check(Number.isSafeInteger(fee)&&fee>=0,t('區塊已過期或無法核對費用。','Expired blockhash or fee unavailable.'))
     const effects=sim=>checkSwapEffects(sim,owner,slot,terms.x,terms.minimum,fee,quotedRent,rentAccount)
     const rent=rentAccount?effects(preview):quotedRent
     if(rent)lines.push([t('帳戶租金上限','Maximum account rent'),units(rent,9)+' SOL'])
     lines.push([t('本帳戶網路費（另計租金）','Your network fee, excl. rent'),units(slot===0?fee:0,9)+' SOL'])
-    const till=market?swapDeadline(r.expireAt):Date.now()+60000
+    const till=market?swapDeadline(r.expireAt):Math.min(Date.now()+60000,terms.guard?.deadline??Infinity)
     const snapshot=()=>JSON.stringify([r.inputMint,r.outputMint,r.inAmount,r.outAmount,r.otherAmountThreshold,
       r.slippageBps,r.rentFeeLamports,r.rentFeePayer,r.lastValidBlockHeight,r.expireAt,terms.x?.bps])
     const expected=snapshot()
-    let used=false
-    return {lines,till,minimum:terms.minimum,async send(){
+    let used=false,requested=false
+    const checkCapacity=async()=>checkDcaCapacity(await this.list('dca',false,1,terms.guard))
+    return {lines,till,minimum:terms.minimum,walletRequested:()=>requested,async send(){
       check(!used)
       used=true
       wallet.valid()
       expired(till)
       check(wallet.account===owner&&(!wallet.chain||wallet.chain===SOL)&&r.transaction===transaction&&requestId===r.requestId)
+      if(terms.x?.mode==='dca'){
+        await checkCapacity()
+        terms.guard?.()
+        wallet.valid()
+        expired(till)
+      }
       const costs=readFee()
       if(market){
         const [current,sim]=await Promise.all([costs,simulate()])
         check(current===fee,t('網路費已變更，請重新預覽。','Network fee changed. Preview again.'))
         check(expected===snapshot()&&verifyQuote(r,terms.x,owner).min===terms.minimum)
         check(effects(sim)===rent,t('帳戶租金已變更，請重新預覽。','Account rent changed. Preview again.'))
-      }else check(await costs===fee)
+      }else if(await costs!==fee){
+        throw Object.assign(Error(t('網路費已變更，請重新預覽。','Network fee changed. Preview again.')),{feeChanged:true})
+      }
       wallet.valid()
       expired(till)
-      const signed=await signSolana(wallet,transaction,terms)
+      terms.guard?.()
+      const signed=await signSolana(wallet,transaction,{...terms,onRequest:()=>{requested=true}})
+      // Persist only the public transaction ID, never the signed wire. A crash
+      // after dispatch can then be reconciled against a finalized deposit.
+      if(terms.guard?.recordSigned){
+        const first=Object.values(getTransactionDecoder().decode(base64.decode(signed)).signatures)[0]
+        if(first)await terms.guard.recordSigned(base58.encode(first))
+      }
       wallet.valid()
       expired(till)
+      terms.guard?.()
       let res
       try{res=await execute(signed)}
       catch(e){
@@ -503,18 +548,19 @@ export class Jupiter {
       return {id:res.txSignature,order:res.id,pending:res.depositConfirmed!==true,chain:SOL,slot:res.slot}
     }}
   }
-  async list(kind,past,page=1){
+  async list(kind,past,page=1,guard){
     const user=this.wallet.account
     this.wallet.valid()
     const dcaV1=kind==='recurring',legacy=kind==='limit'||dcaV1
     const r=dcaV1?await this.api('jup',recurring+'/getRecurringOrders?'+params({user,orderStatus:past?'history':'active',page,recurringType:'time',includeFailedTx:false})):legacy?await this.api('jup',v1+'/getTriggerOrders?'+params({user,orderStatus:past?'history':'active',page})):
-      await this.authorized('/orders/history'+(kind==='dca'?'/dca':'')+'?'+params({state:past?'past':'active',limit:20,offset:(page-1)*20}))
+      await this.authorized('/orders/history'+(kind==='dca'?'/dca':'')+'?'+params({state:past?'past':'active',limit:20,offset:(page-1)*20}),undefined,false,guard)
     if(dcaV1)r.orders=r.time
     check(Array.isArray(r.orders)&&(!legacy||r.user===user))
     const orders=r.orders.map(o=>{
       const id=legacy?o.orderKey:o.id
       check(o.userPubkey===user&&solKey(o.inputMint)&&solKey(o.outputMint)&&(legacy?solKey(id):uuid(id)))
-      const state=o.orderState||o.state||o.status||(past?'closed':'active')
+      const state=legacy?(o.orderState||o.state||o.status||(past?'closed':'active')):
+        (kind==='trigger'?o.orderState:o.state)||'unknown'
       if(dcaV1){
         const left=BigInt(o.rawInDeposited)-BigInt(o.rawInUsed)-BigInt(o.rawInWithdrawn)
         check(left>=0n)
@@ -522,7 +568,9 @@ export class Jupiter {
       }
       return {...o,id,kind,state,canCancel:!past&&(legacy||['open','pending_withdraw','ready_to_cancel','active','withdrawing'].includes(state))}
     })
-    return {orders,more:legacy?r.totalPages>page:r.pagination?.total>page*20}
+    const total=legacy?undefined:r.pagination?.total
+    if(total!==undefined)check(Number.isSafeInteger(total)&&total>=orders.length)
+    return {orders,total,more:legacy?r.totalPages>page:total>page*20}
   }
   updatePlan(order,fields){
     const {id,orderType}=order

@@ -197,6 +197,7 @@ test('V2 craft matches the authenticated vault. Submit signed DCA only on send()
   const api=async(service,path,b,token)=>{
     if(service==='solana')return {id:1,result:{value:5000}}
     assert.equal(token,auth.accessToken)
+    if(path.startsWith('/trigger/v2/orders/history/dca?'))return {orders:[],pagination:{total:0}}
     if(path==='/trigger/v2/vault')return {userPubkey:owner,vaultPubkey:mints[3].id}
     if(path==='/trigger/v2/deposit/craft'){
       assert.equal(b.orderType,'dca')
@@ -406,4 +407,53 @@ test('pending receipt lookup is read-only and verifies the transaction ID',async
     return {result:{value:[{confirmationStatus:'confirmed',err:{InstructionError:1}}]},id:1}
   },id)
   assert(!result.pending&&result.failed)
+})
+
+test('Trigger requires a configured personal API key before a login continuation',async()=>{
+  globalThis.window??={}
+  const {TradingDesk}=await import('../app/src/main/assets/trading.js')
+  const desk={config:{hasKey:false},wallet:{methods:['solana_signMessage']},jup:{auth:{}}}
+  assert.throws(()=>TradingDesk.prototype.auth.call(desk,denied),/API key/)
+  desk.config.hasKey=true
+  assert.equal(TradingDesk.prototype.auth.call(desk,()=>42),42)
+})
+test('Trigger mint checks flag transfer hooks and transfer fees independently of scaled amounts',async()=>{
+  for(const extension of ['transferFeeConfig','transferHook']){
+    const info=await mintInfo(async()=>({id:1,result:{value:{owner:'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',
+      data:{parsed:{type:'mint',info:{isInitialized:true,decimals:6,extensions:[{extension}]}}}}}}),mints[1].id)
+    assert.equal(info.restricted,true)
+    const x=ticket({...sol,mode:'dca'})
+    await assert.rejects(new Jupiter(denied,signWallet).prepare({...x,input:{...x.input,...info}},{count:'5',interval:'60'}),/Trigger/)
+  }
+})
+test('DCA checks the whole wallet at review and again before signing. A fee change is provably unsigned',async()=>{
+  const transaction=await depositTx(100000000n)
+  for(const scenario of ['already-full','became-full','fee','ok']){
+    let lookups=0,fees=0,posts=0,requests=0
+    const j=new Jupiter(async(service,path)=>{
+      if(service==='solana')return {id:1,result:{value:++fees===2&&scenario==='fee'?6000:5000}}
+      if(path.startsWith('/trigger/v2/orders/history/dca?')){
+        lookups++
+        const total=scenario==='already-full'||scenario==='became-full'&&lookups===2?10:9
+        return {orders:[],pagination:{total}}
+      }
+      if(path==='/trigger/v2/vault')return {userPubkey:owner,vaultPubkey:mints[3].id}
+      if(path==='/trigger/v2/deposit/craft')return {transaction,inputTokenAccount:depositAccount,requestId:id,
+        tokenDecimals:6,amount:'100000000',mint:sol.quote.id,receiverAddress:mints[3].id}
+      assert.equal(path,'/trigger/v2/orders/dca')
+      posts++
+      return {id,txSignature:'local'}
+    },{...signWallet,request:(...args)=>{requests++;return signWallet.request(...args)}})
+    j.auth=auth
+    const review=()=>j.prepare(ticket({...sol,mode:'dca'}),{count:'5',interval:'60'})
+    if(scenario==='already-full')await assert.rejects(review(),/10/)
+    else{
+      const plan=await review()
+      if(scenario==='ok')await plan.send()
+      else await assert.rejects(plan.send(),scenario==='fee'?e=>e.feeChanged===true:/10/)
+      assert.equal(plan.walletRequested(),scenario==='ok')
+    }
+    assert.equal(requests,scenario==='ok'?1:0)
+    assert.equal(posts,requests)
+  }
 })
