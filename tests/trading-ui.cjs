@@ -139,6 +139,7 @@ osmosis:
       if(route==='/trigger/v2/auth/challenge')return {type:'message',challenge:'Sign this message to authenticate with Jupiter that you are the owner of '+owner+'.\n\nThis challenge expires at '+new Date(Date.now()+120000).toISOString()+' with the nonce of '+id+'.'}
       if(route==='/trigger/v2/auth/verify')return {accessToken:'example-jupiter-access-token',refreshToken:'refresh',expiresAt:new Date(Date.now()+120000).toISOString()}
       if(route==='/trigger/v2/auth/logout')return {}
+      if(route.startsWith('/trigger/v2/orders/history/dca?'))return {orders:[],pagination:{total:0}}
       if(route==='/trigger/v2/vault')return {userPubkey:owner,vaultPubkey:mints[2].id}
       if(testingStrategy&&route==='/trigger/v2/deposit/craft'){
         assert.equal(b.orderType,'price')
@@ -274,7 +275,7 @@ osmosis:
         return JSON.stringify({...grant,transaction:base64.encode(bytes)})
       }
       if(op==='mwaClear'){clears++;pending?.();pending=null;return ''}
-      if(op==='tradeConfig'){if(value)assert(!('project' in JSON.parse(value)));return JSON.stringify({hasKey:false})}
+      if(op==='tradeConfig'){if(value)assert(!('project' in JSON.parse(value)));return JSON.stringify({hasKey:true})}
       if(op==='tradeRequest')return JSON.stringify(mock(JSON.parse(value)))
       return ''
     })

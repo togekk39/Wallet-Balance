@@ -4,7 +4,7 @@ import {mints,SOL} from '../app/src/main/assets/trade-core.js'
 import {Jupiter} from '../app/src/main/assets/jupiter.js'
 import {createStrategy,compile,targetPrice,evaluate,modes,periodAt} from '../app/src/main/assets/strategy.js'
 import {StrategyStore,decodeStore,newEntry,ForegroundCoordinator,providerState,reconcile} from '../app/src/main/assets/strategy-store.js'
-import {riskGuard,prepareStrategy} from '../app/src/main/assets/strategy-execution.js'
+import {riskGuard,prepareStrategy,syncOrders} from '../app/src/main/assets/strategy-execution.js'
 
 const now=Date.parse('2026-01-02T08:40:22Z'),walletId=mints[3].id
 const draft={assetId:mints[0].id,side:'buy',amount:'60',template:'spot',pct:'5',direction:'below',
@@ -181,7 +181,7 @@ test('encrypted store contract is strict and stale pages cannot overwrite an app
   assert.throws(()=>decodeStore('{"version":99}'))
 })
 test('review rechecks route, refuses concurrent writes, handles rejection, and persists timeout before restart',async()=>{
-  for(const outcome of ['reject','timeout','route','offline','conflict','success']){
+  for(const outcome of ['reject','fee','timeout','route','offline','conflict','success']){
     const store=simulatedStore(),at=Date.now()
     const s=createStrategy(draft,at,'strategy',walletId)
     await store.change(await store.read(),rows=>rows.push(newEntry(s,at)))
@@ -203,7 +203,8 @@ test('review rechecks route, refuses concurrent writes, handles rejection, and p
     const wallet={account:walletId,chain:SOL,valid(){}}
     const desk={api,wallet,sol:true,section:'strategy',active:()=>true,f:{},jup:{list:async()=>({orders:[]})},
       review(plan){this.plan=plan},
-      prepareOrder:async()=>[{lines:[],send:async()=>{
+      prepareOrder:async()=>[{lines:[],walletRequested:()=>outcome!=='fee',send:async()=>{
+        if(outcome==='fee')throw Object.assign(Error('fee'),{feeChanged:true})
         sends++
         assert.equal((await store.read()).entries[0].legs[0].state,'submitting')
         if(outcome==='reject')throw Object.assign(Error(),{rejected:true})
@@ -218,11 +219,132 @@ test('review rechecks route, refuses concurrent writes, handles rejection, and p
     else await assert.rejects(desk.plan.send())
     assert.equal(quotes,2)
     const [saved]=(await store.read()).entries
-    assert.equal(sends,['route','offline','conflict'].includes(outcome)?0:1)
+    assert.equal(sends,['route','offline','conflict','fee'].includes(outcome)?0:1)
+    if(outcome==='fee'){
+      assert.equal(saved.audit.at(-1).event,'fee_changed')
+      assert.equal(saved.audit.at(-2).quote.minimum,'499000')
+      await prepareStrategy(c,s.id,()=>{})
+    }
     if(['success','timeout'].includes(outcome)){
       assert.equal(saved.legs[0].state,outcome==='success'?'pending':'unverified')
       await assert.rejects(prepareStrategy(c,s.id,()=>{}))
       assert.equal(sends,1)
     }else assert.equal(saved.legs.length,0)
+  }
+})
+
+const providerId='e058f302-8f27-4fdf-843b-be26edc94f16'
+const step={...body('ladder'),id:providerId,userPubkey:walletId,kind:'trigger',state:'open',orderState:'open',
+  initialInputAmount:'25000000',remainingInputAmount:'25000000'}
+const ladderEntry=()=>({...newEntry(make('ladder'),now),legs:[{orderId:providerId,approvedAt:now,tx:null,state:'pending'}]})
+test('each preceding ladder order must agree with approved input, pair, trigger and limits',()=>{
+  const ctx={now,balance:35000000n,foreground:true,consent:true,index:1,walletId,
+    quote:{input:step.inputMint,output:step.outputMint,amount:35000000n,min:1n,asOf:now,bps:50}}
+  for(const patch of [{},{remainingInputAmount:'5000000'},{orderState:'filled',remainingInputAmount:'0'}]){
+    const entry=ladderEntry()
+    reconcile(entry,[{...step,...patch}],now)
+    assert.equal(riskGuard(entry,ctx).body.inputAmount,'35000000')
+  }
+  for(const patch of [{initialInputAmount:'40000000'},{orderState:'filled'},{orderState:['open']},{initialInputAmount:undefined},{remainingInputAmount:'25000001'},
+    {inputAmountInitial:'40000000'},{triggerPriceUsd:125},{triggerMint:mints[3].id},{triggerCondition:'above'},
+    {slippageBps:60},{orderType:'otoco'},{trailingBps:100},{expiresAt:now},{userPubkey:mints[2].id},
+    {inputMint:mints[0].id},{state:undefined,orderState:undefined}]){
+    const entry=ladderEntry()
+    reconcile(entry,[{...step,...patch}],now)
+    assert.throws(()=>riskGuard(entry,ctx))
+  }
+  const entry=ladderEntry()
+  reconcile(entry,[step,step],now)
+  assert.throws(()=>riskGuard(entry,ctx))
+})
+
+test('status refresh pages through history and persists only validated lifecycle evidence',async()=>{
+  const store=simulatedStore(),entry=ladderEntry(),seen=[]
+  const jup={list:async(kind,past,page)=>{
+    seen.push([kind,past,page])
+    return !past||page===1?{orders:[],more:past}:{orders:[{...step,orderState:'executing',
+      rawState:'partial_fill_success',remainingInputAmount:'12000000',
+      events:[{type:'fill',state:'success',timestamp:now,arbitrary:'untrusted'},{type:'raw',state:'pending',timestamp:now}]}]}
+  }}
+  await syncOrders({jup},entry,()=>{})
+  assert.deepEqual(seen,[['trigger',false,1],['trigger',true,1],['trigger',true,2]])
+  assert.equal(entry.legs[0].state,'partial')
+  assert.equal(entry.legs[0].detail.events.length,1)
+  const data=await store.change(await store.read(),rows=>rows.push(entry))
+  assert(!JSON.stringify(data).includes('untrusted'))
+  await assert.rejects(store.change(data,rows=>{rows[0].legs[0].detail.events[0].token='extra'}))
+})
+
+test('manual recovery needs finality and one matching successful deposit. Missing evidence never retries',async()=>{
+  const {base58}=await import('../app/src/main/assets/vendor/protocol.js')
+  const tx=base58.encode(new Uint8Array(64).fill(5))
+  for(const scenario of ['ok','no-match','wrong-mint','wrong-amount','pending','duplicate','failed','missing-err']){
+    const entry=ladderEntry()
+    Object.assign(entry.legs[0],{orderId:null,tx,state:'unverified'})
+    const row={...step,events:[{type:'deposit',state:'success',txSignature:tx,timestamp:now}]}
+    if(scenario==='wrong-mint')row.outputMint=mints[3].id
+    if(scenario==='wrong-amount')row.initialInputAmount='55000000'
+    const rows=['no-match','failed'].includes(scenario)?[]:scenario==='duplicate'?[row,{...row,id:crypto.randomUUID()}]:[row]
+    const status={confirmationStatus:scenario==='pending'?'confirmed':'finalized',slot:403,err:scenario==='failed'?'BlockhashNotFound':null}
+    if(scenario==='missing-err')delete status.err
+    let checks=0
+    const desk={jup:{list:async(_,past)=>({orders:past?[]:rows})},api:async(service,path,b)=>{
+      checks++
+      assert.equal(b.method,'getSignatureStatuses')
+      assert.deepEqual(b.params[0],[tx])
+      return {id:1,result:{value:[status]}}
+    }}
+    await syncOrders(desk,entry,()=>{})
+    assert.equal(checks,0)
+    assert.equal(entry.legs[0].orderId,null)
+    await syncOrders(desk,entry,()=>{},true)
+    assert.equal(checks,1)
+    if(scenario==='ok')assert.equal(entry.legs[0].orderId,providerId)
+    else if(scenario==='failed')assert.equal(entry.legs.length,0)
+    else assert.equal(entry.legs[0].orderId,null)
+  }
+})
+
+test('provider state covers the V2 price and DCA lifecycle without confusing cancellation and refund',()=>{
+  const prices={pending:['pending_deposit','depositing'],open:['open'],filled:['fill_success'],
+    executing:['ready_execute','ready_expire','executing','execute_success','execute_failed','ready_withdraw_output','withdrawing'],
+    pending_withdraw:['ready_to_cancel'],cancelled:['cancelled','oco_cancelled'],expired:['expired'],
+    failed:['deposit_failed','withdraw_failed','fill_failed']}
+  for(const [orderState,raw] of Object.entries(prices))
+    for(const rawState of raw)assert.equal(providerState({orderState,rawState}),orderState)
+  assert.equal(providerState({orderState:'executing',rawState:'partial_fill_success'}),'partial')
+  const dca={depositing:'pending',deposit_failed:'failed',active:'active',executing:'executing',withdrawing:'withdrawing',
+    completed:'filled',cancelled:'cancelled'}
+  for(const [state,expected] of Object.entries(dca))assert.equal(providerState({kind:'dca',state}),expected)
+  assert.equal(providerState({kind:'trigger'}),'unknown')
+})
+
+test('slow balance and an expired quote both stop before a wallet request',async t=>{
+  let clock=now
+  t.mock.method(Date,'now',()=>clock)
+  for(const slow of [true,false]){
+    clock=now
+    const store=simulatedStore()
+    await store.change(await store.read(),rows=>rows.push(newEntry(make(),now)))
+    let quotes=0,signs=0
+    const desk={wallet:{account:walletId,chain:SOL,valid(){}},section:'strategy',sol:true,active:()=>true,
+      jup:{list:async()=>({orders:[]})},review(plan){this.plan=plan},
+      api:async(service,path,b)=>{
+        if(service==='jup'){
+          quotes++
+          return {inputMint:step.inputMint,outputMint:step.outputMint,swapMode:'ExactIn',inAmount:'60000000',
+            outAmount:'500000',otherAmountThreshold:'499000',slippageBps:50,expireAt:now+(slow?60000:1500)}
+        }
+        if(b.method==='getAccountInfo')return {id:1,result:{value:{owner:'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+          data:{parsed:{type:'mint',info:{decimals:6,isInitialized:true}}}}}}
+        if(quotes===1){await new Promise(resolve=>setImmediate(resolve));clock+=slow?21000:2000}
+        return {id:1,result:{value:[{account:{data:{parsed:{info:{owner:walletId,mint:step.inputMint,
+          state:'initialized',tokenAmount:{decimals:6,amount:'60000000'}}}}}}]}}
+      }}
+    desk.prepareOrder=async()=>[{lines:[],send(){signs++}},desk.wallet,'quote']
+    await prepareStrategy({store,desk,foreground:new ForegroundCoordinator(),summary:()=>[]},'strategy',()=>{})
+    await assert.rejects(desk.plan.send())
+    assert.equal(signs,0)
+    assert.equal((await store.read()).entries[0].legs.length,0)
   }
 })

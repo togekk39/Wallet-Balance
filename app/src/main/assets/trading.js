@@ -327,6 +327,8 @@ export class TradingDesk {
     finally{this.task='';this.paint(true)}
   }
   auth(continuation){
+    check(this.config.hasKey===true,t('Trigger V2 需要 Jupiter API key。請先中斷錢包，再至進階設定加入個人金鑰。',
+      'Trigger V2 requires a Jupiter API key. Disconnect the wallet and add your key in Advanced settings.'))
     check(this.wallet?.methods.includes('solana_signMessage'),t('錢包不支援登入訊息，可改用市價或固定限價。','No message signing. Market and fixed limits remain available.'))
     if(this.jup.auth)return continuation()
     this.resume=continuation

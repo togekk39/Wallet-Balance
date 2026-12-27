@@ -58,7 +58,7 @@
 .deskFacts>div{display:flex;padding:10px 0;gap:16px}
 .deskFacts>div+div{border-top:1px solid var(--line)}
 .deskFacts dt{color:var(--secondary);flex:none;max-width:50%}
-.deskFacts dd{font-weight:600;text-align:right;margin:0;min-width:0}
+.deskFacts dd{font-weight:600;text-align:right;margin:0;min-width:0;overflow-wrap:anywhere}
 .deskReview{font-size:22px;font-weight:700;margin:10px 0 12px}
 #deskExpiry{font-size:13px;font-weight:600;color:var(--blue);font-variant-numeric:tabular-nums}
 .desk .primary:disabled{opacity:.45}

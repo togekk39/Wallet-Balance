@@ -1,16 +1,18 @@
 import {check,solKey,t} from './trade-core.js'
 import {compile,shape,timestamp} from './strategy.js'
 import {emptyAnalysis,validateCache} from './strategy-alerts.js'
+import {legStates,orderDetail,providerState,validDetail,matchesStep,signature} from './order-history.js'
 
-const states=['submitting','unverified','pending','open','active','partial','filled','cancelled','expired',
-  'pending_withdraw','withdrawing','failed','unknown']
+export {providerState}
 const uuid=s=>typeof s==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(s)
-const events=['saved','paused','resumed','checked','approved','rejected','unverified','submitted','failed']
+const events=['saved','paused','resumed','checked','approved','rejected','unverified','submitted','failed','preflight_failed','recovered','chain_failed','changed','fee_changed','archived']
 const conflict=()=>t('紀錄已變更或無法安全儲存。請重新整理並查詢委託。','Record changed or unavailable. Reload and check orders.')
 
-export function log(entry,event,at,index=entry.legs.length){
+export function log(entry,event,at,index=entry.legs.length,quote){
   check(events.includes(event)&&timestamp(at))
-  entry.audit=[...entry.audit.slice(-31),{event,at,index}]
+  const record={event,at,index}
+  if(quote)record.quote={at:quote.asOf,expires:quote.expiresAt,minimum:String(quote.min),bps:quote.bps}
+  entry.audit=[...entry.audit.slice(-31),record]
 }
 export function newEntry(strategy,now){
   const entry={strategy,paused:false,legs:[],audit:[],syncedAt:null}
@@ -25,19 +27,38 @@ function validateEntry(entry){
   check(Array.isArray(legs)&&legs.length<=plan.orders.length&&(!legs.length||solKey(strategy.walletId)))
   const ids=new Set()
   for(const [i,leg] of legs.entries()){
-    shape(leg,['state','orderId','tx','approvedAt'])
-    check(states.includes(leg.state)&&timestamp(leg.approvedAt)&&leg.approvedAt>=strategy.createdAt&&leg.approvedAt<strategy.expiresAt)
+    const detail=Object.hasOwn(leg,'detail')
+    shape(leg,['state','orderId','tx','approvedAt',...(detail?['detail']:[])])
+    if(detail)check(leg.orderId&&validDetail(leg.detail))
+    check(legStates.includes(leg.state)&&timestamp(leg.approvedAt)&&leg.approvedAt>=strategy.createdAt&&leg.approvedAt<strategy.expiresAt)
     check(leg.orderId===null?i===legs.length-1&&['submitting','unverified','failed'].includes(leg.state):
       uuid(leg.orderId)&&!ids.has(leg.orderId))
-    check(leg.tx===null||typeof leg.tx==='string'&&/^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(leg.tx))
+    check(leg.tx===null||signature(leg.tx))
     ids.add(leg.orderId)
   }
   check(Array.isArray(audit)&&audit.length<=32)
   for(const row of audit){
-    shape(row,['at','event','index'])
+    const snapshot=Object.hasOwn(row,'quote')
+    shape(row,['at','event','index',...(snapshot?['quote']:[])])
+    if(snapshot){
+      const q=row.quote
+      shape(q,['at','expires','minimum','bps'])
+      check(row.event==='approved'&&timestamp(q.at)&&timestamp(q.expires)&&q.at<=row.at&&row.at<q.expires&&
+        q.expires<=q.at+20000&&Number.isSafeInteger(q.bps)&&q.bps>=0&&q.bps<=strategy.action.bps&&
+        typeof q.minimum==='string'&&/^[1-9]\d{0,19}$/.test(q.minimum))
+    }
     check(timestamp(row.at)&&events.includes(row.event)&&Number.isSafeInteger(row.index)&&row.index>=0&&row.index<=8)
   }
 }
+// Do not hide a pending withdrawal, interrupted deposit, unfinished ladder
+// or a filled OTOCO parent whose exit orders could still be live.
+export function canArchive(entry){
+  const {legs,strategy}=entry
+  return legs.length>0&&legs.length===compile(strategy).orders.length&&legs.every(l=>l.orderId&&l.detail&&(
+    l.state==='filled'&&strategy.conditions.kind!=='otoco'||l.state==='expired'||
+    l.state==='cancelled'&&l.detail.events.some(e=>e.type==='withdrawal'&&e.state==='success')))
+}
+
 export function decodeStore(text){
   if(!text)return {version:2,revision:0,entries:[],analysis:emptyAnalysis()}
   check(typeof text==='string'&&text.length<=262144)
@@ -53,11 +74,15 @@ export function decodeStore(text){
     data.analysis=emptyAnalysis()
     data.version=2
   }
-  shape(data,['version','revision','entries','analysis'])
+  const archived=Object.hasOwn(data,'archived')
+  shape(data,['version','revision','entries','analysis',...(archived?['archived']:[])])
+  if(archived)check(Array.isArray(data.archived)&&data.archived.length<=40)
   check(data.version===2&&Number.isSafeInteger(data.revision)&&data.revision>=0&&Array.isArray(data.entries)&&data.entries.length<=40)
   validateCache(data.analysis)
-  data.entries.forEach(validateEntry)
-  check(new Set(data.entries.map(e=>e.strategy.id)).size===data.entries.length)
+  const all=data.entries.concat(data.archived||[])
+  all.forEach(validateEntry)
+  check((data.archived||[]).every(canArchive))
+  check(new Set(all.map(e=>e.strategy.id)).size===all.length)
   return data
 }
 
@@ -81,28 +106,24 @@ export class StrategyStore {
   }
 }
 
-export function providerState(row){
-  const status=String(row.state).toLowerCase()
-  if(status==='ready_to_cancel')return 'pending_withdraw'
-  if(status==='completed')return 'filled'
-  if(status==='canceled')return 'cancelled'
-  if(status==='partially_filled')return 'partial'
-  if(['open','active'].includes(status)){
-    const start=row.inputAmountInitial??row.initialInputAmount,left=row.inputAmountRemaining??row.remainingInputAmount
-    if(/^\d+$/.test(left)&&/^\d+$/.test(start)&&BigInt(left)>0n&&BigInt(left)<BigInt(start))return 'partial'
-  }
-  return states.includes(status)?status:'unknown'
-}
 export function reconcile(entry,rows,now){
   const {strategy,legs}=entry
   const {orders}=compile(strategy)
   for(const [i,leg] of legs.entries()){
     if(!leg.orderId)continue
-    const row=rows.find(o=>o.id===leg.orderId)
-    const {body,form}=orders[i]
-    // Missing from one page is not evidence of cancellation or refund.
-    leg.state=row&&row.userPubkey===strategy.walletId&&row.kind===form.mode&&
-      row.inputMint===body.inputMint&&row.outputMint===body.outputMint?providerState(row):'unknown'
+    const matches=rows.filter(o=>o.id===leg.orderId)
+    const row=matches[0],{body,form}=orders[i]
+    const prior=leg.state
+    leg.state='unknown'
+    delete leg.detail
+    if(matches.length!==1||row.userPubkey!==strategy.walletId||row.kind!==form.mode||
+      row.inputMint!==body.inputMint||row.outputMint!==body.outputMint)continue
+    leg.detail=orderDetail(row)
+    leg.state=providerState(row)
+    if(orders.length>1&&['open','partial','filled','active'].includes(leg.state)&&!matchesStep(row,body)){
+      leg.state='mismatch'
+      if(prior!=='mismatch')log(entry,'changed',now,i)
+    }
   }
   entry.syncedAt=now
   log(entry,'checked',now)

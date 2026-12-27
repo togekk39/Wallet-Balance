@@ -1,3 +1,5 @@
+import {canArchive} from './strategy-store.js'
+import {eventLines} from './order-history.js'
 import {esc as e,icon} from './icons.js'
 import {button,note,section,field,select,facts,idCard,main,tokenMark} from './trade-controls.js'
 import {t,units,short} from './trade-core.js'
@@ -23,10 +25,15 @@ const status=state=>({
   open:t('掛單中','Open'),active:t('執行中','Active'),partial:t('部分成交','Partial'),filled:t('已成交','Filled'),
   cancelled:t('已取消，請核對退款','Cancelled, verify refund'),expired:t('已到期','Expired'),
   pending_withdraw:t('待退款','Refund pending'),withdrawing:t('提款中','Withdrawing'),failed:t('失敗','Failed'),
+  executing:t('執行處理中','Processing'),mismatch:t('與核准條件不符，已停止','Terms changed, stopped'),
   unknown:t('狀態不明','Unknown')
 })[state]
 const auditText=event=>({
   saved:t('儲存草稿','Draft saved'),paused:t('暫停','Paused'),resumed:t('繼續','Resumed'),checked:t('核對委託','Orders checked'),
+  archived:t('已歸檔','Archived'),changed:t('查單與原核准內容不符','Order differs from approval'),recovered:t('已核對鏈上預存與訂單','Deposit reconciled'),
+  chain_failed:t('鏈上預存失敗，可重新預覽','Deposit failed on-chain, review again'),
+  fee_changed:t('簽署前網路費有變，未送單','Network fee changed before signing'),
+  preflight_failed:t('簽署前檢查失敗，未送單','Pre-sign checks failed, not submitted'),
   approved:t('確認本筆預存','Deposit approved'),rejected:t('拒絕簽署','Signature rejected'),
   unverified:t('結果未明','Outcome unknown'),submitted:t('已送出，待核對','Submitted, verify status'),failed:t('失敗','Failed')
 })[event]
@@ -102,13 +109,29 @@ function describe(s){
     (s.walletId?idCard(t('綁定帳戶','Bound account'),s.walletId):note(t('首次核對時綁定簽署帳戶。','The first review binds the account.')))
 }
 
-function card(desk,entry){
+function legDetails(leg,form){
+  const d=leg.detail
+  if(!d)return ''
+  const asset=form.side==='buy'?form.quote:form.base
+  const lines=[]
+  if(d.initial!==null)lines.push([t('查單投入','Reported input'),units(d.initial,asset.d)+' '+asset.symbol])
+  if(d.remaining!==null)lines.push([t('查單剩餘','Reported remainder'),units(d.remaining,asset.d)+' '+asset.symbol])
+  if(d.price!==null)lines.push([t('目前觸發價','Current trigger'),d.price+' USD'])
+  if(d.rounds!==null)lines.push([t('已完成期數','Rounds filled'),d.rounds+' / '+form.count])
+  if(d.next!==null)lines.push([t('下次執行','Next round'),time(d.next)])
+  if(d.expiring)lines.push([t('到期處理中','Expiry in progress'),t('請核對退款','Check refund')])
+  lines.push(...eventLines(d.events))
+  return lines.length?facts(lines):''
+}
+
+function card(desk,entry,archived=false){
   const {strategy:s,paused,legs,syncedAt,audit}=entry
   const {orders}=compile(s),{form}=orders[0]
   const pending=legs.some(l=>!l.orderId)
   const expired=Date.now()>=Math.min(s.expiresAt,s.conditions.start??Infinity)
-  const next=legs.length<orders.length&&!pending&&!expired
-  const label=paused?t('本機暫停','Locally paused'):pending?t('請先核對','Verify outcome'):
+  const mismatch=legs.some(l=>l.state==='mismatch')
+  const next=legs.length<orders.length&&!pending&&!expired&&!mismatch
+  const label=archived?t('已歸檔','Archived'):mismatch?status('mismatch'):paused?t('本機暫停','Locally paused'):pending?t('請先核對','Verify outcome'):
     expired&&legs.length<orders.length?t('建單已過期','Submission expired'):
     legs.length?t('已確認送單','Approved')+' '+legs.length+'/'+orders.length:t('草稿','Draft')
   const same=!s.walletId||desk.wallet?.account===s.walletId
@@ -119,12 +142,22 @@ function card(desk,entry){
     <b class="stretch">${e(form.base.symbol+' · '+titleOf(s))}</b><small>${e(label)}</small></div>
     ${facts(strategySummary(s).slice(-2))}
     <details><summary>${t('條件與紀錄','Terms and activity')}</summary>${describe(s)}
-    ${facts(audit.slice().reverse().map(r=>[auditText(r.event),time(r.at)]))}</details>
+    ${facts(audit.slice().reverse().flatMap(r=>{
+      const lines=[[(r.index<orders.length&&r.event!=='saved'?'#'+(r.index+1)+' · ':'')+auditText(r.event),time(r.at)]]
+      if(r.quote){
+        const output=form.side==='buy'?form.base:form.quote
+        lines.push([t('Jupiter 試算最低收取','Jupiter quoted minimum'),units(r.quote.minimum,output.d)+' '+output.symbol],
+          [t('報價時段及滑價','Quote window and slippage'),time(r.quote.at)+' – '+time(r.quote.expires)+' · '+r.quote.bps/100+'%'])
+      }
+      return lines
+    }))}</details>
     ${legs.map((l,i)=>idCard('#'+(i+1)+' · '+status(l.state),l.orderId||l.tx||'—')+
-      (l.tx&&l.orderId?idCard(t('交易識別碼','Transaction ID'),l.tx):'')).join('')}
+      (l.tx&&l.orderId?idCard(t('交易識別碼','Transaction ID'),l.tx):'')+legDetails(l,orders[i].form)).join('')}
+    ${pending?note(t('請用原帳戶核對狀態。須等鏈上最終結果與預存紀錄相符，勿重送。','Refresh with the original account. Wait for final chain and deposit records. Do not resubmit.')):''}
     ${syncedAt?note(t('上次查單 ','Last checked ')+time(syncedAt)):''}
-    ${legs.length?'<div class="deskInline">'+action('Orders',t('查看委託','Orders'),'textbtn')+
+    ${legs.length&&!archived?'<div class="deskInline">'+action('Orders',t('查看委託','Orders'),'textbtn')+
       (desk.wallet&&same?action('Sync',t('核對狀態','Refresh status'),'textbtn'):'')+'</div>':''}
+    ${!archived&&canArchive(entry)?action('Archive',t('歸檔已結案紀錄','Archive closed record'),'textbtn'):''}
     ${next&&!paused?sign:''}
     <div class="deskInline">${next?action('Pause',paused?t('恢復','Resume'):t('暫停','Pause'),'textbtn'):''}
     ${!legs.length?action('Remove',t('刪除草稿','Delete draft'),'textbtn neg'):''}</div></article>`
@@ -155,11 +188,16 @@ export function strategyView(desk){
   return section(t('我的策略','My strategies'),button('strategyLoad',icon('refresh',16)+t('重新讀取','Reload'),'pill'))+
     (data?main('strategyNew',t('建立策略','New strategy')):'')+
     note(custody())+
+    note(t('查單、建單及退款需要 Jupiter API key，可在進階設定加入。每個錢包最多 10 張進行中的 DCA。','Add a Jupiter API key in Advanced settings to view, create or withdraw orders. Up to 10 active DCA orders per wallet.'))+
     (entries.length?note(pauseNote())+entries.map(entry=>card(desk,entry)).join(''):
       note(t('可先試算固定漲跌幅、停利停損、階梯與定期定額。儲存草稿不會送單。','Preview fixed returns, exits, ladders and DCA. Saving a draft submits nothing.')))+
+    (data?.archived?.length?'<details class="deskCard strategyArchive"><summary>'+t('已歸檔','Archived')+' ('+data.archived.length+')</summary>'+
+      data.archived.map(entry=>card(desk,entry,true)).join('')+'</details>':'')+
     analysisStatus()+
     '<details class="deskCard"><summary>'+t('可用範圍及限制','Availability and limits')+'</summary>'+
       note(t('此處限 Solana 的 SOL、JUP、WBTC 對 USDC。其他代幣及鏈尚未核實策略交易資格。','Only SOL, JUP and WBTC against USDC on Solana. Other assets and networks are unverified for strategies.'))+
       note(t('滾動漲跌幅、估值更新、時段限制與技術指標尚未支援。無自動補款或循環網格。','Rolling returns, valuation updates, sessions and indicators are unavailable. No auto-funding or repeating grid.'))+
+      note(t('尚未支援美元損益、含費保本賣出、目標市值與完全稀釋估值（FDV），也未核實流通量或完全稀釋供給。','USD profit and loss, break-even sales after fees, target market cap and FDV are unavailable. Supply figures are unverified.'))+
+      note(t('今日開盤、昨日收盤、歷史最高／最低價、指定時刻一次性交易及一次性網格尚未支援。','Today’s open, previous close, historical highs and lows, one-time scheduled trades and one-time grids are unavailable.'))+
       note(t('請自行核對所在地及資產資格。授權金庫前可改用單筆市價交易。','Check regional and asset eligibility. Market swaps are available without a vault.'))+'</details>'
 }

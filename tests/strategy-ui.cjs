@@ -91,13 +91,42 @@ async function run(){
       await click('strategySave')
       await p.locator('.strategyCard').waitFor()
       await check('strategy-saved')
-      const id=JSON.parse(storage).entries[0].strategy.id
+      const saved=JSON.parse(storage),entry=saved.entries[0],id=entry.strategy.id
       await click('strategyRemove:'+id)
       await p.locator('.strategyCard').waitFor({state:'detached'})
       assert.equal(JSON.parse(storage).entries.length,0)
+      const limits=p.locator('details.deskCard:not(.strategySignals) summary')
+      await limits.click()
+      const availability=await p.locator('details.deskCard:not(.strategySignals)').innerText()
+      assert.match(availability,/FDV/)
+      assert.match(availability,locale==='zh-TW'?/昨日收盤/:/previous close/)
+      assert.match(availability,locale==='zh-TW'?/一次性網格/:/one-time grids/)
+      await check('strategy-limits')
+      // Local encrypted-store fixture after an explicit status refresh.
+      const at=entry.strategy.createdAt
+      entry.strategy.walletId='So11111111111111111111111111111111111111112'
+      entry.syncedAt=at
+      const detail={initial:'50000000',remaining:'25000000',price:95,rounds:null,next:null,expiring:false,
+        events:[{type:'fill',state:'success',at,round:null,tx:'3'.repeat(88)}]}
+      entry.legs=[{state:'partial',orderId:'e058f302-8f27-4fdf-843b-be26edc94f16',approvedAt:at,tx:null,detail}]
+      storage=JSON.stringify(saved)
+      await click('strategyLoad')
+      await p.getByText(locale==='zh-TW'?'#1 · 部分成交':'#1 · Partial',{exact:true}).waitFor()
+      assert.equal(await p.locator('[data-desk^="strategyArchive:"]').count(),0)
+      await check('strategy-partial')
+      entry.legs[0].state='filled'
+      detail.remaining='0'
+      storage=JSON.stringify(saved)
+      await click('strategyLoad')
+      await click('strategyArchive:'+id)
+      await p.locator('.strategyArchive > summary').click()
+      assert.equal(await p.locator('.strategyArchive button').count(),0)
+      assert.equal(JSON.parse(storage).entries.length,0)
+      assert.equal(JSON.parse(storage).archived[0].legs[0].orderId,entry.legs[0].orderId)
+      await check('strategy-archived')
       assert.deepEqual(errors,[])
       assert.deepEqual(requests,[])
-      console.log('PASS',locale,width,'all strategy forms, ladder cap, fixed weekly open, save/delete, no network or signing')
+      console.log('PASS',locale,width,'all strategy forms, ladder cap, fixed weekly open, save/delete, partial fill, read-only archive, no network or signing')
       await p.close()
     }
   }finally{await browser.close()}

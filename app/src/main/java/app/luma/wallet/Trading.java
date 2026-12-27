@@ -79,6 +79,7 @@ final class Trading {
         String body=query.optString("body","");
         boolean patch=query.optBoolean("patch");
         if (patch && (!post || query.optString("token","").isEmpty())) throw new IOException();
+        if ("jup".equals(service) && path.startsWith("/trigger/v2/") && key.isEmpty()) throw new IOException();
         String url=patch?updateEndpoint(service,path,body):endpoint(service,path,post,body);
         HttpsURLConnection http=(HttpsURLConnection)new URL(url).openConnection();
         try {

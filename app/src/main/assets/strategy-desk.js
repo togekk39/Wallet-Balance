@@ -1,6 +1,6 @@
 import {SOL,check,t,integer,mints,units} from './trade-core.js'
 import {createStrategy,compile,periodAt} from './strategy.js'
-import {StrategyStore,ForegroundCoordinator,newEntry,log} from './strategy-store.js'
+import {StrategyStore,ForegroundCoordinator,newEntry,log,canArchive} from './strategy-store.js'
 import {syncOrders,prepareStrategy} from './strategy-execution.js'
 import {strategySummary} from './strategy-view.js'
 
@@ -70,14 +70,18 @@ export class StrategyDesk {
           const data=await this.store.read()
           const saved=data.entries.find(e=>e.strategy.id===id)
           check(saved?.strategy.walletId===wallet.account)
-          await syncOrders(desk,saved,guard)
+          await syncOrders(desk,saved,()=>{
+            guard()
+            wallet.valid()
+            check(desk.active()&&desk.wallet===wallet&&wallet.account===saved.strategy.walletId&&desk.section==='strategy')
+          },true)
           this.data=await this.store.change(data,()=>{})
         })
         return desk.auth(review)
       })
     }
-    if(['strategySave','strategyPause','strategyRemove'].includes(k))return desk.run(working,async()=>{
-      this.data=await this.store.change(this.data,rows=>{
+    if(['strategySave','strategyPause','strategyRemove','strategyArchive'].includes(k))return desk.run(working,async()=>{
+      this.data=await this.store.change(this.data,(rows,data)=>{
         if(k==='strategySave'){
           check(desk.screen==='strategyPreview'&&this.preview?.expiresAt>Date.now()&&rows.length<40,
             t('策略已到期或已達 40 筆上限。','Expired strategy or 40-record limit reached.'))
@@ -86,7 +90,13 @@ export class StrategyDesk {
           const index=rows.findIndex(e=>e.strategy.id===id)
           const saved=rows[index]
           check(saved)
-          if(k==='strategyRemove'){
+          if(k==='strategyArchive'){
+            check(canArchive(saved))
+            const archived=data.archived??=[]
+            check(archived.length<40,t('已達 40 筆歸檔上限。','Archive is full (40 records).'))
+            log(saved,'archived',Date.now())
+            archived.unshift(...rows.splice(index,1))
+          }else if(k==='strategyRemove'){
             check(saved.legs.length===0)
             rows.splice(index,1)
           }else{
