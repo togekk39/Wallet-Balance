@@ -112,11 +112,34 @@ test('a review request is single-use and bound to this wallet session, amount an
   assert.equal(calls.wallet,0)
 })
 
-test('manual reprice never accepts worse, non-fixed, expired, replayed or unverifiable quotes',async()=>{
+test('a manual RFQ may decrease within 2% only with a matching fixed fill and fresh maker proof',async()=>{
+  for(const outAmount of ['5201718','5201717']){
+    const {j,x,hooks,offer,calls}=await setup()
+    const token=await offer()
+    const fresh=await rfqFixture({outAmount})
+    hooks.quote=r=>Object.assign(r,fresh.quote(2))
+    hooks.sim=sim=>Object.assign(sim,fresh.simulation())
+    const pending=j.prepare(x,{},undefined,token)
+    if(outAmount==='5201717'){
+      await assert.rejects(pending,e=>e.belowMinimum&&e.routeFloor===floor)
+      assert.equal(calls.simulations,1)
+    }else{
+      const plan=await pending
+      assert.equal(plan.minimum,5201718n)
+      assert.equal(plan.referenceMinimum,floor)
+      assert.equal(plan.rfqReceiver,fresh.receiver)
+      assert.equal(calls.mints,2)
+      await assert.rejects(plan.send(),/確認/)
+    }
+    assert.equal(calls.wallet,0)
+  }
+})
+
+test('manual reprice rejects excessive losses, non-fixed, expired, replayed or unverifiable quotes',async()=>{
   for(const [patch,form] of [
     [{outAmount:'616595',otherAmountThreshold:'616595'},{}],[{router:'metis'},{}],[{guaranteedPrice:false},{}],
     [{requestId:'order-1'},{}],[{quoteId:'quote-1'},{}],[{expireAt:'1000000000'},{}],[{maker:'bad'},{}],
-    [{},{rfqMinimum:floor+1n}],[{},{routeFloor:floor+1n}]
+    [{},{rfqMinimum:floor*100n/98n+1n}],[{},{routeFloor:floor*100n/98n+1n}]
   ]){
     const {j,x,calls,hooks,offer}=await setup()
     const token=await offer()

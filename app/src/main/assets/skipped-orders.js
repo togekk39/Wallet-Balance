@@ -1,4 +1,4 @@
-import {check,integer,raw,solKey,t,units} from './trade-core.js'
+import {check,integer,raw,solKey,t,units,highestMinimum} from './trade-core.js'
 import {weights} from './basket.js'
 import {basketAsset,positionKey} from './basket-assets.js'
 
@@ -32,8 +32,8 @@ export function skippedIntents(wallet,draft,items){
   if(mode==='rebalance')return [intent({...base,rows,targets:items.map(l=>positionKey(l.asset))})]
   return items.map(l=>{
     check(l.side==='buy'&&l.amount>0n)
-    const minimum=l.routeFloor||l.rfqMinimum
-    return intent({...base,rows:[{asset:l.asset,weight:'100'}],amount:units(l.amount,6),minimum:minimum?.toString()})
+    const minimum=highestMinimum(l.routeFloor,l.rfqMinimum)
+    return intent({...base,rows:[{asset:l.asset,weight:'100'}],amount:units(l.amount,6),minimum:minimum?String(minimum):undefined})
   })
 }
 

@@ -375,6 +375,7 @@ export class TradingDesk {
     }
     if(this.screen!=='review')return
     this.plan.leg=leg
+    if(this.plan.referenceMinimum>this.plan.minimum)leg.routeFloor=this.plan.referenceMinimum
     this.plan.label=strategies()[batch.mode]+' · '+(batch.legs.indexOf(leg)+1)+'/'+batch.legs.length+' · '+this.plan.label
     this.plan.lines.unshift([t('投資組合','Portfolio'),batch.name])
   }
@@ -406,6 +407,9 @@ export class TradingDesk {
       const reserve=this.batch?.mode==='rebalance'&&x.buy?this.batch.initial:0n
       if(!this.batch)this.balance=balance
       check(balance>=x.amount+reserve,t('已連結錢包的可用餘額不足。','Insufficient connected wallet balance.'))
+      const quoted=this.quote?.r
+      if(!this.batch&&x.mode==='market'&&quoted?.router==='jupiterz'&&quoted.inputMint===x.input.id&&
+        quoted.outputMint===x.output.id&&quoted.inAmount===String(x.amount))f.rfqMinimum=this.quote.min
       plan=await this.jup.prepare(x,f,undefined,offer)
     }else{
       const order=await osmoOrder(this.api,x,f.price,wallet.account)
@@ -472,7 +476,7 @@ export class TradingDesk {
       if(plan.leg&&e.unknown)batch.stopped=true
       if(plan.leg&&e.simulationFailed&&!plan.walletRequested()){
         plan.leg.unavailable=true
-        if(e.outputShortage)plan.leg.routeFloor=plan.minimum
+        if(e.outputShortage)plan.leg.routeFloor=plan.referenceMinimum
       }
       throw e
     }

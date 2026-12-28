@@ -38,6 +38,12 @@ test('only skipped intents survive reload, with exact USDC amounts and no signed
   await fresh.change(rows[0],'remove')
   assert.equal((await store.list(wallet.account)).length,1)
 })
+test('a skipped order retains the stronger original reference, without applying another 2% on each retry',()=>{
+  for(const [rfqMinimum,routeFloor] of [[10000n,9800n],[9800n,10000n],[10000n,undefined]]){
+    const [saved]=skippedIntents(wallet,draft,[{...item,rfqMinimum,routeFloor}])
+    assert.equal(saved.minimum,'10000')
+  }
+})
 test('a locked retry cannot be sent twice after restart, and stale changes cannot weaken the minimum',async()=>{
   const {store,call}=fixture()
   const save=routeFloor=>store.save(skippedIntents(wallet,draft,[{...item,routeFloor}]))

@@ -61,7 +61,7 @@ osmosis:
     const balances=new Map([[usdc.id,500000000n],[wbtc.id,100000000n],[jup.id,20000000n]])
     const fills=[],deposits=[],signatures=[]
     let retryingSaved=false,skippedStore='',strategyStore='',strategyOrders=0,testingStrategy=false
-    let swap,extraApproval=false,simulationError,rfq,rfqSerial=0
+    let swap,extraApproval=false,simulationError,rfq,rfqSerial=0,reviewMinimum
     const missingRoutes=new Set()
     let retry
     const spl='TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
@@ -127,6 +127,10 @@ osmosis:
         const slippageBps=outputMint===nvda.id?0:50
         const quote={swapMode:'ExactIn',inputMint,outputMint,inAmount,outAmount,
           otherAmountThreshold:String(BigInt(outAmount)*BigInt(10000-slippageBps)/10000n),slippageBps,router:'metis'}
+        if(reviewMinimum){
+          if(!q.has('taker'))return {...quote,router:'jupiterz'}
+          quote.outAmount=quote.otherAmountThreshold=reviewMinimum
+        }
         if(!q.has('taker'))return quote
         assert.equal(q.get('taker'),owner)
         if(rfq){
@@ -510,6 +514,24 @@ osmosis:
     assert.match(await p.innerText('.desk'),/預估收到（鏈上）\s*1\.25 NVDAx/)
     await shot('trade-review')
     await click('return');assert.equal(broadcasts,0)
+    // Quote comparison is independent of the selected slippage setting.
+    await slippage.selectOption('30')
+    reviewMinimum='122500000'
+    await click('quote')
+    await p.locator('#deskOutput').filter({hasText:'1.25 NVDAx'}).waitFor()
+    await click('preview')
+    await desk('sign').waitFor()
+    assert.match(await p.innerText('.desk'),/原最低收款（鏈上）\s*1\.25 NVDAx/)
+    assert.match(await p.innerText('.desk'),/最低收款減少（上限 2%）\s*2%/)
+    assert.match(await p.innerText('.desk'),/最低收到（鏈上）\s*1\.225 NVDAx/)
+    await click('return')
+    reviewMinimum='122499999'
+    await click('preview')
+    await p.locator('.deskError').filter({hasText:'>2%'}).waitFor()
+    assert.equal(await desk('sign').count(),0)
+    assert.deepEqual(signatures,[])
+    reviewMinimum=null
+    await slippage.selectOption('200')
     // First failure offers only a reprice. Confirming risk is separate
     // from signing and is discarded when leaving this exact review.
     const {rfqFixture}=await import('./rfq-fixture.mjs')

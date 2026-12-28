@@ -1,5 +1,5 @@
 import {base58,base64,hex,sha256,ed25519,getTransactionEncoder,getTransactionDecoder,getCompiledTransactionMessageDecoder} from './vendor/protocol.js'
-import {SOL,SOL_MINT,check,solKey,t,raw,ratePrice,units,power,integer,ceil,textBytes,params,unitPrice} from './trade-core.js'
+import {SOL,SOL_MINT,check,solKey,t,raw,ratePrice,units,power,integer,ceil,textBytes,params,unitPrice,highestMinimum} from './trade-core.js'
 import {tokenPrograms} from './spl.js'
 import {tokenSystem,associated,compute,ata,u64} from './solana-instructions.js'
 import {orderEngine,fixedStockQuote,verifyMakerShortfall} from './jupiter-rfq.js'
@@ -425,11 +425,19 @@ export function checkDcaCapacity(page){
     t('每個錢包最多 10 張進行中的 DCA 委託，請先核對現有委託。','A wallet can have up to 10 active DCA orders. Check existing orders first.'))
 }
 
+// The 2% allowance applies once between quotes, in atomic mint units.
+// Simulation, fills and rebalance proceeds must use the new quote's exact min.
+const maxMinimumDropBps=200n
+const withinMinimum=(received,reference)=>received*10000n>=reference*(10000n-maxMinimumDropBps)
+function minimumLoss(minimum,received){
+  const bps=(minimum-received)*10000n/minimum
+  if(bps===maxMinimumDropBps&&!withinMinimum(received,minimum))return '>2%'
+  return (bps?units(bps,2):'<0.01')+'%'
+}
 function belowMinimum(x,minimum,received,failedRFQ,router,verifiedMaker=false){
   const asset=' '+x.output.symbol
   const old=units(minimum,x.output.d)+asset,next=units(received,x.output.d)+asset
-  const bps=(minimum-received)*10000n/minimum
-  const loss=(bps?units(bps,2):'<0.01')+'%'
+  const loss=minimumLoss(minimum,received)
   const pair=units(x.amount,x.input.d)+' '+x.input.symbol+' → '+x.output.symbol
   let label=t('新報價','The new quote')
   if(failedRFQ){
@@ -440,8 +448,8 @@ function belowMinimum(x,minimum,received,failedRFQ,router,verifiedMaker=false){
     label=t('JupiterZ 已報價約 '+quote+'，但模擬失敗。'+cause+'替代路徑 '+route,
       'JupiterZ quoted ≈ '+quote+'. Simulation failed. '+cause+' The '+route+' alternative')
   }
-  const message=pair+' · '+label+t(' 最低收款少 '+loss+'（鏈上門檻 '+old+' → '+next+'）。本筆未簽署。',
-    ' pays '+loss+' less ('+old+' on-chain minimum → '+next+'). Nothing signed.')
+  const message=pair+' · '+label+t(' 最低收款少 '+loss+'（鏈上門檻 '+old+' → '+next+'）。最多可少 2%，本筆未簽署。',
+    ' pays '+loss+' less ('+old+' on-chain minimum → '+next+'). Limit 2%. Nothing signed.')
   return Object.assign(Error(message),{missingQuote:true,belowMinimum:true,routeFloor:minimum})
 }
 
@@ -450,29 +458,29 @@ function belowMinimum(x,minimum,received,failedRFQ,router,verifiedMaker=false){
 async function marketReview(api,x,owner,{routeFloor,rfqMinimum},review,background=false){
   const first=await quoteSwap(api,x,owner)
   const switched=rfqMinimum&&first.r.router!=='jupiterz'
-  const floor=switched&&rfqMinimum>(routeFloor||0n)?rfqMinimum:routeFloor
-  if(floor&&first.min<floor)throw belowMinimum(x,floor,first.min)
+  const floor=highestMinimum(routeFloor,rfqMinimum)
+  if(!withinMinimum(first.min,floor))throw belowMinimum(x,floor,first.min)
   if(switched)first.lines.push([t('路由變更','Route change'),'JupiterZ → '+(first.r.router||'Jupiter')])
-  try{return await review(first,!!switched)}
+  try{return await review(first,!!switched,floor)}
   catch(e){
     if(!e.outputShortage||first.r.router!=='jupiterz')throw e
-    const minimum=rfqMinimum&&rfqMinimum>first.min?rfqMinimum:first.min
+    const minimum=highestMinimum(floor,first.min)
     try{
       const alternate=await quoteSwap(api,x,owner,'jupiterz')
       check(['metis','dflow','okx'].includes(alternate.r.router))
-      if(alternate.min>=minimum){
+      if(withinMinimum(alternate.min,minimum)){
         alternate.lines.push([t('替代路由','Alternate route'),'JupiterZ → '+alternate.r.router])
-        return await review(alternate,true)
+        return await review(alternate,true,minimum)
       }
       // A fresh RFQ may now be fillable. One more competition, never a
       // replay of the rejected order. Background checks already have a timer.
       const blocked=belowMinimum(x,minimum,alternate.min,first,alternate.r.router,!!e.rfqOffer)
       if(background||e.rfqOffer)throw blocked
       const fresh=await quoteSwap(api,x,owner)
-      if(fresh.min<minimum||fresh.r.requestId===first.r.requestId||
+      if(!withinMinimum(fresh.min,minimum)||fresh.r.requestId===first.r.requestId||
         !['jupiterz','metis','dflow','okx'].includes(fresh.r.router))throw blocked
       fresh.lines.push([t('重新取價','Requoted'),'JupiterZ → '+fresh.r.router])
-      try{return await review(fresh,true)}
+      try{return await review(fresh,true,minimum)}
       catch(retry){
         if(retry.outputShortage){
           if(retry.rfqOffer)blocked.rfqOffer=retry.rfqOffer
@@ -502,8 +510,7 @@ export async function probeMarket(api,x,owner,form={}){
 // Offers are single use, local to one wallet session and carry no transaction.
 // Neither a form field nor a persisted skipped order can opt into this review.
 const offers=new WeakMap(),manualRfq=Symbol()
-const highestMinimum=(...values)=>values.reduce((a,b)=>b>a?b:a,0n)
-async function repriceRfq(api,wallet,x,form,offer){
+async function repriceRfq(api,wallet,x,form,offer,review){
   const prior=offers.get(offer)
   offers.delete(offer)
   check(prior&&prior.wallet===wallet&&prior.owner===wallet.account&&x.chain===SOL&&x.buy&&
@@ -514,8 +521,8 @@ async function repriceRfq(api,wallet,x,form,offer){
     typeof r.transaction==='string'&&!same(sha256(base64.decode(r.transaction)),prior.digest),
     t('無法取得新的 JupiterZ 固定價，請重新預覽。','No fresh fixed JupiterZ price. Preview again.'))
   const floor=highestMinimum(prior.minimum,form.routeFloor,form.rfqMinimum)
-  if(min<floor)throw belowMinimum(x,floor,min)
-  return fresh
+  if(!withinMinimum(min,floor))throw belowMinimum(x,floor,min)
+  return review(fresh,false,floor)
 }
 
 async function inspectOrder(api,owner,r,terms,lines,probe=false){
@@ -559,7 +566,7 @@ async function inspectOrder(api,owner,r,terms,lines,probe=false){
     if(terms[manualRfq])return {...inspected,rent:proof.rent,rfq:{...proof,verify}}
     const offer=Object.freeze({})
     offers.set(offer,{wallet,owner,input:x.input.id,output:x.output.id,amount:x.amount,bps:x.bps,
-      minimum:highestMinimum(minimum,terms.rfqMinimum),requestId:r.requestId,quoteId:r.quoteId,
+      minimum:terms.referenceMinimum,requestId:r.requestId,quoteId:r.quoteId,
       digest:sha256(base64.decode(transaction))})
     e.rfqOffer=offer
     throw e
@@ -628,14 +635,17 @@ export class Jupiter {
     if(x.mode==='market'){
       const valid=()=>{this.wallet.valid();check(this.wallet.account===owner)}
       const read=(service,path,body)=>{valid();return api(service,path,body,undefined,false,valid)}
-      const review=({r,min,lines},alternate)=>{
+      const review=({r,min,lines},alternate,reference)=>{
         valid()
+        if(min<reference)lines.push(
+          [t('原最低收款（鏈上）','Original minimum on-chain'),units(reference,x.output.d)+' '+x.output.symbol],
+          [t('最低收款減少（上限 2%）','Minimum decrease (2% limit)'),minimumLoss(reference,min)])
         return this.signingPlan(r,{x,minimum:min,guard,alternate,recheck:!!form.routeFloor,
-          rfqMinimum:form.rfqMinimum,wallet:this.wallet,[manualRfq]:!!offer},lines,
+          referenceMinimum:highestMinimum(reference,min),wallet:this.wallet,[manualRfq]:!!offer},lines,
           signedTransaction=>api('jup',swap+'/execute',{signedTransaction,requestId:r.requestId,
             ...(r.lastValidBlockHeight?{lastValidBlockHeight:String(r.lastValidBlockHeight)}:{})}))
       }
-      if(offer)return review(await repriceRfq(read,this.wallet,x,form,offer),false)
+      if(offer)return repriceRfq(read,this.wallet,x,form,offer,review)
       return marketReview(read,x,owner,form,review)
     }else if(x.mode==='limit'){
       const limit=exactTerms(x,form.price,form.days)
@@ -694,7 +704,8 @@ export class Jupiter {
     const expected=snapshot()
     let used=false,requested=false
     const checkCapacity=async()=>checkDcaCapacity(await this.list('dca',false,1,terms.guard))
-    return {lines,till,minimum:terms.minimum,rfqReceiver:rfq?.receiver,walletRequested:()=>requested,async send(beforeExecute,consent){
+    return {lines,till,minimum:terms.minimum,referenceMinimum:terms.referenceMinimum,
+      rfqReceiver:rfq?.receiver,walletRequested:()=>requested,async send(beforeExecute,consent){
       check(!used)
       used=true
       const confirm=()=>check(!rfq||typeof consent==='function'&&consent()===true,

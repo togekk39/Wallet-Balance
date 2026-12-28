@@ -326,7 +326,7 @@ async function rentFixture(sponsored=false,order=x){
   }})
   return {prepare:()=>j.prepare(x,{}),calls,simulation,setResult:sim=>{result=sim},quote}
 }
-test('USDC to GEx output shortage tries one alternate, rejects worse minima and never signs a background check',async()=>{
+test('USDC to GEx output shortage tries one alternate, rejects excessive losses and never signs a background check',async()=>{
   const ge={id:'XsfsBjSZoXXKJsxoSt8TyLYsjhBAKFaDPZTCQbFRirP',symbol:'GEx',d:8,tokenProgram:tokenPrograms[1]}
   const order=ticket({chain:SOL,base:ge,quote:{...mints[1],tokenProgram:tokenPrograms[0]},side:'buy',mode:'market',amount:'19.2138',bps:50})
   const {quote,simulation}=await rentFixture(false,order)
@@ -368,12 +368,70 @@ test('USDC to GEx output shortage tries one alternate, rejects worse minima and 
   failed=tokenPrograms[0]
   await assert.rejects(j.prepare(order,{}),/SPL Token.*餘額不足/)
   assert.deepEqual(requests,[null])
-  await assert.rejects(probeMarket(api,order,owner,{routeFloor:996n}),/最低收款少/)
-  assert.equal(checks,6)
+  await assert.rejects(probeMarket(api,order,owner,{routeFloor:996n}),/SPL Token.*餘額不足/)
+  await assert.rejects(probeMarket(api,order,owner,{routeFloor:1016n}),/最低收款少/)
+  assert.equal(checks,7)
   failed=tokenPrograms[1]
   alt=Object.assign(Error('limited'),{status:429,retryAfterMs:60000})
   await assert.rejects(j.prepare(order,{}),e=>
     e.simulationFailed&&e.routeFloor===995n&&e.status===429&&e.retryAfterMs===60000)
+})
+test('a 2% minimum decrease is inclusive across route switches, alternates, requotes and background probes',async()=>{
+  const order=ticket({chain:SOL,base:{...mints[5],tokenProgram:tokenPrograms[1]},
+    quote:{...mints[1],tokenProgram:tokenPrograms[0]},side:'buy',mode:'market',amount:'19.2138',bps:50})
+  const {quote,simulation}=await rentFixture(false,order)
+  const price=(min,router='metis',requestId='new')=>({...quote,router,requestId,
+    outAmount:String(min),otherAmountThreshold:String(min)})
+  const bad=price(10000,'jupiterz','short')
+  let pending,current,output
+  const api=async(service,path,body)=>{
+    if(service==='jup'){
+      assert(path.startsWith('/swap/v2/order?'))
+      assert.equal(new URLSearchParams(path.split('?')[1]).get('slippageBps'),'50')
+      assert(pending.length)
+      return current=pending.shift()
+    }
+    if(body.method==='getFeeForMessage')return {id:1,result:{value:5000}}
+    assert.equal(body.method,'simulateTransaction')
+    const value=simulation()
+    value.postTokenBalances[0].uiTokenAmount.amount=output??current.otherAmountThreshold
+    if(current.requestId==='short'){
+      value.err={InstructionError:[3,{Custom:1}]}
+      value.logs=['Program '+tokenPrograms[1]+' failed: custom program error: 0x1']
+    }
+    return {id:1,result:{value}}
+  }
+  const j=new Jupiter(api,{account:owner,valid:noop,signTransaction:deny})
+  for(const [form,orders] of [
+    [{rfqMinimum:10000n},[price(9800)]],
+    [{routeFloor:10000n},[price(9800,'jupiterz')]],
+    [{},[bad,price(9800)]],
+    [{},[bad,price(9600),price(9800,'jupiterz')]]
+  ]){
+    pending=[...orders]
+    const plan=await j.prepare(order,form)
+    assert.equal(pending.length,0)
+    assert.equal(plan.referenceMinimum,10000n)
+    assert.equal(plan.minimum,9800n)
+    assert.equal(new Map(plan.lines).get('最低收款減少（上限 2%）'),'2%')
+    output='9799'
+    await assert.rejects(plan.send(),/最低收款量/)
+    assert.equal(plan.walletRequested(),false)
+    output=undefined
+  }
+  pending=[bad,price(9800)]
+  await probeMarket(api,order,owner)
+  assert.equal(pending.length,0)
+  // A failed replacement at -2% cannot take another 2% off the original.
+  pending=[price(9800,'jupiterz','short'),price(9604)]
+  await assert.rejects(probeMarket(api,order,owner,{routeFloor:10000n}),e=>e.belowMinimum&&e.routeFloor===10000n)
+  for(const ref of [5307875n,18446744073709551615n]){
+    const limit=(ref*98n+99n)/100n
+    pending=[price(limit)]
+    assert.equal((await j.prepare(order,{rfqMinimum:ref})).minimum,limit)
+    pending=[price(limit-1n)]
+    await assert.rejects(j.prepare(order,{routeFloor:ref}),e=>e.routeFloor===ref&&e.message.includes('>2%'))
+  }
 })
 test('GEx requotes once at the same amount after a poor alternative, checking the new simulation before review',async()=>{
   const ge={id:'XsfsBjSZoXXKJsxoSt8TyLYsjhBAKFaDPZTCQbFRirP',symbol:'GEx',d:8,multiplier:1001977354128372500n,tokenProgram:tokenPrograms[1]}
