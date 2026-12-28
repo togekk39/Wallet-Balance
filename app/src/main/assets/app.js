@@ -1101,34 +1101,54 @@ function matches(a,term=query){
 function noMatches(label){
   return emptyView(icon('search',23)+uiText('找不到符合的')+label,btn('resetFilter',uiText('清除搜尋與篩選'),'','textbtn'))
 }
-function holdingLookup(){
-  if(!personal()||route().held||!query.trim())return ''
-  const term=query.trim().toUpperCase()
-  const eth=evmBalanceTokens('ethereum').find(([id,rule])=>rule.symbol===term||id.toUpperCase()===term)
-  const stock=stockMatches(query.trim()).find(a=>isXStock(a.id)&&(a.symbol.toUpperCase()===term||a.id===query.trim()))
-  if(!eth&&!stock)return ''
-  const chain=eth?'ethereum':'solana',symbol=eth?eth[1].symbol:stock.symbol
-  const found=model.assets.find(a=>a.chain===chain&&(eth?a.mint.toLowerCase()===eth[0].toLowerCase():a.mint===stock.id))
+// Compare a normalized search term only. Never transform a stored address or
+// authorize a lookup using the label of a user-supplied token.
+const ethereumTokens=evmBalanceTokens('ethereum')
+const ethereumAsset=id=>model.assets.find(a=>a.chain==='ethereum'&&a.mint.toLowerCase()===id.toLowerCase())
+function ethereumMatch(term){
+  const key=term.toLowerCase().replace(/\s/g,'')
+  if(key.length<3)return
+  return ethereumTokens.find(([id,{symbol,coingecko}])=>id.toLowerCase()===key||
+    symbol.toLowerCase().startsWith(key)||coingecko===key||symbol==='EURCV'&&key==='eurcoinvertible')
+}
+const tokenCheckLabel=symbol=>walletText('核對 ','核对 ','Check ')+symbol
+function ethereumLookup([id,{symbol}]){
+  const label=symbol+' · Ethereum'
+  if(!personal()||!endpoints(cfg).ethereum)return actionRow(personal()?'edit':'start','wallet',label,
+    walletText('設定 Ethereum 地址和主網節點','设置 Ethereum 地址和主网节点','Set up an Ethereum address and mainnet node'),'ethereum')
+  const time=state.nativeDetails?.ethereum?.tokenChecks?.[symbol]
+  const status=time?privateText(walletText('上次核對為 0','上次核对为 0','Last checked balance was 0'))+' · '+dt(time):
+    walletText('餘額待核對','余额待核对','Balance unverified')
+  return actionRow('checkToken','search',tokenCheckLabel(symbol)+' · Ethereum',status,symbol)
+}
+function holdingLookup(term){
+  if(!personal()||!term)return ''
+  const stock=stockMatches(term).find(a=>isXStock(a.id)&&(a.symbol.toUpperCase()===term.toUpperCase()||a.id===term))
+  if(!stock)return ''
+  const found=asset('solana:'+stock.id)
   if(found?.qty>0)return ''
-  const enabled=endpoints(cfg)[chain]&&(eth||cfg.include_spl)
-  const label=symbol+' · '+names[chain]
-  if(!enabled)return actionRow('edit','wallet',label,eth?
-    walletText('設定 Ethereum 地址和主網節點','设置 Ethereum 地址和主网节点','Set up an Ethereum address and mainnet node'):
-    walletText('設定 Solana 地址並開啟 SPL 查詢','设置 Solana 地址并开启 SPL 查询','Set up Solana and enable SPL queries'),chain)
-  const checked=eth?state.dates.ethereum:state.splChecked
-  const status=checked&&found?.qty!==null?
+  const label=stock.symbol+' · Solana'
+  if(!endpoints(cfg).solana||!cfg.include_spl)return actionRow('edit','wallet',label,
+    walletText('設定 Solana 地址並開啟 SPL 查詢','设置 Solana 地址并开启 SPL 查询','Set up Solana and enable SPL queries'),'solana')
+  const status=state.splChecked&&found?.qty!==null?
     walletText('上次未查到正餘額','上次未查到正余额','No positive balance found last time'):
     walletText('餘額待核對','余额待核对','Balance unverified')
-  const action=eth?walletText('同步 Ethereum','同步 Ethereum','Sync Ethereum'):repairTradesLabel()
-  return actionRow(eth?'approve':'repairTrades','refresh',label,status+' · '+action,chain)
+  return actionRow('repairTrades','refresh',label,status+' · '+repairTradesLabel())
 }
 function holdingsRows(full){
-  const searching=full&&query.trim()&&!route().held
-  const rows=view().assets.filter(a=>(a.qty!==0||a.hasMovements||searching)&&(!full||matches(a)&&(!route().held||a.qty>0)))
+  const term=full?query.normalize('NFKC').replace(/\p{Cf}/gu,'').trim():''
+  const searching=term&&!route().held
+  const token=term&&ethereumMatch(term)
+  const exact=token&&ethereumAsset(token[0])
+  // The check action is separate from holdings and amounts. Keep it
+  // discoverable even when the user only wants to list positive balances.
+  const lookup=token&&!(exact?.qty>0)?ethereumLookup(token):searching?holdingLookup(term):''
+  const rows=view().assets.filter(a=>a.id===exact?.id?a.qty>0:
+    (a.qty!==0||a.hasMovements||searching)&&(!full||matches(a,term)&&(!route().held||a.qty>0)))
   if(full&&sort==='change')rows.sort((a,b)=>(b.change??-Infinity)-(a.change??-Infinity))
   if(full&&sort==='name')rows.sort((a,b)=>a.symbol.localeCompare(b.symbol))
   const items=full?rows:rows.slice(0,5)
-  return (searching?holdingLookup():'')+items.map(a=>full&&a.equity?equityRow(a):row(a,full?'holdings':'home')).join('')||
+  return lookup+items.map(a=>full&&a.equity?equityRow(a):row(a,full?'holdings':'home')).join('')||
     (full&&(query||route().held)?noMatches(uiText('持倉')):emptyView(uiText('尚無持倉'),link('wallet',uiText('管理錢包'))))
 }
 function holdingsTable(){
@@ -1947,10 +1967,12 @@ function erc20Panel(chain){
   const ready=endpoints(cfg)[chain]
   const sync=ready?link('approve',uiText('同步'),chain):
     link('edit',cfg[chain].addresses?.length?uiText('HTTPS 節點'):uiText('設定地址'),chain)
-  const hint=ready&&!items.length?note(chain==='ethereum'?
-    walletText('同步時會自動查詢 EURCV 和 ZCHF，有餘額就會列在持有資產。','同步时会自动查询 EURCV 和 ZCHF，有余额就会列在持有资产。','Sync checks EURCV and ZCHF automatically. Positive balances appear in your holdings.'):
+  const missing=chain==='ethereum'?ethereumTokens.filter(([id])=>!(ethereumAsset(id)?.qty>0)):[]
+  const hint=ready&&!items.length&&chain!=='ethereum'?note(
     walletText('選擇代幣並儲存，再同步查看餘額。','选择代币并保存，再同步查看余额。','Choose a token, save it, then sync to see its balance.')):''
-  return title('ERC-20 '+uiText('代幣'),sync)+hint+items.map(a=>row(a)).join('')+
+  return title('ERC-20 '+uiText('代幣'),sync)+hint+
+    items.filter(a=>!missing.some(([id])=>id.toLowerCase()===a.mint.toLowerCase())).map(a=>row(a)).join('')+
+    missing.map(ethereumLookup).join('')+
     (add?'<div class="chips">'+add+'</div>':'')
 }
 function chainSection(k){
@@ -2399,6 +2421,11 @@ function editQty(a){
       const costs={...state.costs}
       if(a.chain==='solana')delete costs[a.symbol]
       const nativeDetails={...state.nativeDetails}
+      if(a.chain==='ethereum'&&nativeDetails.ethereum?.tokenChecks){
+        const tokenChecks={...nativeDetails.ethereum.tokenChecks}
+        delete tokenChecks[evmPreset('ethereum',a.mint)?.[1]]
+        nativeDetails.ethereum={...nativeDetails.ethereum,tokenChecks}
+      }
       if(a.mint==='@native'){
         // Editing SOL invalidates the native breakdown, not the SPL snapshots.
         const rawBalances=nativeDetails[a.chain]?.rawBalances
@@ -2553,10 +2580,28 @@ function approvalRow(job){
 }
 
 function singleReview(job){
-  const list=owners(cfg,job.chain)
+  const addresses=owners(cfg,job.chain)
+  const list=job.tokenCheck?[...new Set(addresses.map(s=>s.toLowerCase()))]:addresses
   return `<div class="singleReview"><strong>${esc(new URL(job.endpoint).host)}</strong>
     <small>${list.length} ${uiText('個公開地址')}</small>
     <div class="addresses">${list.map(s=>`<small>${esc(short(s))}</small>`).join('')}</div></div>`
+}
+
+function checkEthereumToken(symbol){
+  if(activeSync)return activeSync.open()
+  const token=ethereumTokens.find(([,rule])=>rule.symbol===symbol)
+  const [job]=syncPlan(cfg,state.approvals,'ethereum')
+  if(!token||!job)return refreshSheet()
+  Object.assign(job,{remembered:false,tokenCheck:symbol})
+  const time=state.nativeDetails?.ethereum?.tokenChecks?.[symbol]
+  const last=time?note(uiText('最後更新 ')+stampFull(time)+' · '+
+    privateText(amount(ethereumAsset(token[0])?.qty??0))+' '+symbol):''
+  sheet(tokenCheckLabel(symbol),singleReview(job)+
+    `<div class="singleReview"><strong>${symbol} · Ethereum</strong><small dir="ltr">${token[0]}</small></div>`+last+
+    note(walletText('請確認這些地址包含收款錢包。節點會收到你的 IP、公開地址和上方合約。本次只更新這個代幣的主網餘額，不需簽署。',
+      '请确认这些地址包含收款钱包。节点会收到你的 IP、公开地址和上方合约。本次只更新这个代币的主网余额，无需签名。',
+      'Check that your receiving wallet is listed. The node will see your IP, public addresses and this contract. Only this mainnet token balance will be updated. No signature needed.')),
+    uiText('開始核對'),()=>sync([job],[],false))
 }
 
 const sourceName={live:'已更新公共清單',cache:'下載失敗，沿用上次清單',bundled:'下載失敗，使用內建清單'}
@@ -2756,7 +2801,7 @@ async function recentReport(restore=false){
   const incomplete=snapshot.failed||left.length>0
   const show=()=>sheet(uiText('最近同步紀錄'),note(uiText('最後更新 ')+dt(snapshot.updated))+
     reportBody(snapshot,jobs)+skippedNote(skipped),incomplete&&!jobs[0].reviewing?uiText('重新確認並接續'):'',
-    ()=>jobs[0].recent?repairTrades():approve(left.length===1?left[0].chain:undefined,undefined,jobs[0].recheck?{recheck:true}:undefined))
+    ()=>jobs[0].tokenCheck?checkEthereumToken(jobs[0].tokenCheck):jobs[0].recent?repairTrades():approve(left.length===1?left[0].chain:undefined,undefined,jobs[0].recheck?{recheck:true}:undefined))
   if(!restore)return show()
   if(incomplete&&!snapshot.paused){
     syncResult={show,label:()=>uiText('上次同步未完成 · 查看原因')}
@@ -2784,6 +2829,7 @@ function jobDetail(job){
     return progress+reason+' · '+seconds+uiText(' 秒後自動重試')+(wait.retry?uiText('（第 ')+wait.retry+uiText(' 次）'):'')
   }
   const saved=balancesSaved?uiText('餘額已更新，交易待續。'):''
+  if(job.tokenCheck&&phase==='done')return uiText('已核對持倉')+' · '+job.tokenCheck
   if(job.reviewing){
     if(phase==='done')return job.different?uiText('鏈上與本機紀錄不同，請查看比對'):uiText('交易數量與鏈上紀錄一致')
     if(phase==='transactions'||phase==='balances')return uiText('正在核對這筆交易的代幣變化…')
@@ -2961,7 +3007,7 @@ async function sync(jobs,skipped,all,automatic=false){
   }
   const startup=automatic&&all?startupSnapshot():null
   const plan={skipped,all,automatic,jobs:jobs.map(job=>({
-    ...job,scope:permissionScope(cfg,job.chain,job.endpoint,job.tx,job.orders)
+    ...job,scope:permissionScope(cfg,job.chain,job.endpoint,job.tx,job.orders,job.tokenCheck)
   }))}
   const snapshot=JSON.parse(await call('syncStart',JSON.stringify(plan)))
   // Release the click handler as soon as the service has accepted the run.
@@ -3115,6 +3161,21 @@ async function followSync(snapshot,expand=true,startup){
       (sol?.tx?uiText('，新增 ')+sol.added+uiText(' 筆交易'):'')+switched+source+(events?' · '+events+uiText(' 次節點事件，詳見錢包'):''))
   }
   function showResult(){
+    const check=jobs[0].tokenCheck
+    if(check){
+      const token=ethereumTokens.find(([,rule])=>rule.symbol===check)
+      const qty=token&&ethereumAsset(token[0])?.qty
+      const time=state.nativeDetails?.ethereum?.tokenChecks?.[check]
+      const done=!snapshot.failed&&!left.length&&time
+      const info=done?note(stampFull(time))+
+        `<div class="observation"><span>${esc(check)} · Ethereum</span><b>${privateText(amount(qty??0))}</b></div>`+
+        (qty>0||concealed?'':note(walletText('節點回覆這些地址的餘額為 0。請核對收款地址、網路和合約。',
+          '节点回复这些地址的余额为 0。请核对收款地址、网络和合约。',
+          'The node returned zero for these addresses. Check the receiving address, network and contract.'))):''
+      return sheet(tokenCheckLabel(check),reportBody(snapshot,jobs)+info+
+        actionRow('edit','wallet',walletText('檢查 Ethereum 地址與節點','检查 Ethereum 地址与节点','Check Ethereum addresses and node'),'','ethereum'),
+        done?'':uiText('重新確認並接續'),()=>checkEthereumToken(check))
+    }
     const button=jobs[0].reviewing?'':snapshot.failed?uiText('重新確認並接續'):!left.length?'':left.every(j=>j.phase==='partial')?uiText('繼續同步交易'):
       left.length===1?uiText('重試 ')+names[left[0].chain]:uiText('重試未完成的 ')+left.length+uiText(' 條鏈')
     const result=snapshot.failed?uiText('同步中斷'):jobs[0].reviewing?uiText('交易核對結果'):jobs[0].recheck?uiText('持倉核對結果'):all?uiText('全部鏈同步結果'):name+uiText(' 同步結果')
@@ -4141,6 +4202,7 @@ async function action(key,id){
     case 'files':return localFiles()
     case 'report':return recentReport()
     case 'recheck':return approve('solana',undefined,{recheck:true})
+    case 'checkToken':return checkEthereumToken(id)
     case 'repairTrades':return repairTrades()
     case 'movement':return tradeSheet(asset(route().id).mint,id)
     case 'excludeReceipt':case 'restoreReceipt':return confirmReceipt(id,key==='restoreReceipt')

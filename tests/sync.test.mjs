@@ -118,6 +118,76 @@ test('Ethereum approval covers both default tokens and a failed balanceOf keeps 
   assert.equal(state.dates.ethereum,42)
 })
 
+test('standalone EURCV check is scoped to its contract and preserves native ETH, other tokens and chain dates',async()=>{
+  const eurcv='0x5f7827fdeb7c20b443265fc2f40845b715385ff2'
+  const other='0x'+'b'.repeat(40),lookalike='0x'+'c'.repeat(40)
+  const cfg={ethereum:{...ethereum,addresses:[eth,other,eth.toUpperCase().replace('0X','0x')],
+    tokens:{[lookalike]:{symbol:'EURCV'},[eurcv]:{symbol:'Personal',decimals:18}}}}
+  const [original,zchf]=JSON.parse(permissionScope({ethereum},'ethereum',ethereum.endpoint,false))[3]
+  const scope=permissionScope(cfg,'ethereum',ethereum.endpoint,false,false,'EURCV')
+  assert.deepEqual(JSON.parse(scope)[3],[eurcv])
+  assert.equal(syncPlan(cfg,{ethereum:{scope}})[0].remembered,false)
+  const prior={holdings:{ethereum:{'@native':0,[original]:9,[zchf]:4,[lookalike]:7},solana:{'@native':5}},
+    dates:{ethereum:42},nativeDetails:{ethereum:{time:42,liquid:0,tokenChecks:{ZCHF:42}}}}
+  const h=harness(cfg,e=>{
+    if(e.method==='eth_chainId')return {result:'0x1'}
+    assert.equal(e.method,'eth_call')
+    assert.equal(e.params[0].to,eurcv)
+    const units=e.params[0].data.endsWith(other.slice(2))?250000000000000000n:1000000000000000000n
+    return {result:'0x'+units.toString(16).padStart(64,'0')}
+  },prior)
+  h.jobs[0].tokenCheck='EURCV'
+  const result=await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.deepEqual(h.events.map(e=>e.method),['eth_chainId','eth_call','eth_call'])
+  assert.equal(h.jobs[0].progress.total,3)
+  assert.deepEqual(result.holdings,{ethereum:{'@native':0,[eurcv]:1.25,[zchf]:4,[lookalike]:7},solana:{'@native':5}})
+  assert.deepEqual(result.dates,prior.dates)
+  assert.equal(result.nativeDetails.ethereum.time,42)
+  assert.equal(result.nativeDetails.ethereum.tokenChecks.ZCHF,42)
+  assert(result.nativeDetails.ethereum.tokenChecks.EURCV>42)
+  const zero=harness(cfg,success,result)
+  zero.jobs[0].tokenCheck='EURCV'
+  assert.equal((await zero.run()).holdings.ethereum[eurcv],0)
+})
+
+test('a first EURCV-only check leaves unqueried assets unknown and does not grant a full sync',async()=>{
+  const other='0x'+'e'.repeat(40)
+  const cfg={ethereum:{...ethereum,tokens:{[other]:{symbol:'OTHER'}}}}
+  const h=harness(cfg,success)
+  h.jobs[0].tokenCheck='EURCV'
+  const first=await h.run()
+  assert.deepEqual(h.events.map(e=>e.method),['eth_chainId','eth_call'])
+  assert.deepEqual(first.holdings.ethereum,{'@native':null,[other]:null})
+  assert.equal(first.dates.ethereum,undefined)
+  assert(first.nativeDetails.ethereum.tokenChecks.EURCV)
+  assert.equal(first.nativeDetails.ethereum.tokenChecks.ZCHF,undefined)
+  const full=harness(cfg,success,first)
+  const next=await full.run()
+  assert.equal(next.nativeDetails.ethereum.tokenChecks.EURCV,next.dates.ethereum)
+  assert.equal(next.nativeDetails.ethereum.tokenChecks.ZCHF,next.dates.ethereum)
+})
+
+test('a failed one-token check never commits a partial total or accepts a ticker as a contract',async()=>{
+  const cfg={ethereum:{...ethereum,addresses:[eth,'0x'+'e'.repeat(40)]}}
+  const [id]=JSON.parse(permissionScope(cfg,'ethereum',ethereum.endpoint,false))[3]
+  const prior={holdings:{ethereum:{[id]:5}},dates:{ethereum:100},nativeDetails:{ethereum:{tokenChecks:{EURCV:80}}}}
+  for(const [tokenCheck,mode] of [['EURCV','truncated'],['EURCV','wrong-chain'],['USDC','unsupported'],[id,'unsupported']]){
+    const h=harness(cfg,(e,index)=>{
+      if(mode==='wrong-chain')return {result:'0xa4b1'}
+      if(index===3)return {result:'0x0'}
+      return success(e)
+    },prior)
+    h.jobs[0].tokenCheck=tokenCheck
+    const result=await h.run()
+    assert.equal(h.jobs[0].phase,'failed')
+    assert.equal(h.events.length,mode==='unsupported'?0:mode==='wrong-chain'?1:3)
+    assert.deepEqual(result.holdings,prior.holdings)
+    assert.deepEqual(result.nativeDetails,prior.nativeDetails)
+    assert.deepEqual(result.dates,prior.dates)
+  }
+})
+
 test('wrong Ethereum chain or incomplete balanceOf cannot erase a prior EURCV balance',async()=>{
   const eurcv='0x5F7827FDeb7c20b443265Fc2F40845B715385Ff2'
   const prior={holdings:{ethereum:{'@native':0,[eurcv]:1.25}},dates:{ethereum:42}}

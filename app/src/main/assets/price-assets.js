@@ -22,8 +22,17 @@ export const evmPresets={
 export const evmPreset=(chain,mint)=>evmPresets[chain]?.find(([id])=>id.toLowerCase()===mint.toLowerCase())
 // Consent, progress and balanceOf must cover the same contracts. Keep the
 // configured key and rule when the user's YML already includes a default.
-export function evmBalanceTokens(chain,tokens={}){
+export function evmBalanceTokens(chain,tokens={},only){
   const entries=Object.entries(tokens)
+  // A single-token check identifies a bundled Ethereum contract. A user
+  // label (even an identical ticker) can never select a different contract.
+  if(only!==undefined){
+    const target=chain==='ethereum'&&ethereumDefaults.find(([,symbol])=>symbol===only)
+    if(!target)throw Error('請重新選擇 Ethereum 代幣')
+    const [id,symbol,coingecko,decimals]=target
+    const matches=entries.filter(([key])=>key.toLowerCase()===id.toLowerCase())
+    return matches.length?matches:[[id,{symbol,coingecko,decimals}]]
+  }
   if(chain!=='ethereum')return entries
   const configured=new Set(entries.map(([id])=>id.toLowerCase()))
   for(const [id,symbol,coingecko,decimals] of ethereumDefaults){

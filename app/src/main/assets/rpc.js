@@ -204,10 +204,11 @@ export async function readBalances(config, chain, request, options = {}) {
   const url = endpoints(config)[chain];
   check(own(defaults, chain) && url, '請先確認地址與 HTTPS 節點');
   const owners = addresses(config, chain);
+  check(options.tokenCheck === undefined || chain === 'ethereum', '請重新選擇 Ethereum 代幣');
   // Count validated logical operations, not HTTP attempts or pagination.
   let total = chain === 'solana' ? owners.length *
     (1 + (config.include_spl ? tokenPrograms.length : 0) + (config.include_sol_stake ? 2 : 0)) :
-    isEvm(chain) ? owners.length * (1 + evmBalanceTokens(chain, config[chain].tokens).length) + (chain==='ethereum'?1:0) :
+    isEvm(chain) ? owners.length * (options.tokenCheck ? 1 : 1 + evmBalanceTokens(chain, config[chain].tokens).length) + (chain==='ethereum'?1:0) :
     chain === 'ux' ? 1 + 5 * owners.length : 4 * owners.length;
   let completed = 0;
   if(chain==='osmosis'&&options.orderRequest)total+=owners.length;

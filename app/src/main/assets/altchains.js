@@ -51,8 +51,8 @@ function accumulator(chain) {
   return {add, balances}
 }
 
-async function evm(chain, cfg, owners, url, request, add, step) {
-  const tokens = evmBalanceTokens(chain, cfg.tokens)
+async function evm(chain, cfg, owners, url, request, add, {step,tokenCheck}) {
+  const tokens = evmBalanceTokens(chain, cfg.tokens, tokenCheck)
   const unique = new Set()
   for (const [contract, rule] of tokens) {
     check(evmAddress.test(contract), 'ERC-20 合約地址格式有誤。')
@@ -77,12 +77,14 @@ async function evm(chain, cfg, owners, url, request, add, step) {
     step?.()
   }
   for (const owner of owners) {
-    add('@native', await rpc('eth_getBalance', [owner, 'latest']), 18)
-    step?.()
+    if (!tokenCheck) {
+      add('@native', await rpc('eth_getBalance', [owner, 'latest']), 18)
+      step?.()
+    }
     const data = '0x70a08231' + owner.slice(2).padStart(64,'0')
     for (const [to, rule] of tokens) {
       const units = await rpc('eth_call', [{to, data}, 'latest'])
-      if (units !== '0' || owns(cfg.tokens || {}, to)) add(to, units, rule.decimals ?? 18)
+      if (tokenCheck || units !== '0' || owns(cfg.tokens || {}, to)) add(to, units, rule.decimals ?? 18)
       step?.()
     }
   }
@@ -208,8 +210,8 @@ export async function readOther(config, chain, url, owners, request, options = {
   const {add, balances} = accumulator(chain)
   const details = {}
   if (isEvm) {
-    await evm(chain, cfg, owners, url, request, add, options.step)
-    details.liquid=balances()['@native']
+    await evm(chain, cfg, owners, url, request, add, options)
+    if (!options.tokenCheck) details.liquid=balances()['@native']
   } else {
     const get=restClient(url,request)
     if (chain==='ux') {
@@ -222,6 +224,7 @@ export async function readOther(config, chain, url, owners, request, options = {
     }
   }
   const result=balances()
+  if (options.tokenCheck) delete result['@native']
   if (options.breakdown) Object.assign(options.breakdown,details)
   return result
 }
