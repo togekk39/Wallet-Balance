@@ -72,6 +72,16 @@ class NodeSpec {
       accept(base,body(method,"\""+owner+"\",{\"commitment\":\"finalized\"}"));
     }
     accept(base,body("getTokenAccountBalance","\""+owner+"\",{\"commitment\":\"finalized\"}"));
+    String batch="[\""+owner+"\"],{\"encoding\":\"base64\",\"commitment\":\"finalized\",\"dataSlice\":{\"offset\":0,\"length\":109}}";
+    accept(base,body("getMultipleAccounts",batch));
+    accept(base,body("getMultipleAccounts",batch.replace("\"encoding\"","\"minContextSlot\":123,\"encoding\"")));
+    for(String bad : Arrays.asList(batch.replace(owner,"not-an-address"),batch.replace("\""+owner+"\"",""),
+        batch.replace("finalized","processed"),batch.replace("109","110"),batch.replace("base64","jsonParsed"),
+        batch.replace("\"encoding\"","\"minContextSlot\":-1,\"encoding\""),batch.replace("\"encoding\"","\"extra\":0,\"encoding\""),
+        batch.replace(owner,String.join("\",\"",Collections.nCopies(81,owner)))))
+      reject(base,body("getMultipleAccounts",bad));
+    accept(base,body("eth_chainId",""));
+    reject(base,body("eth_chainId","1"));
     accept(base,body("getInflationReward","[\""+owner+"\"],{\"commitment\":\"finalized\"}"));
     reject(base,body("getInflationReward","[\"bad\"],{\"commitment\":\"finalized\"}"));
     reject(base,body("getInflationReward","[\""+owner+"\"],{\"commitment\":\"confirmed\"}"));

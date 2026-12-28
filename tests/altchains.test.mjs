@@ -44,17 +44,28 @@ test('Ethereum checks defaults once per owner and preserves existing case-insens
   const cfg={ethereum:{endpoint:base,addresses:[evm1,evm2],tokens:{[eurcv]:{symbol:'Custom',coingecko:'custom-id',decimals:18}}}}
   const before=structuredClone(cfg), calls=[]
   const ethereum=await readBalances(cfg,'ethereum',async(url,{method,params})=>{
+    if(method==='eth_chainId')return {result:'0x1'}
     if(method==='eth_getBalance')return {result:'0x0'}
     const {to,data}=params[0]
     calls.push(to.toLowerCase())
     const qty=to===eurcv?2n:data.endsWith(evm1.slice(2))?3n:0n
-    return {result:'0x'+(qty*10n**18n).toString(16)}
+    return {result:'0x'+(qty*10n**18n).toString(16).padStart(64,'0')}
   })
   assert.deepEqual(cfg,before)
   assert.deepEqual(calls,[eurcv,zchf,eurcv,zchf])
   assert.deepEqual(ethereum,{'@native':0,[eurcv]:4,[evmPreset('ethereum',zchf)[0]]:3})
   const held=buildPortfolio(cfg,{ethereum},[],()=>null,'USD',Date.now()).assets.filter(a=>a.qty>0)
   assert.deepEqual(held.map(a=>[a.symbol,a.coingecko,a.qty]).sort(),[['Custom','custom-id',4],['ZCHF','frankencoin',3]])
+})
+
+test('an imported EURCV contract and a configured spelling share a single position',()=>{
+  const canonical=evmPreset('ethereum',eurcv)[0]
+  const cfg={ethereum:{tokens:{[eurcv]:{symbol:'EURCV',coingecko:'custom-id',decimals:18}}}}
+  for(const snapshot of [{[canonical]:1.25},{[canonical]:1.25,[eurcv]:1.25}]){
+    const model=buildPortfolio(cfg,{ethereum:snapshot},[],()=>null,'USD')
+    const rows=model.assets.filter(a=>a.symbol==='EURCV')
+    assert.deepEqual(rows.map(a=>[a.mint,a.qty,a.coingecko]),[[eurcv,1.25,'custom-id']])
+  }
 })
 
 test('adding a contract distinguishes unqueried balances from zero, and cancelling leaves no phantom token', () => {
@@ -74,7 +85,13 @@ test('EVM uses only read-only calls at the selected endpoint, aggregated across 
       assert.equal(url,base)
       assert.equal(message.jsonrpc,'2.0')
       assert.equal(message.id,calls.length + 1)
-      const owner = calls.length < perOwner ? evm1 : evm2
+      if(chain==='ethereum'&&!calls.length){
+        assert.equal(message.method,'eth_chainId')
+        assert.deepEqual(message.params,[])
+        calls.push(message.method)
+        return {result:'0x1'}
+      }
+      const owner = calls.length < perOwner + Number(chain==='ethereum') ? evm1 : evm2
       const [params,block] = message.params
       assert.equal(block,'latest')
       calls.push(message.method)
@@ -84,12 +101,12 @@ test('EVM uses only read-only calls at the selected endpoint, aggregated across 
       }
       assert.equal(message.method,'eth_call')
       assert.equal(params.data,'0x70a08231' + '0'.repeat(24) + owner.slice(2))
-      if (chain === 'ethereum' && [eurcv,zchf].includes(params.to.toLowerCase())) return {result:'0x0'}
+      if (chain === 'ethereum' && [eurcv,zchf].includes(params.to.toLowerCase())) return {result:'0x'+'0'.repeat(64)}
       assert.ok(params.to === usd || params.to === token)
-      return {id:message.id,result:params.to === usd ? '0x16e360' : '0x1'}
+      return {id:message.id,result:'0x'+(params.to === usd ? '16e360' : '1').padStart(64,'0')}
     })
     const cache = {[chain]:{liq:2,tok_agg:{[usd.toLowerCase()]:3,[token]:2e-18}}}
-    assert.equal(calls.length,2*perOwner)
+    assert.equal(calls.length,2*perOwner + Number(chain==='ethereum'))
     assert.deepEqual(balances,{'@native':2,[usd]:3,[token]:2e-18})
     assert.deepEqual(balances,cliBalances(JSON.stringify(cache),cfg)[chain])
   }

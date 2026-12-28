@@ -39,7 +39,7 @@ export function trackedInstrument(mint, rule) {
 
 // A present chain is a complete balance response, so an omitted mint has
 // quantity zero. A missing chain (e.g. before first sync) has no known amounts.
-function descriptors(config, holdings) {
+function descriptors(config, holdings, transactions) {
   const bases = new Map(Object.values(NATIVE).map(([symbol, id]) => [symbol, id]))
   const all = []
   const owners=new Set(Object.keys(NATIVE).flatMap(k=>config[k]?.addresses||[])
@@ -47,14 +47,25 @@ function descriptors(config, holdings) {
   for (const chain of new Set([...Object.keys(config), ...Object.keys(holdings)])) {
     if (!own(NATIVE, chain)) continue
     const cfg = config[chain] || {}
-    const balances = holdings[chain]
+    let balances = holdings[chain]
     const [symbol, coingecko, denom] = NATIVE[chain]
     const rules = new Map(Object.entries(cfg.tokens || {}))
     // Only held defaults enter the portfolio and price list. Imported snapshots
     // can use a different case from the checksummed mainnet contract.
-    if (chain === 'ethereum') for (const [mint, qty] of Object.entries(balances || {})) {
-      const rule = ethereumDefaults.get(mint.toLowerCase())
-      if (rule && positive(qty) && !rules.has(mint)) rules.set(mint, rule)
+    if (chain === 'ethereum' && balances) {
+      const keys = new Map([...rules.keys()].map(id=>[id.toLowerCase(),id]))
+      const normalized = {}
+      for (const [id, qty] of Object.entries(balances)) {
+        const lower = id.toLowerCase()
+        const mint = keys.get(lower) || id
+        keys.set(lower,mint)
+        if (!own(normalized,mint) || id === mint) normalized[mint] = qty
+      }
+      balances = normalized
+      for (const [mint,qty] of Object.entries(balances)) {
+        const rule = ethereumDefaults.get(mint.toLowerCase())
+        if (rule && positive(qty) && !rules.has(mint)) rules.set(mint, rule)
+      }
     }
     for (const p of chain === 'solana' ? cfg.portfolios || [] : []) {
       for (const [mint, rule] of Object.entries(p.tokens)) {
@@ -73,6 +84,11 @@ function descriptors(config, holdings) {
     const tokens = new Map([['@native', {...nativeRule, symbol, coingecko: nativeRule?.coingecko || coingecko}], ...rules])
     for (const mint of Object.keys(balances || {})) {
       if (!tokens.has(mint) && mint !== denom) tokens.set(mint, {})
+    }
+    // A verified movement remains accessible after a sell or a missing
+    // balance index. It grants neither a price lookup nor a current balance.
+    if (chain === 'solana') for (const [mint,changes] of transactions) {
+      if (changes.length && stockByMint(mint) && !tokens.has(mint)) tokens.set(mint,{})
     }
     for (const [mint, rule] of tokens) {
       const key = mint === '@native' && denom && !own(balances, mint) ? denom : mint
@@ -96,7 +112,7 @@ function descriptors(config, holdings) {
     const coingecko = mintOnly ? null : rule.coingecko || (asset.chain==='osmosis'&&!rule.peg&&denomGecko(asset.mint)) || bases.get(base) || null
     const multiplier = !rule.coingecko && rule.peg ? rule.peg.ratio : 1
     const underlying = sol && asset.quoteApproved ? trackedInstrument(asset.mint,rule) : instrument(rule)
-    const stock = !!underlying || /xstock|ondo-tokenized/i.test(coingecko) || !!(sol && asset.quoteApproved && stockByMint(asset.mint))
+    const stock = !!underlying || /xstock|ondo-tokenized/i.test(coingecko) || !!(sol && stockByMint(asset.mint))
     return {
       ...asset, coingecko, multiplier, pegged:!!rule.peg&&!rule.coingecko, stock, instrument:underlying,
       target_pct: sol ? number(rule.target_pct) : null,
@@ -550,7 +566,7 @@ export function buildPortfolio(config, holdings, rows, quote, currency, now = Da
   const unit = currency.toUpperCase()
   const tx = movements(rows, now)
   const displayTx = new Map()
-  const marketRows = descriptors(config, holdings).map(a => market(a, quote, unit, now))
+  const marketRows = descriptors(config, holdings, tx).map(a => market(a, quote, unit, now))
   const convert = converter(marketRows, quote, unit)
   const costs = new Map()
   // The CLI cache is keyed by symbol. Never allocate an aggregate cost to

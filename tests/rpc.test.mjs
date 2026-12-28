@@ -145,6 +145,43 @@ test('manual Solscan recovery parses only public mainnet transaction links local
     assert.equal(solscanSignatures(invalid),null);
 });
 
+test('a token-account hit can repair a checked signature or an exact debit but cannot change a different payment',async()=>{
+  const ge='XsfsBjSZoXXKJsxoSt8TyLYsjhBAKFaDPZTCQbFRirP';
+  const index={[owner]:[5],[account]:[5,4,3,2,1]};
+  const old=n=>({owner,signature:sig(n),time:header(n).blockTime*1000,slot:n,deltas:{[usdc]:-120}});
+  const state={checked:[sig(5)],rows:[old(4),{...old(3),deltas:{[usdc]:-119}},old(2),old(1)]};
+  const {request,details}=fixture(index,n=>{
+    const fill=tx(n);
+    fill.meta.postTokenBalances[0].mint=ge;
+    if(n===2)fill.meta.postTokenBalances.push(token(owner,mint,1,4));
+    if(n===1)fill.meta.err={failure:true};
+    return fill;
+  });
+  const options={accounts:[account],recent:true,drain:true};
+  const result=await syncTransactions(owner,node,state,request,undefined,options);
+  assert.equal(result.rows.length,5);
+  assert.deepEqual(result.checked,[]);
+  assert.deepEqual(result.rows.map(r=>r.deltas[ge]),[5,4,undefined,undefined,undefined]);
+  assert.deepEqual(result.rows.map(r=>r.deltas[usdc]),[-120,-120,-119,-120,-120]);
+  await syncTransactions(owner,node,result,request,undefined,options);
+  assert.equal(result.rows.length,5);
+  assert.equal(details.filter(n=>n>=4).length,2);
+});
+
+test('only a recent repair with approved backup retries an empty history page on another provider',async()=>{
+  for(const [recent,hasBackup] of [[false,true],[true,false],[true,true]]){
+    let checks=0;
+    const request=async(url,{method},checkpoint,policy)=>{
+      if(method==='getTransaction')return {result:tx(1)};
+      checks++;
+      return {result:policy?.alternate?[header(1)]:[]};
+    };
+    const result=await syncTransactions(owner,node,{},request,undefined,{recent,hasBackup});
+    assert.equal(result.rows.length,Number(recent&&hasBackup));
+    assert.equal(checks,1+Number(recent&&hasBackup));
+  }
+});
+
 test('explicit recent repair overlaps the saved head without duplicating older ranges or previous fills',async()=>{
   const index={[owner]:[7,5,4,3,2,1],[account]:[7,5]};
   const {request,details}=fixture(index);

@@ -89,9 +89,10 @@ test('EVM balance reads never assume validator roles or chain staking based on t
     const breakdown={}
     const h=await readBalances({[k]:{addresses:['0x'+'1'.repeat(40)],endpoint:'https://rpc.test'}},k,
       async (_,body)=>{
+        if(k==='ethereum'&&body.method==='eth_chainId')return {result:'0x1'}
         if(k==='ethereum'&&body.method==='eth_call'){
           assert.match(body.params[0].data,/^0x70a08231/)
-          return {result:'0x0'}
+          return {result:'0x'+'0'.repeat(64)}
         }
         assert.equal(body.method,'eth_getBalance')
         return {result:'0xde0b6b3a7640000'}

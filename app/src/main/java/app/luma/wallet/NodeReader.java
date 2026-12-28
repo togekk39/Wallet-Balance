@@ -118,8 +118,26 @@ final class NodeReader {
               message.get("id") instanceof Number);
         JSONArray params = message.getJSONArray("params");
         switch (message.getString("method")) {
+            case "eth_chainId":
             case "getGenesisHash":
                 check(params.length()==0);
+                break;
+            case "getMultipleAccounts":
+                JSONArray keys=params.getJSONArray(0);
+                check(params.length()==2 && keys.length()>0 && keys.length()<=80);
+                for (int n=0;n<keys.length();n++)
+                    check(keys.getString(n).matches("[1-9A-HJ-NP-Za-km-z]{32,44}"));
+                JSONObject config=params.getJSONObject(1);
+                boolean floor=config.has("minContextSlot");
+                check(config.length()==(floor ? 4 : 3) && "finalized".equals(config.get("commitment")) &&
+                      "base64".equals(config.get("encoding")));
+                if (floor) {
+                    Object slot=config.get("minContextSlot");
+                    check((slot instanceof Long || slot instanceof Integer) && config.getLong("minContextSlot")>=0);
+                }
+                JSONObject slice=config.getJSONObject("dataSlice");
+                check(slice.length()==2 && Integer.valueOf(0).equals(slice.get("offset")) &&
+                      Integer.valueOf(109).equals(slice.get("length")));
                 break;
             case "getInflationReward":
                 JSONArray ids=params.getJSONArray(0);

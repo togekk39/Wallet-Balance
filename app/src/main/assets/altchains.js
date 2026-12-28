@@ -67,7 +67,14 @@ async function evm(chain, cfg, owners, url, request, add, step) {
     check(reply && reply.error == null && (reply.id === undefined || reply.id === body.id)
       && typeof reply.result === 'string' && /^0x[0-9a-fA-F]{1,64}$/.test(reply.result),
       'EVM 節點未回傳有效餘額，請確認網路與合約地址。')
+    // balanceOf returns an ABI uint256, unlike the compact native balance.
+    if (chain === 'ethereum' && method === 'eth_call') check(reply.result.length === 66,
+      'Ethereum 節點回傳的代幣餘額不完整，已保留上次餘額。')
     return BigInt(reply.result).toString()
+  }
+  if (chain === 'ethereum') {
+    check(await rpc('eth_chainId', []) === '1', '請使用 Ethereum 主網節點，已保留上次餘額。')
+    step?.()
   }
   for (const owner of owners) {
     add('@native', await rpc('eth_getBalance', [owner, 'latest']), 18)

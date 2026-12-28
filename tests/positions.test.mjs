@@ -103,6 +103,53 @@ test('unsupported explicit checks are marked unknown, and stale slots never repl
   }),/較舊/)
 })
 
+test('after repair only a known derived address is rechecked, with exact program, wallet, mint, layout and slot',async()=>{
+  globalThis.isSecureContext=true
+  const {base58}=await import('../app/src/main/assets/vendor/protocol.js')
+  const wallet='A'.repeat(44)
+  const ge='XsfsBjSZoXXKJsxoSt8TyLYsjhBAKFaDPZTCQbFRirP', tdg='XsaY4eSxkNswy2kg8j7CWS7v154y5kkxYRiqX2ffpVZ'
+  const address='Dnh5dSHBkcv4eF1TMxKnwqJmhNyuTq7gGxjxUtrk3Kn3'
+  const config={solana:{addresses:[wallet]},include_spl:true}
+  const history={[wallet]:{cursors:{[address]:{head:signature,ranges:[]}}}}
+  const previous={[ge]:0.05,[tdg]:0.01}
+  const accounts={},breakdown={}
+  let mode='ok',calls=0
+  const request=async(_,{method,params})=>{
+    if(method==='getBalance')return reply(0)
+    if(method==='getTokenAccountsByOwner')return {result:{context:{slot:20},value:[]}}
+    if(method==='getTokenAccountBalance'){
+      assert.equal(params[0],address)
+      return {result:{context:{slot:21},value:{decimals:8,amount:mode==='amount'?'1':'5307875',uiAmountString:'0.055'}}}
+    }
+    assert.equal(method,'getMultipleAccounts')
+    assert.deepEqual(params,[[address],{commitment:'finalized',encoding:'base64',minContextSlot:20,dataSlice:{offset:0,length:109}}])
+    calls++
+    if(mode==='unsupported')return {error:{code:-32601}}
+    const bytes=Buffer.alloc(109)
+    bytes.set(base58.decode(mode==='mint'?tdg:ge))
+    bytes.set(base58.decode(mode==='owner'?bob:wallet),32)
+    bytes.writeBigUInt64LE(5307875n,64)
+    bytes[108]=mode==='uninitialized'?0:1
+    const record={owner:tokenPrograms[mode==='program'?0:1],data:[bytes.toString('base64'),'base64']}
+    return {result:{context:{slot:mode==='stale'?19:21},value:mode==='short'?[]:[record]}}
+  }
+  await readBalances(config,'solana',request,{previous})
+  assert.equal(calls,0)
+  const balances=await readBalances(config,'solana',request,{history,previous,accounts,breakdown})
+  assert.equal(calls,1)
+  assert.deepEqual(balances,{'@native':0,[ge]:0.055})
+  assert.deepEqual(breakdown.rawBalances,{[ge]:0.05307875})
+  assert.deepEqual(accounts,{[wallet]:[address]})
+  for(mode of ['mint','owner','program','amount','uninitialized','stale','short']){
+    await assert.rejects(readBalances(config,'solana',request,{history,previous}),/保留上次/)
+  }
+  mode='unsupported'
+  const warnings=[]
+  const unknown=await readBalances(config,'solana',request,{history,previous,onWarning:w=>warnings.push(w)})
+  assert.equal(unknown[ge],null)
+  assert.match(warnings[0],/不支援批次/)
+})
+
 test('asset timeline combines the two legs of an internal transfer, including cached duplicate records',()=>{
   const sender={owner,signature,time:1000,deltas:{[mint]:-3}}
   const receiving={owner:bob,signature,time:1000,deltas:{[mint]:3}}

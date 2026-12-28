@@ -10,6 +10,20 @@ const t = h => NOW + HOUR * h
 const usdc = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
 const usdt = 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'
 const a = {symbol: 'NVDAx', coingecko: 'nvidia-xstock'}
+test('an unconfigured stock receipt is searchable without inferring a current position or a quote grant',()=>{
+  const ge='XsfsBjSZoXXKJsxoSt8TyLYsjhBAKFaDPZTCQbFRirP'
+  const rows=[{owner:'owner',signature:'fill',time:t(-1),deltas:{[ge]:0.05307875,[usdc]:-19.2138,irrelevant:3}}]
+  const model=buildPortfolio({solana:{addresses:['owner']}},{solana:{'@native':0}},rows,a=>{
+    assert.notEqual(a.mint,ge)
+  },'USD',NOW)
+  const stock=model.assets.find(a=>a.mint===ge)
+  assert.equal(stock.symbol,'GEx')
+  assert.equal(stock.hasMovements,true)
+  assert.equal(stock.qty,0)
+  assert.equal(stock.stock,true)
+  assert.equal(stock.quoteApproved,false)
+  assert(!model.assets.some(a=>a.mint==='irrelevant'))
+})
 const b = {symbol: 'AAPLx', coingecko: 'apple-xstock'}
 const quotes = (prices) => (asset, currency) => {
   const q = prices[asset.coingecko]?.[currency]

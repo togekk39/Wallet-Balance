@@ -2,6 +2,7 @@ import {endpoints, readBalances, syncTransactions, watchedMints, solanaBackups, 
 import {checkRunning, nodeRequests, sleep} from './retry.js'
 import {sqs,feeHost} from './orders.js'
 import {evmBalanceTokens} from './price-assets.js'
+import {isXStock} from './stock-identity.js'
 
 export const owners=(c,k)=>[...new Set((c[k]?.addresses||[]).map(x=>x.trim()))].sort()
 
@@ -124,6 +125,8 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
     const balances=await readBalances(config,chain,request,{
       audit,breakdown,orderRequest,previous:current().holdings?.solana,rows:current().rows,
       recheck:job.recheck,minContextSlot:job.minContextSlot,
+      discoverStocks:chain==='solana'&&job.tx&&job.recent&&!job.tradeSignatures,
+      history:job.tx&&!job.recent?current().sync:undefined,
       accounts,onWarning:t=>warnings.add(t),
       onBalance:(current,total)=>meter({stage:job.orders&&current>=4*owners(config,chain).length?'orders':'balances',current,total})
     })
@@ -196,12 +199,17 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
     const other=state.rows.filter(r=>r.owner!==owner)
     const included=new Set(other.map(r=>r.owner+'\0'+r.signature))
     const data=JSON.parse(JSON.stringify({...state.sync[owner],rows:state.rows.filter(r=>r.owner===owner)}))
+    let receipts=0
     const update=async({rows,...cursor})=>{
       const count=current().rows.length
       // Drop a pending comparison if newly discovered rows changed either
       // side. A future manual correction should always use the latest data.
       await commit(latest=>({rows:[...other,...rows],sync:{...latest.sync,[owner]:cursor},
-        ...(latest.review && other.length+rows.length!==count ? {review:null} : {})}))
+        ...(latest.review && (receipts||other.length+rows.length!==count) ? {review:null} : {})}))
+      if(receipts){
+        job.audit.receipts=(job.audit.receipts||0)+receipts
+        receipts=0
+      }
       job.added+=current().rows.length-count
       report(job)
       checkRunning(signal)
@@ -216,7 +224,8 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
     }
     const result=await syncTransactions(owner,endpoint,data,request,update,{
       accounts:accounts[owner]||[],limit:40,memo,drain:true,onMeter,repairOnly,minContextSlot:job.minContextSlot,
-      recent:job.recent,
+      recent:job.recent,hasBackup:!!job.backups?.length,
+      onReceipt:()=>receipts++,
       owners:list,onRelated:row=>{
         const key=row.owner+'\0'+row.signature
         if(included.has(key))return
@@ -240,6 +249,15 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
     const before=processed
     for(const owner of unresolved)await scan(owner,0,true)
     delay=processed>before?2000:Math.min(60000,delay*2)
+  }
+  if(job.recent&&job.audit?.stocks){
+    const {holdings,rows}=current()
+    const missing=new Set(Object.keys(holdings.solana).filter(m=>isXStock(m)&&holdings.solana[m]>0))
+    for(const row of rows){
+      if(!missing.size)break
+      if(list.includes(row.owner))for(const [mint,delta] of Object.entries(row.deltas))if(delta>0)missing.delete(mint)
+    }
+    job.audit.missingHistory=missing.size
   }
   return true
 }

@@ -16,12 +16,12 @@ import {bindWatchRows} from './watch-rows.js'
 import {call} from './bridge.js'
 import {quotePlan,addedQuotes} from './quote-update.js'
 import {stockStream,indexStream,updateStocks,updateIndices} from './stock-stream.js'
-import {hasStockMint,isXStock} from './stock-identity.js'
+import {hasStockMint,isXStock,stockMatches,stockByMint} from './stock-identity.js'
 import {stockTokenFeed} from './stock-tokens.js'
 import {stockRouteSync} from './stock-route-sync.js'
 import {nextStockBoundary} from './stock-session.js'
 import {priceTargets,refreshTokens} from './price-router.js'
-import {evmPresets,evmBalanceTokens} from './price-assets.js'
+import {evmPreset,evmPresets,evmBalanceTokens} from './price-assets.js'
 import {buildPortfolio, unheldChange, chartHoldings, tokenMovements, receiptExclusions} from './portfolio.js'
 import {stockQuote,stockIssues,refreshStocks,spreadLimit,quoteAgeDays} from './equities.js'
 import {parseConfig, upsertPortfolio, portableConfig, setHoldingCost} from './config.js'
@@ -1093,19 +1093,42 @@ function searchField(text){
 }
 function matches(a,term=query){
   if(!term.trim())return true
-  return [a.symbol,company(a),a.instrument?.issuer,a.coingecko,names[a.chain],
+  const alias=a.chain==='solana'?stockByMint(a.mint)?.symbol:a.mint&&evmPreset(a.chain,a.mint)?.[1]
+  return [a.symbol,alias,company(a),a.instrument?.issuer,a.coingecko,names[a.chain],
     ...(a.members||[]).flatMap(m=>[m.symbol,m.instrument.issuer,names[m.chain]])]
     .join(' ').toLowerCase().includes(term.trim().toLowerCase())
 }
 function noMatches(label){
   return emptyView(icon('search',23)+uiText('找不到符合的')+label,btn('resetFilter',uiText('清除搜尋與篩選'),'','textbtn'))
 }
+function holdingLookup(){
+  if(!personal()||route().held||!query.trim())return ''
+  const term=query.trim().toUpperCase()
+  const eth=evmBalanceTokens('ethereum').find(([id,rule])=>rule.symbol===term||id.toUpperCase()===term)
+  const stock=stockMatches(query.trim()).find(a=>isXStock(a.id)&&(a.symbol.toUpperCase()===term||a.id===query.trim()))
+  if(!eth&&!stock)return ''
+  const chain=eth?'ethereum':'solana',symbol=eth?eth[1].symbol:stock.symbol
+  const found=model.assets.find(a=>a.chain===chain&&(eth?a.mint.toLowerCase()===eth[0].toLowerCase():a.mint===stock.id))
+  if(found?.qty>0)return ''
+  const enabled=endpoints(cfg)[chain]&&(eth||cfg.include_spl)
+  const label=symbol+' · '+names[chain]
+  if(!enabled)return actionRow('edit','wallet',label,eth?
+    walletText('設定 Ethereum 地址和主網節點','设置 Ethereum 地址和主网节点','Set up an Ethereum address and mainnet node'):
+    walletText('設定 Solana 地址並開啟 SPL 查詢','设置 Solana 地址并开启 SPL 查询','Set up Solana and enable SPL queries'),chain)
+  const checked=eth?state.dates.ethereum:state.splChecked
+  const status=checked&&found?.qty!==null?
+    walletText('上次未查到正餘額','上次未查到正余额','No positive balance found last time'):
+    walletText('餘額待核對','余额待核对','Balance unverified')
+  const action=eth?walletText('同步 Ethereum','同步 Ethereum','Sync Ethereum'):repairTradesLabel()
+  return actionRow(eth?'approve':'repairTrades','refresh',label,status+' · '+action,chain)
+}
 function holdingsRows(full){
-  const rows=view().assets.filter(a=>(a.qty!==0||a.hasMovements)&&(!full||matches(a)&&(!route().held||a.qty>0)))
+  const searching=full&&query.trim()&&!route().held
+  const rows=view().assets.filter(a=>(a.qty!==0||a.hasMovements||searching)&&(!full||matches(a)&&(!route().held||a.qty>0)))
   if(full&&sort==='change')rows.sort((a,b)=>(b.change??-Infinity)-(a.change??-Infinity))
   if(full&&sort==='name')rows.sort((a,b)=>a.symbol.localeCompare(b.symbol))
   const items=full?rows:rows.slice(0,5)
-  return items.map(a=>full&&a.equity?equityRow(a):row(a,full?'holdings':'home')).join('')||
+  return (searching?holdingLookup():'')+items.map(a=>full&&a.equity?equityRow(a):row(a,full?'holdings':'home')).join('')||
     (full&&(query||route().held)?noMatches(uiText('持倉')):emptyView(uiText('尚無持倉'),link('wallet',uiText('管理錢包'))))
 }
 function holdingsTable(){
@@ -2049,9 +2072,9 @@ function editCost(a){
 const repairTradesLabel=()=>walletText('補查 Solana 交易','补查 Solana 交易','Recover Solana trades')
 const repairTrades=()=>approve('solana',undefined,undefined,{recent:true})
 function repairOptions(){
-  return note(walletText('同步餘額及 SPL 交易紀錄。留空會重查每個地址最近 100 筆交易，不會重複入帳、簽署或送單。',
-    '同步余额及 SPL 交易记录。留空会重查每个地址最近 100 笔交易，不会重复入账、签名或下单。',
-    'Sync balances and SPL history. Leave blank to rescan the last 100 transactions per address. No duplicate entries, signing or trading.'))+
+  return note(walletText('直接留空即可。Luma 會在本機推算支援的 xStocks 與 USDC 帳戶，將公開帳戶地址送到核准的節點核對餘額，並重查每個地址最近 100 筆交易。無須簽署，不會送單。',
+    '直接留空即可。Luma 会在本机推算支持的 xStocks 与 USDC 账户，将公开账户地址发送到已批准的节点核对余额，并重查每个地址最近 100 笔交易。无须签名，不会下单。',
+    'Leave blank to derive supported xStocks and USDC accounts locally, check their public addresses with approved nodes and rescan the last 100 transactions per address. No signing or trading.'))+
     `<label>${walletText('Solscan 交易連結（選填）','Solscan 交易链接（选填）','Solscan transaction links (optional)')}
       <textarea id="repairLinks" dir="ltr" rows="2" maxlength="1500" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="https://solscan.io/tx/…"></textarea></label>`+
     note(walletText('每行一筆，最多 10 筆。填入後只查指定交易的明細。連結在本機解析，只將公開交易簽章送至核准的節點。',
@@ -2796,6 +2819,23 @@ function chainProgress(job){
     phase==='transactions'?uiText('掃描中'):''
   return {label,max:total||1,value:unknown&&running?null:unknown?0:current}
 }
+function repairSummary({audit,recent,phase}){
+  if(!recent||audit?.stocks==null||phase!=='done')return ''
+  const count=audit.addresses||0
+  const text=walletText(`批次核對 ${count} 個帳戶 · 查到 ${audit.stocks} 檔 xStocks 有餘額`,
+    `批量核对 ${count} 个账户 · 查到 ${audit.stocks} 档 xStocks 有余额`,
+    `Checked ${count} accounts in batches · ${audit.stocks} xStocks with balances`)
+  const hint=walletText('請確認追蹤的 Solana 地址與成交錢包相同，或更換節點再查。','请确认跟踪的 Solana 地址与成交钱包相同，或更换节点再查。',
+    'Check that the tracked Solana address matches your trading wallet or try a different node.')
+  const receipts=walletText('補齊已有交易的收款','补齐已有交易的收款','Receipts added to existing trades')
+  const countMissing=audit.missingHistory
+  const history=countMissing?walletText(`其中 ${countMissing} 檔尚無收款明細，請改用保留較久交易紀錄的節點。`,
+    `其中 ${countMissing} 档尚无收款明细，请改用保留较久交易记录的节点。`,
+    `${countMissing} lack receipt history. Try a node with longer transaction history.`):
+    walletText('這些股票都有收款紀錄。','这些股票都有收款记录。','Each of these stocks has a recorded receipt.')
+  return `<small>${esc(text)}</small>`+(audit.receipts?`<small>${receipts} · ${audit.receipts}</small>`:'')+
+    `<small>${esc(audit.stocks?history:hint)}</small>`
+}
 function syncLine(job){
   const {phase,warnings=[],wait,chain}=job
   const state=job.needsApproval?'paused':wait?'waiting':phase
@@ -2812,7 +2852,7 @@ function syncLine(job){
     <progress class="chainMeter" aria-label="${names[chain]} ${uiText('同步進度')}" max="${max}" ${value==null?'':'value="'+value+'"'}></progress>
     <small class="jobDetail">${esc(jobDetail(job))}</small>${node||changed}${pages}${source}${unavailable}${syncEvents(job)}
     ${job.audit?.recovered?`<small>${uiText('已補回')} ${job.audit.recovered} ${uiText('項代幣持倉')}</small>`:''}
-    ${linkReport(job.linkResults)}${warnings.map(w=>`<small>${esc(uiText(w))}</small>`).join('')}</div></div>`
+    ${repairSummary(job)}${linkReport(job.linkResults)}${warnings.map(w=>`<small>${esc(uiText(w))}</small>`).join('')}</div></div>`
 }
 
 // Keep the same progress element across individual details so the bar moves

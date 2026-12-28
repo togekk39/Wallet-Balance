@@ -22,7 +22,8 @@ function success({url,method}){
   if(method==='getBalance')return {result:{value:1e9}}
   if(method==='getTokenAccountsByOwner'||method==='getProgramAccounts')return {result:{value:[]}}
   if(method==='eth_getBalance')return {result:'0xde0b6b3a7640000'}
-  if(method==='eth_call')return {result:'0x0'}
+  if(method==='eth_chainId')return {result:'0x1'}
+  if(method==='eth_call')return {result:'0x'+'0'.repeat(64)}
   if(url.includes('/cosmos/bank/'))return {balances:[]}
   if(url.includes('/unbonding_delegations'))return {unbonding_responses:[]}
   if(url.includes('/delegations/'))return {delegation_responses:[]}
@@ -110,11 +111,35 @@ test('Ethereum approval covers both default tokens and a failed balanceOf keeps 
   assert.equal(syncPlan(cfg,{ethereum:{scope:old}})[0].remembered,false)
   assert.equal(syncPlan(cfg,{ethereum:{scope}})[0].remembered,true)
   const prior={holdings:{ethereum:{'@native':7,[eurcv]:5,[zchf]:10}},dates:{ethereum:42}}
-  const h=harness(cfg,e=>e.params[0].to===zchf?{result:'0x'}:success(e),prior)
+  const h=harness(cfg,e=>e.params[0]?.to===zchf?{result:'0x'}:success(e),prior)
   const state=await h.run()
   assert.equal(h.jobs[0].phase,'failed')
   assert.deepEqual(state.holdings,prior.holdings)
   assert.equal(state.dates.ethereum,42)
+})
+
+test('wrong Ethereum chain or incomplete balanceOf cannot erase a prior EURCV balance',async()=>{
+  const eurcv='0x5F7827FDeb7c20b443265Fc2F40845B715385Ff2'
+  const prior={holdings:{ethereum:{'@native':0,[eurcv]:1.25}},dates:{ethereum:42}}
+  for(const wrongChain of [true,false]){
+    const h=harness({ethereum},e=>{
+      if(wrongChain)return {result:'0xa4b1'}
+      if(e.method==='eth_call'&&e.params[0].to===eurcv)return {result:'0x0'}
+      return success(e)
+    },prior)
+    const state=await h.run()
+    assert.equal(h.jobs[0].phase,'failed')
+    assert.deepEqual(state.holdings,prior.holdings)
+    assert.equal(state.dates.ethereum,42)
+    if(wrongChain){
+      assert.deepEqual(h.events.map(e=>e.method),['eth_chainId'])
+      assert(!JSON.stringify(h.events).includes(eth))
+    }
+  }
+  const valid=harness({ethereum},success,prior)
+  const state=await valid.run()
+  assert.equal(valid.jobs[0].phase,'done')
+  assert.equal(state.holdings.ethereum[eurcv],undefined)
 })
 
 test('seven chains share the native gate without losing writes and retry both GET and POST',async()=>{
@@ -152,12 +177,12 @@ test('one throttled origin yields to another and obeys Retry-After before retryi
   const finished=h.run()
   for(let i=0;i<20&&h.jobs[1].phase!=='done';i++)await tick()
   assert.equal(h.jobs[1].phase,'done')
-  assert.deepEqual(h.events.map(e=>e.method),['getBalance','eth_getBalance','eth_call','eth_call'])
+  assert.deepEqual(h.events.map(e=>e.method),['getBalance','eth_chainId','eth_getBalance','eth_call','eth_call'])
   assert.equal(h.jobs[0].wait.status,429)
   release()
   const state=await finished
-  assert(h.events[4].at-h.events[0].at>=10000)
-  assert.equal(h.events[4].body,h.events[0].body)
+  assert(h.events[5].at-h.events[0].at>=10000)
+  assert.equal(h.events[5].body,h.events[0].body)
   assert.equal(state.holdings.solana['@native'],1)
 })
 
@@ -199,7 +224,7 @@ test('a single host retains long Retry-After across restarts and paths, then wak
   assert.equal(snapshot.cooldowns['https://eth.test'].until,190000)
   const again=harness(cfg,success,snapshot)
   await again.run()
-  assert.equal(again.events.length,4)
+  assert.equal(again.events.length,5)
   assert.equal(again.events[0].at,190000)
   assert(again.jobs.every(job=>job.phase==='done'))
 })
@@ -500,7 +525,7 @@ test('per-chain meters count validated balance operations, not pages or retries'
       if(bank===2)return {balances:[],pagination:{next_key:'AAAA'}}
     }
     if(event.method==='getProgramAccounts')return {result:[]}
-    if(event.method==='eth_call')return {result:'0x1'}
+    if(event.method==='eth_call')return {result:'0x'+'1'.padStart(64,'0')}
     return success(event)
   })
   h.jobs[0].tx=false
@@ -513,7 +538,7 @@ test('per-chain meters count validated balance operations, not pages or retries'
   await h.run()
   assert.equal(bank,3)
   assert(h.jobs.every(j=>j.phase==='done'))
-  for(const [key,total] of Object.entries({solana:5,ethereum:4,arbitrum:1,tia:4,sei:4,osmosis:5,ux:6})){
+  for(const [key,total] of Object.entries({solana:5,ethereum:5,arbitrum:1,tia:4,sei:4,osmosis:5,ux:6})){
     assert.deepEqual([...values[key]],Array.from({length:total+1},(_,i)=>i+'/'+total))
   }
 })

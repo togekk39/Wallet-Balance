@@ -7,6 +7,7 @@ import { solKey, tokenPrograms, watchedMints, readTokens, balanceHints } from '.
 export { watchedMints } from './spl.js';
 import { mainnet } from './solana-directory.js';
 import { solanaParts, solanaRewards } from './native.js';
+import { isXStock } from './stock-identity.js';
 
 const defaults = {
   solana: mainnet,
@@ -185,6 +186,9 @@ async function solanaBalances(config, rpc, owners, options) {
     for (const mint of uncertain) balances[mint] = null;
   }
   if (options.accounts) Object.assign(options.accounts, accountsByOwner);
+  if (options.discoverStocks && options.audit) {
+    options.audit.stocks = Object.keys(balances).filter(m=>isXStock(m) && balances[m]>0).length;
+  }
   for (const [mint,qty] of rawTotals) {
     if (balances[mint] > 0 && Number.isFinite(qty) && qty > 0 && qty !== balances[mint]) {
       if (!details.rawBalances) details.rawBalances = {};
@@ -203,7 +207,7 @@ export async function readBalances(config, chain, request, options = {}) {
   // Count validated logical operations, not HTTP attempts or pagination.
   let total = chain === 'solana' ? owners.length *
     (1 + (config.include_spl ? tokenPrograms.length : 0) + (config.include_sol_stake ? 2 : 0)) :
-    isEvm(chain) ? owners.length * (1 + evmBalanceTokens(chain, config[chain].tokens).length) :
+    isEvm(chain) ? owners.length * (1 + evmBalanceTokens(chain, config[chain].tokens).length) + (chain==='ethereum'?1:0) :
     chain === 'ux' ? 1 + 5 * owners.length : 4 * owners.length;
   let completed = 0;
   if(chain==='osmosis'&&options.orderRequest)total+=owners.length;
@@ -233,8 +237,7 @@ export function solscanSignatures(text) {
   return [...keys];
 }
 
-async function finalizedTrade(config, request, signature, local) {
-  const read = rpcAt(endpoints(config).solana, request);
+async function finalizedTrade(read, signature, local) {
   let tx;
   try {
     tx = await read('getTransaction',[signature,transactionOptions]);
@@ -252,7 +255,7 @@ export async function missingTrade(config, request, rows, signature) {
   check(solSignature(signature), '交易簽章或區塊不符');
   const owners = new Set(addresses(config,'solana'));
   const local = rows.filter(row=>row.signature===signature && owners.has(row.owner));
-  const tx = await finalizedTrade(config,request,signature,local);
+  const tx = await finalizedTrade(rpcAt(endpoints(config).solana,request),signature,local);
   if (!tx?.meta || tx.meta.err === undefined || !tx.blockTime) return {status:'missing'};
   if (tx.meta.err !== null) return {status:'failed'};
   const verified = solanaRows(tx,owners);
@@ -270,7 +273,7 @@ export async function reviewTransaction(config, request, rows, review) {
   const local = rows.filter(row => row.signature === signature && owners.has(row.owner));
   check(solSignature(signature) && solKey(mint) && local.some(row => row.deltas[mint]),
     '找不到指定的本機交易');
-  const tx = await finalizedTrade(config,request,signature,local);
+  const tx = await finalizedTrade(rpcAt(endpoints(config).solana,request),signature,local);
   if (tx == null) return null;
   check(tx.meta && tx.meta.err === null && Array.isArray(tx.meta.preTokenBalances) &&
     Array.isArray(tx.meta.postTokenBalances) &&
@@ -333,6 +336,19 @@ export function applyReview(rows, review) {
   return updated.sort((a,b)=>b.time-a.time || (b.slot||0)-(a.slot||0));
 }
 
+// Only append a receipt if the finalized transaction confirms the exact
+// owner, time, slot and single debit. Prior values are never replaced here.
+async function stockReceipt(read,prior) {
+  const tx = await finalizedTrade(read,prior.signature,[prior]);
+  if (tx?.meta?.err !== null || tx.blockTime * 1000 !== prior.time) return;
+  const [row] = solanaRows(tx,new Set([prior.owner]));
+  const [cash] = Object.keys(prior.deltas);
+  if (row?.deltas[cash] !== prior.deltas[cash]) return;
+  const received = Object.keys(row.deltas).filter(m=>m!==cash);
+  if (received.length !== 1 || !isXStock(received[0]) || row.deltas[received[0]] <= 0) return;
+  return {...prior,deltas:{...prior.deltas,[received[0]]:row.deltas[received[0]]}};
+}
+
 /**
  * Incrementally synchronize one owner, checkpointing into its private state.
  * Each watched address (wallet or token account) has its own high-water mark.
@@ -348,7 +364,7 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
     pageSize >= 1 && pageSize <= 1000, '同步筆數有誤');
   // The shared request policy also paces balance, stake and cross-owner calls.
   let dirty = false;
-  const read = rpcAt(endpoint, (url, body) => request(url, body, () => dirty ? checkpoint() : undefined));
+  const read = rpcAt(endpoint, (url, body, _, policy) => request(url, body, () => dirty ? checkpoint() : undefined, policy));
 
   const sources = [...new Set([owner, ...accounts])];
   state.owner = owner;
@@ -358,7 +374,17 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
   state.cursors = state.cursors || {};
   state.complete = false;
   const seen = new Set(state.checked);
-  for (const row of state.rows) seen.add(row.signature);
+  // Revisit recent hits cached as having no changes or only a stablecoin
+  // debit. Only finalized transaction data can supply the missing receipt.
+  const empty = new Set(options.recent ? state.checked : []);
+  const payments = new Map();
+  for (const row of state.rows) {
+    seen.add(row.signature);
+    empty.delete(row.signature);
+    if (!options.recent || row.owner !== owner || !Number.isSafeInteger(row.slot)) continue;
+    const mints = Object.keys(row.deltas);
+    if (mints.length === 1 && CASH.has(mints[0]) && row.deltas[mints[0]] < 0) payments.set(row.signature,row);
+  }
   // A local import between refreshes may have supplied a pending transaction.
   state.pending = state.pending.filter(item => {
     if (seen.has(item.signature)) return false;
@@ -401,9 +427,14 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
     // On explicit repair, overlap one page without changing older ranges.
     const overlap = !older && options.recent && until;
     if (until && !overlap) params.until = until;
-    const page = await read('getSignaturesForAddress', [source, params]);
+    let page = await read('getSignaturesForAddress', [source, params]);
+    // A lagging address index can return a valid empty page. Only a manual
+    // repair with an approved fallback may try another provider for it.
+    if (!older && options.recent && options.hasBackup && Array.isArray(page) && !page.length) {
+      page = await read('getSignaturesForAddress', [source, params], {alternate:true});
+    }
     check(Array.isArray(page) && page.length <= pageSize);
-    const queue = [];
+    const queue = [], rechecked = new Set();
     let tail, reachedHead = false;
     for (const item of page) {
       check(solSignature(item?.signature) && item.signature !== before, '交易簽章或分頁游標有誤');
@@ -414,10 +445,25 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
         if (!overlap) break;
       }
       tail = item.signature;
-      if (seen.has(tail) || item.err != null) continue;
+      if (item.err != null) continue;
+      if (!older && empty.delete(tail)) {
+        rechecked.add(tail);
+        seen.delete(tail);
+      }
+      if (!older && payments.has(tail)) {
+        const prior = payments.get(tail);
+        payments.delete(tail);
+        if (item.slot != null && item.slot !== prior.slot) continue;
+        const complete = await stockReceipt(read,prior);
+        if (!complete) continue;
+        state.rows[state.rows.indexOf(prior)] = complete;
+        options.onReceipt?.();
+      }
+      if (seen.has(tail)) continue;
       seen.add(tail);
       queue.push({signature: tail, blockTime: item.blockTime, slot: item.slot});
     }
+    if (rechecked.size) state.checked = state.checked.filter(key=>!rechecked.has(key));
     if (older) current.ranges.shift();
     else if (page.length) current.head = page[0].signature;
     if (!reachedHead && tail && page.length === pageSize) current.ranges.unshift({before: tail, until});

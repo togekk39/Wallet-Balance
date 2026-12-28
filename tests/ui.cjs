@@ -1033,7 +1033,8 @@ arbitrum:
    if(host==='sol'&&JSON.parse(body).method==='getTokenAccountsByOwner'){
      return JSON.stringify({result:{value:[]}})
    }
-   if(host==='eth'&&JSON.parse(body).method==='eth_call')return JSON.stringify({result:'0x0'})
+   if(host==='eth'&&JSON.parse(body).method==='eth_chainId')return JSON.stringify({result:'0x1'})
+   if(host==='eth'&&JSON.parse(body).method==='eth_call')return JSON.stringify({result:'0x'+'0'.repeat(64)})
    hits[host]++
    if(host==='sol'){
      if(limited-->0)return {status:429,retryAfterMs:3000}
@@ -1050,7 +1051,7 @@ arbitrum:
  await p.locator('[data-chain=arbitrum].failed').waitFor()
  assert((await p.innerText('#syncLines')).includes('429'))
  assert.equal(hits.sol,1)
- assert.deepEqual(await p.locator('#syncLines .chainMeter').evaluateAll(bars=>bars.map(b=>[b.value,b.max])),[[0,3],[3,3],[0,1]])
+ assert.deepEqual(await p.locator('#syncLines .chainMeter').evaluateAll(bars=>bars.map(b=>[b.value,b.max])),[[0,3],[4,4],[0,1]])
  assert.equal(await p.locator('#syncMeter').evaluate(b=>b.value),1)
  await screen('bulk-wait')
  assert.equal(await p.evaluate(()=>goBack()),true)
@@ -1786,6 +1787,7 @@ solana:
      reads++
      if(method==='getBalance')return reply({value:1e9})
      const token=i=>({owner,mint:[ge,tdg][i],uiTokenAmount:{amount:i?'2000000':'5307875',decimals:8}})
+     if(method==='getMultipleAccounts')return reply({context:{slot:120},value:params[0].map(()=>null)})
      if(method==='getTokenAccountsByOwner')return reply({value:params[1].programId.startsWith('Tokenz')?[0,1].map(i=>{
        const info={...token(i),tokenAmount:token(i).uiTokenAmount}
        return {pubkey:(i?'R':'S').repeat(44),account:{data:{parsed:{info}}}}
@@ -1795,6 +1797,8 @@ solana:
        return reply(params[0]===owner&&!params[1].until?[sig,...buys].map(signature=>({signature})):[])
      }
      assert.equal(method,'getTransaction')
+     if(params[0]===sig)return reply({transaction:{signatures:[sig]},slot:105,blockTime:1700000005,
+       meta:{err:null,preTokenBalances:[],postTokenBalances:[]}})
      const i=buys.indexOf(params[0])
      assert(i>=0)
      details++
@@ -1847,6 +1851,76 @@ solana:
    assert.match(await p.innerText('#modal'),/USDC 淨支出\s*19\.2138/)
    await click('close')
    console.log('PASS: recovered GEx and TDGx behind a newer head without extending a balance-only grant')
+   // Neither mint is configured, and both owner indexes return nothing.
+   // Only the stock accounts themselves have a balance and transaction index.
+   const sources=['Dnh5dSHBkcv4eF1TMxKnwqJmhNyuTq7gGxjxUtrk3Kn3','CP4rsMAQujhqE1eM2eyH56RBqYkz9SXKH1G2umQ9WdRr']
+   const {base58}=await import('../app/src/main/assets/vendor/protocol.js')
+   const amounts=['5307875','2000000']
+   const record=i=>{
+     const bytes=Buffer.alloc(109)
+     bytes.set(base58.decode([ge,tdg][i]))
+     bytes.set(base58.decode(owner),32)
+     bytes.writeBigUInt64LE(BigInt(amounts[i]),64)
+     bytes[108]=1
+     return {owner:'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',data:[bytes.toString('base64'),'base64']}
+   }
+   const previous=batch
+   let batches=0
+   direct=false
+   batch=(url,body)=>{
+     const {id,method,params}=JSON.parse(body)
+     const reply=value=>JSON.stringify({id,result:{context:{slot:123},value}})
+     if(method==='getTokenAccountsByOwner')return reply([])
+     if(method==='getMultipleAccounts'){
+       batches++
+       assert(body.length<=4096&&params[0].length<=80)
+       assert.deepEqual(params[1].dataSlice,{offset:0,length:109})
+       return reply(params[0].map(key=>sources.includes(key)?record(sources.indexOf(key)):null))
+     }
+     const i=sources.indexOf(params[0])
+     if(method==='getTokenAccountBalance'){
+       assert(i>=0)
+       return reply({amount:amounts[i],decimals:8})
+     }
+     if(method==='getSignaturesForAddress')return JSON.stringify({id,result:i<0?[]:[{signature:buys[i],slot:100+i}]})
+     return previous(url,body)
+   }
+   store.profile=JSON.stringify({...oldState,raw:raw.split('  tokens:')[0],holdings:{solana:{'@native':1}},stockView:false,
+     rows:[{owner,signature:buys[1],time:1700000001000,slot:101,deltas:{[usdc]:-19.2138}}],
+     sync:{[owner]:{checked:[buys[0]],complete:true}},approvals:{}})
+   await load()
+   await click('holdings')
+   for(const name of ['TDGx','GEx']){
+     await p.fill('#search',name)
+     assert.match(await p.innerText('#results'),/補查 Solana 交易/)
+     assert.equal(await p.locator('#results .asset').count(),0)
+   }
+   await click('repairTrades')
+   assert.equal(await p.inputValue('#repairLinks'),'')
+   assert.equal(batches,0)
+   await click('ok')
+   await p.getByText('Solana 同步結果',{exact:true}).waitFor({timeout:20000})
+   assert(batches>1)
+   assert.match(await p.innerText('#modal'),/查到 2 檔 xStocks 有餘額/)
+   assert.match(await p.innerText('#modal'),/補齊已有交易的收款 · 1/)
+   assert.match(await p.innerText('#modal'),/這些股票都有收款紀錄/)
+   const repaired=JSON.parse(store.profile)
+   assert.equal(repaired.rows.length,2)
+   assert.equal(repaired.holdings.solana[ge],0.05307875)
+   assert.equal(repaired.holdings.solana[tdg],0.02)
+   assert.deepEqual(repaired.approvals,{})
+   await click('close')
+   for(const [name,id] of [['GEx',ge],['TDGx',tdg]]){
+     await load()
+     await click('holdings')
+     await p.fill('#search',name)
+     await click('asset','solana:'+id)
+     assert.equal(await p.locator('.trade').count(),1)
+     await click('movement')
+     assert.match(await p.innerText('#modal'),/USDC 淨支出\s*19\.2138/)
+     await click('close')
+   }
+   console.log('PASS: blank repair from search discovered unconfigured GEx and TDGx despite empty wallet indexes')
  }
  store.profile=JSON.stringify(oldState)
  last=null
@@ -3654,12 +3728,13 @@ solana:
    batch=(url,body)=>{
      assert.equal(url,'https://eth.test/')
      const {method,params:[arg]}=JSON.parse(body)
+     if(method==='eth_chainId')return JSON.stringify({result:'0x1'})
      if(method==='eth_getBalance')return JSON.stringify({result:'0x0'})
      assert.equal(method,'eth_call')
      assert.equal(arg.data,'0x70a08231'+address.slice(2).padStart(64,'0'))
      calls.push(arg.to.toLowerCase())
      const qty=empty?0:tokens.find(([,id])=>id===arg.to.toLowerCase())[3]
-     return JSON.stringify({result:'0x'+BigInt(qty*1e18).toString(16)})
+     return JSON.stringify({result:'0x'+BigInt(qty*1e18).toString(16).padStart(64,'0')})
    }
    await p.setViewportSize({width:320,height:740})
    await load()
@@ -3715,6 +3790,16 @@ solana:
    assert.equal(calls.length,4)
    assert.doesNotMatch(await p.innerText('#topHoldings'),/EURCV|ZCHF/)
    assert.deepEqual(JSON.parse(store.profile).holdings.ethereum,{'@native':0})
+   await click('holdings')
+   await p.fill('#search','eurcv')
+   assert.match(await p.innerText('#results'),/上次未查到正餘額 · 同步 Ethereum/)
+   assert.equal(await p.locator('#results .asset').count(),0)
+   empty=false
+   await click('approve','ethereum')
+   await p.waitForSelector('#results .asset')
+   assert.match(await p.innerText('#results'),/EURCV/)
+   assert.equal(calls.length,6)
+   assert.equal(await p.locator('#results .actionrow').count(),0)
    await p.setViewportSize({width:400,height:860})
    console.log('PASS: automatic Ethereum EURCV and ZCHF holdings, approval, zero ETH, offline quotes, reload, privacy and cleared balances')
  }
