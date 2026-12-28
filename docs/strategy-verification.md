@@ -1,6 +1,28 @@
 # 策略單與前景提醒驗收紀錄
 
-## P3 交付報告（2026-12-27 UTC）
+## P3 六項缺陷複驗（2026-12-28 UTC）
+
+**B01–B06 全數通過本機獨立複驗。** 修正前在 `0f328a0` 重現原先的六項失敗。從該版本建立乾淨副本並套用修補檔，核對 Git 檔案樹與 `7065005` 一致。上輪驗收腳本與手機腳本均逐位元比對，原斷言未改動。新增情境使用獨立測試檔。所有改價均透過模擬傳輸，正式環境仍只提供預覽。
+
+| 項目 | 修正與重現結果 | 涉及檔案 |
+|---|---|---|
+| B01 現價精度 | 基準 110.000007，跌 5% 得 104.50000665，現價 104.500006 判為已達標。另測上漲、精確等價、未達標、超出可提交精度及確認前穿價。 | strategy-valuation.js、strategy-reference.js、strategy-feed.js、strategy.js、strategy-execution.js |
+| B02 交易所 | XNYS:NVDA 配上 NMS 行情，保留每股 100 USD，狀態 UNKNOWN，不顯示折價或上行。另測正確市場、混合自選、串流、提前收盤及缺交易所的舊紀錄。 | equities.js、YahooTick.java、strategy-reference.js、strategy-feed.js、strategy-monitor.js、strategy-store.js |
+| B03 歷史限流 | 429 回傳 `rate_limit` 與可重試時間。等待 90 秒的測試在期限內只有一次請求，期限過後恢復。另驗 120 秒與無指定期限的回覆。 | quotes.js、strategy-feed.js、strategy-monitor.js、strategy-monitor-view.js |
+| B04 排隊穿價 | 從 125 跌至 99，目標 104.5，零 PATCH。等價、舊時間、非美元、缺報價、同步中及最後查單期間穿價也拒絕。 | strategy-reference.js、strategy-update.js、strategy-execution.js |
+| B05 排隊部分成交 | 等待後第三次查單看到剩餘 12／25 USDC，零 PATCH。第二頁委託、時間戳未變而少一個最小單位、缺列、重複或查單失敗均驗證。 | trade-core.js、jupiter.js、strategy-execution.js、strategy-update.js |
+| B06 未送出保留紀錄 | 傳輸前撤權清除本次保留，並行撤權與暫停仍在。交付後逾時仍留鎖，重啟先查單。合格對照組只改一次觸發價。 | strategy-execution.js、trade-core.js、jupiter.js |
+
+### 複驗命令與結果
+
+- UTC 與 Asia/Taipei 分別執行 `node --test --test-concurrency=2 tests/*.test.mjs`，各 573／573，無略過。新增 17 項，包含 `tests/strategy-valuation.test.mjs` 與 `tests/strategy-update.test.mjs` 的精度、交易所、冷卻、狀態競爭及鎖定檢查。另更新 `tests/native/YahooTickTest.java` 與 `tests/strategy-ui.cjs` 的交易所驗證及行情資料。
+- 另附的驗收包使用 `P3_REPO` 指向乾淨副本。在包內分別執行 `node --test --test-reporter=spec original/independent.test.mjs` 和 `node --test --test-reporter=spec extra.test.mjs`。兩個時區各通過 19／19 和 14／14，與專案測試分開計算。
+- `node original/mobile.cjs` 及 `node extra-mobile.cjs` 通過 393 px 繁中、320 px 英文。策略、發行商、組合、交易四套既有瀏覽器測試及 `tests/native/run.sh` 均通過。原生測試含選用的 StockSocket。
+- `./gradlew assembleRelease lintRelease --offline --no-daemon --max-workers 2` 成功。lint 為 0 錯誤、1 項既有警告，位於 `StockSocket.java:127`。未簽署 APK 通過 `python3 .github/check-direct.py build/outputs/apk/release/Luma-release-unsigned.apk`。全部 97 個資產（含 84 個 JS）與副本一致。
+
+未使用實機、真實登入、簽署或資金。未重新查詢正式行情或變更供應商資格。伺服器端條件式寫入保障仍待確認，詳見[送出檢查](strategy-audit.md)。未啟動 P4。
+
+## P3 初次交付報告（2026-12-27 UTC，以下為修正前紀錄）
 
 **部分完成。** 自選美股可儲存每股試算，股息與歷史報酬可在前景重算。14 種估值公式均有正常及拒絕測試。公開資料尚不能證明持續交易資格，正式環境不開放股票代幣策略或自動改價。有效授權下的單次價格更新只在 mock adapter 驗證。全程未送主網交易、未動用資金、未真實簽署，沒有推送或合併 main。
 
