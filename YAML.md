@@ -23,6 +23,19 @@ App 使用本機的 [yaml 2.9.1](https://www.npmjs.com/package/yaml/v/2.9.1) 瀏
 
 詳見[公開行情與隱私範圍](PRICES.md#啟用公開行情時)。
 
+## Ethereum 主網代幣
+
+App 同步 Ethereum 時會自動查詢 EURCV 和 ZCHF，無須修改 YML。以下是內建設定，匯出 YML 時不會自動寫入。若要自訂代號或在 CLI 追蹤，可將對應的合約加入現有的 `ethereum.tokens`。App 會優先使用你的設定，合約地址比對時不分大小寫。
+
+```yaml
+ethereum:
+  tokens:
+    "0x5F7827FDeb7c20b443265Fc2F40845B715385Ff2": { symbol: EURCV, coingecko: societe-generale-forge-eurcv, decimals: 18 }
+    "0xB58E61C3098d85632Df34EecfB899A1Ed80921cB": { symbol: ZCHF, coingecko: frankencoin, decimals: 18 }
+```
+
+可在 CoinGecko 的 [EUR CoinVertible](https://api.coingecko.com/api/v3/coins/societe-generale-forge-eurcv) 與 [Frankencoin](https://api.coingecko.com/api/v3/coins/frankencoin) 資料中核對 `detail_platforms.ethereum`。
+
 ## 驗證與重建
 
 測試使用 CLI 0.9.0 隨附的範本，不含真實錢包資料。請在專案根目錄使用 Node.js 22.12 或更新版本執行測試。

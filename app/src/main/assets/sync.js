@@ -1,6 +1,7 @@
 import {endpoints, readBalances, syncTransactions, watchedMints, solanaBackups, reviewTransaction} from './rpc.js'
 import {checkRunning, nodeRequests, sleep} from './retry.js'
 import {sqs,feeHost} from './orders.js'
+import {evmBalanceTokens} from './price-assets.js'
 
 export const owners=(c,k)=>[...new Set((c[k]?.addresses||[]).map(x=>x.trim()))].sort()
 
@@ -9,7 +10,7 @@ export const owners=(c,k)=>[...new Set((c[k]?.addresses||[]).map(x=>x.trim()))].
 export function permissionScope(config,chain,url,tx,orders=false){
   const sol=chain==='solana'
   const contracts=sol&&config.include_spl?[...watchedMints(config)].sort():
-    ['ethereum','arbitrum'].includes(chain)?Object.keys(config[chain].tokens||{}).sort():[]
+    ['ethereum','arbitrum'].includes(chain)?evmBalanceTokens(chain,config[chain].tokens).map(([id])=>id).sort():[]
   const scope=[chain,url,owners(config,chain),contracts,sol&&!!config.include_spl,sol&&!!config.include_sol_stake]
   if(sol&&config.solanaNodes?.length)scope.push(config.solanaNodes)
   if(sol&&config.discovered?.length)scope.push(config.discovered)

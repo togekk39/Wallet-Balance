@@ -21,12 +21,13 @@ import {stockTokenFeed} from './stock-tokens.js'
 import {stockRouteSync} from './stock-route-sync.js'
 import {nextStockBoundary} from './stock-session.js'
 import {priceTargets,refreshTokens} from './price-router.js'
+import {evmPresets,evmBalanceTokens} from './price-assets.js'
 import {buildPortfolio, unheldChange, chartHoldings, tokenMovements, receiptExclusions} from './portfolio.js'
 import {stockQuote,stockIssues,refreshStocks,spreadLimit,quoteAgeDays} from './equities.js'
 import {parseConfig, upsertPortfolio, portableConfig, setHoldingCost} from './config.js'
 import {addAddress,editAddresses,editWalletToken,tokenList,editPortfolio,editCurrencies,walletText} from './wallet-forms.js'
 import {quoteTokens, getQuote, refreshHistory, backfillHistory, historyDepth, mergePriceFile, canonicalId, compareEnabled, setCompareEnabled} from './quotes.js'
-import {cliBalances, cliCosts, mergeTransactions, transactionPayment} from './chain.js'
+import {cliBalances, cliCosts, editedEvmBalances, mergeTransactions, transactionPayment} from './chain.js'
 import {solKey,watchedMints} from './spl.js'
 import {endpoints, solanaBackups, applyReview} from './rpc.js'
 import {owners, permissionScope, validApprovals, syncPlan} from './sync.js'
@@ -1893,11 +1894,28 @@ function orders(){
     btn('tradeOrders',icon('trade',18)+tradeLabel(),'','soft')+title(uiText('限價單')+(view.count?' · '+view.count+uiText(' 筆'):''),orderRefresh())+
     view.summary()+view.list(route().orderFilter,route().limit)
 }
+function erc20Panel(chain){
+  const contracts=new Set(evmBalanceTokens(chain,cfg[chain].tokens).map(([id])=>id.toLowerCase()))
+  const items=model.assets.filter(a=>a.chain===chain&&a.mint!=='@native')
+  const add=evmPresets[chain].filter(([id])=>!contracts.has(id.toLowerCase()))
+    .map(([id,symbol])=>btn('addContract',icon('plus',15)+symbol,chain+':'+id,'',addTokenLabel()+' '+symbol)).join('')
+  const ready=endpoints(cfg)[chain]
+  const sync=ready?link('approve',uiText('同步'),chain):
+    link('edit',cfg[chain].addresses?.length?uiText('HTTPS 節點'):uiText('設定地址'),chain)
+  const hint=ready&&!items.length?note(chain==='ethereum'?
+    walletText('同步時會自動查詢 EURCV 和 ZCHF，有餘額就會列在持有資產。','同步时会自动查询 EURCV 和 ZCHF，有余额就会列在持有资产。','Sync checks EURCV and ZCHF automatically. Positive balances appear in your holdings.'):
+    walletText('選擇代幣並儲存，再同步查看餘額。','选择代币并保存，再同步查看余额。','Choose a token, save it, then sync to see its balance.')):''
+  return title('ERC-20 '+uiText('代幣'),sync)+hint+items.map(a=>row(a)).join('')+
+    (add?'<div class="chips">'+add+'</div>':'')
+}
 function chainSection(k){
-  return (personal()&&cfg[k]?nativeCard(k)+(k==='osmosis'?orderPanel():''):'')+bulletins(k)
+  if(!personal()||!cfg[k])return bulletins(k)
+  return (evmChain(k)?erc20Panel(k):'')+nativeCard(k)+(k==='osmosis'?orderPanel():'')+bulletins(k)
 }
 function chainDetail(k){
-  return header(names[k],true)+
+  const native=personal()&&evmChain(k)&&asset(k+':@native')
+  return header(names[k],true,native?privacyButton():'')+
+    (native?row(native):'')+
     (personal()&&!cfg[k]?actionRow('edit','plus',uiText('新增 ')+symbols[k]+uiText(' 公開地址'),uiText('同步後即可查看原生幣與質押明細'),k):'')+
     chainSection(k)
 }
@@ -2258,6 +2276,15 @@ async function setRaw(raw,replacing=false,{backups=state.solanaNodes,solanaAuto=
       Object.assign(patch,{rows,costExclusions,splChecked:0,costs:{},sync,receipts:{},folder:''})
     }
   }
+  if(!replacing)for(const chain of Object.keys(evmPresets)){
+    const balances=state.holdings[chain]
+    if(!balances||changed.includes(chain))continue
+    const updated=editedEvmBalances(balances,cfg[chain]?.tokens,next[chain]?.tokens)
+    if(updated!==balances){
+      patch.holdings??={...state.holdings}
+      patch.holdings[chain]=updated
+    }
+  }
   const currenciesChanged=JSON.stringify(cfg.fiat)!==JSON.stringify(next.fiat)
   patch.currency=currency??(replacing||(currenciesChanged&&!next.fiat.includes(cur))?'':cur)
   if(replacing||currenciesChanged||currency)patch.customCurrencies=!replacing
@@ -2273,7 +2300,7 @@ async function setRaw(raw,replacing=false,{backups=state.solanaNodes,solanaAuto=
       navigate('pie','',true)
       return notify(uiText('已儲存投資組合'))
     }
-    if(route().page==='tokens'||route().page==='asset'&&asset(route().id)){
+    if(route().page==='tokens'||route().page==='chain'||route().page==='asset'&&asset(route().id)){
       close()
       render()
     }else navigate('wallet','',true)
@@ -2522,6 +2549,8 @@ async function approve(only,retry,inspection,{includeOrders=false,trade}={}){
   const mintNote=solana&&cfg.include_spl&&watchedMints(cfg).size?
     note(uiText('代幣清單缺漏時，會用原始帳戶資料核對。節點可能收到公開代幣帳戶地址及待查的 mint 識別碼。')):''
   const stakeNote=solana&&cfg.include_sol_stake?note(uiText('SOL 質押查詢包含質押帳戶公開地址及上期獎勵。')):''
+  const ethNote=pending.some(j=>j.chain==='ethereum')?note(walletText(
+    'Ethereum 同步會自動查詢 EURCV 和 ZCHF 餘額。','Ethereum 同步会自动查询 EURCV 和 ZCHF 余额。','Ethereum sync automatically checks EURCV and ZCHF balances.')):''
   if(inspection){
     const review=inspection.review
     return sheet(review?uiText('核對這筆交易'):uiText('核對 Solana 持倉'),
@@ -2533,7 +2562,7 @@ async function approve(only,retry,inspection,{includeOrders=false,trade}={}){
   const startLabel=all?uiText('同步 ')+jobs.length+uiText(' 條鏈'):uiText('同步 ')+names[only]
   sheet(all?uiText('同步全部鏈'):uiText('單鏈同步 · ')+names[only],
     note(uiText('各節點會收到你的 IP、該鏈的公開地址及查詢所需的代幣合約、帳戶或交易簽章。請確認你信任這些節點。'))+
-    (all?jobs.map(approvalRow).join('')+skippedNote(skipped):singleReview(jobs[0]))+stakeNote+mintNote+fallback+
+    (all?jobs.map(approvalRow).join('')+skippedNote(skipped):singleReview(jobs[0]))+stakeNote+mintNote+ethNote+fallback+
     (sol?`<label class="check"><input id="tx" type="checkbox" ${sol.tx?'checked':''}>${uiText('同步')} Solana SPL ${uiText('交易紀錄')}</label>`+
       note(uiText('自動分批讀取，個別失敗的明細會稍後補查。')):'')+
     (osmo?`<label class="check"><input id="syncOrders" type="checkbox" ${osmo.orders?'checked':''}>${uiText('查詢 Osmosis 限價單')}</label>`+
@@ -2908,7 +2937,7 @@ async function followSync(snapshot,expand=true,startup){
           lastRead=Date.now()
           latestAdded=added
           derive()
-          if(chainMode()&&ready.some(j=>j.chain==='osmosis'))await allowPrices()
+          if(chainMode()&&ready.some(j=>j.chain==='osmosis'||j.chain==='ethereum'))await allowPrices()
           if(route().page!=='trade')render()
         }catch{notify(uiText('無法讀取最新持倉，結束時會再次讀取'))}
       }
@@ -3814,7 +3843,9 @@ async function action(key,id){
     case 'orderFilter':route().orderFilter=id;route().limit=25;render();break
     case 'orderDetail':return sheet(uiText('限價單明細'),osmosisView().detail(Number(id)))
     case 'chains':return navigate(key)
-    case 'chain':return asset(id+':@native')?navigate('asset',id+':@native'):navigate('chain',id)
+    case 'chain':
+      if(personal()&&evmChain(id))return navigate('chain',id)
+      return asset(id+':@native')?navigate('asset',id+':@native'):navigate('chain',id)
     case 'supplement':return supplement(id)
     case 'indexSettings':return indexSettings()
     case 'index':if(feed)return navigate(key,id)
@@ -3945,6 +3976,10 @@ async function action(key,id){
     case 'edit':return editAddresses({sheet,names,chain:id,cfg,raw:state.raw,nodes:state.solanaNodes||[],
       save:(raw,backups,solanaAuto)=>setRaw(raw,false,{backups,solanaAuto})})
     case 'tokens':return navigate(key)
+    case 'addContract':{
+      const [chain,mint]=id.split(':')
+      return walletTokenEditor({chain,mint})
+    }
     case 'editToken':return walletTokenEditor(id===''?undefined:walletTokens()[Number(id)])
     case 'assetToken':{
       if(!asset(id))return navigate('tokens')
@@ -4022,7 +4057,7 @@ document.addEventListener('click',async e=>{
     if(key==='syncHide')return call('syncHide').catch(fail)
     if(key==='syncMin')return close()
     if(['syncShow','syncAll','syncOne','approve','recheck'].includes(key))return activeSync.open()
-    if(['new','applyReview','editCost','clearCost','supplement','quantity','add','edit','editToken','assetToken','walletGroups','fiat','basket','raw','clear','import','cache','trades','folder','rescan','resetPrompts'].includes(key))
+    if(['new','applyReview','editCost','clearCost','supplement','quantity','add','edit','addContract','editToken','assetToken','walletGroups','fiat','basket','raw','clear','import','cache','trades','folder','rescan','resetPrompts'].includes(key))
       return notify(uiText('正在同步，請先暫停再修改錢包資料'))
   }
   if(key==='dismissResult')return clearDock()

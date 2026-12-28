@@ -88,7 +88,7 @@ YML 指定的 `endpoint` 為主節點。未填寫時依下表選擇。限流、�
 | YML 區段 | 預設節點 | 涵蓋內容 |
 | --- | --- | --- |
 | `solana` | `api.mainnet-beta.solana.com` | SOL，以及依設定查詢的質押、SPL 和 Token-2022。 |
-| `ethereum`、`arbitrum` | 需在 YML 或錢包編輯器指定 | 原生 ETH 與設定的 ERC-20 合約餘額。未指定 `decimals` 時採 18 位。 |
+| `ethereum`、`arbitrum` | 需在 YML 或錢包編輯器指定 | 原生 ETH 與設定的 ERC-20 合約餘額。Ethereum 預設也會向同一節點查詢 [EURCV 和 ZCHF](../YAML.md#ethereum-主網代幣) 的 `balanceOf`，舊授權缺少這些合約時會重新確認。未指定 `decimals` 時採 18 位。 |
 | `tia` | `celestia-api.polkachu.com` | 可用餘額、質押、解綁及獎勵。 |
 | `sei` | `rest.sei-apis.com` | 可用餘額、質押、解綁及獎勵。 |
 | `osmosis` | `lcd.osmosis.zone` | 可用餘額、質押、解綁及獎勵。可另行授權查詢限價單鎖定金額與成交待領淨額。 |

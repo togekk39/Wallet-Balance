@@ -2,6 +2,7 @@
 // completed chain. No previous balance is mutated if a request fails.
 import osmosisDecimals from './vendor/osmosis.js'
 import {readOrders} from './orders.js'
+import {evmBalanceTokens} from './price-assets.js'
 
 const nativeDenom = {tia:'utia', sei:'usei', osmosis:'uosmo', ux:'uumee'}
 const evmAddress = /^0x[0-9a-fA-F]{40}$/
@@ -50,8 +51,8 @@ function accumulator(chain) {
   return {add, balances}
 }
 
-async function evm(cfg, owners, url, request, add, step) {
-  const tokens = Object.entries(cfg.tokens || {})
+async function evm(chain, cfg, owners, url, request, add, step) {
+  const tokens = evmBalanceTokens(chain, cfg.tokens)
   const unique = new Set()
   for (const [contract, rule] of tokens) {
     check(evmAddress.test(contract), 'ERC-20 合約地址格式有誤。')
@@ -73,7 +74,8 @@ async function evm(cfg, owners, url, request, add, step) {
     step?.()
     const data = '0x70a08231' + owner.slice(2).padStart(64,'0')
     for (const [to, rule] of tokens) {
-      add(to, await rpc('eth_call', [{to, data}, 'latest']), rule.decimals ?? 18)
+      const units = await rpc('eth_call', [{to, data}, 'latest'])
+      if (units !== '0' || owns(cfg.tokens || {}, to)) add(to, units, rule.decimals ?? 18)
       step?.()
     }
   }
@@ -199,7 +201,7 @@ export async function readOther(config, chain, url, owners, request, options = {
   const {add, balances} = accumulator(chain)
   const details = {}
   if (isEvm) {
-    await evm(cfg, owners, url, request, add, options.step)
+    await evm(chain, cfg, owners, url, request, add, options.step)
     details.liquid=balances()['@native']
   } else {
     const get=restClient(url,request)

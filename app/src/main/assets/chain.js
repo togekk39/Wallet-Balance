@@ -1,4 +1,5 @@
 import {uiText} from './language.js'
+import {evmId,evmBalanceTokens} from './price-assets.js'
 // Pure parsers for local files and previously fetched transaction objects.
 const chains = ['solana', 'ethereum', 'arbitrum', 'tia', 'sei', 'osmosis'];
 const cosmos = { tia: 'utia', sei: 'usei', osmosis: 'uosmo' };
@@ -54,6 +55,24 @@ function quantity(n) {
               Number.isFinite(+n) && +n >= 0);
   return Number(n);
 }
+
+// An EVM snapshot only covers contracts queried at sync time. Mark a new
+// one as unknown until balanceOf runs, retaining any matching cached amount.
+export function editedEvmBalances(balances, before = {}, after = {}) {
+  const added = Object.keys(after).filter(id => evmId(id) && !own(before, id));
+  const pending = Object.keys(before).filter(id => !own(after, id) && balances[id] === null);
+  if (!added.length && !pending.length) return balances;
+  const result = {...balances};
+  for (const id of pending) delete result[id];
+  const cached = new Map(Object.keys(balances).map(id => [id.toLowerCase(), id]));
+  for (const id of added) {
+    const key = cached.get(id.toLowerCase());
+    if (key && key !== id) delete result[key];
+    result[id] = key ? balances[key] : null;
+  }
+  return result;
+}
+
 function hasSolana(sol) {
   return sol && (sol.addresses?.length || Object.keys(sol.tokens || {}).length || sol.portfolios?.length);
 }
@@ -101,7 +120,7 @@ export function cliBalances(raw, config, breakdown = {}) {
       add(map, '@native', quantity(record.unbd ?? 0) + quantity(record.rewards_native ?? 0));
     }
     const evm = chain === 'ethereum' || chain === 'arbitrum';
-    const byLower = new Map(Object.keys(config[chain].tokens || {}).map(k => [k.toLowerCase(),k]));
+    const byLower = evm && new Map(evmBalanceTokens(chain, config[chain].tokens).map(([k]) => [k.toLowerCase(),k]));
     for (const field of ['tok_agg', 'reward_tokens']) {
       if (!own(record, field)) continue;
       requireData(isObject(record[field]), message);
