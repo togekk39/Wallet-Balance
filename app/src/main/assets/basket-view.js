@@ -6,11 +6,12 @@ import {weights} from './basket.js'
 import {splitBudget,strategies,nextLeg} from './basket-orders.js'
 import {button,bar,field,section,select,note,facts,idCard,main,tokenMark} from './trade-controls.js'
 
-export const basketTitles=()=>({
+export const basketTitles=routes=>({
   basketLibrary:t('選擇組合','Choose portfolio'),basketSave:t('儲存配置','Save allocation'),
   basketDelete:t('刪除配置','Delete allocation'),basketReplace:t('更新配置','Replace allocation'),
   basketPaste:t('貼上配置','Paste allocation'),basketImport:t('核對配置','Check allocation'),
-  basketShare:t('複製配置','Copy allocation'),batch:t('批次交易','Batch review'),basketRoutes:t('暫無交易路徑','No route available')
+  basketShare:t('複製配置','Copy allocation'),batch:t('批次交易','Batch review'),
+  basketRoutes:routes?.ready?t('已取得報價','Quotes available'):t('暫無交易路徑','No route available')
 })
 const periods=()=>[['1440',t('每天','Daily')],['10080',t('每週','Weekly')],['20160',t('每兩週','Biweekly')],['43200',t('每 30 天','30 days')]]
 const usdc=n=>units(n,6)+' USDC'
@@ -111,7 +112,23 @@ function library(s){
       note(t('編輯資產與比重後，點「儲存」即可重複使用。','Edit assets and weights, then tap Save to use them again.')))
 }
 
+function retryControls(s,simulation){
+  const job=s.retry?.job
+  if(!job)return note(simulation?
+    t('每 30 秒以目前錢包地址重新取價並模擬，最久至本批到期。不會簽署或送單。','Requote and simulate with this wallet address every 30 seconds until batch expiry. No signing or submission.'):
+    t('每 30 秒重查缺少的公開報價，最多 15 分鐘。不會簽署或送單。','Recheck missing public quotes every 30 seconds for up to 15 minutes. No signing or submission.'))+
+    button('basketRetryStart',t('在背景繼續重試','Keep retrying in background'),'soft')
+  const until=new Date(job.end).toLocaleTimeString()
+  return '<div class="deskNotice" role="status">'+e(t('背景重試中 · 已檢查 ','Checking in background · Attempts ')+job.attempts)+
+    (job.misses?e(t(' · 仍有 '+job.misses+' 檔缺價',' · Missing '+job.misses+' quotes')):'')+'</div>'+
+    note(t('每 30 秒檢查一次，最晚於 '+until+' 停止。通過後請重新核對，不會自動送單。',
+      'Checks every 30 seconds until '+until+'. Review again when ready. No automatic orders.'))+
+    (job.detail?note(job.detail):'')+button('basketRetryStop',t('停止背景重試','Stop background checks'),'soft')
+}
 function routeChoices(b){
+  if(b.desk.retry?.job)return retryControls(b.desk,false)
+  if(b.routes.ready)return main('basketRetryRoutes',t('重新預覽整批交易','Review batch again'))+
+    button('return',t('返回組合','Back to portfolio'),'soft')
   const {missing,selected,excluded}=b.routes
   const {rows,mode}=b.draft
   const labels=new Map(rows.map(row=>[positionKey(row.asset),positionLabel(row)]))
@@ -131,6 +148,7 @@ function routeChoices(b){
     (selected.size?main('basketSkipRoutes',all?t('全部略過並返回','Skip all and return'):
       t('略過 '+selected.size+' 檔並繼續','Skip '+selected.size+' and continue')):'')+
     button('basketRetryRoutes',t('重新查價','Retry quotes'),selected.size?'soft':'primary')+
+    retryControls(b.desk,false)+
     button('return',t('返回組合','Back to portfolio'),'soft')
 }
 
@@ -173,11 +191,12 @@ function batchReview(s){
   else if(next.receipt?.pending)action=note(t('等待確認期間暫停後續交易。','Remaining orders are paused until confirmation.'))+
     button('receipt:'+s.receipts.indexOf(next.receipt),t('查詢鏈上狀態','Check on-chain status'),'soft')
   else if(next.receipt?.unverified)action=note(t('未收到排程編號，已停止。請至「委託」核對 DCA 和金庫存款，切勿重複送出。','Missing schedule ID. Batch stopped. Check DCA orders and vault deposits before trying again.'))
+  else if(s.retry?.job)action=retryControls(s,true)
   else {
     action=main('basketNext',t('核對第 ','Review ')+(legs.indexOf(next)+1)+' / '+legs.length+t(' 筆','')+' · '+direction(next.side)+' '+e(next.asset.symbol))
     if(next.unavailable&&!dca){
       const names=legs.filter(l=>!l.receipt&&!l.skipped&&positionKey(l.asset)===positionKey(next.asset)).map(l=>l.asset.symbol)
-      action+=note(next.side==='sell'?t('略過後只用已確認的賣款買入，買入金額可能減少至零。','Only confirmed sales fund purchases. Skipping may reduce buys to zero.'):
+      action+=retryControls(s,true)+note(next.side==='sell'?t('略過後只用已確認的賣款買入，買入金額可能減少至零。','Only confirmed sales fund purchases. Skipping may reduce buys to zero.'):
         t('略過後，這筆 USDC 會留在錢包。','Skipped USDC stays in the wallet.'))+
         button('basketSkipLeg:'+next.asset.id,t('略過 ','Skip ')+e(names.join(' / '))+t(' 並繼續',' and continue'),'soft')
     }

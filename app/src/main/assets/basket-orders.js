@@ -65,7 +65,7 @@ export async function buildBatch(api,wallet,draft,progress=()=>{},excluded=new S
     wallet.valid()
     const key=positionKey(x.base)
     firstFailure??=failure
-    unavailable.set(key,{key,asset:x.base,stage,pair})
+    unavailable.set(key,{key,asset:x.base,stage,pair,order:x})
   }
   function requireRoutes(){
     if(firstFailure)throw Object.assign(firstFailure,{missingRoutes:[...unavailable.values()]})
@@ -172,5 +172,7 @@ export async function nextOrder(api,batch,wallet){
     const reserve=batch.mode==='rebalance'?batch.initial:0n
     check(leg.amount>0n&&available>=reserve+needed,t('USDC 尚未到帳或不足，請核對餘額與交易紀錄。','USDC missing or insufficient. Check the balance and transaction history.'))
   }
-  return order(leg,batch.form)
+  const form=order(leg,batch.form)
+  if(leg.routeFloor)form.routeFloor=leg.routeFloor
+  return form
 }

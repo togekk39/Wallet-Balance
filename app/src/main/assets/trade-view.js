@@ -293,7 +293,7 @@ export function pickerRows(s){
 }
 export function tradeView(s){
   const {screen,task}=s
-  const titles={...basketTitles(),edit:t('修改委託','Edit order'),settings:t('進階設定','Advanced settings'),custom:customTitle(),salmonIdentity:hotWallets[s.identityKind],walletInfo:hotWallets[s.pairKind],probeResult:hotWallets.salmonTest,picker:t('選擇資產','Select asset'),connect:connectLabel(),accounts:t('已連結帳戶','Accounts'),pair:hotWallets[s.pairKind],
+  const titles={...basketTitles(s.baskets.routes),edit:t('修改委託','Edit order'),settings:t('進階設定','Advanced settings'),custom:customTitle(),salmonIdentity:hotWallets[s.identityKind],walletInfo:hotWallets[s.pairKind],probeResult:hotWallets.salmonTest,picker:t('選擇資產','Select asset'),connect:connectLabel(),accounts:t('已連結帳戶','Accounts'),pair:hotWallets[s.pairKind],
     auth:t('驗證帳戶','Verify wallet'),review:t('核對委託','Review'),result:t('交易回報','Receipt'),cancel:t('確認撤單','Cancel order')}
   const pages=[['ticket',s.sol?t('單筆','Single'):t('下單','Trade')],['orders',t('委託','Orders')]]
   Object.assign(titles,strategyTitles())

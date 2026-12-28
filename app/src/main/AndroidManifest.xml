@@ -17,6 +17,8 @@
         android:theme="@style/AppTheme" android:hardwareAccelerated="true">
         <service android:name=".SyncService" android:exported="false"
             android:foregroundServiceType="dataSync" android:stopWithTask="false"/>
+        <service android:name=".TradeRetryService" android:exported="false"
+            android:foregroundServiceType="dataSync" android:stopWithTask="true"/>
         <service android:name=".QuoteService" android:exported="false"
             android:foregroundServiceType="dataSync" android:stopWithTask="false"/>
         <service android:name=".QuoteService$Routes" android:exported="false"

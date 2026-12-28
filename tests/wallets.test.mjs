@@ -2,7 +2,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {SOL,OSMO,mints,ticket,apiBridge,jupiterLimits} from '../app/src/main/assets/trade-core.js'
 import {Wallets,SolanaMobileWalletAdapter,hotWallets,salmonEditions,walletRoute} from '../app/src/main/assets/wallet-session.js'
-import {checkSwapEffects,Jupiter,signSolana} from '../app/src/main/assets/jupiter.js'
+import {checkSwapEffects,Jupiter,signSolana,probeMarket} from '../app/src/main/assets/jupiter.js'
 import {base58,base64,ed25519,getProgramDerivedAddress,getTransactionDecoder} from '../app/src/main/assets/vendor/protocol.js'
 import {tokenPrograms} from '../app/src/main/assets/spl.js'
 
@@ -280,7 +280,8 @@ test('a native SOL swap cannot spend existing WSOL or hide its loss behind a ren
 })
 
 // Jupiter estimated rent for 165 bytes. The actual Token-2022 ATA used 179.
-async function rentFixture(sponsored=false){
+async function rentFixture(sponsored=false,order=x){
+  const x=order
   const program=tokenPrograms[1],associated='ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL'
   const system='11111111111111111111111111111111',mint=x.output.id
   const [address]=await getProgramDerivedAddress({programAddress:associated,seeds:[owner,program,mint].map(k=>base58.decode(k))})
@@ -295,7 +296,7 @@ async function rentFixture(sponsored=false){
     keys.indexOf(route),2,slot,accountIndex,1,9,...lookups]))
   const quote={inputMint:x.input.id,outputMint:mint,inAmount:String(x.amount),outAmount:'1000',otherAmountThreshold:'995',
     swapMode:'ExactIn',taker:owner,slippageBps:50,transaction,requestId:'local',rentFeePayer:owner,rentFeeLamports:754475}
-  const simulation=(lamports=790525)=>({...effects,
+  const simulation=(lamports=790525)=>({...effects,preTokenBalances:[balance(x.input.id,String(x.amount))],
     loadedAddresses:sponsored?{writable:[address],readonly:[mint]}:undefined,
     preBalances:sponsored?[20000,10000000,1,1,1,1,0,1]:[10000000,0],
     postBalances:sponsored?[15000,10000000-lamports,1,1,1,1,lamports,1]:[9995000-lamports,lamports],
@@ -323,8 +324,57 @@ async function rentFixture(sponsored=false){
     calls.push('sign')
     return {transaction:signed(tx,slot)}
   }})
-  return {prepare:()=>j.prepare(x,{}),calls,simulation,setResult:sim=>{result=sim}}
+  return {prepare:()=>j.prepare(x,{}),calls,simulation,setResult:sim=>{result=sim},quote}
 }
+test('USDC to GEx output shortage tries one alternate, rejects worse minima and never signs a background check',async()=>{
+  const ge={id:'XsfsBjSZoXXKJsxoSt8TyLYsjhBAKFaDPZTCQbFRirP',symbol:'GEx',d:8,tokenProgram:tokenPrograms[1]}
+  const order=ticket({chain:SOL,base:ge,quote:{...mints[1],tokenProgram:tokenPrograms[0]},side:'buy',mode:'market',amount:'19.2138',bps:50})
+  const {quote,simulation}=await rentFixture(false,order)
+  let alt,failed=tokenPrograms[1],requests=[],checks=0
+  const api=async(service,path,body)=>{
+    if(service==='jup'){
+      assert(path.startsWith('/swap/v2/order?'))
+      const q=new URLSearchParams(path.split('?')[1])
+      assert.equal(q.get('amount'),'19213800')
+      assert.equal(q.get('taker'),owner)
+      assert.equal(q.get('slippageBps'),'50')
+      requests.push(q.get('excludeRouters'))
+      if(q.has('excludeRouters')&&alt instanceof Error)throw alt
+      return q.has('excludeRouters')?alt:{...quote,router:'jupiterz'}
+    }
+    if(body.method==='getFeeForMessage')return {id:1,result:{value:5000}}
+    assert.equal(body.method,'simulateTransaction')
+    checks++
+    return {id:1,result:{value:requests.at(-1)?simulation():{
+      err:{InstructionError:[3,{Custom:1}]},logs:['Program '+failed+' failed: custom program error: 0x1']}}}
+  }
+  const j=new Jupiter(api,{chain:SOL,account:owner,valid:noop,signTransaction:deny})
+  alt={...quote,router:'metis',outAmount:'116',otherAmountThreshold:'115',requestId:'bad'}
+  await assert.rejects(j.prepare(order,{}),e=>{
+    assert.match(e.message,/GEx 供應端.*最低收款低於原報價/)
+    assert.doesNotMatch(e.message,/核對支付帳戶/)
+    return e.routeFloor===995n&&e.missingQuote
+  })
+  assert.deepEqual(requests,[null,'jupiterz'])
+  assert.equal(checks,1)
+  alt={...quote,router:'metis',requestId:'fresh'}
+  const plan=await j.prepare(order,{})
+  assert(plan.lines.some(row=>row[1]==='JupiterZ → metis'))
+  assert.equal(plan.walletRequested(),false)
+  assert.equal(checks,3)
+  assert.equal(await probeMarket(api,order,owner),undefined)
+  assert.equal(checks,5)
+  requests=[]
+  failed=tokenPrograms[0]
+  await assert.rejects(j.prepare(order,{}),/SPL Token.*餘額不足/)
+  assert.deepEqual(requests,[null])
+  await assert.rejects(probeMarket(api,order,owner,996n),/最低收款低於原報價/)
+  assert.equal(checks,6)
+  failed=tokenPrograms[1]
+  alt=Object.assign(Error('limited'),{status:429,retryAfterMs:60000})
+  await assert.rejects(j.prepare(order,{}),e=>
+    e.simulationFailed&&e.routeFloor===995n&&e.status===429&&e.retryAfterMs===60000)
+})
 test('failed rent preview and failed final simulation stop before any signature or execution',async()=>{
   const {prepare,calls,simulation,setResult}=await rentFixture()
   const failure={err:{InstructionError:[0,'ComputationalBudgetExceeded']}}

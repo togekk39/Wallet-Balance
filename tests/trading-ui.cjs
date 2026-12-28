@@ -63,6 +63,7 @@ osmosis:
     let strategyStore='',strategyOrders=0,testingStrategy=false
     let swap,extraApproval=false,simulationError
     const missingRoutes=new Set()
+    let retry
     const spl='TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
     globalThis.isSecureContext=true // Solana Kit browser build, for the Node fixture only
     const [source]=await getProgramDerivedAddress({programAddress:'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
@@ -279,6 +280,18 @@ osmosis:
       }
       if(op==='mwaClear'){clears++;pending?.();pending=null;return ''}
       if(op==='tradeConfig'){if(value)assert(!('project' in JSON.parse(value)));return JSON.stringify({hasKey:true})}
+      if(op==='tradeRetryStart'){
+        retry=JSON.parse(value)
+        assert.deepEqual(Object.keys(retry),['id','duration'])
+        assert(retry.duration>0&&retry.duration<=900000)
+        return 'ok'
+      }
+      if(op==='tradeRetryStop'){
+        const stop=JSON.parse(value)
+        assert.equal(stop.id,retry.id)
+        retry=stop
+        return 'ok'
+      }
       if(op==='tradeRequest')return JSON.stringify(mock(JSON.parse(value)))
       return ''
     })
@@ -563,6 +576,13 @@ osmosis:
     await click('basketPreview')
     await desk('basketSkipRoutes').waitFor()
     assert.equal(await p.locator('.routePick[aria-pressed=true]').count(),2)
+    await click('basketRetryStart')
+    await desk('basketRetryStop').waitFor()
+    await p.evaluate(id=>window.onTradeRetry(id,'tick'),retry.id)
+    assert.match(await p.innerText('.desk'),/仍有 2 檔缺價/)
+    await click('basketRetryStop')
+    await desk('basketSkipRoutes').waitFor()
+    assert.equal(retry.ready,false)
     assert.equal(await desk('basketNext').count(),0)
     await p.setViewportSize({width:320,height:760})
     assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0)
@@ -624,7 +644,21 @@ osmosis:
     assert.equal(signatures.length,1)
     assert.equal(fills.length,1)
     assert.match(await desk('basketNext').innerText(),/2 \/ 2/)
+    await click('basketRetryStart')
+    await desk('basketRetryStop').waitFor()
+    assert.equal(await desk('basketNext').count(),0)
+    await p.evaluate(id=>window.onTradeRetry(id,'tick'),retry.id)
+    assert.match(await p.innerText('.desk'),/背景模擬.*6001/)
+    await p.locator('nav [data-action=home]').click()
     simulationError=null
+    await p.evaluate(id=>window.onTradeRetry(id,'tick'),retry.id)
+    assert.equal(retry.ready,true)
+    assert.equal(fills.length,1)
+    assert.equal(signatures.length,1)
+    await p.evaluate(()=>window.showTradeRetry())
+    await p.locator('.deskNotice').filter({hasText:'模擬已通過'}).waitFor()
+    assert.equal(await desk('sign').count(),0)
+    assert.match(await desk('basketNext').innerText(),/2 \/ 2/)
     await approveSwap(usdc,jup,'50000000')
     assert.equal(await desk('basketNext').count(),0)
     await click('return')

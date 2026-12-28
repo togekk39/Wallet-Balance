@@ -103,6 +103,9 @@ const stat=(name,v)=>`<div><small>${name}</small><b>${privateText(v)}</b></div>`
 const navs=[['home','總覽'],['market','行情'],['trade','交易'],['pie','組合'],['wallet','錢包']]
 const tradeLabel=()=>walletText('交易','交易','Trade')
 let desk
+window.showTradeRetry=()=>{
+  if(desk&&(desk.screen==='basketRoutes'||desk.screen==='batch')&&!desk.active())trading()
+}
 async function trading(token,orders=false,portfolio){
   if(!desk){
     const {TradingDesk}=await import('./trading.js')

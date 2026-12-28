@@ -30,9 +30,10 @@ export async function mintInfo(api,mint){
   const d=integer(parsed.info.decimals,0,18)
   const restricted=parsed.info.extensions?.some(e=>['transferHook','transferFeeConfig'].includes(e.extension))
   const state=parsed.info.extensions?.find(e=>e.extension==='scaledUiAmountConfig')?.state
-  if(!state)return restricted?{d,restricted:true}:{d}
+  const info={d,tokenProgram:result.owner,...(restricted?{restricted:true}:{})}
+  if(!state)return info
   const multiplier=String(Number(state.newMultiplierEffectiveTimestamp)*1000<=Date.now()?state.newMultiplier:state.multiplier)
-  return {d,multiplier:raw(multiplier,18),...(restricted?{restricted:true}:{})}
+  return {...info,multiplier:raw(multiplier,18)}
 }
 export async function solBalance(api,owner,asset){
   if(asset.id===SOL_MINT){
@@ -47,9 +48,10 @@ export async function solBalance(api,owner,asset){
   },0n)
 }
 
-export async function quoteSwap(api,x,owner){
+export async function quoteSwap(api,x,owner,excludeJupiterZ=false){
   const query={inputMint:x.input.id,outputMint:x.output.id,amount:String(x.amount),slippageBps:x.bps}
   if(owner)query.taker=owner
+  if(excludeJupiterZ)query.excludeRouters='jupiterz'
   const r=await api('jup',swap+'/order?'+params(query))
   return verifyQuote(r,x,owner)
 }
@@ -247,7 +249,7 @@ function simulationFailure(sim,x,stage){
   const detail=Array.isArray(ix)&&Number.isInteger(ix[0])&&ix[0]>=0&&ix[0]<=255?ix[1]:null
   if(detail)parts.push(t('指令 #','Instruction #')+(ix[0]+1))
   const code=detail?.Custom
-  let reason
+  let reason,outputShortage=false
   if(err==='BlockhashNotFound')reason=t('交易區塊已過期。','Blockhash expired.')
   else if(err==='InsufficientFundsForFee'||err.InsufficientFundsForRent!=null)
     reason=t('SOL 不足以支付網路費或帳戶租金。','Insufficient SOL for fees or rent.')
@@ -265,7 +267,16 @@ function simulationFailure(sim,x,stage){
     const program=failure?.endsWith(' failed: custom program error: 0x'+code.toString(16))?failure.split(' ')[1]:null
     if(tokenPrograms.includes(program)){
       parts.push(program===tokenPrograms[1]?'Token-2022':'SPL Token')
-      if(code===1)reason=t('路由中的代幣轉出帳戶餘額不足，請核對支付帳戶。','A token source on this route has insufficient funds. Check your payment account.')
+      if(code===1){
+        // The token program enforces balances for its own mints only. The
+        // failing transfer may be a maker's or an intermediate route leg.
+        const otherSide=tokenPrograms.includes(x.input.tokenProgram)&&program!==x.input.tokenProgram
+        outputShortage=otherSide&&x.output.tokenProgram===program
+        reason=outputShortage?
+          t('路由中可能是 '+x.output.symbol+' 供應端或中間帳戶餘額不足。這個錯誤無法判定你缺少 '+x.input.symbol+' 或 SOL。',
+            'The '+x.output.symbol+' provider or an intermediate account may lack tokens. This does not indicate a shortage of your '+x.input.symbol+' or SOL.'):
+          t('路由中的代幣轉出帳戶餘額不足，無法確認是哪個帳戶。','A token source on this route has insufficient funds. The account could not be identified.')
+      }
       if(code===17)reason=t('路由中的代幣帳戶已凍結。','A token account on this route is frozen.')
     }else if(program===tokenSystem&&code===1&&logs.some(line=>typeof line==='string'&&/^Transfer: insufficient lamports \d+, need \d+$/.test(line))){
       reason=t('轉帳所需的 SOL 不足，請核對費用與新帳戶租金。','Insufficient SOL for a transfer. Check fees and new account rent.')
@@ -278,7 +289,7 @@ function simulationFailure(sim,x,stage){
   }
   if(reason)parts.push(reason)
   parts.push(t('本筆未簽署，請重新預覽。','Not signed. Preview this swap again.'))
-  return Object.assign(Error(parts.join(' · ')),{simulationFailed:true})
+  return Object.assign(Error(parts.join(' · ')),{simulationFailed:true,outputShortage})
 }
 
 // Validate the current simulated balance changes, including routed instructions
@@ -410,6 +421,72 @@ export function checkDcaCapacity(page){
     t('每個錢包最多 10 張進行中的 DCA 委託，請先核對現有委託。','A wallet can have up to 10 active DCA orders. Check existing orders first.'))
 }
 
+// A JupiterZ maker can quote more than its token account can deliver.
+// Only before review, try one different router at the same or better minimum.
+// Never switch the transaction during signing or after a wallet request.
+async function marketReview(api,x,owner,floor,review){
+  const first=await quoteSwap(api,x,owner)
+  function protect(quote,minimum){
+    if(minimum&&quote.min<minimum)throw Object.assign(Error(
+      t('新路徑最低收款低於原報價，已停止。','New route falls below the original minimum. Stopped.')+
+      ' '+units(quote.min,x.output.d)+' < '+units(minimum,x.output.d)+' '+x.output.symbol),
+      {missingQuote:true,routeFloor:minimum})
+  }
+  protect(first,floor)
+  try{return await review(first,false)}
+  catch(e){
+    if(!e.outputShortage||first.r.router!=='jupiterz')throw e
+    try{
+      const alternate=await quoteSwap(api,x,owner,true)
+      check(['metis','dflow','okx'].includes(alternate.r.router))
+      protect(alternate,first.min)
+      alternate.lines.push([t('替代路由','Alternate route'),'JupiterZ → '+alternate.r.router])
+      return await review(alternate,true)
+    }catch(error){
+      error.routeFloor=first.min
+      if(error.missingQuote||error.simulationFailed||error.retryAfterMs>0||error.status===429||error.status>=500||error.status===0){
+        error.simulationFailed=true
+        error.message=e.message+' · '+error.message
+      }
+      throw error
+    }
+  }
+}
+
+// The background check gets no wallet adapter or execute callback. Always
+// discard this unsigned order, even after a successful simulation.
+export async function probeMarket(api,x,owner,floor){
+  check(x.mode==='market'&&solKey(owner))
+  await marketReview(api,x,owner,floor,({r,min})=>inspectOrder(api,owner,r,{x,minimum:min},[],true))
+}
+
+async function inspectOrder(api,owner,r,terms,lines,probe=false){
+  check(safeId(r.requestId)&&r.transaction,t('Jupiter 未提供可簽署的交易。','Jupiter returned no transaction.'))
+  const {transaction}=r
+  const tx=getTransactionDecoder().decode(base64.decode(transaction))
+  const slot=await inspectSolana(tx,owner,{...terms,lines})
+  const readFee=()=>rpc(api,'getFeeForMessage',[base64.encode(tx.messageBytes),{commitment:'processed'}])
+  const simulate=()=>rpc(api,'simulateTransaction',[transaction,{encoding:'base64',sigVerify:false,
+    replaceRecentBlockhash:false,commitment:'processed',innerInstructions:true}])
+  const market=terms.x?.mode==='market'
+  const quotedRent=market&&(!r.rentFeePayer||r.rentFeePayer===owner)?BigInt(integer(r.rentFeeLamports??0,0,20000000)):0n
+  const rentAccount=quotedRent>0n&&terms.x.output.id!==SOL_MINT?
+    await outputRentAccount(tx,owner,slot,terms.x.output.id):undefined
+  terms.guard?.()
+  const [fee,preview]=await Promise.all([readFee(),(probe||rentAccount||terms.alternate||terms.recheck)&&simulate()])
+  check(Number.isSafeInteger(fee)&&fee>=0,t('區塊已過期或無法核對費用。','Expired blockhash or fee unavailable.'))
+  const effects=(sim,stage)=>checkSwapEffects(sim,owner,slot,terms.x,terms.minimum,fee,quotedRent,rentAccount,stage)
+  if(probe){
+    effects(preview,t('背景模擬','Background simulation'))
+    swapDeadline(r.expireAt)
+    return
+  }
+  const rent=terms.alternate?effects(preview,t('替代路由','Alternate route')):
+    rentAccount?effects(preview,t('預覽租金','Rent preview')):
+    terms.recheck?effects(preview,t('重新模擬','Recheck')):quotedRent
+  return {slot,readFee,simulate,market,fee,effects,rent}
+}
+
 export class Jupiter {
   constructor(api,wallet){this.api=api;this.wallet=wallet}
   async authenticate(){
@@ -469,12 +546,14 @@ export class Jupiter {
     const lines=[]
     let r,execute,terms={x}
     if(x.mode==='market'){
-      const quote=await quoteSwap(api,x,owner)
-      r=quote.r
-      terms.minimum=quote.min
-      lines.push(...quote.lines)
-      execute=signedTransaction=>api('jup',swap+'/execute',{signedTransaction,requestId:r.requestId,
-        ...(r.lastValidBlockHeight?{lastValidBlockHeight:String(r.lastValidBlockHeight)}:{})})
+      const valid=()=>{this.wallet.valid();check(this.wallet.account===owner)}
+      const read=(service,path,body)=>{valid();return api(service,path,body,undefined,false,valid)}
+      return marketReview(read,x,owner,form.routeFloor,({r,min,lines},alternate)=>{
+        valid()
+        return this.signingPlan(r,{x,minimum:min,guard,alternate,recheck:!!form.routeFloor},lines,
+          signedTransaction=>api('jup',swap+'/execute',{signedTransaction,requestId:r.requestId,
+            ...(r.lastValidBlockHeight?{lastValidBlockHeight:String(r.lastValidBlockHeight)}:{})}))
+      })
     }else if(x.mode==='limit'){
       const limit=exactTerms(x,form.price,form.days)
       terms.limit=limit
@@ -519,22 +598,8 @@ export class Jupiter {
   }
   async signingPlan(r,terms,lines,execute){
     const wallet=this.wallet
-    check(safeId(r.requestId)&&r.transaction,t('Jupiter 未提供可簽署的交易。','Jupiter returned no transaction.'))
     const {transaction,requestId}=r,owner=wallet.account,api=this.api
-    const tx=getTransactionDecoder().decode(base64.decode(transaction))
-    const slot=await inspectSolana(tx,wallet.account,{...terms,lines})
-    const readFee=()=>rpc(api,'getFeeForMessage',[base64.encode(tx.messageBytes),{commitment:'processed'}])
-    const simulate=()=>rpc(api,'simulateTransaction',[transaction,{encoding:'base64',sigVerify:false,
-      replaceRecentBlockhash:false,commitment:'processed',innerInstructions:true}])
-    const market=terms.x?.mode==='market'
-    const quotedRent=market&&(!r.rentFeePayer||r.rentFeePayer===owner)?BigInt(integer(r.rentFeeLamports??0,0,20000000)):0n
-    const rentAccount=quotedRent>0n&&terms.x.output.id!==SOL_MINT?
-      await outputRentAccount(tx,owner,slot,terms.x.output.id):undefined
-    terms.guard?.()
-    const [fee,preview]=await Promise.all([readFee(),rentAccount&&simulate()])
-    check(Number.isSafeInteger(fee)&&fee>=0,t('區塊已過期或無法核對費用。','Expired blockhash or fee unavailable.'))
-    const effects=(sim,stage)=>checkSwapEffects(sim,owner,slot,terms.x,terms.minimum,fee,quotedRent,rentAccount,stage)
-    const rent=rentAccount?effects(preview,t('預覽租金','Rent preview')):quotedRent
+    const {slot,readFee,simulate,market,fee,effects,rent}=await inspectOrder(api,owner,r,terms,lines)
     if(rent)lines.push([t('帳戶租金上限','Maximum account rent'),units(rent,9)+' SOL'])
     lines.push([t('本帳戶網路費（另計租金）','Your network fee, excl. rent'),units(slot===0?fee:0,9)+' SOL'])
     const till=market?swapDeadline(r.expireAt):Math.min(Date.now()+60000,terms.guard?.deadline??Infinity)

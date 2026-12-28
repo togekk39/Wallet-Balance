@@ -1,6 +1,7 @@
 import {stockMatches} from './stock-identity.js'
 import {hasMint} from './basket-assets.js'
 import {BasketDesk} from './basket-desk.js'
+import {BasketRetry} from './basket-retry.js'
 import {StrategyDesk} from './strategy-desk.js'
 import {nextOrder,nextLeg,strategies,capPurchases} from './basket-orders.js'
 import {call} from './bridge.js'
@@ -40,6 +41,8 @@ export class TradingDesk {
     this.receipts=[]
     this.config={}
     this.baskets=new BasketDesk(this)
+    this.retry=new BasketRetry(this,call)
+    window.onTradeRetry=(id,event)=>this.retry.event(id,event)
     this.strategies=new StrategyDesk(this,call)
     this.reset(SOL)
     document.addEventListener('visibilitychange',()=>{
@@ -105,6 +108,7 @@ export class TradingDesk {
     this.resume=null
   }
   endBatch(){
+    this.retry.stop('silent')
     this.baskets.routes=null
     if(this.batch?.legs.some(l=>l.receipt)||this.batch?.stopped)this.baskets.draft.amount=''
     this.batch=null
@@ -173,6 +177,7 @@ export class TradingDesk {
   back(){
     if(this.task)return true
     if(!this.screen)return false
+    this.retry.stop('silent')
     if(this.screen==='pair'){this.pairToken=null;this.wallets.abort()}
     if(this.screen==='walletInfo'||this.screen==='probeResult'){
       this.probeAccount=null
@@ -193,6 +198,7 @@ export class TradingDesk {
     return true
   }
   leave(){
+    if(this.retry.job)return
     if(!this.task&&this.screen){this.back();this.screen='';this.endBatch()}
   }
   filtered(){
@@ -350,6 +356,7 @@ export class TradingDesk {
     check(this.batch===batch)
     try{await this.prepareOrder(f)}
     catch(e){
+      if(e.routeFloor)leg.routeFloor=e.routeFloor
       if(f.mode==='market'&&(e.missingQuote||e.simulationFailed))leg.unavailable=true
       throw e
     }
@@ -442,7 +449,10 @@ export class TradingDesk {
     try{r=await plan.send()}
     catch(e){
       if(plan.leg&&e.unknown)batch.stopped=true
-      if(plan.leg&&e.simulationFailed&&!plan.walletRequested())plan.leg.unavailable=true
+      if(plan.leg&&e.simulationFailed&&!plan.walletRequested()){
+        plan.leg.unavailable=true
+        if(e.outputShortage)plan.leg.routeFloor=plan.minimum
+      }
       throw e
     }
     if(this.sessions.get(plan.wallet.chain)!==plan.wallet)return
@@ -471,9 +481,16 @@ export class TradingDesk {
   }
   async action(id){
     if(this.task||this.wallets.pending&&id!=='return')return
+    if(id==='basketRetryStop')return this.retry.stop()
+    if(this.retry.job&&id!=='return')return
     this.error=this.notice=''
     const colon=id.indexOf(':'),k=colon<0?id:id.slice(0,colon),v=colon<0?'':id.slice(colon+1)
     const f=this.f,working=t('正在核對資料…','Verifying details…')
+    if(id==='basketRetryStart'){
+      try{await this.retry.start()}
+      catch(e){this.error=errorText(e);this.paint(true)}
+      return
+    }
     const approving=t('等待錢包簽署，完成後請返回 Luma。','Waiting for signature. Return to Luma after signing.')
     if(k.startsWith('strategy'))return this.strategies.action(k,v)
     if(k.startsWith('basket')){

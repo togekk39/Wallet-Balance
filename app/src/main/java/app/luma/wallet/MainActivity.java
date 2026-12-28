@@ -44,6 +44,7 @@ public final class MainActivity extends Activity {
     private final StockSocket.Channel stockChannel=StockSocket.INSTANCE.new Channel(false,sendQuote);
     private final StockSocket.Channel indexChannel=StockSocket.INSTANCE.new Channel(true,sendQuote);
     private boolean resumed;
+    private String retryId;
     private final BroadcastReceiver screen=new BroadcastReceiver() {
         @Override public void onReceive(Context context,Intent intent) {
             if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) leaveQuotes();
@@ -180,7 +181,9 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (SyncService.SHOW_SYNC.equals(intent.getAction()) && web != null) {
+        if (TradeRetryService.SHOW.equals(intent.getAction()) && web!=null) {
+            web.evaluateJavascript("window.showTradeRetry?.()",null);
+        } else if (SyncService.SHOW_SYNC.equals(intent.getAction()) && web != null) {
             web.evaluateJavascript("window.showWalletSync && window.showWalletSync()",null);
         } else if (QuoteService.SHOW_ROUTES.equals(intent.getAction()) && web != null) {
             web.evaluateJavascript("window.showRoutes && window.showRoutes()",null);
@@ -208,6 +211,11 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
     private void disposeWeb() {
+        if (retryId!=null) {
+            String token=retryId;
+            retryId=null;
+            TradeRetryService.stop(token,"cancel");
+        }
         if (signerDialog!=null) {
             signerDialog.dismiss();
             signerDialog=null;
@@ -542,6 +550,29 @@ public final class MainActivity extends Activity {
                         if ("mwaClear".equals(op)) { mobile.clear(); reply(id,true,""); return; }
                         reply(id,true,links.open(op,value));
                     } catch (Exception e) { reply(id,false,"wallet-unavailable"); }
+                });
+                return;
+            }
+            if ("tradeRetryStart".equals(op) || "tradeRetryStop".equals(op)) {
+                runOnUiThread(()->{
+                    try {
+                        JSONObject args=new JSONObject(value);
+                        String token=args.getString("id");
+                        if ("tradeRetryStart".equals(op)) {
+                            if (!resumed || isDestroyed() || web==null || retryId!=null) throw new IOException();
+                            TradeRetryService.start(MainActivity.this,token,args.getLong("duration"),event->{
+                                if (!token.equals(retryId)) return;
+                                if (!"tick".equals(event)) retryId=null;
+                                if (web!=null && !isDestroyed()) web.evaluateJavascript(
+                                    "window.onTradeRetry?.("+JSONObject.quote(token)+","+JSONObject.quote(event)+")",null);
+                            });
+                            retryId=token;
+                            askForNotifications();
+                        } else if (token.equals(retryId)) {
+                            TradeRetryService.stop(token,args.optBoolean("ready")?"ready":"cancel");
+                        }
+                        reply(id,true,"ok");
+                    } catch (Exception e) { reply(id,false,"retry-unavailable"); }
                 });
                 return;
             }

@@ -172,7 +172,10 @@ export class BasketDesk {
         const {wallet,excluded,missing,selected}=this.routes
         check(wallet===s.wallet)
         wallet.valid()
-        if(k==='basketRetryRoutes')return this.preview(excluded)
+        if(k==='basketRetryRoutes'){
+          this.routes.ready=false
+          return this.preview(excluded)
+        }
         if(k==='basketSkipRoutes'){
           check(selected.size>0)
           if(selected.size+excluded.size===rows.length){
