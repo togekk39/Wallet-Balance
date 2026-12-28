@@ -7,7 +7,7 @@ import {bookView} from './order-book-view.js'
 import {pullToRefresh} from './pull.js'
 import {portals,bulletinFeed,isStockNews} from './bulletins.js'
 import {benchmarks,indexFeed} from './indices.js'
-import {companies,customQuote,editListMembers,newList,searchWatch,updateMemberships,watchlist,watchQuote,watchSettings,watchTargets,liquidityTargets} from './watchlist.js'
+import {companies,customQuote,mintQuote,editListMembers,newList,searchWatch,updateMemberships,watchlist,watchQuote,watchSettings,watchTargets,liquidityTargets} from './watchlist.js'
 import {marketName} from './market-directory.js'
 import {liquidityInbox,mergeLiquidityReads} from './liquidity.js'
 import {bell,notificationPage,liquidityDetail} from './liquidity-view.js'
@@ -16,7 +16,7 @@ import {bindWatchRows} from './watch-rows.js'
 import {call} from './bridge.js'
 import {quotePlan,addedQuotes} from './quote-update.js'
 import {stockStream,indexStream,updateStocks,updateIndices} from './stock-stream.js'
-import {hasStockMint} from './stock-identity.js'
+import {hasStockMint,isXStock} from './stock-identity.js'
 import {stockTokenFeed} from './stock-tokens.js'
 import {stockRouteSync} from './stock-route-sync.js'
 import {nextStockBoundary} from './stock-session.js'
@@ -60,13 +60,21 @@ const watchStock=(page=route().page)=>page==='market'?watch.mode==='stock':page=
 const stockAccess=()=>state.online&&state.equityApproved&&personal()
 const liveStocks=(page=route().page)=>stockAccess()&&state.equityLive&&(watchScreen(page)?watchStock(page):state.stockView)
 const chainMode=()=>personal()&&state.online&&state.chainQuotes===true
+const mintPriced=a=>a.chain==='solana'&&a.quoteApproved&&!a.coingecko&&isXStock(a.mint)
 const stockPermission=()=>!!(stockAccess()&&state.equityLive&&(state.stockView||watch.mode==='stock'||watchStock()))
 const booksOn=()=>personal()&&state.online&&state.orderBooks===true
+// Only grant a public mint while its detail or saved list is on screen.
+// Typing a search must never grant the entire directory.
+function watchMints(){
+  if(!chainMode()||!watchScreen())return []
+  const items=route().page==='market'?watchItems():[watchEntry(route().id)]
+  return items.filter(a=>a?.publicQuote&&a.mint)
+}
 const allowPrices=(liquidity=[])=>{
   if(!state.online)return call('allow','no')
   const stocks=stockPermission()
   if(!chainMode()&&!booksOn())return call('allow',stocks?'stocks':'yes')
-  const assets=chainMode()?(priceTargets(model.assets,true).assets||[]).concat(liquidity):undefined
+  const assets=chainMode()?(priceTargets(model.assets.concat(watchMints()),true).assets||[]).concat(liquidity):undefined
   return call('allow',JSON.stringify({stocks,assets,orderBooks:booksOn(),osmosisBooks:booksOn()&&state.osmosisBooks===true}))
 }
 const fmt=(v,min=2,max=min)=>known(v)?v.toLocaleString('en-US',{minimumFractionDigits:min,maximumFractionDigits:max}):'—'
@@ -208,7 +216,7 @@ function confirmBox(name,text,ok,action,style=''){
 }
 function navigate(page,id='',root=false,options){
   showLaunchHint=false
-  const current=route(),stocks=stockPermission()
+  const current=route(),stocks=stockPermission(),mints=watchMints()
   if(current.page==='trade'&&page!=='trade')desk?.leave()
   if(watchScreen()||watchScreen(page))stopStockStream()
   Object.assign(current,{scroll:scrollY,query,metric,rail:$('.rail')?.scrollLeft||0})
@@ -217,7 +225,7 @@ function navigate(page,id='',root=false,options){
   if(current.page==='index')span=current.previousSpan
   stack.push({page,id,previousSpan:span,...options})
   // An approved stock can be previewed directly from a token search.
-  if(stocks!==stockPermission())allowPrices().catch(fail)
+  if(stocks!==stockPermission()||mints.length||watchMints().length)allowPrices().catch(fail)
   if(page==='index')span=1
   if(page==='asset'||page==='equity'||page==='watch')metric='price'
   query=page==='browse'?current.query:''
@@ -231,11 +239,11 @@ window.goBack=()=>{
   if(route().page==='trade'&&desk?.back())return true
   if(watchRows.editing){cancelWatchEdit();return true}
   if(stack.length>1){
-    const stocks=stockPermission()
+    const stocks=stockPermission(),mints=watchMints()
     if(watchScreen())stopStockStream()
     if(route().page==='index')span=route().previousSpan
     stack.pop()
-    if(stocks!==stockPermission())allowPrices().catch(fail)
+    if(stocks!==stockPermission()||mints.length||watchMints().length)allowPrices().catch(fail)
     query=route().query||''
     metric=route().metric||'price'
     $('#status').hidden=true
@@ -349,6 +357,7 @@ function graph(item,kind='value',home=false){
   const presetStart=periodStart(span,now)
   const noBalance=home&&personal()&&!Object.keys(state.holdings).length
   const noId=!index&&price&&!item.equity&&!canonicalId(item.coingecko)
+  const mintOnly=noId&&mintPriced(item)
   const canLoad=index?!!feed:!qty&&!noBalance&&!noId&&personal()&&
     (!item.publicQuote||!item.equity||liveStocks()||item.members.length>0)
   const online=canLoad&&(index||state.online)
@@ -382,7 +391,8 @@ function graph(item,kind='value',home=false){
   const pending=index?feed.loading(item.id)||activeQuotes?.plan?.indices.includes(item.id):historyState?.key===chartKey()&&historyState.loading&&!qty
   const unavailable=index?feed.failed(item.id,requestedDays()):historyState?.key===chartKey()&&historyState.missing&&!qty
   const limited=online&&historyLimit(index)
-  const help=noBalance?uiText('同步或匯入餘額後即可查看走勢'):noId?uiText('請在錢包設定這個代幣的 CoinGecko ID'):
+  const help=noBalance?uiText('同步或匯入餘額後即可查看走勢'):mintOnly?uiText('尚無此期間的歷史價格'):
+    noId?uiText('請在錢包設定這個代幣的 CoinGecko ID'):
     limited&&limited.code===429?limited.name+' '+uiText('限流（429）')+' · '+
       new Date(limited.at).toLocaleTimeString(locale,{hour12:false})+' '+uiText('自動補價'):
     home&&!known(item.value)?uiText('尚無可用的 ')+cur+uiText(' 報價'):
@@ -390,6 +400,7 @@ function graph(item,kind='value',home=false){
     !online?uiText('尚無此期間的歷史價格'):limited?uiText('行情服務暫時限制查詢'):uiText('此期間的歷史報價不足')
   const retry=canLoad&&!pending&&!limited?(index?btn('refreshIndices',uiText('重新下載'),'','textbtn'):state.online?btn('loadHistory',uiText('重新下載'),'','textbtn'):btn('prices',uiText('開啟公開行情'),'','textbtn')):''
   const setup=noBalance?(Object.keys(endpoints(cfg)).length?link('files',uiText('匯入本機資料')):link('wallet',uiText('設定地址或匯入資料'))):
+    mintOnly?personal()&&!item.publicQuote&&!chainMode()?link('routePrices',marketCopy().routed):'':
     noId&&personal()&&item.mint&&item.mint!=='@native'?link('assetToken',tokenLabel(),item.id):noId?link('wallet',uiText('管理錢包')):retry
   const chart=interactive?plot(range,qty):emptyView(icon('trend',26)+`<span>${help}</span>`,setup)
   const daily=Object.keys(spans).map(n=>toggle('span',n,uiText(spans[n]),!range.base&&span===+n)).join('')
@@ -1218,17 +1229,19 @@ function watchEntry(id){
   if(known)return known
   if(id.startsWith('stock:'))return customQuote('stock',id.slice(6))
   if(id.startsWith('coin:'))return customQuote('token',id.slice(5))
+  return mintQuote(id)
 }
-const watchItem=id=>watchQuote(watchEntry(id),cur,cache,personal()?null:example,personal()?liveStocks():state.equityLive)
+const watchItem=id=>watchQuote(watchEntry(id),cur,cache,personal()?null:example,personal()?liveStocks():state.equityLive,state.online?chainMode():'offline')
 function watchDescription(a){
   if(a.equity)return company(a)||marketName(a)||uiText('股票')
+  if(a.publicQuote&&a.mint)return a.name+' · '+a.issuer+' · Solana'
   if(a.publicQuote&&a.instrument)return [company(a),a.instrument.issuer].filter(Boolean).join(' · ')
   if(a.publicQuote)return marketName(a)||(a.coingecko===a.symbol?'CoinGecko':a.coingecko)
   return [a.instrument?.issuer||company(a),names[a.chain]].filter((s,i,all)=>s&&all.indexOf(s)===i).join(' · ')
 }
 function watchIdentity(a,{manual=false,download=false}={}){
   const detail=manual?uiText('手動')+' · '+(a.equity?'Yahoo Finance':'CoinGecko ID'):
-    watchDescription(a)+(a.publicQuote&&!a.equity?' · '+a.coingecko:'')
+    watchDescription(a)+(a.publicQuote&&!a.equity?' · '+(a.mint?short(a.mint):a.coingecko):'')
   return mark(a,download)+`<span class="stretch"><strong dir="auto">${listSymbol(a)}</strong><small dir="auto">${esc(detail)}</small></span>`
 }
 const watchLabel=mode=>mode==='stock'?uiText('股票'):uiText('代幣')
@@ -1296,6 +1309,9 @@ function browse(){
 }
 function watchAccess(items){
   if(!personal())return ''
+  if(!chainMode()&&items.length&&items.every(mintPriced)){
+    return btn('routePrices',icon('layers',17)+marketCopy().routed,'','watchAccess')
+  }
   if(!state.equityLive&&items.some(a=>a.equity&&!a.members.length)){
     return btn('priceSource',icon('trend',17)+uiText('開啟股票報價'),'stock','watchAccess')
   }
@@ -1357,13 +1373,15 @@ function market(){
 }
 function watchDetail(a){
   return instrumentHeader(a)+(a.equity?priceSwitch():'')+watchAccess([a])+graph(a,'price')+
-    (a.equity?equityHint(a):note(personal()?'CoinGecko · '+esc(a.coingecko):uiText('示範帳戶使用模擬行情')))+
+    (a.equity?equityHint(a):a.mint?note('Solana Mint · <bdi>'+esc(a.mint)+'</bdi>')+tokenSource(a):
+      note(personal()?'CoinGecko · '+esc(a.coingecko):uiText('示範帳戶使用模擬行情')))+
     bookPanel(a)+(a.equity?tradableTokens(a)+issuerPrices(a):'')+
     (a.members?.length?title(tokenText('估值用代幣','估值用代币','Tokens used for valuation'))+a.members.map(m=>row(m,'market')).join(''):'')+
     stockNews(a)
 }
 async function saveWatch(patch,{keepView=false,clearBatch=false}={}){
   const next=watchSettings(watch,patch)
+  const mints=watchMints()
   const switched=watch.mode!==next.mode
   const changed=switched||next.active!==watch.current?.id||
     next.lists.find(l=>l.id===next.active)?.[next.mode]!==watch.current?.[next.mode]
@@ -1386,7 +1404,8 @@ async function saveWatch(patch,{keepView=false,clearBatch=false}={}){
     stopStockStream()
     if(!keepView)query=''
   }
-  if(switched&&stockAccess()&&state.equityLive&&!state.stockView)await allowPrices()
+  if((switched&&stockAccess()&&state.equityLive&&!state.stockView)||
+     (changed&&(mints.length||watchMints().length)))await allowPrices()
   if(!keepView)close()
   render()
   if(changed&&route().page==='market'){
@@ -1739,7 +1758,7 @@ function tradeSheet(mint,signature){
   }
 }
 function instrumentHeader(a){
-  const subtitle=a.publicQuote?(a.equity?watchDescription(a):a.coingecko):
+  const subtitle=a.publicQuote?(a.equity||a.mint?watchDescription(a):a.coingecko):
     [company(a),a.equity?uiText('合併持倉'):a.instrument?.issuer||names[a.chain]].filter(Boolean).join(' · ')
   const name=mark(a)+`<span class="instrumentName">${esc(a.symbol)}<small>${esc(subtitle)}</small></span>`
   return header(name,true,(personal()?refreshButton():'')+watchButton(a))
@@ -3745,7 +3764,8 @@ async function loadPrices(force=false){
   const local=cache
   const valid=()=>epoch===refreshEpoch&&state.online&&unit===cur&&navigator.onLine!==false
   const current=()=>valid()&&chartKey()===key
-  if(!history.length&&!stocks&&!(board&&candidates.length))return
+  const mintDetail=chainMode()&&['watch','asset'].includes(screen.page)&&candidates.some(mintPriced)
+  if(!history.length&&!stocks&&!mintDetail&&!(board&&candidates.length))return
   let requests=0,ok=0,next=0
   const get=async url=>{
     if(!valid())throw Error('cancel')
@@ -3782,7 +3802,7 @@ async function loadPrices(force=false){
     }
   }
   try{
-    if(stocks||board){
+    if(stocks||board||mintDetail){
       // A slow token provider must not hold back an available stock quote.
       let waitingForTokens=true
       async function loadStocks(){

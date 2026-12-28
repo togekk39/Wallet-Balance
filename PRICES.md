@@ -12,7 +12,9 @@ CoinGecko 支援 EUR 和 SOL 計價，優先使用標的的直接報價。TIA、
 
 ## 自選行情
 
-行情搜尋在裝置上比對錢包設定、自選清單與內建目錄，不會送出搜尋字詞。目錄收錄報價功能支援的 [CoinGecko 代幣](https://www.coingecko.com/)與美國交易所上市標的，股票資料取自 Nasdaq 的 [Nasdaq 上市名錄](https://github.com/datasets/nasdaq-listings)及[其他交易所名錄](https://github.com/datasets/nyse-other-listings)。目錄隨 App 更新。搜尋結果只供辨識標的，名稱和代號相似的代幣不會自動納入股票均價。
+行情搜尋在裝置上比對錢包設定、自選清單與內建目錄，不會送出搜尋字詞。目錄收錄報價功能支援的 [CoinGecko 代幣](https://www.coingecko.com/)、[Jupiter 已驗證清單](https://api.jup.ag/tokens/v2/tag?query=verified)中通過發行商核對的 Solana xStocks，以及美國交易所上市標的。股票資料取自 Nasdaq 的 [Nasdaq 上市名錄](https://github.com/datasets/nasdaq-listings)及[其他交易所名錄](https://github.com/datasets/nyse-other-listings)。目錄隨 App 更新。搜尋結果只供辨識標的，名稱和代號相似的代幣不會自動納入股票均價。
+
+沒有 CoinGecko ID 的 xStocks 可用代號或完整 mint 搜尋，例如 `SAROx` 和 `MTX.DEx`。開啟分鏈報價後，查看詳情或目前自選清單時會用完整 mint 向 Jupiter 查價。若 Jupiter 未提供代幣美元價格，且沒有舊報價，畫面會顯示「尚無報價」。這類代幣沒有 CoinGecko 歷史價格。搜尋結果也不代表已通過下方的雙向交易檢查。
 
 「行情」下拉更新時會查詢目前清單和模式需要的報價，以及已獨立授權的美股指數。從搜尋結果點入詳情時，會依照既有授權補查該標的的報價與走勢，無須先加入清單。從代幣模式查看個股也適用股票報價授權。清單名稱與順序只保存在本機，編輯時不會啟動錢包地址同步。
 

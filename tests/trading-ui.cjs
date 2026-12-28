@@ -412,7 +412,14 @@ osmosis:
     personal=true
     profile.approvals.solana={scope,tx:false}
     await start()
-    await click('pick:base');await type('search','NVDAx');await click('choose:0')
+    await click('pick:base')
+    for(const symbol of ['SAROx','MTX.DEx']){
+      await type('search',symbol.toLowerCase())
+      assert.equal(await p.locator('.deskOption b').innerText(),symbol)
+      assert.match(await p.innerText('#tokenResults'),/xStocks/)
+    }
+    assert.equal(calls.length,0)
+    await type('search','NVDAx');await click('choose:0')
     await type('amount','150')
     await p.locator('h1').first().click()
     await shot('trade-market')

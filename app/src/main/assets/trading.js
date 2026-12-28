@@ -199,7 +199,7 @@ export class TradingDesk {
     const match=this.search.toLowerCase().trim()
     const assets=tracked.map(a=>list.find(b=>b.id===a.mint)||(this.sol&&solKey(a.mint)?
       {symbol:a.symbol,id:a.mint,stock:a.stock,custom:true}:null)).filter(Boolean)
-    const stocks=this.selection==='basket'?stockMatches(this.search.trim()):[]
+    const stocks=this.sol?stockMatches(this.search.trim()):[]
     return unique([...assets,...list,...stocks.filter(a=>!list.some(b=>b.id===a.id))])
       .filter(a=>this.selection!=='basket'||a.id!==mints[1].id&&!hasMint(this.baskets.draft.rows,a.id))
       .filter(a=>a.symbol.toLowerCase().replace('.','-').includes(match.replace('.','-'))||a.id.toLowerCase().includes(match))

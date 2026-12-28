@@ -144,6 +144,36 @@ test('search finds unheld symbols, IDs, companies, ETFs and aliases without seed
   assert.deepEqual(watch,snapshot)
 })
 
+test('verified xStocks are searchable without price IDs and restore only exact Solana mints',()=>{
+  const watch=watchlist([])
+  const find=term=>searchWatch(watch.catalog.token,'token',term)
+  const saro=find(' SAROx ').items[0],mtu=find('mtx.dex').items[0]
+  assert.equal(saro.id,'solana:XsScSiWdZBvumincHmN2Prz9TFHgwojNh8g7BTWV2AR')
+  assert.equal(mtu.id,'solana:XsQjhmAtvidv654AAcbagbRiPnhibNpdmpirHyefKch')
+  assert.equal(find('sarox').manual,null)
+  assert.equal(find('StandardAero').items[0].id,saro.id)
+  for(const term of ['MTX-DE','MTU Aero',mtu.mint])assert.deepEqual(find(term).items,[mtu])
+  assert.deepEqual(find(mtu.mint.toLowerCase()).items,[])
+  assert(!watch.catalog.token.has(mtu.id))
+  assert.equal(searchWatch(watch.catalog.stock,'stock','MTX').items[0].id,'stock:MTX')
+  const saved={token:[saro.id,mtu.id,mtu.id.toLowerCase(),'solana:'+'A'.repeat(44)],stock:[]}
+  const restored=watchlist([],saved)
+  assert.deepEqual(restored.current.token,[saro.id,mtu.id])
+  assert.deepEqual(restored.catalog.token.get(mtu.id),mtu)
+  assert(!restored.catalog.stock.has('stock:SARO'))
+  const targets=watchTargets([mtu],true,true)
+  assert.deepEqual(quotePlan(targets.candidates,'USD',targets,1).ids,[])
+  const plan=quotePlan(targets.candidates,'USD',targets,1,[],null,true)
+  assert.deepEqual(plan.assets,[{chain:'solana',assetId:mtu.mint}])
+  assert.deepEqual([plan.ids,plan.charts,plan.tickers],[[],[],[]])
+  const local={...mtu,publicQuote:false,symbol:'My token',qty:2}
+  const wallet=watchlist([local],saved)
+  assert.deepEqual(searchWatch(wallet.catalog.token,'token','MTX.DEx').items,[local])
+  const hidden=searchWatch(restored.catalog.token,'token','MTX.DEx',{saved:restored.savedIds,hideSaved:true})
+  assert.deepEqual(hidden.matches,new Set([mtu.id]))
+  assert.deepEqual(hidden.items,[])
+})
+
 test('editors put saved tokens and stocks first in list order before filtering pages',()=>{
   const savedLists={token:['coin:hype-3','coin:hyperliquid','arbitrum:@native'],stock:['stock:TSLA','stock:AMD','stock:NVDA']}
   const {catalog,current}=watchlist(wallet,savedLists)

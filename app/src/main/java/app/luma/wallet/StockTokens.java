@@ -53,6 +53,8 @@ final class StockTokens {
         JSONObject issuers=directory.getJSONObject("issuers"),tickers=directory.getJSONObject("tickers");
         Set<String> taken=new HashSet<>();
         taken.add(USDC);
+        JSONArray tokenOnly=directory.getJSONArray("tokenOnly");
+        for (int i=0;i<tokenOnly.length();i++) taken.add(tokenOnly.getJSONArray(i).getString(1));
         for (Iterator<String> it=tickers.keys();it.hasNext();) {
             JSONObject pins=tickers.getJSONObject(it.next());
             for (Iterator<String> tags=pins.keys();tags.hasNext();) taken.add(pins.getString(tags.next()));

@@ -1,5 +1,7 @@
 import {tokens,stocks} from './vendor/markets.js'
 import {canonicalId} from './quotes.js'
+import {stockMints} from './stock-identity.js'
+import stockTokens from './vendor/stock-tokens.js'
 
 // Labels are for discovery only. They never establish a price ID, issuer,
 // exchange rate or a relationship between a token and a stock.
@@ -33,8 +35,22 @@ export function directory(mode,keys){
   if(!keys)indexes[mode]=index
   return index
 }
+// A verified mint without a CoinGecko mapping is a separate price target.
+// Use company names for search labels only, never to infer a price ID.
+let byMint
+export function mintListings(){
+  if(byMint)return byMint
+  const mapped=new Set(Object.values(stockTokens).flat().map(row=>row[1]))
+  const pins=[...stockMints()].filter(([mint,pin])=>pin.issuer==='xStocks'&&!mapped.has(mint))
+  const labels=directory('stock',new Set(pins.map(([,pin])=>pin.ticker)))
+  byMint=new Map()
+  for(const [mint,{symbol,issuer,name,ticker}] of pins){
+    byMint.set(mint,{mint,symbol,issuer,name:name||labels.get(ticker)?.name||symbol})
+  }
+  return byMint
+}
 export const marketName=a=>a.equity?directory('stock').get(a.symbol)?.name:
-  directory('token').get(canonicalId(a.coingecko))?.name
+  a.name||directory('token').get(canonicalId(a.coingecko))?.name
 
 // Price ticks can repaint the board several times for the same query. Cache
 // only the last public matches per mode, never the wallet or its selection.
