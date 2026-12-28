@@ -4,7 +4,7 @@ import {triggerTerms} from './jupiter.js'
 import {manualPredicate,validateManual,manualResult} from './sentiment.js'
 import {structuredPredicate,validateStructured,structuredResult} from './strategy-analysis.js'
 import {monitorKind,checkRule,monitorResult,compute} from './strategy-monitor.js'
-import {digest} from './strategy-valuation.js'
+import {digest,quoteDecimal} from './strategy-valuation.js'
 
 const day=86400000, maxSol=(1n<<64n)-1n
 const atomic=value=>raw(value,0,maxSol)
@@ -164,7 +164,8 @@ function validate(s){
       r.rule.underlyingId===s.assetId&&r.rule.period==='UTC'&&r.snapshot.quality==='reported'&&
       ['CoinGecko','CryptoCompare'].includes(r.snapshot.source)&&r.rule.direction===c.direction&&
       timestamp(r.calculatedAt)&&r.calculatedAt<=s.createdAt&&timestamp(r.validUntil)&&
-      compute(r.rule,r.snapshot,r.calculatedAt).target===c.price&&r.periodBudget===s.budget.total&&
+      compute(r.rule,r.snapshot,r.calculatedAt).target===c.price&&quoteDecimal(ratePrice(c.price))===c.price&&
+      r.periodBudget===s.budget.total&&
       typeof r.monitorId==='string'&&/^[a-zA-Z0-9_-]{1,64}$/.test(r.monitorId)&&
       r.runId===digest([r.monitorId,week.start,'fixed'])&&
       s.expiresAt<=Math.min(r.validUntil,r.snapshot.expiresAt,week.end,s.createdAt+3600000),invalid())

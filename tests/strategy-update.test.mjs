@@ -49,6 +49,8 @@ async function mock(t,scenario='ok'){
   const store=database(),foreground=new ForegroundCoordinator()
   const {entry,ctx:{row,signal}}=order()
   const calls={patch:[],read:0,create:0,deposit:0,cancel:0,sign:0}
+  const spot={chain:'solana',assetId:'@native',source:'Jupiter',currency:'USD',price:130,fetchedAt:now,observedAt:now}
+  const market={online:true,assets:[{chain:'solana',mint:'@native'}],cache:{spots:{'USD:solana:@native':spot}}}
   const wallet={chain:SOL,account:walletId,valid(){},signMessage(){calls.sign++},signTransaction(){calls.sign++}}
   const api=async(service,path,body,token,patch,guard)=>{
     guard?.()
@@ -62,6 +64,16 @@ async function mock(t,scenario='ok'){
     if(path.startsWith('/trigger/v2/orders/history?')){
       calls.read++
       if(scenario==='changed'&&calls.read===2)row.updatedAt++
+      if(calls.read===3){
+        if(scenario==='queue-missing')return {orders:[]}
+        if(scenario==='queue-duplicate')return {orders:[{...row},{...row}]}
+        if(scenario==='queue-429')throw Object.assign(Error('limited'),{status:429})
+        if(scenario==='queue-cross-during-read')spot.price=99
+        if(scenario==='queue-revoke-during-read')await store.change(await store.read(),entries=>{
+          revokeUpdate(entries[0])
+          entries[1].paused=true
+        })
+      }
       return {orders:[{...row}]}
     }
     if(patch){
@@ -70,7 +82,7 @@ async function mock(t,scenario='ok'){
       assert.equal(pendingEdit((await store.read()).entries[0]).status,'pending')
       calls.patch.push(body)
       if(scenario==='background')foreground.setVisible(false)
-      if(scenario==='timeout')throw Error('timeout')
+      if(scenario==='timeout'||scenario==='queue-timeout')throw Error('timeout')
       row.triggerPriceUsd=body.triggerPriceUsd
       row.updatedAt=now
       return {id:oid}
@@ -81,14 +93,22 @@ async function mock(t,scenario='ok'){
     throw Error('unexpected operation')
   }
   const limited=jupiterLimits(api,()=>now,async()=>{
-    if(scenario!=='revoked')return
     const saved=await store.read()
-    if(pendingEdit(saved.entries[0]))await store.change(saved,entries=>revokeUpdate(entries[0]))
+    if(!pendingEdit(saved.entries[0]))return
+    if(scenario==='revoked')await store.change(saved,entries=>revokeUpdate(entries[0]))
+    if(scenario==='queue-equal')spot.price=104.5
+    if(scenario==='queue-cross')spot.price=104.49999999
+    if(scenario==='queue-expired')spot.observedAt=now-30000
+    if(scenario==='queue-no-quote')market.cache.spots={}
+    if(scenario==='queue-wrong-currency')spot.currency='EUR'
+    if(scenario==='queue-partial')row.remainingInputAmount='12000000'
+    if(scenario==='queue-revised')row.updatedAt++
+    if(scenario==='queue-closed')row.orderState='filled'
   })
-  const jup=new Jupiter(scenario==='revoked'?limited:api,wallet)
+  const jup=new Jupiter(scenario==='revoked'||scenario.startsWith('queue-')?limited:api,wallet)
   jup.auth={accessToken:'test-session',expiresAt:new Date(now+day).toISOString()}
   jup.pricePermission=async()=>permission
-  const controller={store,foreground,desk:{wallet,jup,api}}
+  const controller={store,foreground,desk:{wallet,jup,api,getStrategyMarket:()=>market}}
   if(scenario==='noPermission')delete jup.pricePermission
   if(scenario==='unapproved')delete entry.update
   if(scenario==='partial')row.remainingInputAmount='1'
@@ -185,9 +205,40 @@ for(const scenario of ['unapproved','changed','partial','filled','noPermission',
       const [saved]=(await store.read()).entries
       assert.equal(saved.update.grant,null)
       assert.equal(saved.update.version,2)
+      assert.deepEqual(saved.update.history,[])
     }
     assert.equal(calls.patch.length+calls.create+calls.cancel+calls.deposit+calls.sign,0)
   })
+for(const change of ['equal','cross','expired','no-quote','wrong-currency','partial','revised','closed','missing',
+  'duplicate','429','cross-during-read','revoke-during-read']){
+  test('queued price edit stops before dispatch on '+change,async t=>{
+    const {run,calls,store}=await mock(t,'queue-'+change)
+    await assert.rejects(run())
+    const [saved,signal]=(await store.read()).entries
+    assert.equal(calls.patch.length+calls.create+calls.cancel+calls.deposit+calls.sign,0)
+    assert.deepEqual(saved.update.history,[])
+    const stoppedBeforeRead=['equal','cross','expired','no-quote','wrong-currency'].includes(change)
+    assert.equal(calls.read,stoppedBeforeRead?2:3)
+    if(change==='partial')assert.equal(saved.legs[0].state,'partial')
+    if(change==='closed')assert.equal(saved.update.grant,null)
+    if(change==='missing'||change==='duplicate')assert.equal(saved.legs[0].state,'unknown')
+    if(change==='revoke-during-read'){
+      assert.equal(saved.update.grant,null)
+      assert.equal(saved.update.version,2)
+      assert.equal(signal.paused,true)
+    }
+  })
+}
+test('queued price edit keeps the reservation after transport timeout and only checks history on restart',async t=>{
+  const {run,calls,store}=await mock(t,'queue-timeout')
+  await assert.rejects(run())
+  assert.equal(calls.read,3)
+  assert.equal(pendingEdit((await store.read()).entries[0]).status,'pending')
+  await run()
+  assert.equal(calls.read,4)
+  assert.equal(pendingEdit((await store.read()).entries[0]).status,'pending')
+  assert.deepEqual(calls.patch,[{orderType:'single',triggerPriceUsd:104.5}])
+})
 test('both OR and AND with any sentiment branch stay manual even with a valid price grant',()=>{
   const {entry,ctx}=order()
   for(const op of ['AND','OR']){

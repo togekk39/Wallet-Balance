@@ -126,13 +126,32 @@ export function jupiterLimits(api,now=Date.now,pause=ms=>new Promise(resolve=>se
     }
     const task=queue.tail.then(async()=>{
       if(queue.blocked>now())throw throttled()
-      const wait=queue.next-now()
+      const interval=queue===execute?55:keyed?1010:2010
+      const paired=patch&&guard?.beforeDispatch
+      // Reserve two quota slots for the final history read and the edit. Keep
+      // them together, with no further queue wait after observing the order.
+      const wait=queue.next+(paired?interval:0)-now()
       if(wait>0)await pause(wait)
-      check(epoch===generation,t('帳戶或服務已變更，請重新操作。','Account or service changed. Try again.'))
-      if(patch&&guard?.beforeDispatch)await guard.beforeDispatch()
-      guard?.()
-      queue.next=now()+(queue===execute?55:keyed?1010:2010)
+      const valid=()=>{
+        check(epoch===generation,t('帳戶或服務已變更，請重新操作。','Account or service changed. Try again.'))
+        guard?.()
+      }
       try{
+        if(paired){
+          let read=false
+          valid()
+          await guard.beforeDispatch(async history=>{
+            check(!read&&token&&/^\/trigger\/v2\/orders\/history\?state=active&limit=20&offset=\d+$/.test(history))
+            valid()
+            read=true
+            queue.next=now()+interval
+            return api(service,history,undefined,token,false)
+          })
+          check(read)
+        }
+        valid()
+        queue.next=now()+interval*(paired?2:1)
+        if(paired)guard.onDispatch()
         const data=await api(service,path,body,token,patch)
         if(ttl&&epoch===generation&&!data.error&&!data.errorCode&&!data.transaction){
           if(cache.size>=32)cache.delete(cache.keys().next().value)
@@ -154,5 +173,6 @@ export function jupiterLimits(api,now=Date.now,pause=ms=>new Promise(resolve=>se
   }
   limited.invalidate=()=>{generation++;cache.clear();pending.clear()}
   limited.configure=hasKey=>{keyed=!!hasKey}
+  limited.guardedPatch=true
   return limited
 }

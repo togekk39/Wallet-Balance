@@ -6,6 +6,13 @@ const minute=60_000, day=86_400_000
 const positive=n=>Number.isFinite(n)&&n>0
 export const tickerPattern=/^[A-Z]{1,6}(?:-[A-Z])?$/
 export const spreadLimit=3
+// Resolve only exchange identifiers supplied by the quote provider. A symbol or
+// the venue selected in a form is not evidence of where the price was observed.
+const venues=new Map([
+  ['NMS','XNAS'],['NGM','XNAS'],['NCM','XNAS'],['NASDAQ-GS','XNAS'],['NASDAQ-GM','XNAS'],['NASDAQ-CM','XNAS'],
+  ['NYQ','XNYS'],['NYSE','XNYS'],['PCX','ARCX'],['ASE','XASE']
+])
+export const equityVenue=code=>venues.get(code)
 const equalWeight=values=>values.length?values.reduce((a,b)=>a+b,0)/values.length:null
 
 export function instrument(rule){
@@ -207,9 +214,10 @@ export function applyTick(cache,tick,now=Date.now()){
   const entries=cache.stocks??={}
   const old=entries[code]
   if(old?.time>time&&!invalidQuote(old,now))return false
-  if(old?.streamed&&old.time===time&&old.price===price&&!cache.stockErrors?.[code])return false
+  const exchange=equityVenue(tick.exchangeName)
+  if(old?.streamed&&old.time===time&&old.price===price&&old.exchange===exchange&&!cache.stockErrors?.[code])return false
   const same=old?.start>0&&old.start<=time&&time<=old.end
-  const next={price,time,checked:now,streamed:true,series:[[time,price]],
+  const next={price,time,checked:now,streamed:true,series:[[time,price]],...(exchange?{exchange}:{}),
     previous:previousClose(old,time,previous),
     range:old?.range,barsAt:old?.barsAt,start:same?old.start:0,end:same?old.end:0,
     delayed:!!(same&&old.delayed),closed:!!(same&&old.closed&&old.time===time)}
@@ -242,7 +250,8 @@ function parseChart(data,code,now,range,fx){
   const end=positive(regular?.end)?regular.end*1000:0
   const prior=start&&start<=time?series.filter(([t])=>t<start).pop()?.[1]:null
   const previous=meta.previousClose??meta.regularMarketPreviousClose??(range==='1d'?meta.chartPreviousClose:prior)
-  return {price,time,checked:now,barsAt:now,range,previous:positive(previous)?previous:null,series,start,end,
+  const exchange=!fx&&equityVenue(meta.exchangeName)
+  return {price,time,checked:now,barsAt:now,range,previous:positive(previous)?previous:null,series,start,end,...(exchange?{exchange}:{}),
     delayed:meta.exchangeDataDelayedBy>0,closed:['CLOSED','PRE','PREPRE','POST','POSTPOST'].includes(meta.marketState)}
 }
 

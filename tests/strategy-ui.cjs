@@ -167,7 +167,7 @@ async function run(){
         holdings:{},costs:{},dates:{},rows:[],sync:{},receipts:{},approvals:{},cooldowns:{},
         online:true,equityApproved:true,equityLive:true,watchlist:{mode:'stock',stock:['stock:NVDA']}}
       prices={entries:{'USD:solana':{time:asOf,spotChecked:asOf,observedAt:asOf,spotSource:'CoinGecko',series:[[asOf,125.5]]}},
-        stocks:{NVDA:{time:close,price:210.5,previous:199,closed:true,series:[[close,210.5]]}}}
+        stocks:{NVDA:{time:close,price:210.5,previous:199,closed:true,exchange:'XNAS',series:[[close,210.5]]}}}
       await p.reload()
       await p.locator('nav [data-action=trade]').click()
       await click('section:strategy')

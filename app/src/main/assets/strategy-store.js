@@ -1,7 +1,8 @@
 import {check,solKey,t} from './trade-core.js'
 import {compile,shape,timestamp} from './strategy.js'
 import {emptyAnalysis,validateCache} from './strategy-alerts.js'
-import {checkMonitor,monitorKind} from './strategy-monitor.js'
+import {checkMonitor,checkQuote,monitorKind} from './strategy-monitor.js'
+import {equityId,quoteId} from './strategy-valuation.js'
 import {checkUpdate,pendingEdit,reconcileUpdate} from './strategy-update.js'
 import {legStates,orderDetail,providerState,validDetail,matchesStep,signature} from './order-history.js'
 
@@ -30,6 +31,14 @@ function validateEntry(entry){
   const plan=compile(strategy)
   if(monitor){
     check(plan.reason==='analysis_alert_only'&&syncedAt===null)
+    // Early v3 records kept only a ticker for the comparison quote. Keep the
+    // valuation, but never assign a venue to an old price by inference.
+    if(equityId(strategy.assetId)&&entry.monitor?.price?.assetId===quoteId(strategy.assetId)){
+      checkQuote(entry.monitor.price)
+      check(entry.monitor.price.source==='Yahoo Finance')
+      entry.monitor.price=null
+      entry.monitor.reason??='identity'
+    }
     checkMonitor(strategy,entry.monitor)
   }else check(plan.orders.length)
   check(typeof paused==='boolean'&&(syncedAt===null||timestamp(syncedAt)))

@@ -45,7 +45,7 @@ const words=()=>({
   future:t('請核對資料日期，不可使用未來資料。','Check the date. Future data is unavailable.'),
   no_price:t('缺少有效現價或最近收盤價，無法判斷是否達標。','Missing current price or confirmed close. Match unknown.'),
   no_permission:t('請核對股票報價權限、自選清單及來源限制。','Check stock access, watchlist and source limits.'),
-  identity:t('標的、交易所或單位不符。','Asset, venue or unit mismatch.'),
+  identity:t('無法確認標的、交易所或單位相符，請核對行情來源。','Check the quote source. The asset, exchange or unit could not be matched.'),
   history_gap:t('指定時點缺少有效歷史行情。','Missing history at the requested time.'),
   closed:t('基準時點不在正常交易時段或本期已結束。','Reference outside regular hours or period ended.'),
   offline:t('離線，僅保留上次結果。','Offline. Last result only.'),
@@ -241,7 +241,8 @@ export function monitorView(entry,preview=false){
   if(m.lastAlert)info.push([t('上次提醒','Last alert'),date(m.lastAlert)])
   const action=(key,label,cls='textbtn')=>button('strategy'+key+':'+s.id,label,cls)
   return '<article class="deskCard strategyCard monitorCard"><div class="deskInline"><b class="stretch">'+esc(heading(c))+
-    '</b><small>'+esc(state)+'</small></div>'+(error?note(explain(error)):'')+facts(info)+
+    '</b><small>'+esc(state)+'</small></div>'+(error?note(explain(error)):'')+
+    (error==='rate_limit'&&m.retryAt>now?note(t('可重試時間 ','Retry after ')+date(m.retryAt)):'')+facts(info)+
     '<details><summary>'+t('資料與計算紀錄','Data and calculation record')+'</summary>'+facts(details)+'</details>'+
     note(blocked(c))+(manual?note(t('手填值只供試算，不能授權更新。','Manual inputs cannot authorize edits.')):'')+
     (preview?(c.mode==='dynamic'||cur?main('strategySave',manual?t('儲存試算','Save calculation'):t('儲存提醒','Save alert')):''):

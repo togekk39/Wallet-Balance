@@ -3,7 +3,7 @@
 import {SOL,check,ratePrice,t} from './trade-core.js'
 import {compile,modes} from './strategy.js'
 import {matchesStep,providerState} from './order-history.js'
-import {dec,pos,percent,digest,time,exact} from './strategy-valuation.js'
+import {dec,pos,percent,digest,time,exact,quoteDecimal} from './strategy-valuation.js'
 import {compute,identity,quoteCurrent} from './strategy-monitor.js'
 import {elapsed} from './strategy-returns.js'
 
@@ -103,7 +103,7 @@ export function reconcileUpdate(entry,row){
 
 // A provider response must independently establish permission, quote identity,
 // coverage and region/account eligibility. Current public feeds cannot do this.
-export function updateGuard(entry,{signal,now,walletId,foreground,row,version,accessUntil,permission,balance,quote}){
+export function updateGuard(entry,{signal,now,walletId,foreground,row,version,accessUntil,permission,balance,quote,latest}){
   const {strategy:s,legs,update:u}=entry,a=u?.grant
   check(a&&updateCandidate(entry,signal)&&a.scope===orderKey(entry,signal)&&a.version===version&&
     !entry.paused&&!signal.paused&&foreground===true&&s.walletId===walletId&&time(now)&&
@@ -121,8 +121,8 @@ export function updateGuard(entry,{signal,now,walletId,foreground,row,version,ac
   check(!pendingEdit(entry)&&u.history.length<32&&(!last||last.status==='confirmed'&&now-last.at>=a.cooldown)&&
     sameOrder(entry,row,from)&&time(row.updatedAt)&&row.updatedAt<=now,blocked())
   const {target}=compute(c,basis,now),price=ratePrice(target)
-  const market=m.price
-  check(target===m.current.target&&Number.isFinite(price)&&String(price)===target&&
+  const market=latest===undefined?m.price:latest
+  check(target===m.current.target&&quoteDecimal(price)===target&&market&&market.asOf>=m.price?.asOf&&
     quoteCurrent(c,market,now)&&now-market.asOf<20000&&market.source==='Jupiter'&&
     typeof balance==='bigint'&&balance>=BigInt(a.periodBudget)&&quote.input===a.inputMint&&quote.output===a.outputMint&&
     quote.amount===BigInt(a.periodBudget)&&quote.amount<=BigInt(s.budget.perOrder)&&

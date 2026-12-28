@@ -1,15 +1,14 @@
 // Foreground inputs only. Uses the existing quote grants and raw provider data.
 import {check} from './trade-core.js'
-import {chartReader,provider} from './equities.js'
+import {chartReader,provider,equityVenue} from './equities.js'
 import {strategyHistory,strategyDays,compareEnabled} from './quotes.js'
 import {hours} from './stock-session.js'
-import {referencePrice,coinId} from './strategy-reference.js'
-import {ages,day,dec,pos,digest,quoteId} from './strategy-valuation.js'
+import {strategyPrice,coinId} from './strategy-reference.js'
+import {ages,day,dec,pos,digest,quoteId,quoteDecimal as numeric} from './strategy-valuation.js'
 import {returnBasis,returnWindow,elapsed,intraday} from './strategy-returns.js'
 import {refreshMonitor,manualSnapshot,emptyMonitor,issue,quoteCurrent} from './strategy-monitor.js'
 import {log} from './strategy-store.js'
 
-const numeric=v=>typeof v==='number'&&Number.isFinite(v)&&v>0?String(v):null
 function dateOnly(v){
   const match=/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(v)
   check(match,'dividend')
@@ -18,10 +17,6 @@ function dateOnly(v){
   check(parsed.getUTCMonth()===+m-1&&parsed.getUTCDate()===+d,'dividend')
   return at
 }
-const venue=code=>({
-  NMS:'XNAS',NGM:'XNAS',NCM:'XNAS','NASDAQ-GS':'XNAS','NASDAQ-GM':'XNAS','NASDAQ-CM':'XNAS',
-  NYQ:'XNYS',NYSE:'XNYS',PCX:'ARCX',ASE:'XASE'
-})[code]
 
 // Nasdaq supplies a declaration date, not a publication second. Use the start
 // of that calendar date for age, and first observation for availability.
@@ -29,7 +24,7 @@ export function dividendSnapshot(c,summary,history,now){
   const [exchange,symbol]=c.underlyingId.split(':'),info=summary?.data,div=history?.data
   const q=info?.summaryData,rows=div?.dividends?.rows
   check(c.metric==='yield'&&c.period==='annual'&&summary?.status?.rCode===200&&history?.status?.rCode===200&&
-    info?.symbol?.replace('.','-')===symbol&&info.assetClass==='STOCKS'&&venue(q?.Exchange?.value)===exchange,'identity')
+    info?.symbol?.replace('.','-')===symbol&&info.assetClass==='STOCKS'&&equityVenue(q?.Exchange?.value)===exchange,'identity')
   check(Array.isArray(rows)&&rows.length>=4&&div.exDividendDate===rows[0].exOrEffDate,'dividend')
   const series=rows.slice(0,4).map(r=>{
     check(r.type==='Cash'&&r.currency==='USD'&&/^\$\d+(\.\d+)?$/.test(r.amount),'dividend')
@@ -53,7 +48,7 @@ export function dividendSnapshot(c,summary,history,now){
 export function stockBars(c,data,interval,now){
   const row=data?.chart?.result?.[0],meta=row?.meta,q=row?.indicators?.quote?.[0]
   const [exchange,symbol]=c.underlyingId.split(':')
-  check(meta?.currency==='USD'&&meta.symbol===symbol&&venue(meta.exchangeName)===exchange&&
+  check(meta?.currency==='USD'&&meta.symbol===symbol&&equityVenue(meta.exchangeName)===exchange&&
     meta.exchangeTimezoneName==='America/New_York'&&['EQUITY','ETF'].includes(meta.instrumentType)&&
     (meta.dataGranularity===interval||interval==='1h'&&meta.dataGranularity==='60m'),'identity')
   check(Array.isArray(row.timestamp)&&q,'history_gap')
@@ -75,7 +70,10 @@ export async function historySnapshot(c,market,now,active,read,clock=()=>now){
     const ticker=c.underlyingId.split(':')[1]
     const [interval,range]=intraday.includes(c.metric)||c.metric==='h24'?['1m','5d']:
       c.metric==='d7'?['5m','1mo']:c.metric==='d30'?['1h','3mo']:['1d','2y']
-    check(!(market.cache.stockRetry>now),'rate_limit')
+    if(market.cache.stockRetry>now){
+      if(market.cache.stockStatus===429)throw Object.assign(Error('rate_limit'),{retryAt:market.cache.stockRetry})
+      throw Error('provider')
+    }
     const data=await read('bars:'+ticker+interval,()=>chartReader(market.get,active)(ticker,interval,range))
     rows=stockBars(c,data,interval,now)
     source='Yahoo Finance'
@@ -127,17 +125,19 @@ export function feed(getMarket,guard,clock=Date.now){
     const limited=async(host,fetch)=>{
       check(active(),'no_permission')
       const used=counts.get(host)||0
-      check(used<10&&!(market.cache.strategyRetry?.[host]>clock()),'rate_limit')
+      const retryAt=market.cache.strategyRetry?.[host]
+      if(used>=10||retryAt>clock())throw Object.assign(Error('rate_limit'),{retryAt})
       counts.set(host,used+1)
       try{return await fetch()}catch(e){
         if([403,429].includes(e.status)){
           const retry=market.cache.strategyRetry??={}
           retry[host]=clock()+Math.max(60000,e.retryAfterMs||0)
+          if(e.status===429)throw Object.assign(Error('rate_limit'),{status:429,retryAt:retry[host],retryAfterMs:e.retryAfterMs})
         }
         throw e
       }
     }
-    let price,basis,failure
+    let price,basis,failure,retryAt
     try{
       if(manual)basis=manualSnapshot(c,manual.values,manual.asOf,clock())
       if(!market?.online){
@@ -148,7 +148,7 @@ export function feed(getMarket,guard,clock=Date.now){
         check(active(),'no_permission')
         const scoped={...market,get:url=>limited(new URL(url).host,()=>market.get(url))}
         // A failed history request must not hide a valid regular-session close.
-        try{price=await read('quote:'+id,()=>referencePrice(scoped,id,active,false,clock))}catch{}
+        try{price=await read('quote:'+id,()=>strategyPrice(scoped,id,active,clock))}catch{}
         check(active(),'no_permission')
         if(!manual&&(!old.current||c.mode==='dynamic')){
           if(c.source==='nasdaq'){
@@ -160,9 +160,12 @@ export function feed(getMarket,guard,clock=Date.now){
         }
         check(active(),'no_permission')
       }
-    }catch(e){failure=e.status===429?'rate_limit':issue(e)==='invalid_data'?'provider':issue(e)}
+    }catch(e){
+      failure=e.status===429?'rate_limit':issue(e)==='invalid_data'?'provider':issue(e)
+      retryAt=e.retryAt
+    }
     guard()
-    return refreshMonitor(s,old,{basis,price,failure},clock())
+    return refreshMonitor(s,old,{basis,price,failure,retryAt},clock())
   }
 }
 export async function refreshSaved(store,getMarket,guard,id,clock=Date.now){

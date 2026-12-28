@@ -12,6 +12,16 @@ const label=v=>typeof v==='string'&&/^[\p{L}\p{N} .,_()/%+*:=\-]{1,128}$/u.test(
 export const equityId=v=>typeof v==='string'&&/^(?:XNAS|XNYS|ARCX|XASE):[A-Z]{1,6}(?:-[A-Z])?$/.test(v)
 export const quoteId=id=>equityId(id)?'stock:'+id.split(':')[1]:id
 
+// Preserve the provider number's shortest round-tripping decimal. Expand small
+// exponents only when our decimal type can represent the full value.
+export function quoteDecimal(value){
+  if(!Number.isFinite(value)||value<=0)return null
+  const text=String(value)
+  const small=/^(\d)(?:\.(\d+))?e-(\d+)$/.exec(text)
+  const plain=small&&+small[3]<=18?'0.'+'0'.repeat(+small[3]-1)+small[1]+(small[2]||''):text
+  return /^\d{1,30}(?:\.\d{1,18})?$/.test(plain)&&Number(plain)===value?plain:null
+}
+
 class Decimal {
   constructor(n,d=1n){this.n=n;this.d=d}
   plus(b){return new Decimal(this.n*b.d+b.n*this.d,this.d*b.d)}

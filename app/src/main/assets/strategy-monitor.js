@@ -1,6 +1,6 @@
 // Read-only leaves in the existing rule tree. No wallet or HTTP dependencies.
 import {check,integer} from './trade-core.js'
-import {day,time,ages,dec,pos,digest,quoteId,equityId,exact,formulas,estimate,checkSnapshot,
+import {day,time,ages,dec,pos,digest,equityId,exact,formulas,estimate,checkSnapshot,
   validateValueRule,valuation} from './strategy-valuation.js'
 import {validateReturnRule,returnCalculation,streaks} from './strategy-returns.js'
 import {stockSession,lastStockClose} from './stock-session.js'
@@ -54,14 +54,14 @@ export function compute(c,s,now){
     c.source==='verified'?s.quality==='verified':s.quality!=='manual','provenance')
   return c.kind==='valuation'?valuation(c,s,now):returnCalculation(c,s,now)
 }
-function checkQuote(p){
+export function checkQuote(p){
   exact(p,['assetId','usd','asOf','source','closed'])
   check(typeof p.assetId==='string'&&time(p.asOf)&&typeof p.closed==='boolean'&&
     ['Yahoo Finance','CoinGecko','CryptoCompare','Jupiter'].includes(p.source),'no_price')
   pos(p.usd)
 }
 export function quoteCurrent(c,p,now){
-  if(!p||p.assetId!==quoteId(c.underlyingId)||p.asOf>now)return false
+  if(!p||p.assetId!==c.underlyingId||p.asOf>now)return false
   if(equityId(c.underlyingId)){
     if(p.source!=='Yahoo Finance')return false
     if(p.closed)return !stockSession(now)&&lastStockClose(now)-p.asOf>=0&&lastStockClose(now)-p.asOf<=ages.quote
@@ -75,6 +75,7 @@ export function monitorResult(c,{assetId,now,price,basis,invalidated}){
     check(!invalidated,invalidated)
     const evidence=compute(c,basis,now)
     if(evidence.event)return {result:evidence.event,reason:c.metric,evidence}
+    if(price&&price.assetId!==c.underlyingId)return {result:'unknown',reason:'identity',evidence}
     if(!quoteCurrent(c,price,now))return {result:'unknown',reason:'no_price',evidence}
     checkQuote(price)
     const cmp=dec(price.usd).cmp(pos(evidence.target))
@@ -88,7 +89,12 @@ export const identity=s=>digest([s.underlyingId,s.source,s.period,s.currency,s.a
 export function checkMonitor(s,m){
   checkRule(s.conditions)
   check(s.action.type==='notify'&&s.conditions.underlyingId===s.assetId)
-  exact(m,Object.keys(emptyMonitor()))
+  const fields=Object.keys(emptyMonitor())
+  if(Object.hasOwn(m,'retryAt')){
+    fields.push('retryAt')
+    check(m.reason==='rate_limit'&&time(m.retryAt))
+  }
+  exact(m,fields)
   const c=s.conditions
   for(const row of [m.current,m.previous]){
     if(row===null)continue
@@ -100,7 +106,7 @@ export function checkMonitor(s,m){
   }
   if(m.price){
     checkQuote(m.price)
-    check(m.price.assetId===quoteId(c.underlyingId))
+    check(m.price.assetId===c.underlyingId)
   }
   check([m.checked,m.successful,m.lastAlert].every(x=>x===null||time(x))&&typeof m.armed==='boolean'&&
     (m.reason===null||issues.includes(m.reason))&&[null,'split','restatement','correction','material'].includes(m.invalidated)&&
@@ -109,8 +115,9 @@ export function checkMonitor(s,m){
 
 // Retain the last calculable value on errors. Re-fetching the identical source
 // record is not a revision and never extends its expiry.
-export function refreshMonitor(s,old,{basis,price,failure,invalidation},now){
+export function refreshMonitor(s,old,{basis,price,failure,invalidation,retryAt},now){
   const c=s.conditions,m={...old,checked:now},prior=old.current?.snapshot
+  delete m.retryAt
   try{
     check(s.createdAt<=now&&now<s.expiresAt,'expired')
     if(invalidation){
@@ -144,7 +151,7 @@ export function refreshMonitor(s,old,{basis,price,failure,invalidation},now){
     }
     m.price=null
     if(quoteCurrent(c,price,now)){checkQuote(price);m.price=price}
-    const result=monitorResult(c,{assetId:s.assetId,now,basis:chosen,price:m.price})
+    const result=monitorResult(c,{assetId:s.assetId,now,basis:chosen,price})
     m.reason=result.result==='unknown'?result.reason:null
     if(!m.reason)m.successful=now
     if(result.result==='not_matched')m.armed=true
@@ -152,6 +159,9 @@ export function refreshMonitor(s,old,{basis,price,failure,invalidation},now){
       m.lastAlert=now
       m.armed=false
     }
-  }catch(e){m.reason=issue(e)}
+  }catch(e){
+    m.reason=issue(e)
+    if(m.reason==='rate_limit'&&time(retryAt)&&retryAt>now)m.retryAt=retryAt
+  }
   return m
 }

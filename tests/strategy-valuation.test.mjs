@@ -1,12 +1,13 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {gap,day,formulas,valuation,tokenValue,returnPrice,consensusChange,ages,dec} from '../app/src/main/assets/strategy-valuation.js'
+import {gap,day,formulas,valuation,tokenValue,returnPrice,consensusChange,ages,dec,quoteDecimal} from '../app/src/main/assets/strategy-valuation.js'
 import {emptyMonitor,refreshMonitor,manualSnapshot,monitorStrategy,checkMonitor} from '../app/src/main/assets/strategy-monitor.js'
 import {monitorFields} from '../app/src/main/assets/strategy-monitor-view.js'
 import {returnBasis,returnWindow,marketPeriod,performancePct} from '../app/src/main/assets/strategy-returns.js'
-import {dividendSnapshot,stockBars,refreshSaved,historySnapshot} from '../app/src/main/assets/strategy-feed.js'
+import {dividendSnapshot,stockBars,refreshSaved,historySnapshot,feed} from '../app/src/main/assets/strategy-feed.js'
+import {applyTick,equityVenue} from '../app/src/main/assets/equities.js'
 import {StrategyStore,decodeStore,newEntry,ForegroundCoordinator} from '../app/src/main/assets/strategy-store.js'
-import {compile,evaluate,modes} from '../app/src/main/assets/strategy.js'
+import {compile,evaluate,modes,capturePrice} from '../app/src/main/assets/strategy.js'
 import {mints} from '../app/src/main/assets/trade-core.js'
 const at=Date.parse,now=at('2026-11-27T17:00:00Z'),id='XNAS:NVDA'
 const fields={...monitorFields(),template:'valuation',assetId:'stock:NVDA',direction:'below',days:'30',threshold:'20'}
@@ -15,7 +16,102 @@ const rule=make().conditions
 const snap=(values,more={})=>({underlyingId:id,source:'test',url:'https://example.test/doc',unit:'perShare',
   currency:'USD',period:'TTM',asOf:now-1000,publishedAt:now-1000,availableAt:now-500,fetchedAt:now,
   expiresAt:now+day,quality:'verified',version:'1',adjustment:'perCurrentShare',values,...more})
-const price={assetId:'stock:NVDA',usd:'80',asOf:now,source:'Yahoo Finance',closed:false}
+const price={assetId:id,usd:'80',asOf:now,source:'Yahoo Finance',closed:false}
+const solRule=direction=>make({template:'rolling',assetId:mints[0].id,basis:'d7',mode:'dynamic',
+  window:'7',threshold:'5',direction,age:'1'})
+const solMarket=(spot,get,time=now)=>({online:true,assets:[],stocks:[],get,cache:{entries:{
+  'USD:solana':{time,spotChecked:time,observedAt:time,spotSource:'CoinGecko',series:[[time,spot]]}
+}}})
+test('P3 uses full provider precision on both sides of a trigger including equality',async t=>{
+  t.mock.timers.enable({apis:['Date'],now})
+  assert.equal(quoteDecimal(1.23456e-7),'0.000000123456')
+  assert.equal(quoteDecimal(1.23456e-15),null)
+  const rule=solRule('below')
+  const high=solMarket(150,async()=>({prices:[[now-7*day,110.000000000003]]}))
+  const monitor=await feed(()=>high,()=>{})(rule)
+  assert.equal(monitor.current.target,'104.50000000000285')
+  assert.throws(()=>capturePrice(newEntry(rule,now,monitor),{acceptFixed:true,amount:'25',bps:'50',side:'buy'},now,'precise'))
+  for(const [direction,historical,target,crossed,safe] of [
+    ['below',110.000007,'104.50000665',104.500006,104.500007],
+    ['above',110.000002,'115.5000021',115.500003,115.500002]
+  ]){
+    const s=solRule(direction)
+    for(const spot of [crossed,Number(target),safe]){
+      const market=solMarket(spot,async()=>({prices:[[now-7*day,historical]]}))
+      const m=await feed(()=>market,()=>{})(s)
+      assert.equal(m.price.usd,String(spot))
+      assert.equal(m.current.target,target)
+      const result=evaluate(s.conditions,{assetId:s.assetId,now,basis:m.current.snapshot,price:m.price})
+      assert.equal(result.result,spot===safe?'not_matched':'matched')
+      const capture=()=>capturePrice(newEntry(s,now,m),{acceptFixed:true,amount:'25',bps:'50',
+        side:direction==='below'?'buy':'sell'},now,'fixed')
+      if(spot===safe)assert.equal(compile(capture()).orders[0].body.triggerPriceUsd,Number(target))
+      else assert.throws(capture)
+    }
+  }
+})
+test('stock comparisons require matching venue on chart, stream and early close, including legacy caches',async t=>{
+  t.mock.timers.enable({apis:['Date'],now})
+  const s=make(),manual={values:{eps:'5'},asOf:now-day}
+  const cache={stocks:{NVDA:{time:now,price:70}}}
+  let requests=0
+  const market={online:true,assets:[],stocks:['stock:NVDA'],cache,get:async()=>{
+    requests++
+    return {chart:{result:[{meta:{symbol:'NVDA',instrumentType:'EQUITY',exchangeName:'NMS',
+      currency:'USD',regularMarketTime:now/1000,regularMarketPrice:80}}]}}
+  }}
+  const read=()=>feed(()=>market,()=>{})(s,emptyMonitor(),manual)
+  const m=await read()
+  assert.equal(requests,1)
+  assert.equal(m.price.assetId,id)
+  assert.equal(cache.stocks.NVDA.exchange,'XNAS')
+  assert.equal(m.price.usd,'80')
+  const saved={...decodeStore(''),entries:[newEntry(s,now,m)]}
+  m.price.assetId='stock:NVDA'
+  const restored=decodeStore(JSON.stringify(saved)).entries[0].monitor
+  assert.equal(restored.price,null)
+  assert.equal(restored.current.target,'100')
+  assert.equal(restored.reason,'identity')
+  m.price.extra='bad'
+  assert.throws(()=>decodeStore(JSON.stringify(saved)))
+  for(const code of ['NYQ','NCM',undefined]){
+    assert.ok(applyTick(cache,{code:'NVDA',exchangeName:code,time:now,price:81},now))
+    assert.equal(cache.stocks.NVDA.exchange,equityVenue(code))
+    if(!code)market.get=async()=>({chart:{result:[]}})
+    const tick=await read()
+    assert.equal(tick.current.target,'100')
+    if(code==='NCM')assert.equal(tick.price.assetId,id)
+    else assert.equal(tick.price,null)
+  }
+  const close=at('2026-11-27T18:00:00Z')
+  t.mock.timers.setTime(close+60000)
+  for(const exchange of ['XNAS','XNYS']){
+    cache.stocks.NVDA={price:82,time:close,closed:true,exchange}
+    const end=await read()
+    if(exchange==='XNAS')assert.equal(end.price.closed,true)
+    else assert.deepEqual([end.price,end.reason],[null,'identity'])
+  }
+})
+test('history 429 preserves the provider deadline across refresh and storage, then expires',async t=>{
+  t.mock.timers.enable({apis:['Date'],now})
+  const s=solRule('below')
+  let reads=0
+  const market=solMarket(125,async()=>{
+    if(++reads===1)throw Object.assign(Error('HTTP 429'),{status:429,retryAfterMs:90000})
+    return {prices:[[Date.now()-7*day,110]]}
+  })
+  const refresh=old=>feed(()=>market,()=>{})(s,old)
+  const m=await refresh()
+  assert.deepEqual([m.reason,m.retryAt,m.lastAlert],['rate_limit',now+90000,null])
+  const saved=decodeStore(JSON.stringify({...decodeStore(''),entries:[newEntry(s,now,m)]}))
+  t.mock.timers.setTime(now+50000)
+  const blocked=await refresh(saved.entries[0].monitor)
+  assert.deepEqual([reads,blocked.reason,blocked.retryAt],[1,'rate_limit',now+90000])
+  t.mock.timers.setTime(now+90000)
+  market.cache.entries=solMarket(125,null,Date.now()).cache.entries
+  const next=await refresh(blocked)
+  assert.deepEqual([reads,next.reason,next.retryAt,next.current.target],[2,null,undefined,'104.5'])
+})
 const scenarios={
   pe:['20',{eps:'5'},'100',{eps:'0'}],
   forward:['20',{eps:'6'},'120',{eps:'-1'}],
@@ -194,7 +290,7 @@ test('foreground merges sources, preserves successful cursors offline and never 
   await store.change(await store.read(),list=>{
     for(const name of ['first','second'])list.push(newEntry(make(div,name),now,emptyMonitor()))
   })
-  const market={online:true,assets:[],stocks:['stock:NVDA'],cache:{stocks:{NVDA:{time:now,price:80}}},
+  const market={online:true,assets:[],stocks:['stock:NVDA'],cache:{stocks:{NVDA:{time:now,price:80,exchange:'XNAS'}}},
     fundamental:async key=>{calls++;return key.startsWith('summary')?summary:hist}}
   const saved=await refreshSaved(store,()=>market,()=>{},null,()=>now)
   assert.equal(calls,2)
