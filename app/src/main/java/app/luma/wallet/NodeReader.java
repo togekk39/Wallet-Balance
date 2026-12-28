@@ -227,13 +227,50 @@ final class NodeReader {
         return download(new URI(url),null,false);
     }
 
-    // Only Blockscout's ERC-20 balance index. Never forward an RPC path, key,
+    private static final String ZERO_WORD="0000000000000000000000000000000000000000000000000000000000000000";
+
+    private static String word(int value) {
+        String hex=Integer.toHexString(value);
+        return ZERO_WORD.substring(hex.length())+hex;
+    }
+
+    // Read-only eth_call to Multicall3.tryAggregate(false, Call[]). Construct
+    // every balanceOf(owner) here. The WebView cannot supply calldata, alter
+    // the block tag or suggest another endpoint, method or multicall contract.
+    static String evmBalances(String node, String payload, java.util.Set<String> owners) throws Exception {
+        check(payload.length()<=8192);
+        JSONObject batch=new JSONObject(payload);
+        String chain=batch.getString("chain"), owner=batch.getString("owner");
+        check(batch.length()==3 && ("ethereum".equals(chain)||"arbitrum".equals(chain)) &&
+            owner.matches("0x[0-9a-f]{40}") && owners.contains(chain+":"+owner));
+        JSONArray contracts=batch.getJSONArray("contracts");
+        int count=contracts.length();
+        check(count>0 && count<=128);
+        StringBuilder data=new StringBuilder("0xbce38bd7");
+        data.append(word(0)).append(word(64)).append(word(count));
+        // Tuple offsets are relative to the word immediately after the count.
+        for (int i=0;i<count;i++) data.append(word(32*count+160*i));
+        String addressPad=ZERO_WORD.substring(0,24);
+        String balanceOf="70a08231"+addressPad+owner.substring(2)+ZERO_WORD.substring(0,56);
+        for (int i=0;i<count;i++) {
+            String token=contracts.getString(i);
+            check(token.matches("0x[0-9a-f]{40}") && !token.equals(owner));
+            data.append(addressPad).append(token.substring(2)).append(word(64)).append(word(36)).append(balanceOf);
+        }
+        JSONObject call=new JSONObject().put("to","0xca11bde05977b3631167028862be2a173976ca11").put("data",data.toString());
+        JSONObject rpc=new JSONObject().put("id",1).put("jsonrpc","2.0").put("method","eth_call")
+            .put("params",new JSONArray().put(call).put("latest"));
+        return download(parse(node),rpc.toString().getBytes(UTF_8),false);
+    }
+
+    // Only Blockscout's balance endpoints. Never forward an RPC path, key,
     // opaque continuation URL, or arbitrary query parameters to a second host.
     static String evmTokens(String payload, java.util.Set<String> owners) throws Exception {
         check(payload.length()<=1024);
         JSONObject page=new JSONObject(payload);
         String chain=page.getString("chain"), owner=page.getString("owner");
-        check(page.length()==(page.has("cursor")?3:2) && owner.matches("0x[0-9a-f]{40}") &&
+        boolean all=Boolean.TRUE.equals(page.opt("all"));
+        check(page.length()==(all||page.has("cursor")?3:2) && owner.matches("0x[0-9a-f]{40}") &&
               owners.contains(chain+":"+owner));
         String host;
         switch(chain) {
@@ -241,7 +278,7 @@ final class NodeReader {
             case "arbitrum": host="arbitrum.blockscout.com"; break;
             default: throw new IOException();
         }
-        String url="https://"+host+"/api/v2/addresses/"+owner+"/tokens?type=ERC-20";
+        String url="https://"+host+"/api/v2/addresses/"+owner+(all?"/token-balances":"/tokens?type=ERC-20");
         if (page.has("cursor")) {
             JSONObject cursor=page.getJSONObject("cursor");
             String id=cursor.getString("id"), value=cursor.getString("value"), fiat=cursor.getString("fiat_value");

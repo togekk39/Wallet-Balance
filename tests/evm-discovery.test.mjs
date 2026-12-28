@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import {decodeBalances,scanMarket} from '../app/src/main/assets/evm-fallback.js'
 import {readBalances} from '../app/src/main/assets/rpc.js'
 import {buildPortfolio} from '../app/src/main/assets/portfolio.js'
 import {priceTargets} from '../app/src/main/assets/price-router.js'
@@ -87,6 +89,55 @@ test('a positive index and a zero node result never create a confirmed value or 
   }
 })
 
+test('a full balance list recovers a bad cursor without repeating hints, valuing NFTs or scanning the directory',async()=>{
+  const breakdown={},calls=[],warnings=[]
+  const balances=await readBalances(config('ethereum'),'ethereum',rpc('ethereum',(id,data)=>{
+    assert([eur,other].includes(id))
+    return word(data==='0x313ce567'?6:id===eur?0:500000)
+  }),{breakdown,onWarning:w=>warnings.push(w),evmPage:async query=>{
+    calls.push(query)
+    if(!query.all)return page([entry(eur,'EURCV')],{id:7,value:'bad'})
+    return [entry(eur,'EURCV'),entry(other,'OTHER'),entry(spam,'NFT',{type:'ERC-721'})]
+  },evmBatch:()=>assert.fail('unexpected batch')})
+  assert.deepEqual(calls.map(q=>[q.owner,!!q.all]),[[user,false],[user,true],[second,false],[second,true]])
+  assert.deepEqual(balances,{'@native':0,[eur]:null,[other]:1})
+  assert.equal(breakdown.discovered[eur].indexed,2.469134)
+  assert.equal(breakdown.recovery.alternate,2)
+  assert.equal(breakdown.recovery.scans,0)
+  assert.equal(warnings.length,1)
+  assert.match(warnings[0],/節點回覆 0/)
+})
+
+test('decode an ethers ABI tryAggregate response and reject mismatched, truncated or misaligned results',()=>{
+  const {response}=JSON.parse(readFileSync(new URL('./fixtures/multicall-balances.json',import.meta.url)))
+  assert.deepEqual(decodeBalances(response,3),[false,null,true])
+  assert.throws(()=>decodeBalances(response,2),SyntaxError)
+  const data=response.result
+  for(const reply of [{...response,id:2},{result:data.slice(0,-64),id:1},
+    {id:1,result:data+'0'.repeat(64)},{id:1,result:data.slice(0,130)+'0'.repeat(64)+data.slice(194)}]){
+    assert.throws(()=>decodeBalances(reply,3),SyntaxError)
+  }
+})
+
+test('a payload limit shrinks remaining calls once, a node error ends the scan without publishing its text',async()=>{
+  const calls=[]
+  let reserved=0
+  const result=await scanMarket('arbitrum',user,()=>true,{
+    reserve:n=>{reserved+=n},
+    evmBatch:async({contracts})=>{
+      calls.push(contracts)
+      if(calls.length===1)throw Object.assign(Error(),{status:413})
+      return {id:1,error:{code:-32000,message:'private URL'}}
+    }
+  },()=>assert.fail('unexpected candidate'))
+  assert.equal(calls.length,2)
+  assert.equal(calls[0].length,128)
+  assert.deepEqual(calls[1],calls[0].slice(0,32))
+  assert.equal(reserved,0)
+  assert.equal(result.checked,0)
+  assert.equal(result.failure,'RPC -32000')
+})
+
 test('broken cursor, per-owner failures and missing decimals leave other holdings intact',async()=>{
   let n=0
   const breakdown={},warnings=[]
@@ -97,7 +148,7 @@ test('broken cursor, per-owner failures and missing decimals leave other holding
     n++
     return page([entry(eur,'EURCV'),entry(other,'MISSING'),entry(spam,'NO-DECIMALS')],{id:12,value:'12',fiat_value:null})
   }})
-  assert.equal(n,4)
+  assert.equal(n,6)
   assert.deepEqual(balances,{'@native':0,[eur]:1,[other]:null,[spam]:null})
   assert.equal(breakdown.discovered[spam].units,'1000000')
   assert.equal(breakdown.discovered[other].units,undefined)

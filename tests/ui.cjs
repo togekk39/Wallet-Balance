@@ -5,7 +5,7 @@ const root=path.join(__dirname,'..')
 const text=p=>fs.readFileSync(path.join(root,p),'utf-8')
 const store={},records=[]
 const consent={}
-let evmReply,indexReply,bulletinReply,ordersReply,bookReply,stockTokenReply
+let evmReply,balancesReply,indexReply,bulletinReply,ordersReply,bookReply,stockTokenReply
 const owner='A'.repeat(44), mint='M'.repeat(44),sig='B'.repeat(88)
 let batch=null,directoryData="",marketReply=null
 let picker='',saved='',now=Date.now(),calls=0,photo=process.env.SCREENS
@@ -57,7 +57,11 @@ async function run(){
      return bulletinReply(v)
    }
    if(op==='openPublic')return ''
-   if(op==='evmTokens')return JSON.stringify(evmReply?evmReply(JSON.parse(v)):{items:[],next_page_params:null})
+   if(op==='evmTokens'){
+     const reply=evmReply?evmReply(JSON.parse(v)):{items:[],next_page_params:null}
+     return reply.status?reply:JSON.stringify(reply)
+   }
+   if(op==='evmBalances')return JSON.stringify(balancesReply(JSON.parse(v)))
    if(op==='orders')return JSON.stringify(ordersReply(v))
    if(op==='orderBook'){
      const grant=records.findLast(([name])=>name==='allow')[1]
@@ -136,7 +140,7 @@ async function run(){
      await native(op,JSON.stringify({...JSON.parse(value),...patch}))
      return JSON.stringify(patch)
    }
-   assert(['profile','node','query','orders','evmTokens','solanaDirectory'].includes(op))
+   assert(['profile','node','query','orders','evmTokens','evmBalances','solanaDirectory'].includes(op))
    return native(op,value)
  })
  await worker.addInitScript(()=>{
@@ -203,7 +207,7 @@ async function run(){
  await p.exposeFunction('native',async(op,value)=>{
    if(op.startsWith('quoteRoutes'))return routeService(op,value)
    if(op==='allow'&&(!value.startsWith('{')||!JSON.parse(value).assets))await routeService('revoke')
-   assert(!['node','query','delay','orders','evmTokens'].includes(op),'only the foreground service may issue RPCs')
+   assert(!['node','query','delay','orders','evmTokens','evmBalances'].includes(op),'only the foreground service may issue RPCs')
    if(op==='quoteStart'){
      assert(!quoteRun,'only one market update')
      assert(!value.includes(owner)&&!value.includes(mint)&&!value.includes('https://'))
@@ -3917,6 +3921,61 @@ solana:
    assert.equal(JSON.parse(store.profile).raw,raw)
    evmReply=marketReply=null
    console.log('PASS: Arbitrum discovery, automatic market price, unlisted balance, filtered tokens and persistent visibility')
+ }
+ // A completely blocked index on both chains must still find new contracts.
+ {
+   const address='0x'+'ad'.repeat(20)
+   const positive={ethereum:'0x5f7827fdeb7c20b443265fc2f40845b715385ff2',arbitrum:'0x912ce59144191c1204e64559fe8253a0e49e6548'}
+   const raw='fiat: [USD]\n'+Object.keys(positive).map(chain=>
+     chain+':\n  addresses: ['+address+']\n  endpoint: https://'+chain+'.test/\n').join('')
+   store.profile=JSON.stringify({raw,rows:[],dates:{},holdings:{},costs:{},receipts:{},sync:{},approvals:{},online:false})
+   store.prices='{}'
+   const probes=[],seen={ethereum:new Set(),arbitrum:new Set()}
+   evmReply=page=>{
+     probes.push(page)
+     return {status:page.chain==='ethereum'?403:429}
+   }
+   balancesReply=({chain,owner,contracts})=>{
+     assert.equal(owner,address)
+     assert(contracts.length<=128)
+     const word=n=>n.toString(16).padStart(64,'0')
+     for(const id of contracts)seen[chain].add(id)
+     const offsets=contracts.map((_,i)=>word(32*contracts.length+128*i))
+     const records=contracts.map(id=>word(1)+word(64)+word(32)+word(id===positive[chain]?123:0))
+     return {id:1,result:'0x'+word(32)+word(contracts.length)+offsets.join('')+records.join('')}
+   }
+   batch=(url,body)=>{
+     const chain=new URL(url).hostname.split('.')[0]
+     const {method,params:[arg]}=JSON.parse(body)
+     if(method==='eth_chainId')return JSON.stringify({result:chain==='ethereum'?'0x1':'0xa4b1'})
+     if(method==='eth_getBalance')return JSON.stringify({result:'0x0'})
+     assert.equal(method,'eth_call')
+     assert.equal(arg.to,positive[chain])
+     const units=arg.data==='0x313ce567'?18n:chain==='ethereum'?1250000000000000000n:3500000000000000000n
+     return JSON.stringify({result:'0x'+units.toString(16).padStart(64,'0')})
+   }
+   await load()
+   await click('syncAll')
+   assert.match(await p.innerText('#modal'),/增加 RPC 用量/)
+   await click('ok')
+   await p.getByText('全部鏈同步結果').waitFor({timeout:22000})
+   for(const chain of Object.keys(positive)){
+     assert(seen[chain].size>3000&&seen[chain].has(positive[chain]))
+     const line=await p.innerText('#modal [data-chain='+chain+']')
+     assert(line.includes('HTTP '+(chain==='ethereum'?403:429)))
+     assert(line.includes('節點已核對 '+seen[chain].size+' / '+seen[chain].size))
+   }
+   assert.equal(probes.filter(p=>p.chain==='arbitrum').length,1)
+   assert.equal(probes.filter(p=>p.chain==='ethereum'&&p.all).length,1)
+   assert(!JSON.stringify(last.plan).includes(address))
+   await screen('erc20-fallback')
+   await click('close')
+   await click('holdings')
+   assert.match(await p.innerText('#results'),/1\.25 EURCV/)
+   assert.match(await p.innerText('#results'),/3\.5 ARB/)
+   assert.equal(JSON.parse(store.profile).raw,raw)
+   evmReply=balancesReply=null
+   console.log('PASS: Ethereum and Arbitrum recover new holdings via RPC after Blockscout failures')
  }
  // Independent Osmosis order consent, gated worker, list, drilldown and offline snapshots.
  const orderOwner='osmo1'+'q'.repeat(38),book='osmo1'+'p'.repeat(58)

@@ -45,7 +45,7 @@ export function permissionScope(config,chain,url,tx,orders=false,discoverTokens=
   if(sol&&config.include_sol_stake||chain==='ux')scope.push('native-stake-v1')
   // Never use an old LCD-only approval for the additional SQS host.
   if(chain==='osmosis')scope.push('osmosis-orders-v1',!!orders)
-  if(indexHosts[chain])scope.push('erc20-index-v1',discoverTokens===true)
+  if(indexHosts[chain])scope.push(discoverTokens===true?'erc20-index-v2':'erc20-index-v1',discoverTokens===true)
   return JSON.stringify(scope)
 }
 export function validApprovals(config,approvals){
@@ -82,7 +82,7 @@ function serialized(){
   }
 }
 
-async function updateChain(config,job,request,current,commit,signal,report,{now=Date.now,pause=sleep},orderRequest,evmPage){
+async function updateChain(config,job,request,current,commit,signal,report,{now=Date.now,pause=sleep},orderRequest,evmPage,evmBatch){
   const wait=async (ms,pending)=>{
     const until=now()+ms
     job.wait={status:'details',until,pending,continuous:true}
@@ -124,14 +124,16 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
       checkRunning(signal)
     }
     const audit={},breakdown={}
+    let scanning=false
     const balances=await readBalances(config,chain,request,{
       audit,breakdown,orderRequest,previous:current().holdings?.solana,rows:current().rows,
-      recheck:job.recheck,minContextSlot:job.minContextSlot,evmPage,
+      recheck:job.recheck,minContextSlot:job.minContextSlot,evmPage,evmBatch,
       previousTokens:current().nativeDetails?.[chain]?.discovered,previousBalances:current().holdings?.[chain],
       discoverStocks:chain==='solana'&&job.tx&&job.recent&&!job.tradeSignatures,
       history:job.tx&&!job.recent?current().sync:undefined,
       accounts,onWarning:t=>warnings.add(t),
-      onBalance:(current,total)=>meter({stage:job.orders&&current>=4*owners(config,chain).length?'orders':'balances',current,total})
+      onScan:active=>{scanning=active},
+      onBalance:(current,total)=>meter({stage:scanning?'catalog':job.orders&&current>=4*owners(config,chain).length?'orders':'balances',current,total})
     })
     checkRunning(signal)
     const nativeOnly=chain==='solana'&&!spl
@@ -153,6 +155,7 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
     })
     if(spl)job.audit=audit
     if(evmPage){
+      job.alternateIndex=breakdown.recovery?.alternate
       const entries=Object.values(breakdown.discovered)
       job.detected=entries.filter(info=>!info.spam&&!info.unverified).length
       job.filtered=entries.filter(info=>info.spam).length
@@ -306,20 +309,22 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
         }
         if(backups.length)job.activeHost=new URL(endpoint).host
         job.phase=job.balancesSaved&&job.tx?'transactions':'balances'
-        const send=(url,body,gap,server)=>network(async()=>{
+        const sendNode=action=>(url,body,gap,server)=>network(async()=>{
           checkRunning(signal)
           try{
             await call('node',server.url)
             checkRunning(signal)
             server.pace.next=now()+gap
-            const response=await call('query',JSON.stringify({url,body:body?JSON.stringify(body):''}))
+            const response=await action(url,body)
+            checkRunning(signal)
             return JSON.parse(response)
           }finally{
             await call('node','')
           }
         })
         const callbacks={
-          endpoint,signal,send,pace:paceFor(origin),backups,paceFor,cooldown,remember,...timing,
+          endpoint,signal,pace:paceFor(origin),backups,paceFor,cooldown,remember,...timing,
+          send:sendNode((url,body)=>call('query',JSON.stringify({url,body:body?JSON.stringify(body):''}))),
           discovered:chain==='solana'?config.discovered:[],
           onIssue:event=>{
             const list=job.events??=[]
@@ -362,7 +367,14 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
           checkRunning(signal)
           return page
         }):undefined
-        const complete=await updateChain(config,job,request,current,commit,signal,report,timing,orderRequest,evmPage)
+        // Share pacing and cooldowns with ordinary reads but isolate a node
+        // that refuses large calls. It may still support individual balanceOf.
+        const batchRequest=job.discoverTokens&&nodeRequests({...callbacks,
+          send:sendNode((_url,body)=>call('evmBalances',JSON.stringify(body.params[0])))
+        })
+        const evmBatch=batchRequest?payload=>batchRequest(endpoint,
+          {id:1,method:'eth_call',params:[payload]},undefined,{optional:true}):undefined
+        const complete=await updateChain(config,job,request,current,commit,signal,report,timing,orderRequest,evmPage,evmBatch)
         job.phase=complete?'done':'partial'
       }catch(error){
         job.phase=signal.aborted?'paused':'failed'

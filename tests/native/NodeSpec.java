@@ -57,12 +57,42 @@ class NodeSpec {
       check(NodeReader.evmTokens(page.toString(),approved).equals("{}"));
       check(root.equals(opened.getURL().toString()) && opened.closed && opened.getRequestMethod().equals("GET"));
       check(!opened.getInstanceFollowRedirects() && !opened.getUseCaches() && opened.payload.size()==0);
+      page.put("all",true);
+      NodeReader.evmTokens(page.toString(),approved);
+      check(opened.getURL().toString().equals("https://"+host+".blockscout.com/api/v2/addresses/"+evm+"/token-balances"));
+      check(opened.getRequestMethod().equals("GET") && !opened.getInstanceFollowRedirects());
+      page.remove("all");
+      // The reference request was encoded independently with @ethersproject/abi 5.8.0.
+      org.json.JSONObject fixture=new org.json.JSONObject(java.nio.file.Files.readString(
+          java.nio.file.Path.of("../fixtures/multicall-balances.json"))).getJSONObject("request");
+      org.json.JSONArray contracts=new org.json.JSONArray().put("0x"+"b".repeat(40)).put("0x"+"c".repeat(40));
+      org.json.JSONObject balances=new org.json.JSONObject().put("owner",evm).put("chain",chain).put("contracts",contracts);
+      NodeReader.evmBalances(base,balances.toString(),approved);
+      org.json.JSONObject rpc=new org.json.JSONObject(opened.payload.toString(UTF_8));
+      check(opened.getURL().toString().equals(base) && opened.getRequestMethod().equals("POST") &&
+        !opened.getInstanceFollowRedirects() && opened.closed && rpc.toString().equals(fixture.toString()));
+      for(String bad:Arrays.asList(balances.toString().replace(evm,"0x"+"b".repeat(40)),
+          balances.toString().replace(chain,"solana"),balances.toString().replace("0xbbb","0xzzz"),
+          balances.toString().replace(contracts.toString(),"[]"),balances.put("data","transfer").toString())){
+        opened=null;
+        try {NodeReader.evmBalances(base,bad,approved);throw new AssertionError();}
+        catch(Exception rejected){check(opened==null);count++;}
+      }
+      balances.remove("data");
+      while(contracts.length()<128)contracts.put("0x"+"b".repeat(40));
+      NodeReader.evmBalances(base,balances.toString(),approved);
+      check(opened.payload.size()<52000);
+      contracts.put("0x"+"b".repeat(40));
+      opened=null;
+      try {NodeReader.evmBalances(base,balances.toString(),approved);throw new AssertionError();}
+      catch(Exception rejected){check(opened==null);count++;}
       org.json.JSONObject cursor=new org.json.JSONObject().put("id","123").put("value","1E+22").put("fiat_value","null");
       page.put("cursor",cursor);
       NodeReader.evmTokens(page.toString(),approved);
       check(opened.getURL().toString().equals(root+"&id=123&value=1E%2B22&fiat_value=null"));
       for(String bad:Arrays.asList(page.toString().replace(chain,"solana"),page.toString().replace(evm,"0x"+"b".repeat(40)),
           page.toString().replace("123","1&url=evil"),page.toString().replace("1E+22","abc"),
+          new org.json.JSONObject(page.toString()).put("all",true).toString(),
           page.put("url","https://example.org").toString())){
         opened=null;
         try { NodeReader.evmTokens(bad,approved);throw new AssertionError(); }

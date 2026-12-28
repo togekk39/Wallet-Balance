@@ -109,8 +109,9 @@ test('ERC-20 discovery requires a new chain-scoped grant and can be disabled wit
   const old=JSON.stringify(['ethereum',ethereum.endpoint,[eth],[],false,false])
   assert.equal(syncPlan(cfg,{ethereum:{scope:old}})[0].remembered,false)
   const scope=permissionScope(cfg,'ethereum',ethereum.endpoint,false,false,true)
-  assert.deepEqual(JSON.parse(scope),[...JSON.parse(old),'erc20-index-v1',true])
+  assert.deepEqual(JSON.parse(scope),[...JSON.parse(old),'erc20-index-v2',true])
   assert.equal(syncPlan(cfg,{ethereum:{scope,discoverTokens:true}})[0].remembered,true)
+  assert(!syncPlan(cfg,{ethereum:{scope:scope.replace('index-v2','index-v1'),discoverTokens:true}})[0].remembered)
   assert.equal(syncPlan(cfg,{ethereum:{scope,discoverTokens:false}})[0].remembered,false)
   const disabled={discoverTokens:false,scope:permissionScope(cfg,'ethereum',ethereum.endpoint,false,false,false)}
   let probes=0
@@ -138,6 +139,45 @@ test('an unavailable index retains known ERC-20 contracts, verifies their curren
   const sold=await harness({ethereum},success,state).run()
   assert.deepEqual(sold.holdings.ethereum,{'@native':1})
   assert.deepEqual(sold.nativeDetails.ethereum.discovered,{})
+})
+
+test('a failed batch cannot disable known reads, trigger per-contract retries or expose server text',async()=>{
+  const id='0x5f7827fdeb7c20b443265fc2f40845b715385ff2'
+  const h=harness({ethereum},event=>event.method==='eth_call'?
+    {result:'0x'+(event.params[0].data==='0x313ce567'?6:1250000).toString(16).padStart(64,'0')}:success(event),
+    {holdings:{ethereum:{[id]:2}}},()=>{throw failure(429)})
+  const call=h.options.call,batches=[]
+  h.options.call=(op,value)=>{
+    if(op!=='evmBalances')return call(op,value)
+    batches.push(JSON.parse(value))
+    throw Object.assign(Error('private URL'),{status:403})
+  }
+  const state=await h.run()
+  assert.equal(batches.length,1)
+  assert.equal(batches[0].owner,eth)
+  assert.equal(batches[0].contracts.length,128)
+  assert(!batches[0].contracts.includes(id))
+  assert.equal(h.events.filter(e=>e.method==='eth_call').length,2)
+  assert.equal(state.holdings.ethereum[id],1.25)
+  const {recovery}=state.nativeDetails.ethereum
+  assert.equal(recovery.checked,0)
+  assert.match(recovery.message,/HTTP 429.*HTTP 403/)
+  assert.doesNotMatch(recovery.message,/private URL|0x/)
+})
+
+test('pausing during a fallback batch preserves the last completed snapshot',async()=>{
+  const prior={dates:{ethereum:42},holdings:{ethereum:{'@native':99}}}
+  const h=harness({ethereum},success,prior,()=>{throw failure(429)})
+  const call=h.options.call
+  h.options.call=(op,value)=>{
+    if(op!=='evmBalances')return call(op,value)
+    h.controller.abort()
+    return '{}'
+  }
+  const state=await h.run()
+  assert.equal(h.jobs[0].phase,'paused')
+  assert.deepEqual(state.holdings,prior.holdings)
+  assert.deepEqual(state.dates,prior.dates)
 })
 
 test('pausing during a page prevents an incomplete balance commit',async()=>{

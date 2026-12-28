@@ -27,15 +27,17 @@ final class SyncRecordTest {
         }
         String ownerEvm="0x"+"Ab".repeat(20);
         JSONArray tokenScope=new JSONArray().put("ethereum").put(endpoint).put(new JSONArray().put(ownerEvm))
-            .put(new JSONArray()).put(false).put(false).put("erc20-index-v1").put(true);
+            .put(new JSONArray()).put(false).put(false).put("erc20-index-v2").put(true);
         JSONObject evm=new JSONObject().put("chain","ethereum").put("endpoint",endpoint)
             .put("discoverTokens",false).put("scope",tokenScope.toString());
         JSONObject planEvm=new JSONObject().put("jobs",new JSONArray().put(evm));
         assert SyncRecord.evmOwners(planEvm.toString()).isEmpty();
         evm.put("discoverTokens",true);
         assert SyncRecord.evmOwners(planEvm.toString()).equals(java.util.Collections.singleton("ethereum:"+ownerEvm.toLowerCase()));
+        assert SyncRecord.evmOwners(planEvm.toString(),endpoint).equals(SyncRecord.evmOwners(planEvm.toString()));
+        assert SyncRecord.evmOwners(planEvm.toString(),"https://other.test").isEmpty();
         for(String bad:new String[]{tokenScope.toString().replace("ethereum","arbitrum"),
-            tokenScope.toString().replace("osmo.test","other.test"),tokenScope.toString().replace("index-v1","index-v2"),
+            tokenScope.toString().replace("osmo.test","other.test"),tokenScope.toString().replace("index-v2","index-v1"),
             tokenScope.put(7,false).toString(),"[]"}){
             evm.put("scope",bad);
             try { SyncRecord.evmOwners(planEvm.toString()); throw new AssertionError(); }

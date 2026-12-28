@@ -1985,7 +1985,9 @@ function erc20Panel(chain){
       return actionRow('toggleEvmToken',info.visible?'eye':'plus',(info.symbol||short(id))+' · '+privateText(known(qty)?amount(qty):'—'),
         toggle+' · '+short(id),chain+':'+id)
     }).join('')+'</details>':''
-  return title('ERC-20 '+uiText('代幣'),sync)+setting+items.map(a=>row(a)).join('')+spam
+  const recovery=state.nativeDetails?.[chain]?.recovery
+  const status=recovery?.message?note(esc(uiText(recovery.message))):''
+  return title('ERC-20 '+uiText('代幣'),sync)+setting+status+items.map(a=>row(a)).join('')+spam
 }
 function chainSection(k){
   if(!personal()||!cfg[k])return bulletins(k)
@@ -2700,9 +2702,9 @@ async function approve(only,retry,inspection,{includeOrders=false,trade,recent=f
   const stakeNote=solana&&cfg.include_sol_stake?note(uiText('SOL 質押查詢包含質押帳戶公開地址及上期獎勵。')):''
   const evmNote=evmPending.map(({chain,discoverTokens})=>
     `<label class="check"><input id="discover-${chain}" type="checkbox" ${discoverTokens?'checked':''}>${names[chain]} · ${discoverLabel()}</label>`+
-    note(indexHosts[chain]+walletText(' 會收到你的 IP 和該鏈的公開地址。節點會核對找到的合約餘額，手機依合約比對行情。取消勾選只更新 ETH 和自行設定的合約。',
-      ' 会收到你的 IP 和该链的公开地址。节点会核对找到的合约余额，手机按合约匹配行情。取消勾选只更新 ETH 和自行设置的合约。',
-      ' receives your IP and public addresses on this chain. Your node verifies balances. Markets are matched locally by contract. Uncheck to sync only ETH and configured contracts.'))).join('')
+    note(indexHosts[chain]+walletText(' 會收到你的 IP 和該鏈的公開地址。索引失敗時，會改由你設定的節點分批核對行情目錄的合約，可能增加 RPC 用量。取消勾選只更新 ETH 和自行設定的合約。',
+      ' 会收到你的 IP 和该链的公开地址。索引失败时，会改由你设置的节点分批核对行情目录的合约，可能增加 RPC 用量。取消勾选只更新 ETH 和自行设置的合约。',
+      ' receives your IP and public addresses on this chain. If indexing fails, your node checks the market directory in batches. This can increase RPC usage. Uncheck to sync only ETH and configured contracts.'))).join('')
   if(inspection){
     const review=inspection.review
     return sheet(review?uiText('核對這筆交易'):uiText('核對 Solana 持倉'),
@@ -2867,7 +2869,8 @@ function jobDetail(job){
     if(phase==='transactions'||phase==='balances')return uiText('正在核對這筆交易的代幣變化…')
   }
   switch(phase){
-    case 'balances':return job.progress?.stage==='orders'?uiText('查詢掛單與成交待領金額…'):uiText('查詢餘額中…')
+    case 'balances':return job.progress?.stage==='catalog'?walletText('改由節點分批核對行情合約…','改由节点分批核对行情合约…','Checking market contracts through your node…'):
+      job.progress?.stage==='orders'?uiText('查詢掛單與成交待領金額…'):uiText('查詢餘額中…')
     case 'transactions':
       if(job.repairing)return `${uiText('自動補查交易明細')} · ${uiText('待查')} ${pending} ${uiText('筆')}`
       if(job.deferred)return `${uiText('繼續查詢其他交易')} · ${uiText('稍後補查')} ${job.deferred} ${uiText('筆')}`
@@ -2929,6 +2932,7 @@ function syncLine(job){
     <div class="stretch"><div class="chainHeading"><strong>${names[chain]}</strong><span>${label}</span></div>
     <progress class="chainMeter" aria-label="${names[chain]} ${uiText('同步進度')}" max="${max}" ${value==null?'':'value="'+value+'"'}></progress>
     <small class="jobDetail">${esc(jobDetail(job))}</small>${node||changed}${pages}${source}${unavailable}${syncEvents(job)}
+    ${job.alternateIndex?'<small>'+walletText('已改用 Blockscout 完整清單','已改用 Blockscout 完整清单','Recovered via the full Blockscout list')+'</small>':''}
     ${job.detected!=null?`<small>ERC-20 · ${walletText('自動偵測','自动检测','Detected')} ${job.detected} · ${walletText('疑似垃圾代幣','疑似垃圾代币','Possible spam')} ${job.filtered}</small>`:''}
     ${job.audit?.recovered?`<small>${uiText('已補回')} ${job.audit.recovered} ${uiText('項代幣持倉')}</small>`:''}
     ${repairSummary(job)}${linkReport(job.linkResults)}${warnings.map(w=>`<small>${esc(uiText(w))}</small>`).join('')}</div></div>`
