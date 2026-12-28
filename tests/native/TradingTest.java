@@ -27,6 +27,8 @@ public class TradingTest {
         assert new Trading.Failure(429,"7").retryAfterMs==7000;
         String miss="{\"requestId\":\"private\",\"error\":\"Failed to get quotes\"}";
         assert error(400,miss).equals("quote-unavailable");
+        assert error(400,"{\"errorCode\":\"COULD_NOT_FIND_ANY_ROUTE\",\"error\":\"private\"}").equals("quote-unavailable");
+        assert error(400,"{\"errorCode\":\"INVALID_AMOUNT\"}").equals("HTTP 400");
         assert error(429,miss).equals("HTTP 429");
         assert error(400,"{\"error\":\"Failed to get quotes: private\"}").equals("HTTP 400");
         assert error(400,"broken").equals("HTTP 400");

@@ -158,6 +158,10 @@ body:has(.deskShade){overflow:hidden}
 .issuerRadio{width:16px;height:16px;flex:none;border:1.5px solid var(--muted);border-radius:50%}
 .issuerPick[aria-pressed=true] .issuerRadio{border:5px solid var(--accent)}
 .issuerPick[aria-pressed=true] b{color:var(--blue)}
+.desk .routePick{width:100%;padding:12px 0}
+.routePick+.routePick{border-top:1px solid var(--line)}
+.skipMark{display:grid;place-items:center;flex:none;width:21px;height:21px;border:1px solid var(--muted);border-radius:6px}
+.routePick[aria-pressed=true] .skipMark{color:var(--blue);border-color:currentColor;font-weight:700}
 .issuerRemove{min-width:34px;color:var(--muted)}
 .issuerValues>div{line-height:1.8;overflow-wrap:anywhere}
 .issuerValues>div>span:last-child{text-align:right}

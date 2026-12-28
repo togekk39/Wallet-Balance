@@ -1,7 +1,7 @@
 import {SOL,t,mints,check,integer,ticket,units} from './trade-core.js'
 import {mintInfo,solBalance,quoteSwap,triggerTerms} from './jupiter.js'
 import {weights,invest,rebalance,distribute} from './basket.js'
-import {positionAssets} from './basket-assets.js'
+import {positionAssets,positionKey} from './basket-assets.js'
 
 const cash=mints[1]
 const sum=values=>values.reduce((a,b)=>a+b,0n)
@@ -15,21 +15,36 @@ function order(leg,form){
   const {asset,side,amount}=leg
   return {...form,chain:SOL,side,base:asset,quote:cash,amount:units(amount,side==='buy'?cash.d:asset.d)}
 }
-function batchError(e,stage,x){
-  const pair=units(x.amount,x.input.d)+' '+x.input.symbol+' → '+x.output.symbol
-  return Object.assign(Error(stage+' · '+pair+' · '+e.message),{status:e.status,retryAfterMs:e.retryAfterMs})
-}
 
 // The trading account is independent of tracked addresses. Never use balances,
 // prices or issuer display multipliers from the dashboard to size an order.
-export async function buildBatch(api,wallet,draft,progress=()=>{}){
-  const {rows,mode,bps,count,interval,start}=draft
+export async function buildBatch(api,wallet,draft,progress=()=>{},excluded=new Set()){
+  const {mode,bps,count,interval,start}=draft
   check(wallet&&wallet.chain===SOL&&Object.hasOwn(strategies(),mode))
   wallet.valid()
-  weights(rows)
+  const ratios=weights(draft.rows)
+  check(mode!=='dca'||!excluded.size)
+  const omitted=[],remaining=[]
+  let rows=draft.rows.filter(({asset},i)=>{
+    if(excluded.has(positionKey(asset))){omitted.push(draft.rows[i]);return false}
+    remaining.push(ratios[i])
+    return true
+  })
+  check(rows.length,t('已略過全部資產，本次無交易。','All assets skipped. No trades.'))
   integer(bps,1,500)
   const form=mode==='dca'?{mode,bps,count,interval,start}:{mode:'market',bps}
   const plan=mode==='rebalance'?null:splitBudget(draft)
+  let unspent=0n
+  if(omitted.length&&plan){
+    // Keep the original allocation, including rounding, for every other buy.
+    plan.legs=plan.legs.filter(l=>!excluded.has(positionKey(l.asset)))
+    plan.total=sum(plan.legs.map(l=>l.amount))
+    unspent=plan.perRound-plan.total
+    plan.perRound=plan.total
+  }else if(omitted.length){
+    const adjusted=distribute(10000n,remaining)
+    rows=rows.map((row,i)=>({...row,weight:units(adjusted[i],2)}))
+  }
   if(mode==='dca'){
     check(wallet.methods.includes('solana_signMessage'),t('定期定額需要可簽署登入訊息的錢包。','DCA requires a wallet with message signing.'))
     triggerTerms(ticket(order(plan.legs[0],form)),form)
@@ -41,7 +56,22 @@ export async function buildBatch(api,wallet,draft,progress=()=>{}){
   // including non-preferred mints the wallet might need to sell.
   const assets=plan?rows.map(row=>row.asset):rows.flatMap(positionAssets)
   const holdings=[]
+  const unavailable=new Map()
+  let firstFailure
+  function quoteFailure(e,stage,x){
+    const pair=units(x.amount,x.input.d)+' '+x.input.symbol+' → '+x.output.symbol
+    const failure=Object.assign(Error(stage+' · '+pair+' · '+e.message),{status:e.status,retryAfterMs:e.retryAfterMs})
+    if(!e.missingQuote||e.retryAfterMs>0)throw failure
+    wallet.valid()
+    const key=positionKey(x.base)
+    firstFailure??=failure
+    unavailable.set(key,{key,asset:x.base,stage,pair})
+  }
+  function requireRoutes(){
+    if(firstFailure)throw Object.assign(firstFailure,{missingRoutes:[...unavailable.values()]})
+  }
   for(const [index,token] of assets.entries()){
+    if(unavailable.has(positionKey(token)))continue
     const asset={...token}
     let valuation
     try{
@@ -61,35 +91,63 @@ export async function buildBatch(api,wallet,draft,progress=()=>{}){
       wallet.valid()
       holdings.push({asset,balance,value})
     }catch(e){
-      if(valuation)throw batchError(e,t('持倉估值','Holding valuation'),valuation)
+      if(valuation){
+        quoteFailure(e,t('持倉估值','Holding valuation'),valuation)
+        continue
+      }
       throw Error(asset.symbol+' · '+e.message)
     }
   }
+  requireRoutes()
   const batch=plan||rebalance(rows,holdings)
   // A nonzero balance can have a sell route but no buy route, and a
   // zero-balance target has no valuation quote at all. Check the actual
   // direction and size of every swap before offering the first signature.
   if(mode!=='dca')for(const [i,leg] of batch.legs.entries()){
+    if(unavailable.has(positionKey(leg.asset)))continue
     progress(t('試算交易','Checking routes'),i+1,batch.legs.length,leg.asset.symbol)
     const x=ticket(order(leg,form))
     try{
       const {out}=await quoteSwap(api,x)
       wallet.valid()
       leg.estimate=units(out,x.output.d)+' '+x.output.symbol
-    }catch(e){throw batchError(e,t('試算交易','Checking routes'),x)}
+    }catch(e){quoteFailure(e,t('試算交易','Checking routes'),x)}
   }
-  return {...batch,wallet,initial,mode,form,name:draft.name,rows,created:Date.now()}
+  requireRoutes()
+  return {...batch,wallet,initial,mode,form,name:draft.name,rows,omitted,unspent,created:Date.now()}
 }
 export function nextLeg(batch){
   return batch.legs.find(leg=>!leg.skipped&&(!leg.receipt||leg.receipt.pending||leg.receipt.failed||leg.receipt.unverified))
+}
+function currentLeg(batch,wallet){
+  const leg=nextLeg(batch)
+  check(wallet===batch.wallet&&leg&&!leg.receipt&&!batch.stopped)
+  wallet.valid()
+  check(Date.now()-batch.created<15*60000,t('批次預覽已過期，請核對已完成的交易後重新計算。','Batch preview expired. Check completed orders before recalculating.'))
+  return leg
+}
+export function skipUnavailable(batch,wallet,id){
+  const leg=currentLeg(batch,wallet)
+  check(batch.mode!=='dca'&&leg.unavailable&&leg.asset.id===id)
+  for(const item of batch.legs){
+    if(item.receipt||item.skipped||positionKey(item.asset)!==positionKey(leg.asset))continue
+    item.skipped=true
+    item.userSkipped=true
+    if(batch.mode==='invest'){
+      batch.unspent+=item.amount
+      batch.total-=item.amount
+      batch.perRound=batch.total
+    }
+  }
+  capPurchases(batch)
 }
 
 // Only confirmed sales unlock buys. Cap them at the reviewed minima, even
 // if the wallet holds unrelated USDC. Keep excess proceeds in the wallet.
 export function capPurchases(batch){
   if(batch.mode!=='rebalance'||batch.capped||!batch.legs.length)return
-  const sells=batch.legs.filter(l=>l.side==='sell')
-  if(sells.some(l=>!l.receipt||l.receipt.pending||l.receipt.failed))return
+  const sells=batch.legs.filter(l=>l.side==='sell'&&!l.skipped)
+  if(sells.some(l=>!l.receipt||l.receipt.pending||l.receipt.failed||l.receipt.unverified))return
   const buys=batch.legs.filter(l=>l.side==='buy')
   const minimum=sum(sells.map(l=>l.minimum))
   const planned=sum(buys.map(l=>l.amount))
@@ -105,15 +163,12 @@ export function capPurchases(batch){
 }
 
 export async function nextOrder(api,batch,wallet){
-  const leg=nextLeg(batch)
-  check(wallet===batch.wallet&&leg&&!leg.receipt&&!batch.stopped)
-  wallet.valid()
-  check(Date.now()-batch.created<15*60000,t('批次預覽已過期，請核對已完成的交易後重新計算。','Batch preview expired. Check completed orders before recalculating.'))
+  const leg=currentLeg(batch,wallet)
   if(leg.side==='buy'){
     check(batch.mode!=='rebalance'||batch.capped)
     const available=await solBalance(api,wallet.account,cash)
     wallet.valid()
-    const needed=sum(batch.legs.filter(l=>l.side==='buy'&&!l.receipt).map(l=>l.amount))
+    const needed=sum(batch.legs.filter(l=>l.side==='buy'&&!l.skipped&&!l.receipt).map(l=>l.amount))
     const reserve=batch.mode==='rebalance'?batch.initial:0n
     check(leg.amount>0n&&available>=reserve+needed,t('USDC 尚未到帳或不足，請核對餘額與交易紀錄。','USDC missing or insufficient. Check the balance and transaction history.'))
   }

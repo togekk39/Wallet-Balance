@@ -105,6 +105,7 @@ export class TradingDesk {
     this.resume=null
   }
   endBatch(){
+    this.baskets.routes=null
     if(this.batch?.legs.some(l=>l.receipt)||this.batch?.stopped)this.baskets.draft.amount=''
     this.batch=null
   }
@@ -182,6 +183,7 @@ export class TradingDesk {
       this.error='';this.paint();return true
     }
     if(this.screen==='batch')this.endBatch()
+    if(this.screen==='basketRoutes')this.baskets.routes=null
     const previous={strategyPreview:'strategyEdit',basketImport:'basketPaste',basketReplace:'basketSave',basketDelete:'basketLibrary',basketPaste:'basketLibrary'}
     this.screen=this.batch?'batch':previous[this.screen]||''
     this.error=this.notice=''
@@ -342,11 +344,16 @@ export class TradingDesk {
   }
   async prepareLeg(){
     const batch=this.batch
+    const leg=nextLeg(batch)
+    if(leg)delete leg.unavailable
     const f=await nextOrder(this.api,batch,this.wallet)
     check(this.batch===batch)
-    await this.prepareOrder(f)
+    try{await this.prepareOrder(f)}
+    catch(e){
+      if(f.mode==='market'&&(e.missingQuote||e.simulationFailed))leg.unavailable=true
+      throw e
+    }
     if(this.screen!=='review')return
-    const leg=nextLeg(batch)
     this.plan.leg=leg
     this.plan.label=strategies()[batch.mode]+' · '+(batch.legs.indexOf(leg)+1)+'/'+batch.legs.length+' · '+this.plan.label
     this.plan.lines.unshift([t('投資組合','Portfolio'),batch.name])
@@ -435,6 +442,7 @@ export class TradingDesk {
     try{r=await plan.send()}
     catch(e){
       if(plan.leg&&e.unknown)batch.stopped=true
+      if(plan.leg&&e.simulationFailed&&!plan.walletRequested())plan.leg.unavailable=true
       throw e
     }
     if(this.sessions.get(plan.wallet.chain)!==plan.wallet)return

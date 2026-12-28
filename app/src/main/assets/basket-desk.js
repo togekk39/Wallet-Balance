@@ -2,7 +2,7 @@ import {appendAsset,basketAsset,hasMint,positionAssets,tokenCount,tracked} from 
 import {SOL,mints,t,units,check} from './trade-core.js'
 import {weights,distribute} from './basket.js'
 import {loadBaskets,saveBaskets,encodeBasket,decodeBasket} from './basket-store.js'
-import {buildBatch,strategies} from './basket-orders.js'
+import {buildBatch,strategies,skipUnavailable} from './basket-orders.js'
 import {refreshBasket} from './basket-view.js'
 
 const defaults=()=>({mode:'invest',amount:'',count:'4',interval:'10080',start:'',bps:'50'})
@@ -26,6 +26,7 @@ export class BasketDesk {
   }
   useTracked(group){this.use(tracked(group))}
   use(source){
+    this.routes=null
     this.draft={...defaults(),...copy(source),omitted:source.omitted||[]}
     if(source.preset)this.draft.preset=source.preset
     this.translate()
@@ -68,6 +69,30 @@ export class BasketDesk {
     const local=this.desk.getAssets().find(a=>a.chain==='solana'&&a.mint===asset.id)
     appendAsset(rows,basketAsset(asset,local?.instrument),rows.length?'':'100')
     this.desk.screen=''
+  }
+  preview(excluded=new Set()){
+    const s=this.desk,f=this.draft,wallet=s.wallet
+    return s.run(t('正在核對組合報價…','Checking portfolio quotes…'),async()=>{
+      let batch
+      try{
+        batch=await buildBatch(s.api,wallet,{...f,...copy(f)},(label,i,n,symbol)=>{
+          const el=document.querySelector('.deskWait')
+          if(el)el.textContent=label+' '+i+' / '+n+' · '+symbol
+        },excluded)
+      }catch(e){
+        if(!e.missingRoutes)throw e
+        wallet.valid()
+        check(wallet===s.wallet)
+        this.routes={wallet,excluded,missing:e.missingRoutes,selected:new Set(e.missingRoutes.map(m=>m.key))}
+        s.screen='basketRoutes'
+        return
+      }
+      wallet.valid()
+      check(wallet===s.wallet)
+      this.routes=null
+      s.batch=batch
+      s.screen='batch'
+    })
   }
   async action(k,v){
     const s=this.desk,f=this.draft,{rows}=f
@@ -138,17 +163,36 @@ export class BasketDesk {
       case 'basketRead':this.pending=decodeBasket(this.paste);s.screen='basketImport';break
       case 'basketImport':this.use(this.pending);break
       case 'basketPreview':
+        if(s.screen||s.batch)return
         weights(rows)
         if(!s.wallet)return s.run(working,()=>s.connect(SOL))
-        return s.run(f.mode==='rebalance'?t('正在查詢錢包餘額與市價…','Checking balances and swap quotes…'):working,async()=>{
-          const batch=await buildBatch(s.api,s.wallet,{...f,...copy(f)},(label,i,n,symbol)=>{
-            const el=document.querySelector('.deskWait')
-            if(el)el.textContent=label+' '+i+' / '+n+' · '+symbol
-          })
-          batch.wallet.valid()
-          s.batch=batch
-          s.screen='batch'
-        })
+        return this.preview()
+      case 'basketToggleSkip':case 'basketSkipRoutes':case 'basketRetryRoutes':{
+        if(s.screen!=='basketRoutes'||!this.routes||s.batch)return
+        const {wallet,excluded,missing,selected}=this.routes
+        check(wallet===s.wallet)
+        wallet.valid()
+        if(k==='basketRetryRoutes')return this.preview(excluded)
+        if(k==='basketSkipRoutes'){
+          check(selected.size>0)
+          if(selected.size+excluded.size===rows.length){
+            this.routes=null
+            s.screen=''
+            s.notice=t('已全部略過，沒有送出交易。','All skipped. No trades submitted.')
+            break
+          }
+          return this.preview(new Set([...excluded,...selected]))
+        }
+        const item=missing.find(m=>m.asset.id===v)
+        check(item)
+        if(selected.has(item.key))selected.delete(item.key)
+        else selected.add(item.key)
+        return s.paint()
+      }
+      case 'basketSkipLeg':
+        if(s.screen!=='batch'||!s.batch||s.plan)return
+        skipUnavailable(s.batch,s.wallet,v)
+        break
       case 'basketNext':
         if(s.screen!=='batch')return
         return s.run(working,()=>s.prepareLeg())

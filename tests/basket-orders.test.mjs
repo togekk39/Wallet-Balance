@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {SOL,OSMO,mints,ticket} from '../app/src/main/assets/trade-core.js'
 import {triggerTerms} from '../app/src/main/assets/jupiter.js'
-import {buildBatch,nextLeg,nextOrder,capPurchases} from '../app/src/main/assets/basket-orders.js'
+import {buildBatch,nextLeg,nextOrder,capPurchases,skipUnavailable} from '../app/src/main/assets/basket-orders.js'
+import {positionKey} from '../app/src/main/assets/basket-assets.js'
 
 const [sol,usdc,usdt,jup,,stock,ondo]=mints
 const rows=[jup,sol,stock,usdt].map(({id,symbol,stock})=>({asset:{id,symbol,stock},weight:'25'}))
@@ -220,6 +221,113 @@ test('a missing buy route for an empty target blocks sales before any wallet app
   const blocked=(service,path,...args)=>service==='jup'&&path.includes('outputMint='+jup.id)?
     {error:'unavailable'}:api(service,path,...args)
   await assert.rejects(buildBatch(blocked,wallet,rebalance),/JUP/)
+})
+
+test('collect missing routes, then skip selected positions without reallocating or editing the draft',async()=>{
+  const {api,wallet,quotes}=fixture()
+  const original=structuredClone(rows),blocked=[jup,stock]
+  const unavailable=(service,path,...args)=>{
+    if(service==='jup'&&path.includes('outputMint='+stock.id))
+      throw Object.assign(Error('quote unavailable'),{status:400,missingQuote:true})
+    if(service==='jup'&&path.includes('outputMint='+jup.id))return {errorCode:'NO_ROUTES_FOUND'}
+    return api(service,path,...args)
+  }
+  const f={...draft,amount:'40.000001'}
+  const skip=new Set()
+  await assert.rejects(buildBatch(unavailable,wallet,f),e=>{
+    assert.deepEqual(e.missingRoutes.map(m=>m.asset.id),blocked.map(a=>a.id))
+    for(const m of e.missingRoutes)skip.add(m.key)
+    return true
+  })
+  quotes.length=0
+  const batch=await buildBatch(unavailable,wallet,f,undefined,skip)
+  assert.deepEqual(quotes,[[usdc.id,'10000000',sol.id],[usdc.id,'10000000',usdt.id]])
+  assert.equal(batch.total,20000000n)
+  assert.equal(batch.unspent,20000001n)
+  assert.deepEqual(rows,original)
+  assert.equal((await nextOrder(api,batch,wallet)).base.id,sol.id)
+  await assert.rejects(buildBatch(api,wallet,dca,undefined,skip))
+  await assert.rejects(buildBatch(api,wallet,f,undefined,new Set(rows.map(r=>positionKey(r.asset)))),/本次無交易/)
+})
+
+test('a missing valuation excludes both issuers only by choice, then rebalances the other targets',async()=>{
+  const {api,wallet,balances,quotes}=fixture()
+  balances.set(ondo.id,1000000000n)
+  const f={...rebalance,rows:[shared[0],{asset:jup,weight:'10'},{asset:sol,weight:'30'}]}
+  const blocked=(service,path,...args)=>service==='jup'&&path.includes('inputMint='+stock.id)?
+    {error:'No route'}:api(service,path,...args)
+  let excluded
+  await assert.rejects(buildBatch(blocked,wallet,f),e=>{
+    assert.equal(e.missingRoutes.length,1)
+    assert.equal(e.missingRoutes[0].key,positionKey(ondo))
+    excluded=new Set([e.missingRoutes[0].key])
+    return true
+  })
+  quotes.length=0
+  const batch=await buildBatch(blocked,wallet,f,undefined,excluded)
+  assert.deepEqual(batch.rows.map(r=>r.weight),['25','75'])
+  assert.deepEqual(batch.legs.map(l=>l.asset.id),[sol.id,jup.id])
+  assert.equal(batch.total,50000000n)
+  assert(!quotes.flat().some(id=>[stock.id,ondo.id].includes(id)))
+})
+
+test('invalid quotes and transport failures never become skippable route decisions',async()=>{
+  const {api,wallet}=fixture()
+  for(const fail of [()=>({error:'bad request'}),()=>({swapMode:'ExactOut'}),()=>{
+    throw Object.assign(Error('retry later'),{status:400,missingQuote:true,retryAfterMs:3000})
+  }]){
+    await assert.rejects(buildBatch((service,...args)=>service==='jup'?fail():api(service,...args),wallet,draft),
+      e=>!e.missingRoutes)
+  }
+})
+
+test('late skip preserves receipts and frees only the unavailable buy amount',async()=>{
+  const {api,wallet,balances}=fixture()
+  const batch=await buildBatch(api,wallet,draft)
+  const [done,miss,next]=batch.legs
+  done.receipt={id:'confirmed'}
+  assert.throws(()=>skipUnavailable(batch,wallet,miss.asset.id))
+  miss.unavailable=true
+  for(const bad of [{stopped:true},{created:0}])assert.throws(()=>skipUnavailable({...batch,...bad},wallet,miss.asset.id))
+  assert.throws(()=>skipUnavailable(batch,{...wallet},miss.asset.id))
+  assert.throws(()=>skipUnavailable(batch,wallet,next.asset.id))
+  for(const status of ['pending','failed','unverified']){
+    miss.receipt={[status]:true}
+    assert.throws(()=>skipUnavailable(batch,wallet,miss.asset.id))
+  }
+  delete miss.receipt
+  skipUnavailable(batch,wallet,miss.asset.id)
+  assert.throws(()=>skipUnavailable(batch,wallet,miss.asset.id))
+  assert.equal(done.receipt.id,'confirmed')
+  assert.equal(batch.total,30000000n)
+  assert.equal(batch.unspent,10000000n)
+  balances.set(usdc.id,20000000n)
+  assert.equal((await nextOrder(api,batch,wallet)).base.id,next.asset.id)
+})
+
+test('skipped sales never fund purchases or consume existing cash',async()=>{
+  const {api,wallet,balances}=fixture()
+  for(const skipBoth of [false,true]){
+    const batch=await buildBatch(api,wallet,rebalance)
+    const [a,b,c,d]=batch.legs
+    a.unavailable=true
+    skipUnavailable(batch,wallet,a.asset.id)
+    assert.equal(nextLeg(batch),b)
+    if(skipBoth){
+      b.unavailable=true
+      skipUnavailable(batch,wallet,b.asset.id)
+      assert.equal(nextLeg(batch),undefined)
+      assert.equal(c.amount+d.amount,0n)
+    }else{
+      b.minimum=12000000n
+      b.receipt={id:'confirmed'}
+      capPurchases(batch)
+      assert.equal(c.amount+d.amount,b.minimum)
+      await assert.rejects(nextOrder(api,batch,wallet),/USDC/)
+      balances.set(usdc.id,batch.initial+b.minimum)
+      assert.equal((await nextOrder(api,batch,wallet)).amount,'6')
+    }
+  }
 })
 
 test('top-ups and DCA use only the chosen stock issuer and never duplicate its budget',async()=>{

@@ -62,6 +62,7 @@ osmosis:
     const fills=[],deposits=[],signatures=[]
     let strategyStore='',strategyOrders=0,testingStrategy=false
     let swap,extraApproval=false,simulationError
+    const missingRoutes=new Set()
     const spl='TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
     globalThis.isSecureContext=true // Solana Kit browser build, for the Node fixture only
     const [source]=await getProgramDerivedAddress({programAddress:'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
@@ -104,6 +105,7 @@ osmosis:
       if(route.startsWith('/swap/v2/order?')){
         const q=new URL(route,origin).searchParams
         const inputMint=q.get('inputMint'),outputMint=q.get('outputMint'),inAmount=q.get('amount')
+        if(missingRoutes.has(outputMint))return {errorCode:'NO_ROUTES_FOUND'}
         if(outputMint===nvda.id){
           assert.equal(inputMint,usdc.id)
           assert.equal(inAmount,'150000000')
@@ -556,6 +558,34 @@ osmosis:
     await p.locator('.deskError').filter({hasText:'USDC'}).waitFor()
     assert.equal(await desk('basketNext').count(),0)
     await type('basketAmount','100')
+    missingRoutes.add(wbtc.id)
+    missingRoutes.add(jup.id)
+    await click('basketPreview')
+    await desk('basketSkipRoutes').waitFor()
+    assert.equal(await p.locator('.routePick[aria-pressed=true]').count(),2)
+    assert.equal(await desk('basketNext').count(),0)
+    await p.setViewportSize({width:320,height:760})
+    assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0)
+    await click('basketToggleSkip:'+jup.id)
+    assert.match(await desk('basketSkipRoutes').innerText(),/略過 1 檔/)
+    missingRoutes.delete(jup.id)
+    await click('basketSkipRoutes')
+    await desk('basketNext').waitFor()
+    assert.match(await desk('basketNext').innerText(),/1 \/ 1.*JUP/)
+    assert.match(await p.innerText('.desk'),/本次已略過 WBTC/)
+    assert.match(await p.innerText('.desk'),/略過保留\s*50 USDC/)
+    missingRoutes.add(jup.id)
+    await click('basketNext')
+    await desk('basketSkipLeg:'+jup.id).waitFor()
+    await click('basketSkipLeg:'+jup.id)
+    assert.match(await p.innerText('.desk'),/已確認 0 筆，略過 1 筆/)
+    assert.equal(await desk('basketNext').count(),0)
+    assert.deepEqual(signatures,[])
+    await click('return')
+    assert.equal(await p.locator('.basketWeight').count(),2)
+    assert.equal(await p.inputValue('[data-field=basketAmount]'),'100')
+    await p.setViewportSize({width:393,height:880})
+    missingRoutes.clear()
     await click('basketPreview')
     await desk('basketNext').waitFor()
     await shot('basket-invest')
@@ -589,6 +619,7 @@ osmosis:
     await p.locator('.deskError').filter({hasText:'簽署前核對'}).waitFor()
     const failure=await p.innerText('.deskError')
     assert.match(failure,/50 USDC → JUP.*6001.*滑價.*未簽署/)
+    assert.equal(await desk('basketSkipLeg:'+jup.id).count(),1)
     assert.doesNotMatch(failure,/private/)
     assert.equal(signatures.length,1)
     assert.equal(fills.length,1)

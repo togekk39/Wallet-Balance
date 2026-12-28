@@ -54,6 +54,9 @@ export async function quoteSwap(api,x,owner){
   return verifyQuote(r,x,owner)
 }
 function verifyQuote(r,x,owner){
+  if(['NO_ROUTES_FOUND','COULD_NOT_FIND_ANY_ROUTE','TOKEN_NOT_TRADABLE'].includes(r.errorCode)||
+    typeof r.error==='string'&&/^(no route(s)?( found)?|could not find any route|failed to get quotes)$/i.test(r.error))
+    throw Object.assign(Error(t('Jupiter 暫時沒有可用路徑。','No Jupiter route available.')),{missingQuote:true})
   check(!r.error&&!r.errorCode,t('無可用報價或餘額不足。','No quote or insufficient funds.'))
   check(r.inputMint===x.input.id&&r.outputMint===x.output.id&&r.swapMode==='ExactIn'&&
     r.inAmount===String(x.amount)&&(!owner||r.taker===owner))
@@ -275,7 +278,7 @@ function simulationFailure(sim,x,stage){
   }
   if(reason)parts.push(reason)
   parts.push(t('本筆未簽署，請重新預覽。','Not signed. Preview this swap again.'))
-  return Error(parts.join(' · '))
+  return Object.assign(Error(parts.join(' · ')),{simulationFailed:true})
 }
 
 // Validate the current simulated balance changes, including routed instructions

@@ -79,7 +79,11 @@ final class Trading {
             if (input==null) return false;
             try {
                 JSONObject response=new JSONObject(MainActivity.text(input,4096));
-                return "Failed to get quotes".equals(response.opt("error"));
+                String code=response.optString("errorCode","");
+                return "Failed to get quotes".equals(response.opt("error")) ||
+                    "No routes found".equals(response.opt("error")) ||
+                    "Could not find any route".equals(response.opt("error")) ||
+                    code.equals("NO_ROUTES_FOUND") || code.equals("COULD_NOT_FIND_ANY_ROUTE") || code.equals("TOKEN_NOT_TRADABLE");
             } catch (IOException | org.json.JSONException ignored) { return false; }
         }
     }
