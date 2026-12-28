@@ -234,16 +234,55 @@ function checkTokenInstruction(parsed,owner){
   }
 }
 
+// Custom codes belong to the program that failed. A nested transfer can
+// propagate the same number through the router. Never display RPC log text.
+function simulationFailure(sim,x,stage){
+  const {err}=sim,logs=Array.isArray(sim.logs)?sim.logs:[]
+  const pair=units(x.amount,x.input.d)+' '+x.input.symbol+' → '+x.output.symbol
+  const parts=[stage,pair,t('Solana 交易模擬失敗','Solana simulation failed')].filter(Boolean)
+  const ix=err.InstructionError
+  const detail=Array.isArray(ix)&&Number.isInteger(ix[0])&&ix[0]>=0&&ix[0]<=255?ix[1]:null
+  if(detail)parts.push(t('指令 #','Instruction #')+(ix[0]+1))
+  const code=detail?.Custom
+  let reason
+  if(err==='BlockhashNotFound')reason=t('交易區塊已過期。','Blockhash expired.')
+  else if(err==='InsufficientFundsForFee'||err.InsufficientFundsForRent!=null)
+    reason=t('SOL 不足以支付網路費或帳戶租金。','Insufficient SOL for fees or rent.')
+  else if(err==='AccountInUse'||err==='WouldExceedMaxBlockCostLimit')
+    reason=t('網路或帳戶忙碌，請稍後再試。','Network or account busy. Try again later.')
+  else if(err==='AccountNotFound'||detail==='MissingAccount'||detail==='UninitializedAccount')
+    reason=t('交易需要的帳戶不存在或尚未初始化。','A required account is missing or uninitialized.')
+  else if(detail==='ComputationalBudgetExceeded')
+    reason=t('交易超出運算上限。','Transaction exceeded the compute budget.')
+  else if(detail==='InsufficientFunds')
+    reason=t('交易中的轉出帳戶餘額不足。','A source account has insufficient funds.')
+  else if(Number.isInteger(code)&&code>=0&&code<=0xffffffff){
+    parts.push('Custom '+code)
+    const failure=logs.find(line=>typeof line==='string'&&/^Program [1-9A-HJ-NP-Za-km-z]{32,44} failed: /.test(line))
+    const program=failure?.endsWith(' failed: custom program error: 0x'+code.toString(16))?failure.split(' ')[1]:null
+    if(tokenPrograms.includes(program)){
+      parts.push(program===tokenPrograms[1]?'Token-2022':'SPL Token')
+      if(code===1)reason=t('路由中的代幣轉出帳戶餘額不足，請核對支付帳戶。','A token source on this route has insufficient funds. Check your payment account.')
+      if(code===17)reason=t('路由中的代幣帳戶已凍結。','A token account on this route is frozen.')
+    }else if(program===tokenSystem&&code===1&&logs.some(line=>typeof line==='string'&&/^Transfer: insufficient lamports \d+, need \d+$/.test(line))){
+      reason=t('轉帳所需的 SOL 不足，請核對費用與新帳戶租金。','Insufficient SOL for a transfer. Check fees and new account rent.')
+    }else if(program==='JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4'&&code===6001){
+      reason=t('Jupiter 報價已超出滑價上限。','Jupiter slippage limit exceeded.')
+    }else if(program==='61DFfeTKM7trxYcPQCM78bJ794ddZprZpAwAnLiwTpYH'&&code===2506){
+      // JupiterZ order-engine fill checks expire_at with Anchor require_gte!.
+      reason=t('JupiterZ 報價已過期。','JupiterZ quote expired.')
+    }
+  }
+  if(reason)parts.push(reason)
+  parts.push(t('本筆未簽署，請重新預覽。','Not signed. Preview this swap again.'))
+  return Error(parts.join(' · '))
+}
+
 // Validate the current simulated balance changes, including routed instructions
 // and v0 lookup tables. Never broadcast from RPC. Fail closed on incomplete data.
-export function checkSwapEffects(sim,owner,slot,x,minimum,fee,quotedRent,rentAccount){
+export function checkSwapEffects(sim,owner,slot,x,minimum,fee,quotedRent,rentAccount,stage){
   const failed=t('Solana 節點未提供完整的模擬資料，已停止簽署。','Incomplete Solana simulation data. Signing stopped.')
-  if(sim?.err!=null){
-    if(sim.err==='BlockhashNotFound')throw Error(t('交易區塊已過期，請重新預覽。','Blockhash expired. Preview again.'))
-    if(sim.err==='InsufficientFundsForFee'||sim.err.InsufficientFundsForRent)
-      throw Error(t('SOL 不足以支付網路費或帳戶租金，已停止簽署。','Insufficient SOL for fees or rent. Signing stopped.'))
-    throw Error(t('Solana 交易模擬失敗，請確認餘額並重新預覽。','Solana simulation failed. Check balances and preview again.'))
-  }
+  if(sim?.err!=null)throw simulationFailure(sim,x,stage)
   check(sim?.err===null&&Array.isArray(sim.preTokenBalances)&&Array.isArray(sim.postTokenBalances)&&
     Array.isArray(sim.preBalances)&&Array.isArray(sim.postBalances)&&Array.isArray(sim.innerInstructions),failed)
   check(sim.fee==null||sim.fee===fee,t('模擬網路費與預覽不符，請重新預覽。','Simulated fee differs from review. Preview again.'))
@@ -491,8 +530,8 @@ export class Jupiter {
     terms.guard?.()
     const [fee,preview]=await Promise.all([readFee(),rentAccount&&simulate()])
     check(Number.isSafeInteger(fee)&&fee>=0,t('區塊已過期或無法核對費用。','Expired blockhash or fee unavailable.'))
-    const effects=sim=>checkSwapEffects(sim,owner,slot,terms.x,terms.minimum,fee,quotedRent,rentAccount)
-    const rent=rentAccount?effects(preview):quotedRent
+    const effects=(sim,stage)=>checkSwapEffects(sim,owner,slot,terms.x,terms.minimum,fee,quotedRent,rentAccount,stage)
+    const rent=rentAccount?effects(preview,t('預覽租金','Rent preview')):quotedRent
     if(rent)lines.push([t('帳戶租金上限','Maximum account rent'),units(rent,9)+' SOL'])
     lines.push([t('本帳戶網路費（另計租金）','Your network fee, excl. rent'),units(slot===0?fee:0,9)+' SOL'])
     const till=market?swapDeadline(r.expireAt):Math.min(Date.now()+60000,terms.guard?.deadline??Infinity)
@@ -518,7 +557,7 @@ export class Jupiter {
         const [current,sim]=await Promise.all([costs,simulate()])
         check(current===fee,t('網路費已變更，請重新預覽。','Network fee changed. Preview again.'))
         check(expected===snapshot()&&verifyQuote(r,terms.x,owner).min===terms.minimum)
-        check(effects(sim)===rent,t('帳戶租金已變更，請重新預覽。','Account rent changed. Preview again.'))
+        check(effects(sim,t('簽署前核對','Pre-sign check'))===rent,t('帳戶租金已變更，請重新預覽。','Account rent changed. Preview again.'))
       }else if(await costs!==fee){
         throw Object.assign(Error(t('網路費已變更，請重新預覽。','Network fee changed. Preview again.')),{feeChanged:true})
       }

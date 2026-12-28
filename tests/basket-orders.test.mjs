@@ -144,6 +144,16 @@ test('missing valuation or a mismatched mint precision blocks the entire batch',
   await assert.rejects(buildBatch(api,wallet,{...draft,rows:wrong}),/NVDAx/)
 })
 
+test('a basket quote error identifies the full holding valuation or the exact planned swap',async()=>{
+  const {api,wallet}=fixture()
+  const fail=(service,path,...args)=>{
+    if(service==='jup'&&path.includes(stock.id))throw Object.assign(Error('jup · HTTP 400'),{status:400})
+    return api(service,path,...args)
+  }
+  await assert.rejects(buildBatch(fail,wallet,rebalance),{status:400,message:'持倉估值 · 1 NVDAx → USDC · jup · HTTP 400'})
+  await assert.rejects(buildBatch(fail,wallet,draft),{status:400,message:'試算交易 · 10 USDC → NVDAx · jup · HTTP 400'})
+})
+
 test('rebalance waits for all sales, prorates confirmed minima once and protects existing USDC',async()=>{
   const {api,wallet,balances}=fixture()
   const batch=await buildBatch(api,wallet,rebalance)

@@ -61,7 +61,7 @@ osmosis:
     const balances=new Map([[usdc.id,500000000n],[wbtc.id,100000000n],[jup.id,20000000n]])
     const fills=[],deposits=[],signatures=[]
     let strategyStore='',strategyOrders=0,testingStrategy=false
-    let swap,extraApproval=false
+    let swap,extraApproval=false,simulationError
     const spl='TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
     globalThis.isSecureContext=true // Solana Kit browser build, for the Node fixture only
     const [source]=await getProgramDerivedAddress({programAddress:'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
@@ -84,6 +84,7 @@ osmosis:
           assert.equal(b.params[1].innerInstructions,true)
           const balance=(mint,amount)=>({owner,mint,uiTokenAmount:{amount}})
           assert.equal(b.params[0],swap.transaction)
+          if(simulationError)return {id:1,result:{value:simulationError}}
           const instructions=[{type:'transfer',info:{source,destination:deposit,authority:owner,amount:swap.inAmount}}]
           if(extraApproval)instructions.push({type:'approve',info:{owner,delegate:deposit}})
           return {id:1,result:{value:{err:null,preBalances:[12000],postBalances:[7000],
@@ -579,6 +580,20 @@ osmosis:
     await approveSwap(usdc,wbtc,'50000000')
     await p.locator('#syncDock:visible').waitFor()
     await shot('basket-partial')
+    // A failed second simulation must leave the first receipt intact and
+    // allow fresh review of the second leg without replaying either order.
+    simulationError={err:{InstructionError:[0,{Custom:6001}]},logs:[
+      'Program log: private','Program JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4 failed: custom program error: 0x1771']}
+    await click('basketNext')
+    await click('sign')
+    await p.locator('.deskError').filter({hasText:'簽署前核對'}).waitFor()
+    const failure=await p.innerText('.deskError')
+    assert.match(failure,/50 USDC → JUP.*6001.*滑價.*未簽署/)
+    assert.doesNotMatch(failure,/private/)
+    assert.equal(signatures.length,1)
+    assert.equal(fills.length,1)
+    assert.match(await desk('basketNext').innerText(),/2 \/ 2/)
+    simulationError=null
     await approveSwap(usdc,jup,'50000000')
     assert.equal(await desk('basketNext').count(),0)
     await click('return')

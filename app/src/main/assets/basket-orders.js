@@ -15,6 +15,10 @@ function order(leg,form){
   const {asset,side,amount}=leg
   return {...form,chain:SOL,side,base:asset,quote:cash,amount:units(amount,side==='buy'?cash.d:asset.d)}
 }
+function batchError(e,stage,x){
+  const pair=units(x.amount,x.input.d)+' '+x.input.symbol+' → '+x.output.symbol
+  return Object.assign(Error(stage+' · '+pair+' · '+e.message),{status:e.status,retryAfterMs:e.retryAfterMs})
+}
 
 // The trading account is independent of tracked addresses. Never use balances,
 // prices or issuer display multipliers from the dashboard to size an order.
@@ -39,6 +43,7 @@ export async function buildBatch(api,wallet,draft,progress=()=>{}){
   const holdings=[]
   for(const [index,token] of assets.entries()){
     const asset={...token}
+    let valuation
     try{
       progress(t('核對資產','Checking assets'),index+1,assets.length,asset.symbol)
       const info=await mintInfo(api,asset.id)
@@ -51,11 +56,14 @@ export async function buildBatch(api,wallet,draft,progress=()=>{}){
       }
       const balance=await solBalance(api,wallet.account,asset)
       wallet.valid()
-      const x=balance?ticket(order({side:'sell',asset,amount:balance},form)):null
-      const value=x?(await quoteSwap(api,x)).out:0n
+      valuation=balance?ticket(order({side:'sell',asset,amount:balance},form)):null
+      const value=valuation?(await quoteSwap(api,valuation)).out:0n
       wallet.valid()
       holdings.push({asset,balance,value})
-    }catch(e){throw Error(asset.symbol+' · '+e.message)}
+    }catch(e){
+      if(valuation)throw batchError(e,t('持倉估值','Holding valuation'),valuation)
+      throw Error(asset.symbol+' · '+e.message)
+    }
   }
   const batch=plan||rebalance(rows,holdings)
   // A nonzero balance can have a sell route but no buy route, and a
@@ -68,7 +76,7 @@ export async function buildBatch(api,wallet,draft,progress=()=>{}){
       const {out}=await quoteSwap(api,x)
       wallet.valid()
       leg.estimate=units(out,x.output.d)+' '+x.output.symbol
-    }catch(e){throw Error(leg.asset.symbol+' · '+e.message)}
+    }catch(e){throw batchError(e,t('試算交易','Checking routes'),x)}
   }
   return {...batch,wallet,initial,mode,form,name:draft.name,rows,created:Date.now()}
 }

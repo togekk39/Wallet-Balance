@@ -551,7 +551,7 @@ public final class MainActivity extends Activity {
                         String config=vault.read("trading");
                         String key=config.isEmpty()?"":new JSONObject(config).optString("key","");
                         reply(id,true,Trading.request(value,key));
-                    } catch (Trading.Failure e) { reply(id,false,"HTTP "+e.status,e.status,e.retryAfterMs); }
+                    } catch (Trading.Failure e) { reply(id,false,e.getMessage(),e.status,e.retryAfterMs); }
                     catch (Exception e) { reply(id,false,"trade-unavailable"); }
                 });
                 return;

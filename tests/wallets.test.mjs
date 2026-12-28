@@ -162,6 +162,45 @@ test('public reads coalesce and expire, taker and execution never cache. Cooldow
   await order()
   assert.equal(calls.length,7)
 })
+test('a missed public quote gets one rate-limited retry with identical terms shared by all readers',async()=>{
+  let time=0
+  const calls=[]
+  const path='/swap/v2/order?amount=123&slippageBps=50'
+  const api=jupiterLimits(apiBridge(async(op,value)=>{
+    calls.push([time,JSON.parse(value).path])
+    if(calls.length===1)throw Object.assign(Error('quote-unavailable'),{status:400})
+    return '{"outAmount":"456"}'
+  }),()=>time,async ms=>{time+=ms})
+  const read=()=>api('jup',path)
+  const results=await Promise.all([read(),read()])
+  assert.equal(results[0].outAmount,'456')
+  assert.deepEqual(results[1],await read())
+  assert.deepEqual(calls,[[0,path],[2010,path]])
+})
+test('public quote retries stop on a second miss, session invalidation or Retry-After and never replay orders',async()=>{
+  const path='/swap/v2/order?amount=123'
+  for(const [route,count,reason='quote-unavailable',delay=0,stop=false] of [
+    [path,2],[path,1,'private'],[path,1,'quote-unavailable',5000],[path,1,'quote-unavailable',0,true],
+    [path+'&taker=me',1],['/swap/v2/execute',1],['/tokens/v2/search?query=MTX',1]
+  ]){
+    let calls=0,time=0
+    const api=jupiterLimits(apiBridge(async()=>{
+      calls++
+      throw Object.assign(Error(reason),{status:400,retryAfterMs:delay})
+    }),()=>time,async ms=>{time+=ms;if(stop)api.invalidate()})
+    await assert.rejects(api('jup',route,route.endsWith('execute')?{signedTransaction:'private'}:undefined),e=>{
+      assert.doesNotMatch(e.message,/private/)
+      if(stop)assert.match(e.message,/已變更/)
+      else if(route.startsWith(path)){
+        assert.equal(e.status,400)
+        assert.equal(e.retryAfterMs,delay)
+        assert.match(e.message,reason==='private'?/拒絕報價請求/:/無法提供這筆報價/)
+      }
+      return true
+    })
+    assert.equal(calls,count)
+  }
+})
 test('401, 403, 429 and abandoned queued work never trigger transparent retries',async()=>{
   for(const status of [401,403,429]){
     let count=0
@@ -207,6 +246,30 @@ test('simulation errors identify the failed check without displaying RPC logs',(
     [{postBalances:null},/模擬資料/],[{postBalances:[24999]},/租金/],[{preTokenBalances:[]},/支付數量/],
     [{postTokenBalances:[]},/最低收款量/]])
     assert.throws(()=>check(patch),e=>reason.test(e.message)&&!e.message.includes('private'))
+})
+test('custom simulation errors require matching program and code, and never expose log content',()=>{
+  const router='JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4'
+  const rfq='61DFfeTKM7trxYcPQCM78bJ794ddZprZpAwAnLiwTpYH'
+  const failed=(program,code)=>'Program '+program+' failed: custom program error: 0x'+code.toString(16)
+  const order={...x,amount:28000000n,output:{symbol:'MTX.DEx',id:'XsQjhmAtvidv654AAcbagbRiPnhibNpdmpirHyefKch',d:8}}
+  for(const [code,logs,expected] of [
+    [1,[failed(tokenPrograms[0],1),failed(rfq,1)],/SPL Token.*餘額不足/],
+    [17,[failed(tokenPrograms[1],17)],/Token-2022.*凍結/],
+    [1,['Transfer: insufficient lamports 7, need 8',failed('11111111111111111111111111111111',1)],/SOL 不足/],
+    [2506,[failed(rfq,2506)],/JupiterZ 報價已過期/],
+    [6001,[failed(router,6001)],/滑價上限/],
+    [6001,[failed(rfq,6001)],/Custom 6001 · 本筆未簽署/],
+    [1,[failed(tokenPrograms[0],17)],/Custom 1 · 本筆未簽署/],
+    [1,['Program log: '+failed(tokenPrograms[0],1)],/Custom 1 · 本筆未簽署/]
+  ]){
+    const sim={err:{InstructionError:[2,{Custom:code}]},logs:['private',...logs]}
+    assert.throws(()=>checkSwapEffects(sim,owner,0,order,995n,5000,0n),e=>{
+      assert.match(e.message,/28 USDC → MTX\.DEx.*指令 #3/)
+      assert.match(e.message,expected)
+      assert.doesNotMatch(e.message,/private|insufficient lamports|Program log/)
+      return true
+    })
+  }
 })
 test('a native SOL swap cannot spend existing WSOL or hide its loss behind a rent refund',()=>{
   const order={...x,input:mints[0],amount:10000n}
@@ -262,6 +325,19 @@ async function rentFixture(sponsored=false){
   }})
   return {prepare:()=>j.prepare(x,{}),calls,simulation,setResult:sim=>{result=sim}}
 }
+test('failed rent preview and failed final simulation stop before any signature or execution',async()=>{
+  const {prepare,calls,simulation,setResult}=await rentFixture()
+  const failure={err:{InstructionError:[0,'ComputationalBudgetExceeded']}}
+  setResult(failure)
+  await assert.rejects(prepare(),/預覽租金.*運算上限/)
+  setResult(simulation())
+  const plan=await prepare()
+  setResult(failure)
+  await assert.rejects(plan.send(),/簽署前核對.*運算上限/)
+  assert.equal(plan.walletRequested(),false)
+  await assert.rejects(plan.send())
+  assert(!calls.includes('sign')&&!calls.includes('execute'))
+})
 test('Token-2022 rent is shown before confirmation and independently verified again before signing',async()=>{
   const {prepare,calls}=await rentFixture()
   const plan=await prepare()

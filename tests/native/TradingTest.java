@@ -1,8 +1,13 @@
 package app.luma.wallet;
 import java.io.IOException;
+import java.io.ByteArrayInputStream;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import org.json.JSONObject;
 public class TradingTest {
     interface Run { void check() throws Exception; }
+    static String error(int status,String json) {
+        return new Trading.Failure(status,null,new ByteArrayInputStream(json.getBytes(UTF_8))).getMessage();
+    }
     static void deny(Run run) throws Exception {
         try {run.check();throw new AssertionError("Allowed an unexpected trading route");}
         catch(IOException ok) { /* expected */ }
@@ -20,6 +25,12 @@ public class TradingTest {
         assert !new JSONObject(Trading.configuration(restored)).getBoolean("hasKey");
         deny(()->Trading.configure(saved,"{\"key\":\"bad header\"}"));
         assert new Trading.Failure(429,"7").retryAfterMs==7000;
+        String miss="{\"requestId\":\"private\",\"error\":\"Failed to get quotes\"}";
+        assert error(400,miss).equals("quote-unavailable");
+        assert error(429,miss).equals("HTTP 429");
+        assert error(400,"{\"error\":\"Failed to get quotes: private\"}").equals("HTTP 400");
+        assert error(400,"broken").equals("HTTP 400");
+        assert error(400,miss+" ".repeat(4096)).equals("HTTP 400");
         deny(()->Trading.request(new JSONObject().put("service","jup").put("path","/trigger/v2/auth/challenge")
             .put("body","{}").toString(),""));
         String[] get={"/tokens/v2/search?query=SOL","/swap/v2/order?inputMint=SOL&amount=100",

@@ -2,6 +2,7 @@ package app.luma.wallet;
 
 import org.json.JSONObject;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URL;
 import javax.net.ssl.HttpsURLConnection;
@@ -66,8 +67,20 @@ final class Trading {
         final int status;
         final long retryAfterMs;
         Failure(int status,String header) {
+            this(status,header,null);
+        }
+        Failure(int status,String header,InputStream quoteError) {
+            super(status==400 && missingQuote(quoteError) ? "quote-unavailable" : "HTTP "+status);
             this.status=status;
             retryAfterMs=NodeReader.retryAfterMs(header,System.currentTimeMillis());
+        }
+        // Never forward arbitrary server text, request identifiers or echoed inputs.
+        private static boolean missingQuote(InputStream input) {
+            if (input==null) return false;
+            try {
+                JSONObject response=new JSONObject(MainActivity.text(input,4096));
+                return "Failed to get quotes".equals(response.opt("error"));
+            } catch (IOException | org.json.JSONException ignored) { return false; }
         }
     }
 
@@ -106,7 +119,10 @@ final class Trading {
                 try(OutputStream out=http.getOutputStream()){ out.write(bytes); }
             }
             int status=http.getResponseCode();
-            if (status<200 || status>=300) throw new Failure(status,http.getHeaderField("Retry-After"));
+            if (status<200 || status>=300) {
+                boolean quote=status==400 && "jup".equals(service) && !post && path.startsWith("/swap/v2/order?");
+                throw new Failure(status,http.getHeaderField("Retry-After"),quote?http.getErrorStream():null);
+            }
             return MainActivity.text(http.getInputStream(),4*1024*1024);
         } finally { http.disconnect(); }
     }
