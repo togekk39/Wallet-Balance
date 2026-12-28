@@ -3717,6 +3717,16 @@ solana:
    console.log('PASS: independent stock news, issuer and watchlist cache, ticker isolation and refresh')
  }
  // Detect Ethereum tokens in a previously synced ETH-only account without editing YML.
+ // A remembered sync can start while the modal is still hidden. Wait for
+ // its actual acknowledgement before reloading or replacing the profile.
+ const syncRemembered=async()=>{
+   const previous=last?.id
+   await click('syncAll')
+   for(let i=0;i<120&&(last?.id===previous||session||quoteRun);i++)await p.waitForTimeout(50)
+   assert.notEqual(last?.id,previous)
+   assert(last?.finished&&!last.failed&&!session&&!quoteRun)
+   await p.waitForSelector('#modal',{state:'hidden'})
+ }
  {
    const address='0x'+'ab'.repeat(20)
    const tokens=[
@@ -3847,8 +3857,7 @@ solana:
    const beforeOff=pages.length
    await click('ok')
    await p.waitForSelector('#modal',{state:'hidden'})
-   await load();await click('syncAll')
-   await p.waitForSelector('#modal',{state:'hidden'})
+   await load();await syncRemembered()
    assert.equal(pages.length,beforeOff)
    assert.equal(JSON.parse(store.profile).approvals.ethereum.discoverTokens,false)
    assert.equal(JSON.parse(store.profile).raw,raw)
@@ -3902,8 +3911,7 @@ solana:
    await filtered.locator('summary').click()
    await click('toggleEvmToken','arbitrum:'+spam)
    await p.locator('#main .asset').filter({hasText:'TRAP'}).waitFor()
-   await click('home');await click('syncAll')
-   await p.waitForSelector('#modal',{state:'hidden'})
+   await click('home');await syncRemembered()
    await load()
    assert.match(await p.innerText('#topHoldings'),/TRAP/)
    assert.equal(JSON.parse(store.profile).raw,raw)
