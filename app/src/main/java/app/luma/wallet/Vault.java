@@ -44,7 +44,7 @@ final class Vault {
     private AtomicFile slot(String name) throws IOException {
         if (!name.equals("profile") && !name.equals("prices") && !name.equals("sync") &&
                 !name.equals("trading") && !name.equals("baskets") && !name.equals("stockRoutes") &&
-                !name.equals("strategies") && !name.equals("jupiter") && !name.equals("compare")) throw new IOException();
+                !name.equals("strategies") && !name.equals("skippedOrders") && !name.equals("jupiter") && !name.equals("compare")) throw new IOException();
         return new AtomicFile(new File(directory, name + ".bin"));
     }
     synchronized String read(String name) throws Exception {
@@ -156,15 +156,16 @@ final class Vault {
         return display == null ? "" : display.toString();
     }
     // Compare and write under the same lock, even across Activity instances.
-    synchronized String strategies(String value) throws Exception {
-        String current = read("strategies");
+    synchronized String versioned(String name, String value) throws Exception {
+        if (!name.equals("strategies") && !name.equals("skippedOrders")) throw new IOException();
+        String current = read(name);
         if (value.isEmpty()) return current;
         if (value.length() > 262144) throw new IOException();
         long revision = current.isEmpty() ? 0 : new JSONObject(current).getLong("revision");
         JSONObject next = new JSONObject(value);
         if (next.getLong("revision") != revision + 1 || next.getJSONArray("entries").length() > 40)
             throw new IOException();
-        write("strategies", value);
+        write(name, value);
         return "ok";
     }
     synchronized void forgetSync() throws IOException {
@@ -181,6 +182,7 @@ final class Vault {
         slot("trading").delete();
         slot("baskets").delete();
         slot("strategies").delete();
+        slot("skippedOrders").delete();
         slot("jupiter").delete();
         slot("compare").delete();
         forgetSync();

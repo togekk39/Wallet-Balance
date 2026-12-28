@@ -60,7 +60,7 @@ osmosis:
     const [,usdc,,jup,wbtc,nvda,nvdaOn]=mints
     const balances=new Map([[usdc.id,500000000n],[wbtc.id,100000000n],[jup.id,20000000n]])
     const fills=[],deposits=[],signatures=[]
-    let strategyStore='',strategyOrders=0,testingStrategy=false
+    let retryingSaved=false,skippedStore='',strategyStore='',strategyOrders=0,testingStrategy=false
     let swap,extraApproval=false,simulationError
     const missingRoutes=new Set()
     let retry
@@ -127,6 +127,7 @@ osmosis:
         return swap
       }
       if(route==='/swap/v2/execute'){
+        if(retryingSaved)assert.equal(JSON.parse(skippedStore).entries[0].locked,true)
         assert.notEqual(b.signedTransaction,swap.transaction)
         assert.equal(b.requestId,swap.requestId)
         broadcasts++
@@ -193,6 +194,13 @@ osmosis:
       throw Error('unexpected service call: '+route)
     }
     await p.exposeFunction('native',async(op,value)=>{
+      if(op==='skippedOrders'){
+        if(!value)return skippedStore
+        assert(!/accessToken|refreshToken|transaction|signature|requestId|routePlan|example-jupiter/.test(value))
+        assert.equal(JSON.parse(value).revision,(skippedStore?JSON.parse(skippedStore).revision:0)+1)
+        skippedStore=value
+        return 'ok'
+      }
       if(op==='strategies'){
         if(!value)return strategyStore
         assert(!/accessToken|refreshToken|example-jupiter|depositSignedTx/.test(value))
@@ -598,6 +606,7 @@ osmosis:
     await click('basketNext')
     await desk('basketSkipLeg:'+jup.id).waitFor()
     await click('basketSkipLeg:'+jup.id)
+    await p.locator('.deskNotice').filter({hasText:'已確認 0 筆，略過 1 筆'}).waitFor()
     assert.match(await p.innerText('.desk'),/已確認 0 筆，略過 1 筆/)
     assert.equal(await desk('basketNext').count(),0)
     assert.deepEqual(signatures,[])
@@ -606,6 +615,27 @@ osmosis:
     assert.equal(await p.inputValue('[data-field=basketAmount]'),'100')
     await p.setViewportSize({width:393,height:880})
     missingRoutes.clear()
+    const saved=JSON.parse(skippedStore).entries
+    assert.deepEqual(saved.map(row=>[row.rows[0].asset.symbol,row.amount]),[['JUP','50'],['WBTC','50']])
+    await click('basketSkipped')
+    await desk('basketRetrySaved:'+saved[0].id).waitFor()
+    assert.match(await p.innerText('.desk'),/50 USDC → WBTC/)
+    await click('basketRetrySaved:'+saved[0].id)
+    await desk('basketNext').waitFor()
+    assert.match(await desk('basketNext').innerText(),/1 \/ 1.*JUP/)
+    await click('basketNext')
+    await desk('sign').waitFor()
+    assert.equal(swap.inAmount,'50000000')
+    assert.equal(swap.outputMint,jup.id)
+    assert.deepEqual(signatures,[])
+    await click('return')
+    await click('return')
+    await click('basketSkipped')
+    await click('basketDeleteSaved:'+saved[0].id)
+    await click('basketEraseSaved:'+saved[0].id)
+    await desk('basketRetrySaved:'+saved[1].id).waitFor()
+    assert.equal(JSON.parse(skippedStore).entries.length,1)
+    await click('return')
     await click('basketPreview')
     await desk('basketNext').waitFor()
     await shot('basket-invest')
@@ -615,15 +645,15 @@ osmosis:
     assert.deepEqual(signatures,[])
     assert.deepEqual(fills,[])
     const approveSwap=async(input,output,amount)=>{
-      const count=fills.length
+      const count=fills.length,priorSigns=signatures.length
       await click('basketNext')
       await desk('sign').waitFor()
-      assert.equal(signatures.length,count)
+      assert.equal(signatures.length,priorSigns)
       assert.equal(fills.length,count)
       assert.deepEqual([swap.inputMint,swap.outputMint,swap.inAmount],[input.id,output.id,amount])
       await click('sign')
       await p.locator('.desk:not([inert])').waitFor()
-      assert.equal(signatures.length,count+1)
+      assert.equal(signatures.length,priorSigns+1)
       assert.equal(fills.length,count+1)
       assert.deepEqual(fills.at(-1),[input.id,output.id,amount])
     }
@@ -824,6 +854,20 @@ osmosis:
     assert.equal(await p.locator('#syncDock:visible').count(),0)
     assert.equal(syncs.length,5)
     console.log('PASS: confirmed trades refresh only the tracked chain, coalesce during sync and respect saved permissions')
+
+    // A new document must reload the encrypted records through the bridge.
+    await start('basket')
+    await click('connect')
+    await click('wallet:salmon')
+    await click('basketSkipped')
+    await desk('basketRetrySaved:'+saved[1].id).waitFor()
+    await shot('skipped-orders')
+    retryingSaved=true
+    await click('basketRetrySaved:'+saved[1].id)
+    await approveSwap(usdc,wbtc,'50000000')
+    retryingSaved=false
+    assert.deepEqual(JSON.parse(skippedStore).entries,[])
+    console.log('PASS: skipped orders survive reload, reprice individually, lock before dispatch and clear after confirmation')
 
     // A phone-signed CI build may be the only Salmon installation. Discover it
     // on refresh and verify its own certificate without opening a wallet.

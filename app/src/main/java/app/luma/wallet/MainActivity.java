@@ -723,7 +723,7 @@ public final class MainActivity extends Activity {
                             if (!pricesAllowed || marketGrant==Markets.Grant.NONE || !value.isEmpty()) throw new IOException();
                             out=vault.read(op);
                             break;
-                        case "strategies": out=vault.strategies(value); break;
+                        case "strategies": case "skippedOrders": out=vault.versioned(op,value); break;
                         case "baskets":
                             if (value.length()>32768) throw new IOException();
                             vault.write(op,value);

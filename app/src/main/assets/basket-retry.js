@@ -87,7 +87,7 @@ export class BasketRetry {
       }else{
         const form=await nextOrder(read,batch,wallet)
         guard()
-        await probeMarket(read,ticket(form),account,form.routeFloor)
+        await probeMarket(read,ticket(form),account,form)
         guard()
       }
       this.stop('ready')

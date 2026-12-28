@@ -421,32 +421,56 @@ export function checkDcaCapacity(page){
     t('每個錢包最多 10 張進行中的 DCA 委託，請先核對現有委託。','A wallet can have up to 10 active DCA orders. Check existing orders first.'))
 }
 
-// A JupiterZ maker can quote more than its token account can deliver.
-// Only before review, try one different router at the same or better minimum.
-// Never switch the transaction during signing or after a wallet request.
-async function marketReview(api,x,owner,floor,review){
+function belowMinimum(x,minimum,received,failedRFQ){
+  const asset=' '+x.output.symbol
+  const old=units(minimum,x.output.d)+asset,next=units(received,x.output.d)+asset
+  const bps=(minimum-received)*10000n/minimum
+  const loss=(bps?units(bps,2):'<0.01')+'%'
+  const label=failedRFQ?t('JupiterZ 模擬失敗。替代路徑','JupiterZ simulation failed. The alternate route'):
+    t('新報價','The new quote')
+  const message=units(x.amount,x.input.d)+' '+x.input.symbol+' → '+x.output.symbol+' · '+label+
+    t('最低收款少 '+loss+'（'+old+' → '+next+'）。本筆未簽署。',
+      ' pays at least '+next+', down '+loss+' from '+old+'. Nothing signed.')
+  return Object.assign(Error(message),{missingQuote:true,belowMinimum:true,routeFloor:minimum})
+}
+
+// Never switch transactions during signing. A wallet-bound order may already
+// have switched away from the public JupiterZ quote before the first simulation.
+async function marketReview(api,x,owner,{routeFloor,rfqMinimum},review,background=false){
   const first=await quoteSwap(api,x,owner)
-  function protect(quote,minimum){
-    if(minimum&&quote.min<minimum)throw Object.assign(Error(
-      t('新路徑最低收款低於原報價，已停止。','New route falls below the original minimum. Stopped.')+
-      ' '+units(quote.min,x.output.d)+' < '+units(minimum,x.output.d)+' '+x.output.symbol),
-      {missingQuote:true,routeFloor:minimum})
-  }
-  protect(first,floor)
-  try{return await review(first,false)}
+  const switched=rfqMinimum&&first.r.router!=='jupiterz'
+  const floor=switched&&rfqMinimum>(routeFloor||0n)?rfqMinimum:routeFloor
+  if(floor&&first.min<floor)throw belowMinimum(x,floor,first.min,false)
+  if(switched)first.lines.push([t('路由變更','Route change'),'JupiterZ → '+(first.r.router||'Jupiter')])
+  try{return await review(first,!!switched)}
   catch(e){
     if(!e.outputShortage||first.r.router!=='jupiterz')throw e
+    const minimum=rfqMinimum&&rfqMinimum>first.min?rfqMinimum:first.min
     try{
       const alternate=await quoteSwap(api,x,owner,true)
       check(['metis','dflow','okx'].includes(alternate.r.router))
-      protect(alternate,first.min)
-      alternate.lines.push([t('替代路由','Alternate route'),'JupiterZ → '+alternate.r.router])
-      return await review(alternate,true)
+      if(alternate.min>=minimum){
+        alternate.lines.push([t('替代路由','Alternate route'),'JupiterZ → '+alternate.r.router])
+        return await review(alternate,true)
+      }
+      // A fresh RFQ may now be fillable. One more competition, never a
+      // replay of the rejected order. Background checks already have a timer.
+      const blocked=belowMinimum(x,minimum,alternate.min,true)
+      if(background)throw blocked
+      const fresh=await quoteSwap(api,x,owner)
+      if(fresh.min<minimum||fresh.r.requestId===first.r.requestId||
+        !['jupiterz','metis','dflow','okx'].includes(fresh.r.router))throw blocked
+      fresh.lines.push([t('重新取價','Requoted'),'JupiterZ → '+fresh.r.router])
+      try{return await review(fresh,true)}
+      catch(retry){
+        if(retry.outputShortage)throw blocked
+        throw retry
+      }
     }catch(error){
-      error.routeFloor=first.min
+      error.routeFloor=minimum
       if(error.missingQuote||error.simulationFailed||error.retryAfterMs>0||error.status===429||error.status>=500||error.status===0){
         error.simulationFailed=true
-        error.message=e.message+' · '+error.message
+        if(!error.belowMinimum)error.message=e.message+' · '+error.message
       }
       throw error
     }
@@ -455,9 +479,9 @@ async function marketReview(api,x,owner,floor,review){
 
 // The background check gets no wallet adapter or execute callback. Always
 // discard this unsigned order, even after a successful simulation.
-export async function probeMarket(api,x,owner,floor){
+export async function probeMarket(api,x,owner,form={}){
   check(x.mode==='market'&&solKey(owner))
-  await marketReview(api,x,owner,floor,({r,min})=>inspectOrder(api,owner,r,{x,minimum:min},[],true))
+  await marketReview(api,x,owner,form,({r,min})=>inspectOrder(api,owner,r,{x,minimum:min},[],true),true)
 }
 
 async function inspectOrder(api,owner,r,terms,lines,probe=false){
@@ -548,7 +572,7 @@ export class Jupiter {
     if(x.mode==='market'){
       const valid=()=>{this.wallet.valid();check(this.wallet.account===owner)}
       const read=(service,path,body)=>{valid();return api(service,path,body,undefined,false,valid)}
-      return marketReview(read,x,owner,form.routeFloor,({r,min,lines},alternate)=>{
+      return marketReview(read,x,owner,form,({r,min,lines},alternate)=>{
         valid()
         return this.signingPlan(r,{x,minimum:min,guard,alternate,recheck:!!form.routeFloor},lines,
           signedTransaction=>api('jup',swap+'/execute',{signedTransaction,requestId:r.requestId,
@@ -608,7 +632,7 @@ export class Jupiter {
     const expected=snapshot()
     let used=false,requested=false
     const checkCapacity=async()=>checkDcaCapacity(await this.list('dca',false,1,terms.guard))
-    return {lines,till,minimum:terms.minimum,walletRequested:()=>requested,async send(){
+    return {lines,till,minimum:terms.minimum,walletRequested:()=>requested,async send(beforeExecute){
       check(!used)
       used=true
       wallet.valid()
@@ -642,6 +666,11 @@ export class Jupiter {
       wallet.valid()
       expired(till)
       terms.guard?.()
+      if(beforeExecute){
+        await beforeExecute()
+        wallet.valid()
+        expired(till)
+      }
       let res
       try{res=await execute(signed)}
       catch(e){

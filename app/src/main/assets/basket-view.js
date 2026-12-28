@@ -11,6 +11,7 @@ export const basketTitles=routes=>({
   basketDelete:t('刪除配置','Delete allocation'),basketReplace:t('更新配置','Replace allocation'),
   basketPaste:t('貼上配置','Paste allocation'),basketImport:t('核對配置','Check allocation'),
   basketShare:t('複製配置','Copy allocation'),batch:t('批次交易','Batch review'),
+  basketSkipped:t('待重試','Skipped orders'),basketDeleteSaved:t('移除待重試項目','Remove skipped order'),
   basketRoutes:routes?.ready?t('已取得報價','Quotes available'):t('暫無交易路徑','No route available')
 })
 const periods=()=>[['1440',t('每天','Daily')],['10080',t('每週','Weekly')],['20160',t('每兩週','Biweekly')],['43200',t('每 30 天','30 days')]]
@@ -88,6 +89,7 @@ export function basketForm(s){
   const omitted=f.omitted.length?note(t('已略過 USDC、排除或不支援的項目，請核對目標比重。','Skipped USDC, excluded or unsupported holdings. Check the weights. ')+f.omitted.join(' / ')):''
   return `<div class="basketHead"><div id="basketRing">${chart}</div>
     <div class="stretch">${title}<div class="basketActions">${tools}</div></div></div>`+
+    (s.wallet?button('basketSkipped',t('待重試 · 已略過的交易','Skipped orders'),'soft'):'')+
     bar('basketMode',Object.entries(strategies()),f.mode,'basketModes')+
     (rebalance?note(rebalanceNotice()):amount+timing)+omitted+
     editor(f,plan)+`<div id="basketHint" aria-live="polite">${message}</div>`+
@@ -112,6 +114,25 @@ function library(s){
       note(t('編輯資產與比重後，點「儲存」即可重複使用。','Edit assets and weights, then tap Save to use them again.')))
 }
 
+function skippedLabel(item){
+  if(item.mode==='invest')return item.amount+' USDC → '+item.rows[0].asset.symbol
+  return item.rows.filter(r=>item.targets.includes(positionKey(r.asset))).map(positionLabel).join(' / ')
+}
+function skippedOrders(s){
+  const items=s.baskets.skipped.filter(r=>r.account===s.wallet?.account)
+  if(!items.length)return note(t('這個錢包沒有待重試的交易。','No skipped orders for this wallet.'))
+  return note(t('只顯示目前錢包在此裝置略過的項目。重試會重新查價，請先確認尚未在別處成交。',
+    'Skipped on this device for the connected wallet. Check for fills elsewhere before getting a new quote.'))+
+    items.map(row=>'<section class="basketPosition">'+
+      section(e(skippedLabel(row)),button('basketDeleteSaved:'+row.id,t('移除','Remove'),'textbtn'))+
+      note(row.name+' · '+strategies()[row.mode]+' · '+new Date(row.created).toLocaleString())+
+      (row.mode==='rebalance'?note(t('按目前持倉和原配置重算整組，交易方向與數量可能改變。',
+        'Recalculate the whole allocation using current holdings. Sides and amounts can change.')):
+        note(short(row.rows[0].asset.id)+' · '+t('滑價上限 ','Max slippage ')+(row.bps/100)+'%'))+
+      (row.locked?note(t('送出狀態待核對。請先查錢包紀錄，切勿重複下單。','Submission unresolved. Check wallet history. Do not resubmit.')):
+        button('basketRetrySaved:'+row.id,row.mode==='rebalance'?t('重新計算整組','Recalculate portfolio'):t('重新預覽這筆','Review this order'),'soft'))+
+      '</section>').join('')
+}
 function retryControls(s,simulation){
   const job=s.retry?.job
   if(!job)return note(simulation?
@@ -130,7 +151,7 @@ function routeChoices(b){
   if(b.routes.ready)return main('basketRetryRoutes',t('重新預覽整批交易','Review batch again'))+
     button('return',t('返回組合','Back to portfolio'),'soft')
   const {missing,selected,excluded}=b.routes
-  const {rows,mode}=b.draft
+  const {rows,mode}=b.routes.draft
   const labels=new Map(rows.map(row=>[positionKey(row.asset),positionLabel(row)]))
   const all=selected.size+excluded.size===rows.length
   const list=missing.map(({key,asset,stage,pair})=>{
@@ -140,7 +161,7 @@ function routeChoices(b){
       '<span class="skipMark" aria-hidden="true">'+(checked?'✓':'')+'</span>',
       'issuerPick routePick','','aria-pressed="'+checked+'"')
   }).join('')
-  return note(t('選取這次要略過的資產。未選取的項目會重新查價，原組合不變。','Select assets to skip this time. Unselected routes will be checked again. Your allocation stays unchanged.'))+
+  return note(t('略過的項目會存到「待重試」。其餘項目會重新查價，原組合不變。','Skipped items are saved for later. Unselected routes will be checked again. Your allocation stays unchanged.'))+
     (excluded.size?note(t('本次已略過 ','Already skipped ')+[...excluded].map(k=>labels.get(k)).join(' / ')):'')+
     '<div class="basketIssuers">'+list+'</div>'+
     note(mode==='rebalance'?t('略過的股票包含所有發行商，持倉不動。其餘項目按原比例重算，再核對新明細。','Skipped holdings stay untouched across all issuers. Review the remaining positions rebalanced in their original proportions.'):
@@ -197,7 +218,7 @@ function batchReview(s){
     if(next.unavailable&&!dca){
       const names=legs.filter(l=>!l.receipt&&!l.skipped&&positionKey(l.asset)===positionKey(next.asset)).map(l=>l.asset.symbol)
       action+=retryControls(s,true)+note(next.side==='sell'?t('略過後只用已確認的賣款買入，買入金額可能減少至零。','Only confirmed sales fund purchases. Skipping may reduce buys to zero.'):
-        t('略過後，這筆 USDC 會留在錢包。','Skipped USDC stays in the wallet.'))+
+        t('略過後會存到「待重試」，這筆 USDC 會留在錢包。','Saved for later. Skipped USDC stays in the wallet.'))+
         button('basketSkipLeg:'+next.asset.id,t('略過 ','Skip ')+e(names.join(' / '))+t(' 並繼續',' and continue'),'soft')
     }
   }
@@ -214,6 +235,10 @@ function batchReview(s){
 export function basketPanel(s){
   const {screen,baskets:b}=s
   switch(screen){
+    case 'basketSkipped':return skippedOrders(s)
+    case 'basketDeleteSaved':return note(skippedLabel(b.pending))+
+      note(t('只移除此裝置上的待重試紀錄，已送出的交易不受影響。','Only remove the saved entry. Submitted transactions are unaffected.'))+
+      main('basketEraseSaved:'+b.pending.id,t('確認移除','Remove entry'),'sell')
     case 'batch':return batchReview(s)
     case 'basketRoutes':return routeChoices(b)
     case 'basketLibrary':return library(s)

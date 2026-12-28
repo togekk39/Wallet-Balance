@@ -351,11 +351,11 @@ test('USDC to GEx output shortage tries one alternate, rejects worse minima and 
   const j=new Jupiter(api,{chain:SOL,account:owner,valid:noop,signTransaction:deny})
   alt={...quote,router:'metis',outAmount:'116',otherAmountThreshold:'115',requestId:'bad'}
   await assert.rejects(j.prepare(order,{}),e=>{
-    assert.match(e.message,/GEx 供應端.*最低收款低於原報價/)
+    assert.match(e.message,/JupiterZ 模擬失敗.*最低收款少 88.44%.*未簽署/)
     assert.doesNotMatch(e.message,/核對支付帳戶/)
     return e.routeFloor===995n&&e.missingQuote
   })
-  assert.deepEqual(requests,[null,'jupiterz'])
+  assert.deepEqual(requests,[null,'jupiterz',null])
   assert.equal(checks,1)
   alt={...quote,router:'metis',requestId:'fresh'}
   const plan=await j.prepare(order,{})
@@ -368,12 +368,59 @@ test('USDC to GEx output shortage tries one alternate, rejects worse minima and 
   failed=tokenPrograms[0]
   await assert.rejects(j.prepare(order,{}),/SPL Token.*餘額不足/)
   assert.deepEqual(requests,[null])
-  await assert.rejects(probeMarket(api,order,owner,996n),/最低收款低於原報價/)
+  await assert.rejects(probeMarket(api,order,owner,{routeFloor:996n}),/最低收款少/)
   assert.equal(checks,6)
   failed=tokenPrograms[1]
   alt=Object.assign(Error('limited'),{status:429,retryAfterMs:60000})
   await assert.rejects(j.prepare(order,{}),e=>
     e.simulationFailed&&e.routeFloor===995n&&e.status===429&&e.retryAfterMs===60000)
+})
+test('GEx requotes once at the same amount after a poor alternative, checking the new simulation before review',async()=>{
+  const ge={id:'XsfsBjSZoXXKJsxoSt8TyLYsjhBAKFaDPZTCQbFRirP',symbol:'GEx',d:8,tokenProgram:tokenPrograms[1]}
+  const order=ticket({chain:SOL,base:ge,quote:{...mints[1],tokenProgram:tokenPrograms[0]},side:'buy',mode:'market',amount:'19.2138',bps:50})
+  const {quote,simulation}=await rentFixture(false,order)
+  const primary={...quote,router:'jupiterz',outAmount:'5289085',otherAmountThreshold:'5289085'}
+  const poor={...quote,router:'metis',outAmount:'619693',otherAmountThreshold:'616595',requestId:'poor'}
+  let orders=[],checks=0,pass=false
+  const api=async(service,path,body)=>{
+    if(service==='jup'){
+      const q=new URLSearchParams(path.split('?')[1])
+      assert.equal(q.get('amount'),'19213800')
+      assert.equal(q.get('taker'),owner)
+      return orders.shift()
+    }
+    if(body.method==='getFeeForMessage')return {id:1,result:{value:5000}}
+    assert.equal(body.method,'simulateTransaction')
+    checks++
+    const result=simulation()
+    result.postTokenBalances[0].uiTokenAmount.amount=primary.outAmount
+    return {id:1,result:{value:pass&&!orders.length?result:{
+      err:{InstructionError:[3,{Custom:1}]},logs:['Program '+tokenPrograms[1]+' failed: custom program error: 0x1']}}}
+  }
+  const j=new Jupiter(api,{chain:SOL,account:owner,valid:noop,signTransaction:deny})
+  orders=[poor]
+  await assert.rejects(j.prepare(order,{rfqMinimum:5289085n}),/少 88.34%/)
+  assert.equal(checks,0)
+  const fresh={...primary,requestId:'fresh'}
+  orders=[primary,poor,fresh]
+  await assert.rejects(j.prepare(order,{}),/少 88.34%.*0.05289085 GEx → 0.00616595 GEx/)
+  assert.equal(checks,2)
+  orders=[primary,poor,fresh]
+  pass=true
+  const plan=await j.prepare(order,{})
+  assert.equal(plan.minimum,5289085n)
+  assert.equal(plan.walletRequested(),false)
+  assert.equal(checks,4)
+  orders=[primary,poor]
+  await assert.rejects(probeMarket(api,order,owner),/少 88.34%/)
+  assert.equal(checks,5)
+})
+test('a failed local dispatch lock prevents a signed order from being sent',async()=>{
+  const {prepare,calls}=await rentFixture()
+  const plan=await prepare()
+  await assert.rejects(plan.send(async()=>{throw Error('stale')}),/stale/)
+  assert(calls.includes('sign'))
+  assert(!calls.includes('execute'))
 })
 test('failed rent preview and failed final simulation stop before any signature or execution',async()=>{
   const {prepare,calls,simulation,setResult}=await rentFixture()

@@ -110,7 +110,7 @@ export class TradingDesk {
   endBatch(){
     this.retry.stop('silent')
     this.baskets.routes=null
-    if(this.batch?.legs.some(l=>l.receipt)||this.batch?.stopped)this.baskets.draft.amount=''
+    if(this.batch&&!this.batch.retryEntry&&(this.batch.legs.some(l=>l.receipt)||this.batch.stopped))this.baskets.draft.amount=''
     this.batch=null
   }
   lost(){
@@ -189,7 +189,7 @@ export class TradingDesk {
     }
     if(this.screen==='batch')this.endBatch()
     if(this.screen==='basketRoutes')this.baskets.routes=null
-    const previous={strategyPreview:'strategyEdit',basketImport:'basketPaste',basketReplace:'basketSave',basketDelete:'basketLibrary',basketPaste:'basketLibrary'}
+    const previous={basketDeleteSaved:'basketSkipped',strategyPreview:'strategyEdit',basketImport:'basketPaste',basketReplace:'basketSave',basketDelete:'basketLibrary',basketPaste:'basketLibrary'}
     this.screen=this.batch?'batch':previous[this.screen]||''
     this.error=this.notice=''
     this.cancelRow=this.editRow=this.edit=null
@@ -446,7 +446,12 @@ export class TradingDesk {
     const batch=this.batch
     if(plan.leg)check(batch&&nextLeg(batch)===plan.leg&&!plan.leg.receipt)
     let r
-    try{r=await plan.send()}
+    const saved=plan.leg&&batch.retryEntry
+    const beforeExecute=saved?async()=>{
+      check(this.batch===batch&&this.wallet===plan.wallet&&saved.account===plan.wallet.account)
+      await this.baskets.queue.change(saved,'lock')
+    }:undefined
+    try{r=await plan.send(beforeExecute)}
     catch(e){
       if(plan.leg&&e.unknown)batch.stopped=true
       if(plan.leg&&e.simulationFailed&&!plan.walletRequested()){
@@ -459,6 +464,7 @@ export class TradingDesk {
     // A confirmed deposit alone is not evidence of a scheduled DCA order.
     if(plan.leg&&batch.mode==='dca'&&!r.order&&!r.failed)r.unverified=true
     const receipt={...r,label:nameOf(r.chain)+' · '+plan.label,tradeAccount:plan.tradeAccount}
+    if(saved)receipt.saved=saved
     this.receipts.unshift(receipt)
     this.receipts.length=Math.min(this.receipts.length,25)
     this.updateReceipt(receipt)
@@ -467,11 +473,24 @@ export class TradingDesk {
       plan.leg.minimum=plan.minimum
       if(batch.mode==='dca')this.f.kind='dca'
       capPurchases(batch)
+      await this.settleSkipped(receipt)
       return
     }
     if(this.section==='ticket'&&this.sol&&this.f.mode!=='market')this.f.kind=this.f.mode
     this.f.amount=this.f.fundAmount=''
     this.screen='result'
+  }
+  async settleSkipped(r){
+    if(!r.saved||r.pending)return
+    const batch=this.batch
+    const complete=!r.failed&&(r.saved.mode==='invest'||batch?.retryEntry===r.saved&&!batch.omitted.length&&
+      batch.legs.every(l=>l.receipt&&!l.receipt.pending&&!l.receipt.failed&&!l.skipped))
+    try{
+      await this.baskets.queue.change(r.saved,complete?'confirmed':'unlock')
+      delete r.saved
+    }catch{
+      this.error=t('待重試清單未更新，請先核對錢包紀錄。','Could not update skipped orders. Check wallet history first.')
+    }
   }
   updateReceipt(r){
     r.status=receiptStatus(r)
@@ -636,6 +655,7 @@ export class TradingDesk {
         Object.assign(r,result)
         this.updateReceipt(r)
         if(this.batch)capPurchases(this.batch)
+        await this.settleSkipped(r)
       })
       case 'edit':{
         const row=this.editRow=this.history.orders[Number(v)]

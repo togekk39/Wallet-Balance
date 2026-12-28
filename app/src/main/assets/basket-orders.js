@@ -1,4 +1,4 @@
-import {SOL,t,mints,check,integer,ticket,units} from './trade-core.js'
+import {SOL,t,mints,check,integer,ticket,units,ceil} from './trade-core.js'
 import {mintInfo,solBalance,quoteSwap,triggerTerms} from './jupiter.js'
 import {weights,invest,rebalance,distribute} from './basket.js'
 import {positionAssets,positionKey} from './basket-assets.js'
@@ -108,8 +108,9 @@ export async function buildBatch(api,wallet,draft,progress=()=>{},excluded=new S
     progress(t('試算交易','Checking routes'),i+1,batch.legs.length,leg.asset.symbol)
     const x=ticket(order(leg,form))
     try{
-      const {out}=await quoteSwap(api,x)
+      const {r,out,min}=await quoteSwap(api,x)
       wallet.valid()
+      if(r.router==='jupiterz')leg.rfqMinimum=min
       leg.estimate=units(out,x.output.d)+' '+x.output.symbol
     }catch(e){quoteFailure(e,t('試算交易','Checking routes'),x)}
   }
@@ -126,11 +127,13 @@ function currentLeg(batch,wallet){
   check(Date.now()-batch.created<15*60000,t('批次預覽已過期，請核對已完成的交易後重新計算。','Batch preview expired. Check completed orders before recalculating.'))
   return leg
 }
-export function skipUnavailable(batch,wallet,id){
+export function skippable(batch,wallet,id){
   const leg=currentLeg(batch,wallet)
   check(batch.mode!=='dca'&&leg.unavailable&&leg.asset.id===id)
-  for(const item of batch.legs){
-    if(item.receipt||item.skipped||positionKey(item.asset)!==positionKey(leg.asset))continue
+  return batch.legs.filter(item=>!item.receipt&&!item.skipped&&positionKey(item.asset)===positionKey(leg.asset))
+}
+export function skipUnavailable(batch,wallet,id){
+  for(const item of skippable(batch,wallet,id)){
     item.skipped=true
     item.userSkipped=true
     if(batch.mode==='invest'){
@@ -154,7 +157,10 @@ export function capPurchases(batch){
   if(minimum<planned){
     const amounts=distribute(minimum,buys.map(l=>l.amount))
     buys.forEach((leg,i)=>{
-      if(leg.amount!==amounts[i])delete leg.estimate
+      if(leg.amount!==amounts[i]){
+        delete leg.estimate
+        if(leg.rfqMinimum)leg.rfqMinimum=ceil(leg.rfqMinimum*amounts[i],leg.amount)
+      }
       leg.amount=amounts[i]
       leg.skipped=!leg.amount
     })
@@ -174,5 +180,6 @@ export async function nextOrder(api,batch,wallet){
   }
   const form=order(leg,batch.form)
   if(leg.routeFloor)form.routeFloor=leg.routeFloor
+  if(leg.rfqMinimum)form.rfqMinimum=leg.rfqMinimum
   return form
 }

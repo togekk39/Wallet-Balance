@@ -2,7 +2,9 @@ import {appendAsset,basketAsset,hasMint,positionAssets,tokenCount,tracked} from 
 import {SOL,mints,t,units,check} from './trade-core.js'
 import {weights,distribute} from './basket.js'
 import {loadBaskets,saveBaskets,encodeBasket,decodeBasket} from './basket-store.js'
-import {buildBatch,strategies,skipUnavailable} from './basket-orders.js'
+import {call} from './bridge.js'
+import {SkippedOrders,skippedIntents} from './skipped-orders.js'
+import {buildBatch,strategies,skipUnavailable,skippable} from './basket-orders.js'
 import {refreshBasket} from './basket-view.js'
 
 const defaults=()=>({mode:'invest',amount:'',count:'4',interval:'10080',start:'',bps:'50'})
@@ -15,10 +17,12 @@ const copy=({name,rows})=>({name,rows:rows.map(row=>({
 export class BasketDesk {
   constructor(desk){
     this.desk=desk
+    this.queue=new SkippedOrders(call)
     this.reset()
   }
   reset(){
     this.saved=[]
+    this.skipped=[]
     this.paste=this.shared=this.saveName=''
     this.pending=null
     const first=this.desk.getPortfolios()[0]
@@ -70,29 +74,40 @@ export class BasketDesk {
     appendAsset(rows,basketAsset(asset,local?.instrument),rows.length?'':'100')
     this.desk.screen=''
   }
-  preview(excluded=new Set()){
-    const s=this.desk,f=this.draft,wallet=s.wallet
-    return s.run(t('正在核對組合報價…','Checking portfolio quotes…'),async()=>{
-      let batch
-      try{
-        batch=await buildBatch(s.api,wallet,{...f,...copy(f)},(label,i,n,symbol)=>{
-          const el=document.querySelector('.deskWait')
-          if(el)el.textContent=label+' '+i+' / '+n+' · '+symbol
-        },excluded)
-      }catch(e){
-        if(!e.missingRoutes)throw e
-        wallet.valid()
-        check(wallet===s.wallet)
-        this.routes={wallet,excluded,missing:e.missingRoutes,selected:new Set(e.missingRoutes.map(m=>m.key))}
-        s.screen='basketRoutes'
-        return
-      }
+  async saveSkipped(wallet,draft,items){
+    const s=this.desk
+    wallet.valid()
+    await this.queue.save(skippedIntents(wallet,draft,items))
+    wallet.valid()
+    check(wallet===s.wallet)
+    s.notice=t('已存到「待重試」，下次可重新核對。','Saved to Skipped orders for later review.')
+  }
+  async calculate(excluded=new Set(),f=this.draft,entry){
+    const s=this.desk,wallet=s.wallet
+    wallet.valid()
+    if(entry)check(entry.account===wallet.account&&!entry.locked)
+    let batch
+    try{
+      batch=await buildBatch(s.api,wallet,{...f,...copy(f)},(label,i,n,symbol)=>{
+        const el=document.querySelector('.deskWait')
+        if(el)el.textContent=label+' '+i+' / '+n+' · '+symbol
+      },excluded)
+    }catch(e){
+      if(!e.missingRoutes)throw e
       wallet.valid()
       check(wallet===s.wallet)
-      this.routes=null
-      s.batch=batch
-      s.screen='batch'
-    })
+      this.routes={wallet,excluded,draft:f,entry,missing:e.missingRoutes,selected:new Set(e.missingRoutes.map(m=>m.key))}
+      s.screen='basketRoutes'
+      return
+    }
+    wallet.valid()
+    check(wallet===s.wallet)
+    this.routes=null
+    batch.source=f
+    batch.retryEntry=entry
+    if(entry?.minimum)batch.legs[0].routeFloor=BigInt(entry.minimum)
+    s.batch=batch
+    s.screen='batch'
   }
   async action(k,v){
     const s=this.desk,f=this.draft,{rows}=f
@@ -162,29 +177,69 @@ export class BasketDesk {
       case 'basketPaste':this.paste='';s.screen='basketPaste';break
       case 'basketRead':this.pending=decodeBasket(this.paste);s.screen='basketImport';break
       case 'basketImport':this.use(this.pending);break
+      case 'basketSkipped':case 'basketRetrySaved':case 'basketDeleteSaved':case 'basketEraseSaved':{
+        const wallet=s.wallet
+        if(!wallet)return s.run(working,()=>s.connect(SOL))
+        if(s.batch||this.routes)return
+        wallet.valid()
+        const item=this.skipped.find(row=>row.account===wallet.account&&row.id===v)
+        if(k==='basketDeleteSaved'){
+          check(s.screen==='basketSkipped'&&item)
+          this.pending=item
+          s.screen='basketDeleteSaved'
+          break
+        }
+        return s.run(working,async()=>{
+          if(k==='basketEraseSaved'){
+            check(s.screen==='basketDeleteSaved'&&item&&item===this.pending)
+            await this.queue.change(item,'remove')
+            this.pending=null
+          }
+          const list=await this.queue.list(wallet.account)
+          wallet.valid()
+          check(wallet===s.wallet)
+          this.skipped=list
+          if(k==='basketRetrySaved'){
+            check(s.screen==='basketSkipped'&&item&&!item.locked)
+            const entry=list.find(r=>r.id===v)
+            check(entry&&JSON.stringify(entry)===JSON.stringify(item),t('清單已變更，請重新核對。','List changed. Review again.'))
+            return this.calculate(new Set(),entry,entry)
+          }
+          s.screen='basketSkipped'
+        })
+      }
       case 'basketPreview':
         if(s.screen||s.batch)return
         weights(rows)
         if(!s.wallet)return s.run(working,()=>s.connect(SOL))
-        return this.preview()
+        return s.run(t('正在核對組合報價…','Checking portfolio quotes…'),()=>this.calculate())
       case 'basketToggleSkip':case 'basketSkipRoutes':case 'basketRetryRoutes':{
         if(s.screen!=='basketRoutes'||!this.routes||s.batch)return
-        const {wallet,excluded,missing,selected}=this.routes
+        const {wallet,excluded,missing,selected,draft,entry}=this.routes
         check(wallet===s.wallet)
         wallet.valid()
         if(k==='basketRetryRoutes'){
           this.routes.ready=false
-          return this.preview(excluded)
+          return s.run(working,()=>this.calculate(excluded,draft,entry))
         }
         if(k==='basketSkipRoutes'){
           check(selected.size>0)
-          if(selected.size+excluded.size===rows.length){
-            this.routes=null
-            s.screen=''
-            s.notice=t('已全部略過，沒有送出交易。','All skipped. No trades submitted.')
-            break
-          }
-          return this.preview(new Set([...excluded,...selected]))
+          return s.run(working,async()=>{
+            const items=missing.filter(m=>selected.has(m.key)).map(m=>({
+              asset:m.asset,side:m.order.buy?'buy':'sell',amount:m.order.amount
+            }))
+            if(entry?.mode!=='invest')await this.saveSkipped(wallet,draft,items)
+            if(selected.size+excluded.size===draft.rows.length){
+              this.routes=null
+              s.screen=''
+              s.notice=t('已全部略過並存到「待重試」，沒有送出交易。','All skipped and saved. No trades submitted.')
+              return
+            }
+            const updated=entry&&(await this.queue.list(wallet.account)).find(row=>row.id===entry.id)
+            wallet.valid()
+            check(s.wallet===wallet&&(!entry||updated))
+            return this.calculate(new Set([...excluded,...selected]),draft,updated)
+          })
         }
         const item=missing.find(m=>m.asset.id===v)
         check(item)
@@ -194,8 +249,19 @@ export class BasketDesk {
       }
       case 'basketSkipLeg':
         if(s.screen!=='batch'||!s.batch||s.plan)return
-        skipUnavailable(s.batch,s.wallet,v)
-        break
+        return s.run(working,async()=>{
+          const {batch,wallet}=s
+          const items=skippable(batch,wallet,v)
+          await this.saveSkipped(wallet,batch.source,items)
+          if(batch.retryEntry){
+            const latest=await this.queue.list(wallet.account)
+            const entry=latest.find(row=>row.id===batch.retryEntry.id)
+            check(entry&&!entry.locked)
+            batch.retryEntry=entry
+          }
+          check(batch===s.batch&&wallet===s.wallet)
+          skipUnavailable(batch,wallet,v)
+        })
       case 'basketNext':
         if(s.screen!=='batch')return
         return s.run(working,()=>s.prepareLeg())
