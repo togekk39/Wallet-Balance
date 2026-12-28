@@ -49,7 +49,7 @@
 2. [MobileWallet](../app/src/main/java/app/luma/wallet/MobileWallet.java) 以本機連線請求授權，核對帳戶與交易版本。授權資料只用在本次連線。重新授權時若帳戶或錢包不同，必須重新連線並預覽。
 3. [錢包介面](../app/src/main/assets/wallet-session.js)每次只要求簽署一筆交易或一則訊息。[Jupiter 模組](../app/src/main/assets/jupiter.js)在送出前核對回傳訊息與 Ed25519 簽章。拒簽、失效或逾時會中止當前操作。先前已送出的交易不會撤回。
 4. Salmon 也會用 [Digital Asset Links](https://github.com/Salmon-HQ/salmon-wallet-frontend/blob/ce8a031f5f5d931d2dac36c2d680eb3bfc050b45/apps/mobile/src/mwa/MwaRequest.tsx#L220-L277) 檢查發出連線的應用程式。Luma 宣告的來源是 `https://togekk39.github.io`。若顯示「Unverified app claiming to be」，表示 Salmon 未能驗證請求方身分。請核對 Luma 的安裝來源及剛才發起的操作。來源、網路、地址、費用或權限有疑問時請拒絕。
-5. [JupiterZ 固定價手動核對](trading.md#jupiterz-有固定報價模擬卻失敗)只適用於能核實報價商股票代幣餘額不足的直接交易。重新取得報價和確認風險都不會叫出錢包。只有再按「仍要請求錢包簽署」並通過最後核對，才會發出本筆請求。錢包仍可能拒絕簽署，交易也可能失敗。
+5. [JupiterZ 固定價手動核對](trading.md#jupiterz-有固定報價模擬卻失敗)只適用於能核實報價商股票代幣餘額不足的直接交易。保留原報價或確認風險都不會叫出錢包。只有再按「以本筆固定價請求錢包簽署」並通過最後核對，才會發出本筆請求。錢包仍可能拒絕簽署，交易也可能失敗。
 
 ## 實機驗收步驟
 

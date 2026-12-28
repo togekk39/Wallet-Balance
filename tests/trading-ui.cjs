@@ -145,6 +145,12 @@ osmosis:
         if(retryingSaved)assert.equal(JSON.parse(skippedStore).entries[0].locked,true)
         assert.notEqual(b.signedTransaction,swap.transaction)
         assert.equal(b.requestId,swap.requestId)
+        if(rfq){
+          const signed=getTransactionDecoder().decode(base64.decode(b.signedTransaction))
+          assert.deepEqual(signed.messageBytes,getTransactionDecoder().decode(base64.decode(swap.transaction)).messageBytes)
+          assert(ed25519.verify(signed.signatures[owner],signed.messageBytes,publicKey))
+          assert.equal(signed.signatures[rfq.maker],null)
+        }
         broadcasts++
         if(failSwap)return {status:'Failed',signature:'failed-transaction'}
         if(swap.outputMint!==nvda.id){
@@ -298,7 +304,10 @@ osmosis:
         }
         assert.equal(method,'transaction')
         assert(data===swap?.transaction||data===depositTx)
-        bytes.set(ed25519.sign(getTransactionDecoder().decode(bytes).messageBytes,secret),1)
+        const tx=getTransactionDecoder().decode(bytes)
+        const slot=Object.keys(tx.signatures).indexOf(owner)
+        assert(slot>=0)
+        bytes.set(ed25519.sign(tx.messageBytes,secret),1+64*slot)
         return JSON.stringify({...grant,transaction:base64.encode(bytes)})
       }
       if(op==='mwaClear'){clears++;pending?.();pending=null;return ''}
@@ -532,23 +541,29 @@ osmosis:
     assert.deepEqual(signatures,[])
     reviewMinimum=null
     await slippage.selectOption('200')
-    // First failure offers only a reprice. Confirming risk is separate
-    // from signing and is discarded when leaving this exact review.
+    // A verified failure keeps the original wallet order without repricing.
+    // An explicit refresh discards the price and the previous consent.
     const {rfqFixture}=await import('./rfq-fixture.mjs')
     rfq=await rfqFixture({stock:nvda,inAmount:'150000000',outAmount:'125000000',sponsored:true})
     for(const leave of [true,false]){
+      const before=calls.filter(path=>path.startsWith('/swap/v2/order?')).length
       await click('preview')
-      await desk('rfqReview').waitFor()
-      assert.equal(await desk('sign').count(),0)
-      await click('rfqReview')
       await desk('rfqAccept').waitFor()
-      assert.match(await p.innerText('.deskError'),/單筆模擬失敗.*仍可能交易失敗/)
+      assert.equal(calls.filter(path=>path.startsWith('/swap/v2/order?')).length,before+1)
+      assert.match(await p.innerText('.deskError'),/單筆模擬失敗.*保留本筆 JupiterZ 固定價.*仍可能交易失敗/)
       assert((await p.innerText('.desk')).includes(rfq.receiver))
       assert.equal(await desk('sign').isDisabled(),true)
       await click('rfqAccept')
       assert.equal(await desk('sign').isEnabled(),true)
       assert.deepEqual(signatures,[])
-      if(leave)await click('return')
+      if(leave){
+        const previous=swap.requestId
+        await click('rfqRefresh')
+        await p.locator('.desk:not([inert]) [data-desk=rfqAccept]').waitFor()
+        assert.notEqual(swap.requestId,previous)
+        assert.equal(await desk('sign').isDisabled(),true)
+        await click('return')
+      }
     }
     simulationError=rfq.simulation()
     simulationError.innerInstructions.at(-1).instructions[1].parsed.info.destination=owner
@@ -564,8 +579,17 @@ osmosis:
     assert.equal(broadcasts,0)
     extraApproval=false
     assert.equal(syncs.length,0)
-    await click('preview');await click('sign')
+    rfq=await rfqFixture({stock:nvda,inAmount:'150000000',outAmount:'125000000',sponsored:true})
+    const original=rfqSerial+1
+    await click('preview')
+    await click('rfqAccept')
+    assert.deepEqual(signatures,[])
+    await click('sign')
     await p.getByText('test-transaction').waitFor()
+    assert.equal(swap.requestId,'order-'+original)
+    assert.deepEqual(signatures,['transaction'])
+    rfq=null
+    console.log('PASS: original JupiterZ message and request ID through simulated wallet and execute, without a second quote')
     assert.equal(broadcasts,1)
     await p.locator('#syncDock:visible').waitFor()
     assert.equal(syncs.length,1)
@@ -859,10 +883,12 @@ osmosis:
     await desk('basketNext').waitFor()
     rfq=await rfqFixture({stock:nvda,inAmount:'150000000',outAmount:'125000000'})
     await click('basketNext')
-    await desk('rfqReview').waitFor()
+    await desk('rfqAccept').waitFor()
+    assert.equal(await desk('basketRetryStart').count(),1)
+    await click('return')
     assert.equal(await desk('basketSkipLeg:'+nvda.id).count(),1)
     assert.equal(await desk('basketRetryStart').count(),1)
-    await click('rfqReview')
+    await click('basketNext')
     await desk('rfqAccept').waitFor()
     assert.equal(await desk('sign').isDisabled(),true)
     await click('basketPickSkip')

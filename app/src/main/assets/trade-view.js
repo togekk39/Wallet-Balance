@@ -269,8 +269,8 @@ function panel(s){
     main('initCancel',t('開始撤單','Start cancellation'),'sell')
   if(screen==='review')return `<div class="deskReview">${e(plan.label)}</div><div id="deskExpiry"></div>`+
     (plan.rfqReceiver?'<div class="deskError" role="alert">'+t(
-      '單筆模擬失敗。報價商帳戶的股票代幣不足，可能到結算時才補足。固定價只適用於成交時，簽署後仍可能交易失敗。',
-      'Simulation failed. The maker lacks stock tokens and may supply them at settlement. The price is fixed only if filled. The trade can still fail after signing.')+'</div>'+
+      '單筆模擬失敗。報價商的股票代幣不足，可能到結算時才補足。已保留本筆 JupiterZ 固定價，簽署後仍可能交易失敗。',
+      'Simulation failed. The maker lacks stock tokens and may supply them at settlement. The same JupiterZ price applies if filled. The trade can still fail after signing.')+'</div>'+
       idCard(t('你的收款代幣帳戶','Your receiving token account'),plan.rfqReceiver):'')+
     facts(plan.lines)+idCard(t('簽署帳戶','Signing account')+' · '+name(plan.wallet.chain),plan.wallet.account)+
     plan.ids.map(([label,id])=>idCard(label,id)).join('')+
@@ -281,7 +281,9 @@ function panel(s){
     (plan.rfqReceiver?
       button('rfqAccept',(plan.rfqAccepted?'✓ ':'')+t('我了解本筆模擬失敗，仍願承擔風險','I accept the risk of this failed simulation'),
         'soft','','aria-pressed="'+!!plan.rfqAccepted+'"')+
-      button('sign',icon('lock',17)+t('仍要請求錢包簽署','Request wallet signature anyway'),'primary '+plan.side,'',plan.rfqAccepted?'':'disabled'):
+      button('sign',icon('lock',17)+t('以本筆固定價請求錢包簽署','Request signature at this fixed price'),'primary '+plan.side,'',plan.rfqAccepted?'':'disabled')+
+      button('rfqRefresh',t('放棄本筆，重新取得 JupiterZ 固定價','Discard and refresh JupiterZ price'),'soft')+
+      (plan.leg?button('basketRetryStart',t('在背景繼續重試','Keep retrying in background'),'soft'):''):
       main('sign',icon('lock',17)+t('確認並請求簽署','Confirm and request signature'),plan.side)))+
     (plan.leg&&s.batch?.mode!=='dca'?button('basketPickSkip',t('略過這檔或選擇多檔','Skip this or select several'),'soft'):'')
   if(screen==='result'){
@@ -314,10 +316,6 @@ export function tradeView(s){
   const contentView=()=>s.section==='strategy'?strategyView(s):s.section==='basket'?basketForm(s):s.section==='ticket'?orderForm(s):s.section==='orders'?orderList(s):funding(s)
   const message=s.error?`<div class="deskError" role="alert">${e(s.error)}</div>`:
     s.notice?`<div class="deskNotice" role="status">${e(s.notice)}</div>`:''
-  const offer=s.error&&s.rfqOffer&&s.wallet&&s.sol&&(screen==='batch'||!screen&&s.section==='ticket')?
-    '<div data-rfq-offer>'+note(t('已核對到報價商轉出時缺幣。可另取固定價核對，這一步不會簽署。',
-      'The maker lacked tokens during transfer. Request a fresh fixed quote for review. This step does not sign.'))+
-      button('rfqReview',t('重新取得 JupiterZ 固定價並核對','Review a fresh JupiterZ fixed price'),'soft')+'</div>':''
   if(['walletInfo','connect','pair','probeResult'].includes(screen)){
     const content=panel(s)
     return `<section class="desk"><div inert aria-hidden="true">${chainTabs(s)}${bar('section',pages,s.section,'deskSections')}${contentView()}</div>
@@ -332,7 +330,7 @@ export function tradeView(s){
     button(s.wallet?'accounts':'connect',icon('wallet',17)+(s.wallet?e(short(s.wallet.account)):connectLabel()),'pill')+
     button('settings',icon('sliders',20),'iconbtn',titles.settings)}</header>
     ${task?'<div class="deskWait" role="status">'+e(task)+'</div>':''}
-    ${message}${offer}
+    ${message}
     ${screen?panel(s):chainTabs(s)+bar('section',pages,s.section,'deskSections')+contentView()}
     ${!screen&&s.sessions.size&&!s.wallet?button('accounts',titles.accounts,'soft'):''}</section>`
 }

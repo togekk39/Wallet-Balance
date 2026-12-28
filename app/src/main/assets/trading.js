@@ -60,10 +60,6 @@ export class TradingDesk {
     document.addEventListener('input',event=>{
       const node=event.target,k=node.dataset.field
       if(!k||!active()||this.task)return
-      if(this.rfqOffer){
-        this.rfqOffer=null
-        query('[data-rfq-offer]')?.remove()
-      }
       if(k.startsWith('strategy.'))return this.strategies.input(k.slice(9),node.value)
       if(k.startsWith('basket')||k.startsWith('weight:'))return this.baskets.input(k,node.value)
       if(k==='search'){
@@ -89,7 +85,6 @@ export class TradingDesk {
     document.addEventListener('change',event=>{
       const k=event.target.dataset.choice
       if(k&&active()&&!this.task){
-        this.rfqOffer=null
         if(k.startsWith('strategy.'))return this.strategies.input(k.slice(9),event.target.value,true)
         if(k==='basketBps')return this.baskets.input(k,event.target.value)
         this.f[k]=event.target.value
@@ -110,7 +105,7 @@ export class TradingDesk {
   clear(){
     this.endBatch()
     this.probeAccount=null
-    this.balance=this.history=this.quote=this.plan=this.rfqOffer=null
+    this.balance=this.history=this.quote=this.plan=null
     this.notice=''
     this.screen=this.error=''
     this.cancelRow=this.editRow=this.edit=null
@@ -176,7 +171,8 @@ export class TradingDesk {
     if(!remaining||this.screen!=='review'||!this.plan)return
     const seconds=Math.ceil((this.plan.till-Date.now())/1000)
     if(seconds<=0){
-      remaining.textContent=t('已過期，請返回重新預覽。','Expired. Go back to review again.')
+      remaining.textContent=this.plan.rfqRefresh?t('固定價已過期，請重新取價。','Fixed price expired. Request a new quote.'):
+        t('已過期，請返回重新預覽。','Expired. Go back to review again.')
       query('[data-desk="sign"]').disabled=true
       return
     }
@@ -202,7 +198,7 @@ export class TradingDesk {
     this.screen=this.batch?'batch':previous[this.screen]||''
     this.error=this.notice=''
     this.cancelRow=this.editRow=this.edit=null
-    this.resume=this.plan=this.rfqOffer=null
+    this.resume=this.plan=null
     this.paint(true)
     return true
   }
@@ -337,15 +333,11 @@ export class TradingDesk {
   async run(title,fn){
     if(this.task)return
     this.task=title
-    this.rfqOffer=null
     this.error=''
     this.paint()
     query('.deskWait')?.scrollIntoView({block:'nearest'})
     try{await fn()}
-    catch(e){
-      this.error=errorText(e)
-      if(e.rfqOffer&&this.wallet)this.rfqOffer=e.rfqOffer
-    }
+    catch(e){this.error=errorText(e)}
     finally{this.task='';this.paint(true)}
   }
   auth(continuation){
@@ -375,7 +367,8 @@ export class TradingDesk {
     }
     if(this.screen!=='review')return
     this.plan.leg=leg
-    if(this.plan.referenceMinimum>this.plan.minimum)leg.routeFloor=this.plan.referenceMinimum
+    if(this.plan.rfqReceiver)leg.unavailable=true
+    if(this.plan.rfqReceiver||this.plan.referenceMinimum>this.plan.minimum)leg.routeFloor=this.plan.referenceMinimum
     this.plan.label=strategies()[batch.mode]+' · '+(batch.legs.indexOf(leg)+1)+'/'+batch.legs.length+' · '+this.plan.label
     this.plan.lines.unshift([t('投資組合','Portfolio'),batch.name])
   }
@@ -478,6 +471,12 @@ export class TradingDesk {
         plan.leg.unavailable=true
         if(e.outputShortage)plan.leg.routeFloor=plan.referenceMinimum
       }
+      if(e.rfqReview&&!plan.walletRequested()&&this.wallet===plan.wallet&&this.batch===batch&&
+        (!plan.leg||nextLeg(batch)===plan.leg&&!batch.stopped&&!plan.leg.receipt)){
+        this.plan={...plan,...e.rfqReview,rfqAccepted:false}
+        this.screen='review'
+        return
+      }
       throw e
     }
     if(this.sessions.get(plan.wallet.chain)!==plan.wallet)return
@@ -522,18 +521,15 @@ export class TradingDesk {
     if(this.task||this.wallets.pending&&id!=='return')return
     if(id==='basketRetryStop')return this.retry.stop()
     if(this.retry.job&&id!=='return')return
-    const offer=this.rfqOffer
-    this.rfqOffer=null
     this.error=this.notice=''
     const colon=id.indexOf(':'),k=colon<0?id:id.slice(0,colon),v=colon<0?'':id.slice(colon+1)
     const f=this.f,working=t('正在核對資料…','Verifying details…')
-    if(id==='rfqReview'){
-      if(!offer||!this.sol||!this.active()||document.hidden)return
-      if(this.section==='basket'&&this.screen==='batch'&&this.batch&&nextLeg(this.batch)?.unavailable)
-        return this.run(working,()=>this.prepareLeg(offer))
-      if(this.section==='ticket'&&!this.screen&&f.mode==='market')
-        return this.run(working,()=>this.prepareOrder(f,undefined,offer))
-      return
+    if(id==='rfqRefresh'){
+      const plan=this.plan
+      if(this.screen!=='review'||!plan?.rfqRefresh||this.wallet!==plan.wallet||!this.active()||document.hidden)return
+      if(plan.leg&&(!this.batch||nextLeg(this.batch)!==plan.leg||this.batch.stopped||plan.leg.receipt))return
+      this.back()
+      return this.run(working,()=>plan.leg?this.prepareLeg(plan.rfqRefresh):this.prepareOrder(f,undefined,plan.rfqRefresh))
     }
     if(id==='rfqAccept'){
       if(this.screen!=='review'||!this.plan?.rfqReceiver||this.plan.wallet!==this.wallet||
@@ -542,6 +538,7 @@ export class TradingDesk {
       return this.paint()
     }
     if(id==='basketRetryStart'){
+      if(this.screen==='review'&&this.plan?.rfqReceiver&&this.plan.leg)this.back()
       try{await this.retry.start()}
       catch(e){this.error=errorText(e);this.paint(true)}
       return

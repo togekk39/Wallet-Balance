@@ -58,19 +58,12 @@ async function setup(opts){
     return order
   }
   const j=new Jupiter(api,wallet)
-  const offer=async()=>{
-    let failure
-    await assert.rejects(j.prepare(x,{}),e=>{failure=e;return e.belowMinimum&&!!e.rfqOffer})
-    assert.equal(failure.routeFloor,floor)
-    assert.match(failure.message,/88.38%/)
-    assert.deepEqual(Object.keys(failure.rfqOffer),[])
-    return failure.rfqOffer
-  }
-  const review=async()=>j.prepare(x,{routeFloor:floor},undefined,await offer())
+  const review=()=>j.prepare(x,{})
+  const offer=async()=>(await review()).rfqRefresh
   return {f,x,wallet,api,j,calls,hooks,offer,review}
 }
 
-test('USDC → GEx requires a new fixed order, manual consent and a final maker proof for this exact message',async()=>{
+test('USDC → GEx keeps the first fixed order with manual consent and a final maker proof for the same bytes',async()=>{
   for(const opts of [{},{sponsored:true},{existing:true}]){
     const {f,review,calls}=await setup(opts)
     const plan=await review()
@@ -78,29 +71,93 @@ test('USDC → GEx requires a new fixed order, manual consent and a final maker 
     assert.equal(plan.minimum,floor)
     assert.equal(new Map(plan.lines).get('JupiterZ 固定收款（鏈上）'),'0.05307875 GEx')
     assert.equal(new Map(plan.lines).get('帳戶租金上限'),opts.sponsored||opts.existing?undefined:'0.000790525 SOL')
-    assert.deepEqual(calls,{orders:[null,'jupiterz','metis,dflow,okx'],simulations:2,mints:2,wallet:0,executes:0})
+    assert.deepEqual(calls,{orders:[null],simulations:1,mints:1,wallet:0,executes:0})
     assert.equal(plan.walletRequested(),false)
     const result=await plan.send(undefined,()=>true)
     assert.equal(result.id,'offline-fill')
     assert.equal(plan.walletRequested(),true)
     await assert.rejects(plan.send(undefined,()=>true))
-    assert.deepEqual([calls.simulations,calls.mints,calls.wallet,calls.executes],[3,3,1,1])
+    assert.deepEqual(calls,{orders:[null],simulations:2,mints:2,wallet:1,executes:1})
   }
+})
+
+test('late maker failure returns to risk review without replacing the message or extending the deadline',async()=>{
+  const {hooks,review,calls,f}=await setup({existing:true})
+  hooks.sim=s=>{
+    s.err=null
+    s.logs=[]
+    s.preTokenBalances[2].uiTokenAmount.amount=String(floor+1n)
+    s.postTokenBalances[0].uiTokenAmount.amount='0'
+    s.postTokenBalances[1].uiTokenAmount.amount='19223800'
+    s.postTokenBalances[3].uiTokenAmount.amount=String(floor+200n)
+  }
+  const first=await review()
+  assert.equal(first.rfqReceiver,undefined)
+  delete hooks.sim
+  let manual
+  await assert.rejects(first.send(undefined,()=>true),error=>{
+    manual=error.rfqReview
+    return error.simulationFailed&&!!manual
+  })
+  assert.equal(first.walletRequested(),false)
+  assert.equal(manual.rfqReceiver,f.receiver)
+  assert.equal(manual.till,first.till)
+  assert.equal(calls.wallet,0)
+  await assert.rejects(first.send(undefined,()=>true))
+  await manual.send(undefined,()=>true)
+  assert.deepEqual(calls,{orders:[null],simulations:3,mints:2,wallet:1,executes:1})
+})
+
+test('only one of signing and requesting a fresh price may consume the original fixed order',async()=>{
+  const {j,x,review,calls}=await setup()
+  const original=await review()
+  const refresh=await j.prepare(x,{},undefined,original.rfqRefresh)
+  await assert.rejects(original.send(undefined,()=>true))
+  assert.equal(calls.wallet,0)
+  await refresh.send(undefined,()=>true)
+  await assert.rejects(j.prepare(x,{},undefined,refresh.rfqRefresh))
+  assert.deepEqual(calls.orders,[null,'metis,dflow,okx'])
+  assert.equal(calls.executes,1)
+})
+
+test('expiry and changes to the original order or account never request a signature or auto-refresh',async()=>{
+  for(const change of [
+    (r,w)=>w.account=r.maker,r=>r.quoteId='changed',r=>r.transaction='other',
+    r=>r.requestId='other',r=>r.outAmount='5201718',r=>r.expireAt='1000000000'
+  ]){
+    const {hooks,review,wallet,calls}=await setup()
+    let quote
+    hooks.quote=r=>{quote=r}
+    const plan=await review()
+    change(quote,wallet)
+    await assert.rejects(plan.send(undefined,()=>true))
+    assert.deepEqual(calls.orders,[null])
+    assert.equal(calls.wallet,0)
+  }
+  const {review,calls}=await setup()
+  const plan=await review()
+  const now=Date.now
+  try{
+    Date.now=()=>plan.till
+    await assert.rejects(plan.send(undefined,()=>true),/過期/)
+  }finally{Date.now=now}
+  assert.equal(calls.wallet,0)
+  assert.deepEqual(calls.orders,[null])
 })
 
 test('background and generic Token-2022 failures never create an exception',async()=>{
   const {api,x,f,calls,j,hooks}=await setup()
-  await assert.rejects(probeMarket(api,x,f.owner),e=>e.simulationFailed&&!e.rfqOffer)
+  await assert.rejects(probeMarket(api,x,f.owner),e=>e.simulationFailed&&!e.rfqReview)
   assert.equal(calls.mints,0)
   hooks.sim=sim=>{sim.innerInstructions=[]}
-  await assert.rejects(j.prepare(x,{rfqOffer:true,manualRfq:true}),e=>e.belowMinimum&&!e.rfqOffer)
+  await assert.rejects(j.prepare(x,{rfqOffer:true,manualRfq:true}),e=>e.belowMinimum&&!e.rfqReview)
   hooks.sim=sim=>{sim.err={InstructionError:[3,{Custom:3012}]}}
-  await assert.rejects(j.prepare(x,{}),e=>e.simulationFailed&&!e.rfqOffer)
+  await assert.rejects(j.prepare(x,{}),e=>e.simulationFailed&&!e.rfqReview)
   await assert.rejects(j.prepare(x,{},undefined,{}))
   assert.equal(calls.wallet,0)
 })
 
-test('a review request is single-use and bound to this wallet session, amount and slippage',async()=>{
+test('an explicit refresh is single-use and bound to this wallet session, amount and slippage',async()=>{
   const {j,api,x,wallet,calls,offer}=await setup()
   const token=await offer()
   await assert.rejects(new Jupiter(api,{...wallet}).prepare(x,{},undefined,token))
@@ -144,8 +201,8 @@ test('manual reprice rejects excessive losses, non-fixed, expired, replayed or u
     const {j,x,calls,hooks,offer}=await setup()
     const token=await offer()
     hooks.quote=r=>Object.assign(r,patch)
-    await assert.rejects(j.prepare(x,form,undefined,token),e=>!e.rfqOffer)
-    assert.deepEqual(calls.orders,[null,'jupiterz','metis,dflow,okx'])
+    await assert.rejects(j.prepare(x,form,undefined,token),e=>!e.rfqReview)
+    assert.deepEqual(calls.orders,[null,'metis,dflow,okx'])
     assert.equal(calls.wallet,0)
   }
   const {j,x,hooks,offer,f}=await setup()
