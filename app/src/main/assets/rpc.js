@@ -24,7 +24,7 @@ const parsed = { encoding: 'jsonParsed', ...finalized };
 // Both sync and manual review read finalized token balances, not instructions.
 const transactionOptions = { ...parsed, maxSupportedTransactionVersion: 1 };
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
-const solSignature = s => typeof s === 'string' && /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(s);
+export const solSignature = s => typeof s === 'string' && /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(s);
 const isEvm = chain => chain === 'ethereum' || chain === 'arbitrum';
 
 function check(ok, message = '節點回傳資料不完整') {
@@ -219,14 +219,21 @@ export async function readBalances(config, chain, request, options = {}) {
   return readOther(config, chain, url, owners, request, tracked);
 }
 
-// Explicit single-signature review bypasses the incremental cache without
-// moving a cursor. The result stays separate until the user accepts the diff.
-export async function reviewTransaction(config, request, rows, review) {
-  const {signature, mint} = review;
-  const owners = new Set(addresses(config,'solana'));
-  const local = rows.filter(row => row.signature === signature && owners.has(row.owner));
-  check(solSignature(signature) && solKey(mint) && local.some(row => row.deltas[mint]),
-    '找不到指定的本機交易');
+// Only accept complete public mainnet links. Never navigate to a pasted
+// URL, send a query string, or treat a bare key as a transaction ID.
+export function solscanSignatures(text) {
+  const values = text.trim() ? text.trim().split(/\s+/) : [];
+  if (values.length > 10) return null;
+  const keys = new Set();
+  for (const value of values) {
+    const match = /^https:\/\/solscan\.io\/tx\/([^/?#]+)\/?(?:\?cluster=mainnet(?:-beta)?)?$/.exec(value);
+    if (!match || !solSignature(match[1])) return null;
+    keys.add(match[1]);
+  }
+  return [...keys];
+}
+
+async function finalizedTrade(config, request, signature, local) {
   const read = rpcAt(endpoints(config).solana, request);
   let tx;
   try {
@@ -238,6 +245,33 @@ export async function reviewTransaction(config, request, rows, review) {
   if (tx == null) return null;
   check(tx.transaction?.signatures?.[0] === signature && Number.isSafeInteger(tx.slot) &&
     tx.slot >= 0 && local.every(row=>row.slot==null || row.slot===tx.slot),'交易簽章或區塊不符');
+  return tx;
+}
+
+export async function missingTrade(config, request, rows, signature) {
+  check(solSignature(signature), '交易簽章或區塊不符');
+  const owners = new Set(addresses(config,'solana'));
+  const local = rows.filter(row=>row.signature===signature && owners.has(row.owner));
+  const tx = await finalizedTrade(config,request,signature,local);
+  if (!tx?.meta || tx.meta.err === undefined || !tx.blockTime) return {status:'missing'};
+  if (tx.meta.err !== null) return {status:'failed'};
+  const verified = solanaRows(tx,owners);
+  if (!verified.length) return {status:'unrelated'};
+  // Never overwrite a local import or a previously reviewed amount.
+  const added = verified.filter(row=>!local.some(prior=>prior.owner===row.owner));
+  return {status:added.length?'added':'known',added};
+}
+
+// Explicit single-signature review bypasses the incremental cache without
+// moving a cursor. The result stays separate until the user accepts the diff.
+export async function reviewTransaction(config, request, rows, review) {
+  const {signature, mint} = review;
+  const owners = new Set(addresses(config,'solana'));
+  const local = rows.filter(row => row.signature === signature && owners.has(row.owner));
+  check(solSignature(signature) && solKey(mint) && local.some(row => row.deltas[mint]),
+    '找不到指定的本機交易');
+  const tx = await finalizedTrade(config,request,signature,local);
+  if (tx == null) return null;
   check(tx.meta && tx.meta.err === null && Array.isArray(tx.meta.preTokenBalances) &&
     Array.isArray(tx.meta.postTokenBalances) &&
     [...tx.meta.preTokenBalances,...tx.meta.postTokenBalances].some(t=>t.mint===mint && owners.has(t.owner)),
@@ -363,16 +397,22 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
       walked.add(key);
       params.before = before;
     }
-    if (until) params.until = until;
+    // A previously incomplete index can put a fill *behind* our saved head.
+    // On explicit repair, overlap one page without changing older ranges.
+    const overlap = !older && options.recent && until;
+    if (until && !overlap) params.until = until;
     const page = await read('getSignaturesForAddress', [source, params]);
     check(Array.isArray(page) && page.length <= pageSize);
     const queue = [];
-    let tail;
+    let tail, reachedHead = false;
     for (const item of page) {
       check(solSignature(item?.signature) && item.signature !== before, '交易簽章或分頁游標有誤');
       check((item.slot == null || Number.isSafeInteger(item.slot)) &&
         (item.blockTime == null || Number.isSafeInteger(item.blockTime)), '交易分頁資料不完整');
-      if (item.signature === until) { tail = null; break; }
+      if (item.signature === until) {
+        reachedHead = true;
+        if (!overlap) break;
+      }
       tail = item.signature;
       if (seen.has(tail) || item.err != null) continue;
       seen.add(tail);
@@ -380,7 +420,7 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
     }
     if (older) current.ranges.shift();
     else if (page.length) current.head = page[0].signature;
-    if (tail && page.length === pageSize) current.ranges.unshift({before: tail, until});
+    if (!reachedHead && tail && page.length === pageSize) current.ranges.unshift({before: tail, until});
     state.cursors[source] = current;
     if (older) state.pending.push(...queue);
     else state.pending.unshift(...queue);
@@ -389,8 +429,6 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
     meter();
     if (page.length || older) await checkpoint();
   }
-  // Fetch new signatures first, even when an older backfill is unfinished.
-  if (!options.repairOnly) for (const source of sources) await scan(source, false);
   const watched = new Set([owner,...(options.owners || [])]);
   async function detail(item) {
     let tx = memo?.get(item.signature);
@@ -399,6 +437,7 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
       if (value == null) return null; // Archive may be temporarily unavailable.
       check(value.transaction?.signatures?.[0] === item.signature &&
         (value.slot == null || item.slot == null || value.slot === item.slot), '交易簽章或區塊不符');
+      if (item.receipt && (value.slot == null || !value.blockTime || value.meta?.err === undefined)) return null;
       // Only keep fields needed for decoding, even in the optional per-run
       // memory shared by multiple owners. Discard instructions and logs.
       tx = {signature: item.signature, slot: value.slot ?? item.slot,
@@ -412,6 +451,13 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
       }
     }
     check(tx.slot == null || (Number.isSafeInteger(tx.slot) && tx.slot >= 0));
+    if (item.receipt) {
+      check(Number.isSafeInteger(tx.slot) && (item.slot == null || item.slot === tx.slot), '交易簽章或區塊不符');
+      if (tx.meta?.err === undefined || !tx.blockTime) {
+        memo?.delete(item.signature);
+        return null;
+      }
+    }
     // A transfer can be indexed only under the sending wallet and
     // the recipient's token account. Keep both sides when known.
     const changes = solanaRows(tx, watched);
@@ -419,22 +465,8 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
     return changes.filter(row => row.owner === owner);
   }
 
-  // Scan new heads once. Continue from saved ranges between batches so an
-  // active address cannot starve older history. A null archive reply is not
-  // a 429. Leave that signature pending rather than spinning on it forever.
   const unavailable = new Set();
-  const priority = item => unavailable.has(item.signature) ? 2 : item.retry ? 1 : 0;
-  for (;;) {
-    let pages = 3;
-    for (const source of sources) {
-      while (cursor(source).ranges.length && pages > 0 &&
-             state.pending.filter(x => !x.retry).length < limit) {
-        pages--;
-        await scan(source, true);
-      }
-    }
-    state.pending.sort((a,b) => priority(a) - priority(b));
-    const batch = Math.min(limit, state.pending.length - unavailable.size);
+  async function readBatch(batch) {
     for (let i = 0; i < batch; i++) {
       const item = state.pending[0];
       let rows;
@@ -466,6 +498,34 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
       if ((i + 1) % 5 === 0 && i + 1 < batch) await checkpoint();
     }
     state.rows.sort((a,b) => b.time - a.time || (b.slot || 0) - (a.slot || 0));
+  }
+
+  // Confirmed fills have their own signatures. Save their finalized deltas
+  // even if the address index is lagging or the first page is unavailable.
+  if (!options.repairOnly) {
+    const receipts = state.pending.filter(item => item.receipt);
+    if (receipts.length) {
+      state.pending = [...receipts, ...state.pending.filter(item => !item.receipt)];
+      await readBatch(receipts.length);
+      await checkpoint();
+    }
+    for (const source of sources) await scan(source, false);
+  }
+  // Scan new heads once. Continue from saved ranges between batches so an
+  // active address cannot starve older history. A null archive reply is not
+  // a 429. Leave that signature pending rather than spinning on it forever.
+  const priority = item => unavailable.has(item.signature) ? 2 : item.retry ? 1 : 0;
+  for (;;) {
+    let pages = 3;
+    for (const source of sources) {
+      while (cursor(source).ranges.length && pages > 0 &&
+             state.pending.filter(x => !x.retry).length < limit) {
+        pages--;
+        await scan(source, true);
+      }
+    }
+    state.pending.sort((a,b) => priority(a) - priority(b));
+    await readBatch(Math.min(limit, state.pending.length - unavailable.size));
     const hasOlder = sources.some(key => cursor(key).ranges.length);
     state.complete = !state.pending.length && !hasOlder;
     await checkpoint();

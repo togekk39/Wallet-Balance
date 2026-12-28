@@ -1,9 +1,32 @@
-import {endpoints, readBalances, syncTransactions, watchedMints, solanaBackups, reviewTransaction} from './rpc.js'
+import {endpoints, readBalances, syncTransactions, watchedMints, solanaBackups, reviewTransaction, solSignature, missingTrade} from './rpc.js'
 import {checkRunning, nodeRequests, sleep} from './retry.js'
 import {sqs,feeHost} from './orders.js'
 import {evmBalanceTokens} from './price-assets.js'
 
 export const owners=(c,k)=>[...new Set((c[k]?.addresses||[]).map(x=>x.trim()))].sort()
+
+// Put only the lookup keys in the owner's encrypted history queue. Quotes
+// and execution receipts never supply amounts or advance address cursors.
+export function queueTradeDetails(config,{rows,sync},receipts){
+  const next={...sync}
+  for(const owner of owners(config,'solana')){
+    const fills=receipts.filter(r=>r.account===owner&&solSignature(r.signature))
+    if(!fills.length)continue
+    const data=sync[owner]||{}
+    const known=new Set(rows.filter(r=>r.owner===owner).map(r=>r.signature))
+    const pending=new Map((data.pending||[]).map(item=>[item.signature,item]))
+    for(const {signature,slot} of fills){
+      if(known.has(signature))continue
+      const prior=pending.get(signature)
+      pending.set(signature,{...prior,signature,receipt:true,
+        ...(prior?.slot==null&&Number.isSafeInteger(slot)&&slot>0?{slot}:{})})
+    }
+    if(!pending.size)continue
+    next[owner]={...data,owner,pending:[...pending.values()],complete:false,
+      checked:(data.checked||[]).filter(key=>!pending.has(key))}
+  }
+  return next
+}
 
 // Match the full approved URL, including path and query. Only the host is
 // displayed because a path or query can contain a node API key.
@@ -129,6 +152,40 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
   }
   if(!job.tx)return true
   job.phase='transactions'
+  if(job.tradeSignatures){
+    const keys=job.tradeSignatures
+    if(chain!=='solana'||!job.recent||!Array.isArray(keys)||!keys.length||keys.length>10||!keys.every(solSignature))
+      throw Error('請重新選擇要核對的交易')
+    // A link is an explicit lookup. It doesn't depend on an address index
+    // and must not move any of the incremental history cursors.
+    const results=job.linkResults=[]
+    const progress=()=>{
+      job.pending=keys.length-results.length
+      meter({stage:'transactions',current:results.length,total:keys.length})
+    }
+    progress()
+    for(const key of keys){
+      checkRunning(signal)
+      let result=await missingTrade(config,request,current().rows,key)
+      if(result.status==='missing')result=await missingTrade(config,request,current().rows,key)
+      checkRunning(signal)
+      if(result.added?.length){
+        await commit(state=>{
+          const sync={...state.sync}
+          for(const {owner} of result.added){
+            const data=sync[owner]
+            if(data)sync[owner]={...data,pending:(data.pending||[]).filter(x=>x.signature!==key),
+              checked:(data.checked||[]).filter(s=>s!==key)}
+          }
+          return {sync,rows:[...state.rows,...result.added],review:null}
+        })
+        job.added+=result.added.length
+      }
+      results.push(result.status)
+      progress()
+    }
+    return true
+  }
   let processed=0,known=0
   const memo=new Map()
   const list=owners(config,'solana')
@@ -159,6 +216,7 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
     }
     const result=await syncTransactions(owner,endpoint,data,request,update,{
       accounts:accounts[owner]||[],limit:40,memo,drain:true,onMeter,repairOnly,minContextSlot:job.minContextSlot,
+      recent:job.recent,
       owners:list,onRelated:row=>{
         const key=row.owner+'\0'+row.signature
         if(included.has(key))return

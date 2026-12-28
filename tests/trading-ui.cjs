@@ -41,6 +41,7 @@ osmosis:
     const profile={raw,holdings:{},rows:[],dates:{},sync:{},costs:{},approvals:{},online:false}
     const scope=permissionScope({include_spl:true,solana:{addresses:[owner]}},'solana',endpoint,false)
     const syncs=[],worker=new EventEmitter()
+    const fillId=i=>base58.encode(new Uint8Array(64).fill(i))
     let personal=false,finishSync,failSwap=false,checks=0
     const waitForSync=async count=>{
       if(!finishSync)await once(worker,'watch',{signal:AbortSignal.timeout(14000)})
@@ -158,9 +159,9 @@ osmosis:
           fills.push([inputMint,outputMint,inAmount])
           balances.set(inputMint,balances.get(inputMint)-BigInt(inAmount))
           balances.set(outputMint,balances.get(outputMint)+BigInt(outAmount))
-          return {status:'Success',signature:'fill-'+fills.length}
+          return {status:'Success',signature:fillId(fills.length)}
         }
-        return {status:'Success',signature:'test-transaction',slot:'98765'}
+        return {status:'Success',signature:fillId(9),slot:'98765'}
       }
       if(route==='/trigger/v2/auth/challenge')return {type:'message',challenge:'Sign this message to authenticate with Jupiter that you are the owner of '+owner+'.\n\nThis challenge expires at '+new Date(Date.now()+120000).toISOString()+' with the nonce of '+id+'.'}
       if(route==='/trigger/v2/auth/verify')return {accessToken:'example-jupiter-access-token',refreshToken:'refresh',expiresAt:new Date(Date.now()+120000).toISOString()}
@@ -230,6 +231,11 @@ osmosis:
         return 'ok'
       }
       if(op==='read'&&value==='profile'&&personal)return JSON.stringify(profile)
+      if(op==='profile'&&personal){
+        assert(!finishSync,'a trade must not overwrite an active sync')
+        Object.assign(profile,JSON.parse(value))
+        return ''
+      }
       if(op==='syncStart'){
         const plan=JSON.parse(value)
         syncs.push(plan)
@@ -238,8 +244,8 @@ osmosis:
         assert.deepEqual(plan.jobs.map(j=>j.chain),['solana'])
         const [job]=plan.jobs
         assert.equal(job.scope,scope)
-        assert.equal(job.tx,false)
-        assert(!value.includes('test-transaction'))
+        assert.equal(job.tx,profile.approvals.solana.tx)
+        assert(!value.includes(fillId(9))&&!value.includes(fillId(1)))
         const id=String(syncs.length)
         return JSON.stringify({id,plan:value,token:id})
       }
@@ -585,7 +591,7 @@ osmosis:
     await click('rfqAccept')
     assert.deepEqual(signatures,[])
     await click('sign')
-    await p.getByText('test-transaction').waitFor()
+    await p.getByText(fillId(9)).waitFor()
     assert.equal(swap.requestId,'order-'+original)
     assert.deepEqual(signatures,['transaction'])
     rfq=null
@@ -594,10 +600,13 @@ osmosis:
     await p.locator('#syncDock:visible').waitFor()
     assert.equal(syncs.length,1)
     assert.equal(syncs[0].jobs[0].minContextSlot,98765)
+    assert.equal(syncs[0].jobs[0].tx,false)
+    assert.match(await p.innerText('.desk'),/目前只自動更新餘額.*補查 Solana 交易/)
+    assert.deepEqual(profile.sync,{})
     assert.equal(await p.locator('#modal:visible').count(),0)
     await completeSync(1)
     await p.locator('#syncDock').waitFor({state:'hidden'})
-    await p.getByText('test-transaction').waitFor()
+    await p.getByText(fillId(9)).waitFor()
     await click('return')
     await p.locator('nav [data-action=home]').click()
     await p.locator('#topHoldings [data-id="solana:@native"]').filter({hasText:'12.345'}).waitFor()
@@ -652,6 +661,7 @@ osmosis:
     await desk('connect').waitFor()
 
     // Exercise the portfolio as a connected user, including partial execution.
+    profile.approvals.solana={scope,tx:true}
     await start('basket')
     await shot('basket-home')
     await click('basketRemove:0')
@@ -764,6 +774,7 @@ osmosis:
     }
     await approveSwap(usdc,wbtc,'50000000')
     await p.locator('#syncDock:visible').waitFor()
+    assert.match(await p.innerText('.desk'),/已排入同步/)
     await shot('basket-partial')
     // A failed second simulation must leave the first receipt intact and
     // allow fresh review of the second leg without replaying either order.
@@ -809,6 +820,7 @@ osmosis:
     assert.equal(syncs.length,2)
     await completeSync(2)
     await waitForSync(3)
+    assert.deepEqual(profile.sync[owner].pending,[1,2,3].map(i=>({signature:fillId(i),receipt:true})))
     balances.set(usdc.id,400000000n) // the RPC hasn't reflected the sale yet
     await click('basketNext')
     await p.locator('.deskError').filter({hasText:'USDC'}).waitFor()
@@ -964,7 +976,7 @@ osmosis:
       await type('amount','150')
       await click('connect');await click('wallet:salmon')
       await click('preview');await click('sign')
-      await p.getByText(failSwap?'failed-transaction':'test-transaction').waitFor()
+      await p.getByText(failSwap?'failed-transaction':fillId(9)).waitFor()
     }
     failSwap=true
     await buy()
@@ -984,6 +996,7 @@ osmosis:
     profile.raw=raw.replace(owner,otherOwner)
     profile.approvals.solana={scope:scope.replace(owner,otherOwner),tx:false}
     await buy()
+    assert.match(await p.innerText('.desk'),/簽署地址尚未追蹤/)
     assert.equal(await p.locator('#syncDock:visible').count(),0)
     personal=false
     await buy()

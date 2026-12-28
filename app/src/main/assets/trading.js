@@ -515,7 +515,7 @@ export class TradingDesk {
     r.status=receiptStatus(r)
     if(!r.tradeAccount||r.pending||r.failed||r.updated||r.unverified)return
     const chain=r.chain===SOL?'solana':r.chain===OSMO?'osmosis':null
-    if(chain)this.onTradeConfirmed?.(chain,r.tradeAccount,r.slot,r.finalized)
+    if(chain)r.syncHint=this.onTradeConfirmed?.(chain,r.tradeAccount,r.slot,r.finalized,r.id)
   }
   async action(id){
     if(this.task||this.wallets.pending&&id!=='return')return

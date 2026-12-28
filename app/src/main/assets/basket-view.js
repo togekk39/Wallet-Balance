@@ -246,6 +246,7 @@ function batchReview(s){
         (reviewGroups(b).size>1?pick:'')+retryControls(s,true)
     }else if(!dca)action+=pick
   }
+  const syncHint=legs.reduce((hint,leg)=>leg.receipt?.syncHint||hint,'')
   return skip+`<div class="deskReview">${e(b.name)} · ${strategies()[mode]}</div>`+
     facts(summary)+(b.omitted?.length?note(t('本次已略過 ','Skipped this time ')+b.omitted.map(positionLabel).join(' / ')):'')+
     positions+(legs.length?section(t('交易明細','Orders'),skipped===legs.length?'':`<small>${t('已確認 ','Confirmed ')}${done} / ${legs.length-skipped}</small>`)+orders:'')+
@@ -253,7 +254,7 @@ function batchReview(s){
     (dca?note(custody()):'')+
     idCard(t('簽署帳戶','Signing account')+' · Solana',b.wallet.account)+
     (legs.length&&next?note(t('請預留 SOL 支付費用。逐筆核對並簽署，成交可能與試算不同。中途停止不會撤銷已送出的交易。','Reserve SOL for fees. Review and sign each order. Fills may differ from estimates. Stopping leaves submitted orders in place.')):'')+
-    action+button('return',next&&done?t('停止並返回組合','Stop and return'):t('返回組合','Back to portfolio'),'soft')
+    (syncHint?note(syncHint):'')+action+button('return',next&&done?t('停止並返回組合','Stop and return'):t('返回組合','Back to portfolio'),'soft')
 }
 
 export function basketPanel(s){

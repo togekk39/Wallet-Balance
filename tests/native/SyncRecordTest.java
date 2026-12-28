@@ -32,7 +32,8 @@ final class SyncRecordTest {
                 .put("review",new JSONObject().put("signature","PRIVATE_SIGNATURE").put("mint","PRIVATE_MINT"))
                 .put("scope","PRIVATE_SCOPE").put("accounts",new JSONObject().put("PRIVATE_WALLET",true)));
         }
-        jobs.getJSONObject(0).put("tradeAt",1680000000123L).put("minContextSlot",9001);
+        jobs.getJSONObject(0).put("tradeAt",1680000000123L).put("minContextSlot",9001)
+            .put("tradeSignatures",new JSONArray().put("PRIVATE_TRADE"));
         JSONObject plan=new JSONObject().put("jobs",jobs);
         String original=plan.toString();
         jobs.getJSONObject(0).put("phase","transactions").put("balancesSaved",true)
@@ -52,6 +53,7 @@ final class SyncRecordTest {
         assert after.getJSONObject(0).getString("scope").equals("PRIVATE_SCOPE");
         assert after.getJSONObject(0).getInt("minContextSlot")==9001;
         assert after.getJSONObject(0).getLong("tradeAt")==1680000000123L;
+        assert after.getJSONObject(0).getJSONArray("tradeSignatures").getString(0).equals("PRIVATE_TRADE");
         assert !after.getJSONObject(0).optBoolean("balancesSaved");
         assert after.getJSONObject(0).getJSONArray("events").length()==1;
         assert after.getJSONObject(1).getString("phase").equals("done");

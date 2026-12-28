@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {runSync, syncPlan, permissionScope} from '../app/src/main/assets/sync.js'
+import {runSync, syncPlan, permissionScope, queueTradeDetails} from '../app/src/main/assets/sync.js'
 import {nodeRequests} from '../app/src/main/assets/retry.js'
 import {buildPortfolio} from '../app/src/main/assets/portfolio.js'
 import {stable} from '../app/src/main/assets/chain.js'
@@ -1031,6 +1031,90 @@ test('after a trade, finalized SOL, SPL and history must reach the execution slo
   assert.equal(reads,2)
   assert(h.events[0].at>100000)
   assert.deepEqual(h.events.slice(2).map(e=>e.method),['getTokenAccountsByOwner','getTokenAccountsByOwner','getSignaturesForAddress'])
+})
+
+test('confirmed GEx and TDGx fills use finalized account deltas before the address index catches up',async()=>{
+  const ge='XsfsBjSZoXXKJsxoSt8TyLYsjhBAKFaDPZTCQbFRirP',tdg='XsaY4eSxkNswy2kg8j7CWS7v154y5kkxYRiqX2ffpVZ'
+  const cfg={solana:{...solana,tokens:{[ge]:{symbol:'GEx'},[tdg]:{symbol:'TDGx'}}},include_spl:true}
+  const first='G'.repeat(88),second='T'.repeat(88),head='H'.repeat(88)
+  const receipts=[{signature:first,slot:100,account:owner},{signature:second,slot:101,account:owner}]
+  const profile={rows:[],sync:{[owner]:{checked:[head,first],pending:[{signature:second,slot:101,retry:true}],
+    cursors:{[owner]:{head,ranges:[]}}}}}
+  const sync=queueTradeDetails(cfg,profile,[...receipts,...receipts,{account:bob,signature:'Z'.repeat(88)},
+    {account:owner,signature:'request-id'}])
+  assert.equal(sync[owner].pending.length,2)
+  assert.deepEqual(sync[owner].checked,[head])
+  assert.equal(sync[bob],undefined)
+  assert.equal(profile.sync[owner].pending.length,1)
+  let firstRead=true
+  const h=harness(cfg,e=>{
+    if(e.method==='getTokenAccountsByOwner'){
+      const entries=[ge,tdg].map((mint,i)=>{
+        const tokenAmount=i?{amount:'2000000',decimals:8}:{amount:'5307875',decimals:8,uiAmountString:'0.053183705485'}
+        const info={owner,mint,tokenAmount}
+        return {pubkey:(i?'Y':'X').repeat(44),account:{data:{parsed:{info}}}}
+      })
+      return {result:{value:e.params[1].programId.startsWith('Tokenz')?entries:[]}}
+    }
+    if(e.method==='getSignaturesForAddress'){
+      // The first completed receipt must already be saved, even if this call stalls.
+      assert.equal(h.options.current().rows[0].signature,second)
+      return {result:e.params[0]===owner?[]:[{signature:second,slot:101}]}
+    }
+    if(e.method!=='getTransaction')return success(e)
+    const [signature,opts]=e.params
+    assert.equal(opts.commitment,'finalized')
+    if(signature===first&&firstRead){firstRead=false;return {result:null}}
+    const isGE=signature===first
+    const token=(mint,amount,decimals)=>({mint,owner,uiTokenAmount:{amount,decimals}})
+    return {result:{transaction:{signatures:[signature]},blockTime:1700000000,slot:isGE?100:101,
+      meta:{err:null,preTokenBalances:[token(stable.USDC,'50000000',6)],postTokenBalances:[
+        token(stable.USDC,isGE?'30786200':'30000000',6),token(isGE?ge:tdg,isGE?'5307875':'2000000',8)]}}}
+  },{sync})
+  const state=await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.deepEqual(h.events.filter(e=>e.method==='getTransaction').map(e=>e.params[0]),[second,first,first])
+  assert.equal(h.jobs[0].added,2)
+  assert.equal(state.rows.length,2)
+  assert.deepEqual(state.rows[0].deltas,{[tdg]:.02,[stable.USDC]:-20})
+  assert.deepEqual(state.rows[1].deltas,{[ge]:.05307875,[stable.USDC]:-19.2138})
+  assert.equal(state.holdings.solana[ge],.053183705485)
+  assert.deepEqual(queueTradeDetails(cfg,state,receipts),state.sync)
+  assert.deepEqual(state.sync[owner].pending,[])
+})
+
+test('explicit links recover only finalized trades for tracked owners without changing existing records or cursors',async()=>{
+  const keys=Array.from('12345',letter=>letter.repeat(88))
+  const existing={signature:keys[0],time:1700000000000,owner,slot:100,deltas:{[stable.USDC]:-10}}
+  const cursors={[owner]:{head:keys[1],ranges:[]}}
+  const initial={rows:[existing],sync:{[owner]:{pending:[{signature:keys[1]}],checked:[keys[1]],cursors}}}
+  const h=harness({solana,include_spl:true},e=>{
+    if(e.method!=='getTransaction')return success(e)
+    const [key,options]=e.params,i=keys.indexOf(key)
+    assert.equal(options.commitment,'finalized')
+    if(i===4)return {result:null}
+    const paid={mint:stable.USDC,owner:i===3?bob:owner,uiTokenAmount:{amount:'15000000',decimals:6}}
+    return {result:{slot:100+i,blockTime:1700000000,transaction:{signatures:[key]},
+      meta:{err:i===2?'failure':null,preTokenBalances:[paid],postTokenBalances:[]}}}
+  },initial)
+  Object.assign(h.jobs[0],{recent:true,tradeSignatures:keys})
+  const state=await h.run()
+  assert.deepEqual(h.jobs[0].linkResults,['known','added','failed','unrelated','missing'])
+  assert.equal(h.jobs[0].added,1)
+  assert.deepEqual(state.rows,[existing,{...existing,signature:keys[1],slot:101,deltas:{[stable.USDC]:-15}}])
+  assert.deepEqual(state.sync[owner],{pending:[],checked:[],cursors})
+  assert(!h.events.some(e=>e.method==='getSignaturesForAddress'))
+})
+
+test('a balance-only sync cannot dispatch confirmed trade lookups or clear their checkpoints',async()=>{
+  const sync={[owner]:{pending:[{signature:'G'.repeat(88),receipt:true,slot:1}]}}
+  const h=harness({solana,include_spl:true},success,{sync})
+  h.jobs[0].tx=false
+  h.jobs[0].tradeSignatures=['G'.repeat(88)]
+  const state=await h.run()
+  assert.equal(h.jobs[0].phase,'done')
+  assert.deepEqual(state.sync,sync)
+  assert(!h.events.some(e=>e.method==='getTransaction'||e.method==='getSignaturesForAddress'))
 })
 
 test('pausing during Solana finalization leaves the last snapshot intact',async()=>{

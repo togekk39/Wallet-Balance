@@ -110,7 +110,7 @@ async function run(){
  const publish=changes=>{
    Object.assign(session,changes,{token:String(++serial),updated:Date.now()})
    const report=JSON.parse(session.plan)
-   for(const job of report.jobs)for(const key of ['scope','accounts','activeHost','endpoint','backups','review'])delete job[key]
+   for(const job of report.jobs)for(const key of ['scope','accounts','activeHost','endpoint','backups','review','tradeSignatures'])delete job[key]
    last={...session,plan:JSON.stringify(report)}
    if(watcher){watcher(JSON.stringify(session));watcher=null}
  }
@@ -1761,6 +1761,93 @@ solana:
  const oldRow={signature:sig,owner,slot:123,time:1700000000000,deltas:{[mint]:-2}}
  const oldState={...JSON.parse(store.profile),solanaAuto:false,solanaNodes:[],solanaDirectory:[],raw:configReview,
    holdings:{solana:{'@native':0}},currency:'USD',rows:[oldRow],sync:{},approvals:{},cooldowns:{},online:false,splChecked:0,review:null}
+ // A balance-only grant and a newer cached head must not hide earlier
+ // purchases. Repair is one-shot unless the user asks to remember it.
+ {
+   const ge='XsfsBjSZoXXKJsxoSt8TyLYsjhBAKFaDPZTCQbFRirP',tdg='XsaY4eSxkNswy2kg8j7CWS7v154y5kkxYRiqX2ffpVZ'
+   const usdc='EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
+   const raw=`include_spl: true
+include_sol_stake: false
+solana:
+  addresses: [${owner}]
+  endpoint: https://verify.test/
+  tokens:
+    ${ge}: {symbol: GEx, coingecko: ge-xstock}
+    ${tdg}: {symbol: TDGx, coingecko: tdg-xstock}
+`
+   const approvals={solana:{tx:false,scope:JSON.stringify(['solana','https://verify.test/',[owner],[ge,tdg].sort(),true,false,'spl-balance-v1',false])}}
+   const buys=['G'.repeat(88),'T'.repeat(88)],holdings={solana:{[ge]:0.05307875,[tdg]:0.02}}
+   const sync={[owner]:{cursors:{[owner]:{head:sig,ranges:[]}},checked:[sig],complete:true}}
+   store.profile=JSON.stringify({...oldState,raw,holdings,rows:[],sync,approvals,stockView:false})
+   let details=0,reads=0,direct=false
+   batch=async(url,body)=>{
+     const {id,method,params}=JSON.parse(body)
+     const reply=result=>JSON.stringify({id,result})
+     reads++
+     if(method==='getBalance')return reply({value:1e9})
+     const token=i=>({owner,mint:[ge,tdg][i],uiTokenAmount:{amount:i?'2000000':'5307875',decimals:8}})
+     if(method==='getTokenAccountsByOwner')return reply({value:params[1].programId.startsWith('Tokenz')?[0,1].map(i=>{
+       const info={...token(i),tokenAmount:token(i).uiTokenAmount}
+       return {pubkey:(i?'R':'S').repeat(44),account:{data:{parsed:{info}}}}
+     }):[]})
+     if(method==='getSignaturesForAddress'){
+       assert(!direct)
+       return reply(params[0]===owner&&!params[1].until?[sig,...buys].map(signature=>({signature})):[])
+     }
+     assert.equal(method,'getTransaction')
+     const i=buys.indexOf(params[0])
+     assert(i>=0)
+     details++
+     return reply({transaction:{signatures:[params[0]]},slot:100+i,blockTime:1700000000+i,
+       meta:{err:null,preTokenBalances:[{owner,mint:usdc,uiTokenAmount:{amount:'19213800',decimals:6}}],postTokenBalances:[token(i)]}})
+   }
+   await load()
+   await click('asset','solana:'+ge)
+   assert.match(await p.innerText('#main'),/目前只自動更新餘額/)
+   await click('repairTrades')
+   assert.match(await p.innerText('#modal'),/最近 100 筆交易/)
+   assert.equal(reads,0)
+   assert.equal(await p.isChecked('#remember'),false)
+   await click('ok')
+   await p.getByText('Solana 同步結果',{exact:true}).waitFor({timeout:9000})
+   assert.equal(details,2)
+   assert.deepEqual(JSON.parse(store.profile).approvals,approvals)
+   assert.equal(JSON.parse(store.profile).rows.length,2)
+   await click('close')
+   assert.equal(await p.locator('.trade').count(),1)
+   await click('movement')
+   assert.match(await p.innerText('#modal'),/USDC 淨支出\s*19\.2138/)
+   await click('close')
+   await load()
+   await click('asset','solana:'+tdg)
+   assert.equal(await p.locator('.trade').count(),1)
+   // Test a completely unavailable index and one previously recorded buy.
+   direct=true
+   const restored=JSON.parse(store.profile)
+   store.profile=JSON.stringify({...restored,rows:restored.rows.filter(r=>r.signature===buys[0])})
+   await load()
+   await click('asset','solana:'+tdg)
+   await click('repairTrades')
+   const before=reads
+   await p.fill('#repairLinks','https://example.com/tx/'+buys[1])
+   await click('ok')
+   assert.match(await p.innerText('#error'),/完整的 Solscan/)
+   assert.equal(reads,before)
+   await p.fill('#repairLinks',buys.map(key=>'https://solscan.io/tx/'+key).join('\n'))
+   await screen('repair-links')
+   await click('ok')
+   await p.getByText('Solana 同步結果',{exact:true}).waitFor({timeout:9000})
+   assert.match(await p.innerText('#modal'),/連結 1 · 已有紀錄\s*連結 2 · 已補回/)
+   assert(!JSON.stringify(last).includes(buys[0]))
+   assert.equal(JSON.parse(store.profile).rows.length,2)
+   assert.deepEqual(JSON.parse(store.profile).approvals,approvals)
+   await click('close')
+   assert.equal(await p.locator('.trade').count(),1)
+   await click('movement')
+   assert.match(await p.innerText('#modal'),/USDC 淨支出\s*19\.2138/)
+   await click('close')
+   console.log('PASS: recovered GEx and TDGx behind a newer head without extending a balance-only grant')
+ }
  store.profile=JSON.stringify(oldState)
  last=null
  const checks=[]

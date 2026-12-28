@@ -20,7 +20,7 @@ function pause(ms){
   })
 }
 
-function publicJob({scope,accounts,error,review,...job},finished){
+function publicJob({scope,accounts,error,review,tradeSignatures,...job},finished){
   // Token accounts are only needed by the targeted retry button on the result screen.
   if(finished)job.accounts=accounts
   if(error){

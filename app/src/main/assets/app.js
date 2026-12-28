@@ -29,8 +29,8 @@ import {addAddress,editAddresses,editWalletToken,tokenList,editPortfolio,editCur
 import {quoteTokens, getQuote, refreshHistory, backfillHistory, historyDepth, mergePriceFile, canonicalId, compareEnabled, setCompareEnabled} from './quotes.js'
 import {cliBalances, cliCosts, editedEvmBalances, mergeTransactions, transactionPayment} from './chain.js'
 import {solKey,watchedMints} from './spl.js'
-import {endpoints, solanaBackups, applyReview} from './rpc.js'
-import {owners, permissionScope, validApprovals, syncPlan} from './sync.js'
+import {endpoints, solanaBackups, applyReview, solSignature, solscanSignatures} from './rpc.js'
+import {owners, permissionScope, validApprovals, syncPlan, queueTradeDetails} from './sync.js'
 import {withNodes,refreshDirectory} from './solana-directory.js'
 import {demo} from './demo.js'
 import {esc, icon, mark, brand, ring, colors} from './icons.js'
@@ -1729,7 +1729,7 @@ function tradeSheet(mint,signature){
   const lines=pairs=>pairs.map(([owner,delta])=>
     `<div class="observation"><span>${esc(short(owner)||uiText('本機匯入'))}</span><b class="${dir(delta)}">${deltaLabel(delta)}</b></div>`).join('')
   const canVerify=personal()&&cfg.include_spl&&endpoints(cfg).solana&&
-    /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(signature)&&solKey(mint)
+    solSignature(signature)&&solKey(mint)
   const query=canVerify?btn('verifyTrade',icon('refresh',17)+uiText('核對這筆交易'),signature,'soft'):''
   const payment=transactionPayment(personal()?state.rows:example.rows,signature)
   const cashLines=({usdc,usdt})=>[['USDC',usdc],['USDT',usdt]].filter(([,n])=>n)
@@ -2046,6 +2046,32 @@ function editCost(a){
       return saveCost(a,{amount:+value,currency:$('#costUnit').value})
     })
 }
+const repairTradesLabel=()=>walletText('補查 Solana 交易','补查 Solana 交易','Recover Solana trades')
+const repairTrades=()=>approve('solana',undefined,undefined,{recent:true})
+function repairOptions(){
+  return note(walletText('同步餘額及 SPL 交易紀錄。留空會重查每個地址最近 100 筆交易，不會重複入帳、簽署或送單。',
+    '同步余额及 SPL 交易记录。留空会重查每个地址最近 100 笔交易，不会重复入账、签名或下单。',
+    'Sync balances and SPL history. Leave blank to rescan the last 100 transactions per address. No duplicate entries, signing or trading.'))+
+    `<label>${walletText('Solscan 交易連結（選填）','Solscan 交易链接（选填）','Solscan transaction links (optional)')}
+      <textarea id="repairLinks" dir="ltr" rows="2" maxlength="1500" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="https://solscan.io/tx/…"></textarea></label>`+
+    note(walletText('每行一筆，最多 10 筆。填入後只查指定交易的明細。連結在本機解析，只將公開交易簽章送至核准的節點。',
+      '每行一笔，最多 10 笔。填入后只查指定交易的明细。链接在本机解析，只将公开交易签名发送到已批准的节点。',
+      'One link per line, up to 10. Only the listed trades will be checked. Links are parsed locally. Only public transaction IDs go to the approved nodes.'))
+}
+function linkReport(results){
+  if(!results?.length)return ''
+  const labels={added:walletText('已補回','已补回','Recovered'),known:walletText('已有紀錄','已有记录','Already recorded'),
+    missing:walletText('節點查無完整明細，請稍後再查','节点未返回完整明细，请稍后再查','Details unavailable. Check again later.'),
+    failed:walletText('鏈上交易失敗','链上交易失败','Transaction failed on-chain'),
+    unrelated:walletText('追蹤的地址沒有代幣變化','跟踪的地址没有代币变化','No token changes for tracked addresses')}
+  return results.map((result,i)=>`<small>${walletText('連結','链接','Link')} ${i+1} · ${esc(labels[result])}</small>`).join('')
+}
+function tradeHistoryActions(){
+  if(!personal()||!cfg.include_spl||!endpoints(cfg).solana)return ''
+  const saved=validApprovals(cfg,state.approvals).solana
+  return (saved&&!saved.tx?note(walletText('目前只自動更新餘額。','目前只自动更新余额。','Automatic sync covers balances only.')):'')+
+    btn('repairTrades',icon('refresh',16)+(activeSync?uiText('查看進度'):repairTradesLabel()),'','soft')
+}
 function detail(a){
   const trades=a.chain==='solana'?tokenMovements(personal()?state.rows:example.rows,a.mint):[]
   const modes=[['price',uiText('價格')],['value',uiText('持倉市值')],['qty',uiText('數量')]]
@@ -2062,7 +2088,8 @@ function detail(a){
     stockStatus(a,trades.length>0)+
     note(esc(names[a.chain])+' · '+(a.stock?uiText('股票代幣'):uiText('加密貨幣'))+(a.excluded?uiText(' · 不納入總計'):'')+(a.excludePnl?uiText(' · 不納入損益小計'):'')+(a.historyPartial?uiText(' · 歷史紀錄可能不完整'):''))+
     (a.chain!=='solana'?'':title(uiText('交易紀錄'),`<small>${trades.length} ${uiText('筆')}</small>`)+
-    (trades.slice(0,route().limit||25).map(t=>tradeRow(t,a.mint)).join('')||emptyView(uiText('尚無此代幣的交易紀錄'),personal()?link('refresh',uiText('更新資料')):''))+
+    tradeHistoryActions()+
+    (trades.slice(0,route().limit||25).map(t=>tradeRow(t,a.mint)).join('')||emptyView(uiText('尚無此代幣的交易紀錄'),personal()&&(!cfg.include_spl||!endpoints(cfg).solana)?link('refresh',uiText('更新資料')):''))+
     (trades.length>(route().limit||25)?btn('more',uiText('顯示更多'),'','soft'):''))+note(uiText('數量按交易淨變化顯示，轉帳不一定代表買賣。'))
 }
 
@@ -2314,6 +2341,7 @@ async function setRaw(raw,replacing=false,{backups=state.solanaNodes,solanaAuto=
     ++refreshEpoch
     await save(patch,false)
     await call('retain',state.folder)
+    if(replacing||changed.includes('solana'))pendingFills.clear()
     if(replacing)concealed=false
     derive()
     if(replacing)desk?.disconnect()
@@ -2485,6 +2513,8 @@ function refreshSheet(){
   if(!personal())return start()
   const approved=validApprovals(cfg,state.approvals)
   sheet(uiText('更新資料'),launchSwitches()+actionRow('syncOne','refresh',uiText('單鏈同步'),uiText('選擇要查詢的區塊鏈'))+
+    (cfg.include_spl&&endpoints(cfg).solana?actionRow('repairTrades','history',repairTradesLabel(),
+      walletText('重新掃描近期交易，補回缺少的明細','重新扫描近期交易，补回缺少的明细','Rescan recent activity for missing trades')):'')+
     (Object.keys(approved).length?actionRow('resetPrompts','shield',uiText('恢復同步提示'),uiText('下次查詢各鏈時重新確認節點與範圍')):'')+
     title(uiText('價格與檔案'))+actionRow('prices','market',uiText('公開行情'),state.online?uiText('開啟中 · 更新價格與圖表'):uiText('尚未開啟'))+
     actionRow('files','folder',uiText('匯入本機資料'),uiText('餘額快取、交易檔、價格歷史'))+
@@ -2510,7 +2540,7 @@ const sourceName={live:'已更新公共清單',cache:'下載失敗，沿用上�
 
 // Fetch before every Solana run, including remembered approvals and retries.
 // Closing the sheet while the GET is pending must not start a wallet query.
-async function approve(only,retry,inspection,{includeOrders=false,trade}={}){
+async function approve(only,retry,inspection,{includeOrders=false,trade,recent=false}={}){
   if(activeSync)return activeSync.open()
   if(!personal())return start()
   const all=!only
@@ -2543,6 +2573,10 @@ async function approve(only,retry,inspection,{includeOrders=false,trade}={}){
     jobs[0].orders=true
     jobs[0].remembered=false
   }
+  if(recent){
+    if(only!=='solana'||!cfg.include_spl)throw Error(uiText('請確認 Solana 地址並啟用 SPL 查詢'))
+    Object.assign(jobs[0],{remembered:false,tx:true,recent:true})
+  }
   const pending=retry?[]:jobs.filter(j=>!j.remembered)
   const osmo=pending.find(j=>j.chain==='osmosis')
   const solana=jobs.find(j=>j.chain==='solana'&&j.phase!=='done')
@@ -2555,7 +2589,7 @@ async function approve(only,retry,inspection,{includeOrders=false,trade}={}){
         previous.remembered=false
         pending.push(previous)
       }
-    }else if(saved&&!solana.remembered)solana.tx=saved.tx
+    }else if(saved&&!solana.remembered&&!recent)solana.tx=saved.tx
   }
   if(inspection){
     if(!solana||!cfg.include_spl)throw Error(uiText('請確認 Solana 地址並啟用 SPL 查詢'))
@@ -2581,17 +2615,27 @@ async function approve(only,retry,inspection,{includeOrders=false,trade}={}){
       (review?note(esc(short(review.signature))+' · '+esc(new URL(solana.endpoint).host)):singleReview(solana)+stakeNote+mintNote)+fallback,
       uiText('開始核對'),()=>sync(jobs,skipped,false))
   }
-  const startLabel=all?uiText('同步 ')+jobs.length+uiText(' 條鏈'):uiText('同步 ')+names[only]
-  sheet(all?uiText('同步全部鏈'):uiText('單鏈同步 · ')+names[only],
+  const startLabel=recent?repairTradesLabel():all?uiText('同步 ')+jobs.length+uiText(' 條鏈'):uiText('同步 ')+names[only]
+  sheet(recent?repairTradesLabel():all?uiText('同步全部鏈'):uiText('單鏈同步 · ')+names[only],
     note(uiText('各節點會收到你的 IP、該鏈的公開地址及查詢所需的代幣合約、帳戶或交易簽章。請確認你信任這些節點。'))+
     (all?jobs.map(approvalRow).join('')+skippedNote(skipped):singleReview(jobs[0]))+stakeNote+mintNote+ethNote+fallback+
-    (sol?`<label class="check"><input id="tx" type="checkbox" ${sol.tx?'checked':''}>${uiText('同步')} Solana SPL ${uiText('交易紀錄')}</label>`+
+    (recent?repairOptions():
+    sol?`<label class="check"><input id="tx" type="checkbox" ${sol.tx?'checked':''}>${uiText('同步')} Solana SPL ${uiText('交易紀錄')}</label>`+
       note(uiText('自動分批讀取，個別失敗的明細會稍後補查。')):'')+
     (osmo?`<label class="check"><input id="syncOrders" type="checkbox" ${osmo.orders?'checked':''}>${uiText('查詢 Osmosis 限價單')}</label>`+
       note(uiText('sqs.osmosis.zone 會收到 Osmosis 公開地址。osmosis-rest.publicnode.com 只會收到訂單簿合約地址，用於查詢費率。取消勾選時，這次同步的持倉不含掛單與待領成交。')):'')+
-    `<label class="check"><input id="remember" type="checkbox">${uiText('下次同步')}${all?uiText('這些鏈'):uiText('此鏈')}${uiText('時不再提示')}</label>`+
+    `<label class="check"><input id="remember" type="checkbox">${recent?walletText(
+      '記住節點，允許自動同步餘額和全部 SPL 交易紀錄','记住节点，允许自动同步余额和全部 SPL 交易记录',
+      'Remember these nodes and allow automatic balance and full SPL history sync'):
+      uiText('下次同步')+(all?uiText('這些鏈'):uiText('此鏈'))+uiText('時不再提示')}</label>`+
     note(uiText('暫時性錯誤會自動續查，可隨時暫停。若 Android 重新交付本次工作，會依原授權接續。可在「更新資料」恢復提示。')),startLabel,async()=>{
-      if(sol)sol.tx=$('#tx').checked
+      if(recent){
+        const ids=solscanSignatures($('#repairLinks').value)
+        if(!ids)throw Error(walletText('請貼上完整的 Solscan 主網交易連結，每行一筆，最多 10 筆。',
+          '请粘贴完整的 Solscan 主网交易链接，每行一笔，最多 10 笔。','Enter up to 10 full Solscan mainnet transaction links, one per line.'))
+        if(ids.length)sol.tradeSignatures=ids
+        else delete sol.tradeSignatures
+      }else if(sol)sol.tx=$('#tx').checked
       if(osmo)osmo.orders=$('#syncOrders').checked
       if($('#remember').checked){
         const approvals={...state.approvals}
@@ -2604,6 +2648,7 @@ async function approve(only,retry,inspection,{includeOrders=false,trade}={}){
       return sync(jobs,skipped,all)
     })
   $('#remember').onchange=e=>$('#modal .primary').textContent=e.target.checked?(all?uiText('記住並同步'):uiText('記住並查詢')):startLabel
+  if(recent)$('#repairLinks').oninput=()=>{$('#error').hidden=true}
 }
 
 function skippedNote(skipped){
@@ -2688,7 +2733,7 @@ async function recentReport(restore=false){
   const incomplete=snapshot.failed||left.length>0
   const show=()=>sheet(uiText('最近同步紀錄'),note(uiText('最後更新 ')+dt(snapshot.updated))+
     reportBody(snapshot,jobs)+skippedNote(skipped),incomplete&&!jobs[0].reviewing?uiText('重新確認並接續'):'',
-    ()=>approve(left.length===1?left[0].chain:undefined,undefined,jobs[0].recheck?{recheck:true}:undefined))
+    ()=>jobs[0].recent?repairTrades():approve(left.length===1?left[0].chain:undefined,undefined,jobs[0].recheck?{recheck:true}:undefined))
   if(!restore)return show()
   if(incomplete&&!snapshot.paused){
     syncResult={show,label:()=>uiText('上次同步未完成 · 查看原因')}
@@ -2767,7 +2812,7 @@ function syncLine(job){
     <progress class="chainMeter" aria-label="${names[chain]} ${uiText('同步進度')}" max="${max}" ${value==null?'':'value="'+value+'"'}></progress>
     <small class="jobDetail">${esc(jobDetail(job))}</small>${node||changed}${pages}${source}${unavailable}${syncEvents(job)}
     ${job.audit?.recovered?`<small>${uiText('已補回')} ${job.audit.recovered} ${uiText('項代幣持倉')}</small>`:''}
-    ${warnings.map(w=>`<small>${esc(uiText(w))}</small>`).join('')}</div></div>`
+    ${linkReport(job.linkResults)}${warnings.map(w=>`<small>${esc(uiText(w))}</small>`).join('')}</div></div>`
 }
 
 // Keep the same progress element across individual details so the bar moves
@@ -2815,17 +2860,37 @@ function paintDock(jobs,all,count,paused){
 // A service already reading balances may have passed the trade's block.
 // Keep one fresh request per chain and recheck the profile when it can run.
 const tradeSyncs=new Map()
-function onTradeConfirmed(chain,account,slot,finalized){
-  if(!personal()||!owners(cfg,chain).includes(account))return
+const pendingFills=new Map()
+function onTradeConfirmed(chain,account,slot,finalized,signature){
+  if(!personal()||!owners(cfg,chain).includes(account)){
+    if(chain==='solana')return walletText('簽署地址尚未追蹤。請在「錢包」加入此公開地址，再同步 SPL 交易紀錄。',
+      '签名地址尚未跟踪。请在“钱包”加入此公开地址，再同步 SPL 交易记录。',
+      'The signing account is not tracked. Add its public address in Wallet and sync SPL history.')
+    return
+  }
   const trade=tradeSyncs.get(chain)?.trade||{}
   if(chain==='solana'){
     if(!finalized)trade.tradeAt=Date.now()
     if(typeof slot==='string'&&/^\d+$/.test(slot))slot=Number(slot)
     if(Number.isSafeInteger(slot)&&slot>(trade.minContextSlot||0))trade.minContextSlot=slot
+    if(cfg.include_spl&&solSignature(signature)){
+      pendingFills.set(account+':'+signature,{account,signature,slot})
+    }
   }
   tradeSyncs.set(chain,{account,trade})
   flushTradeSyncs()
+  if(chain!=='solana')return
+  if(!cfg.include_spl)return walletText('請在「錢包 → Solana」開啟「查詢 SPL 代幣與股票交易」。',
+    '请在“钱包 → Solana”开启“查询 SPL 代币与股票交易”。','Enable SPL tokens and stock trades in Wallet → Solana.')
+  const saved=validApprovals(cfg,state.approvals).solana
+  if(!saved)return walletText('請確認 Solana 同步並勾選「同步 Solana SPL 交易紀錄」。',
+    '请确认 Solana 同步并勾选“同步 Solana SPL 交易记录”。','Approve Solana sync with SPL transaction history enabled.')
+  if(!saved.tx)return walletText('目前只自動更新餘額。請到代幣頁點「補查 Solana 交易」。',
+    '目前只自动更新余额。请到代币页点“补查 Solana 交易”。','Only balances sync automatically. Tap Recover Solana trades on the token page.')
+  return walletText('已排入同步。鏈上最終確認後，可在代幣頁查看交易紀錄。',
+    '已排入同步。链上最终确认后，可在代币页查看交易记录。','Sync queued. Check the token page for trades after finalization.')
 }
+
 function flushTradeSyncs(){
   if(!tradeSyncs.size||busy||activeSync||!$('#modal').hidden)return
   const [chain,{account,trade}]=tradeSyncs.entries().next().value
@@ -2847,6 +2912,13 @@ function offerTradeSync(chain,{tradeAt,minContextSlot}){
 
 async function sync(jobs,skipped,all,automatic=false){
   if(activeSync)return activeSync.open()
+  // Keep signatures out of job snapshots, status reports and balance-only
+  // requests. Save before handing profile ownership to the Android worker.
+  if(pendingFills.size&&jobs.some(j=>j.chain==='solana'&&j.tx&&!j.reviewing&&!j.tradeSignatures&&j.phase!=='done')){
+    const fills=new Map(pendingFills)
+    await save({sync:queueTradeDetails(cfg,state,[...fills.values()])},false)
+    for(const [key,fill] of fills)if(pendingFills.get(key)===fill)pendingFills.delete(key)
+  }
   const startup=automatic&&all?startupSnapshot():null
   const plan={skipped,all,automatic,jobs:jobs.map(job=>({
     ...job,scope:permissionScope(cfg,job.chain,job.endpoint,job.tx,job.orders)
@@ -2993,7 +3065,7 @@ async function followSync(snapshot,expand=true,startup){
   if(automatic&&!all&&jobs[0].needsApproval&&!snapshot.failed&&!snapshot.paused)
     return offerTradeSync(jobs[0].chain,jobs[0])
   const left=jobs.filter(j=>j.phase!=='done')
-  if(!snapshot.failed&&!snapshot.reportFailed&&!left.length&&!skipped.length&&jobs.every(j=>j.remembered&&!j.needsApproval&&!j.warnings.length)){
+  if(!snapshot.failed&&!snapshot.reportFailed&&!left.length&&!skipped.length&&jobs.every(j=>j.remembered&&!j.recent&&!j.needsApproval&&!j.warnings.length)){
     if(automatic&&!expanded)return
     const sol=jobs.find(j=>j.chain==='solana')
     const switched=sol?.switches?uiText(' · 已切換 ')+sol.switches+uiText(' 次'):''
@@ -3011,7 +3083,7 @@ async function followSync(snapshot,expand=true,startup){
       (skipped.length?actionRow('wallet','pen',uiText('檢查錢包設定')):'')+
       (jobs.some(j=>j.orders&&j.phase==='done')?actionRow('orders','list',uiText('查看 Osmosis 掛單')):'')+
       actionRow('prices','market',state.online?uiText('更新價格與圖表'):uiText('開啟公開行情'))+actionRow('home','home',uiText('查看總覽')),
-      button,()=>jobs[0].recheck?approve('solana',undefined,{recheck:true}):
+      button,()=>jobs[0].recent?repairTrades():jobs[0].recheck?approve('solana',undefined,{recheck:true}):
         approve(all?undefined:jobs[0].chain,snapshot.failed?undefined:{jobs,skipped}))
   }
   if(expanded)return showResult()
@@ -4029,6 +4101,7 @@ async function action(key,id){
     case 'files':return localFiles()
     case 'report':return recentReport()
     case 'recheck':return approve('solana',undefined,{recheck:true})
+    case 'repairTrades':return repairTrades()
     case 'movement':return tradeSheet(asset(route().id).mint,id)
     case 'excludeReceipt':case 'restoreReceipt':return confirmReceipt(id,key==='restoreReceipt')
     case 'reviewResult':if(state.review)return tradeSheet(state.review.mint,state.review.signature)
@@ -4061,7 +4134,7 @@ async function action(key,id){
     case 'clear':return confirmBox(uiText('清除本機資料？'),uiText('將永久刪除設定、持倉、交易紀錄和價格快取。已匯出的檔案不受影響。'),uiText('永久清除'),async()=>{
       await routeSync.stop();stockTokens.stop();stopIndexStream();stopStockStream();await stopQuotes();++refreshEpoch;await call('syncForget')
       feed=null;notices.chain=notices.stock=null;await call('clear');setCompareEnabled(false);clearDock()
-      state=empty('');cache={};derive();desk?.disconnect();navigate('home','',true)
+      pendingFills.clear();state=empty('');cache={};derive();desk?.disconnect();navigate('home','',true)
     },'danger')
   }
 }
@@ -4079,7 +4152,7 @@ document.addEventListener('click',async e=>{
     if(key==='cancel')return call('syncPause',activeSync.id).catch(fail)
     if(key==='syncHide')return call('syncHide').catch(fail)
     if(key==='syncMin')return close()
-    if(['syncShow','syncAll','syncOne','approve','recheck'].includes(key))return activeSync.open()
+    if(['syncShow','syncAll','syncOne','approve','recheck','repairTrades'].includes(key))return activeSync.open()
     if(['new','applyReview','editCost','clearCost','supplement','quantity','add','edit','addContract','editToken','assetToken','walletGroups','fiat','basket','raw','clear','import','cache','trades','folder','rescan','resetPrompts'].includes(key))
       return notify(uiText('正在同步，請先暫停再修改錢包資料'))
   }
