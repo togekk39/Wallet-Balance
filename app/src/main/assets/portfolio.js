@@ -4,7 +4,7 @@ import {instrument, compareIssuers} from './equities.js'
 import {stockByMint} from './stock-identity.js'
 import {bound,startTolerance,exchangeTolerance} from './chart.js'
 import {symbols as osmosisSymbols} from './vendor/osmosis.js'
-import {denomGecko} from './price-assets.js'
+import {denomGecko,evmPreset,evmBalanceTokens} from './price-assets.js'
 
 // Pure valuation of the local wallet snapshot. Monetary values are display
 // estimates in the selected currency. Null means unknown, including for cost.
@@ -18,6 +18,7 @@ const NATIVE = {
   ux: ['UX', 'ux-chain', 'uumee']
 }
 const AS_OF_LIMIT = 36 * 3600_000
+const ethereumDefaults = new Map(evmBalanceTokens('ethereum').map(([id,rule]) => [id.toLowerCase(),rule]))
 // An underlying share can close on Friday and next trade on Tuesday.
 // Tokenized shares priced by issuers still trade throughout the weekend.
 const quoteLimit = asset => asset.source==='stock' ? exchangeTolerance : AS_OF_LIMIT
@@ -48,6 +49,12 @@ function descriptors(config, holdings) {
     const balances = holdings[chain]
     const [symbol, coingecko, denom] = NATIVE[chain]
     const rules = new Map(Object.entries(cfg.tokens || {}))
+    // Only held defaults enter the portfolio and price list. Imported snapshots
+    // can use a different case from the checksummed mainnet contract.
+    if (chain === 'ethereum') for (const [mint, qty] of Object.entries(balances || {})) {
+      const rule = ethereumDefaults.get(mint.toLowerCase())
+      if (rule && positive(qty) && !rules.has(mint)) rules.set(mint, rule)
+    }
     for (const p of chain === 'solana' ? cfg.portfolios || [] : []) {
       for (const [mint, rule] of Object.entries(p.tokens)) {
         // Portfolio pricing wins. Keep an explicitly configured manual cost
@@ -70,7 +77,8 @@ function descriptors(config, holdings) {
       const key = mint === '@native' && denom && !own(balances, mint) ? denom : mint
       const skipped = chain === 'solana' && mint !== '@native' && config.include_spl === false
       const qty = !balances ? null : own(balances, key) ? number(balances[key]) : skipped ? null : 0
-      const localSymbol=chain==='osmosis'&&own(osmosisSymbols,mint)?osmosisSymbols[mint]:null
+      // Recognize a cached contract for display without granting a price lookup.
+      const localSymbol=chain==='osmosis'&&own(osmosisSymbols,mint)?osmosisSymbols[mint]:evmPreset(chain,mint)?.[1]
       const label = rule.symbol || localSymbol || (mint.length > 16 ? mint.slice(0, 6) + '…' + mint.slice(-4) : mint)
       if (rule.symbol && rule.coingecko) bases.set(rule.symbol, rule.coingecko)
       const quoteApproved=rules.has(mint)&&!owners.has(mint.toLowerCase())&&!(rule.peg&&!rule.coingecko)

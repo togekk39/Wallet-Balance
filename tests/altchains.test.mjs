@@ -1,22 +1,80 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readOther } from '../app/src/main/assets/altchains.js'
-import { cliBalances } from '../app/src/main/assets/chain.js'
+import { cliBalances, editedEvmBalances } from '../app/src/main/assets/chain.js'
+import { buildPortfolio } from '../app/src/main/assets/portfolio.js'
+import { evmPreset } from '../app/src/main/assets/price-assets.js'
+import { priceTargets } from '../app/src/main/assets/price-router.js'
 import { readBalances } from '../app/src/main/assets/rpc.js'
 
 const base = 'https://node.invalid/tenant/?api-key=only%2Bthis'
 const evm1 = '0x' + '12'.repeat(20), evm2 = '0x' + '34'.repeat(20)
 const usd = '0x' + 'AB'.repeat(20), token = '0x' + '0a'.repeat(20)
+const eurcv='0x5f7827fdeb7c20b443265fc2f40845b715385ff2'
+const zchf='0xb58e61c3098d85632df34eecfb899a1ed80921cb'
+
+test('Ethereum recognizes imported EURCV and ZCHF by contract, without pricing unknown or absent assets', () => {
+  const rules={}
+  for (const [id,code,price] of [[eurcv,'EURCV','societe-generale-forge-eurcv'],[zchf,'ZCHF','frankencoin']]) {
+    const [contract,symbol,coingecko,decimals]=evmPreset('ethereum',id)
+    assert.deepEqual([contract.toLowerCase(),symbol,coingecko,decimals],[id,code,price,18])
+    assert.equal(evmPreset('arbitrum',id),undefined)
+    rules[contract]={symbol,coingecko,decimals}
+  }
+  const cache=JSON.stringify({ethereum:{liq:0,tok_agg:{[eurcv]:2,[zchf]:3,[token]:4}}})
+  const balances=cliBalances(cache,{ethereum:{}}).ethereum
+  const now=Date.now()
+  const portfolio=(tokens,ethereum)=>buildPortfolio({ethereum:{tokens}},{ethereum},[],
+    a=>({price:{'societe-generale-forge-eurcv':1.1,frankencoin:1.2}[a.coingecko]}),'USD',now)
+  const detected=portfolio({},balances).assets.filter(a=>a.mint!=='@native')
+  assert.deepEqual(detected.slice(0,2).map(a=>[a.symbol,a.qty,a.price]),[['ZCHF',3,1.2],['EURCV',2,1.1]])
+  assert.deepEqual(priceTargets(detected,true).assets.map(a=>a.assetId),[zchf,eurcv])
+  assert.deepEqual(priceTargets(detected,false),{ids:['frankencoin','societe-generale-forge-eurcv']})
+  for(const snapshot of [undefined,{'@native':0},{[eurcv]:0,[zchf]:0}]){
+    assert.deepEqual(priceTargets(portfolio({},snapshot).assets.filter(a=>a.mint!=='@native'),true),{ids:[]})
+  }
+  const saved=editedEvmBalances(balances,{},rules)
+  assert.deepEqual(saved,cliBalances(cache,{ethereum:{tokens:rules}}).ethereum)
+  const tracked=portfolio(rules,saved).assets.filter(a=>a.quoteApproved)
+  assert.deepEqual(tracked,detected.slice(0,2))
+  assert.equal(editedEvmBalances(saved,rules,{})[Object.keys(rules)[0]],2)
+})
+
+test('Ethereum checks defaults once per owner and preserves existing case-insensitive overrides and YML', async () => {
+  const cfg={ethereum:{endpoint:base,addresses:[evm1,evm2],tokens:{[eurcv]:{symbol:'Custom',coingecko:'custom-id',decimals:18}}}}
+  const before=structuredClone(cfg), calls=[]
+  const ethereum=await readBalances(cfg,'ethereum',async(url,{method,params})=>{
+    if(method==='eth_getBalance')return {result:'0x0'}
+    const {to,data}=params[0]
+    calls.push(to.toLowerCase())
+    const qty=to===eurcv?2n:data.endsWith(evm1.slice(2))?3n:0n
+    return {result:'0x'+(qty*10n**18n).toString(16)}
+  })
+  assert.deepEqual(cfg,before)
+  assert.deepEqual(calls,[eurcv,zchf,eurcv,zchf])
+  assert.deepEqual(ethereum,{'@native':0,[eurcv]:4,[evmPreset('ethereum',zchf)[0]]:3})
+  const held=buildPortfolio(cfg,{ethereum},[],()=>null,'USD',Date.now()).assets.filter(a=>a.qty>0)
+  assert.deepEqual(held.map(a=>[a.symbol,a.coingecko,a.qty]).sort(),[['Custom','custom-id',4],['ZCHF','frankencoin',3]])
+})
+
+test('adding a contract distinguishes unqueried balances from zero, and cancelling leaves no phantom token', () => {
+  const prior={'@native':1,[usd]:0}, before={[usd]:{}}, after={...before,[token]:{}}
+  const pending=editedEvmBalances(prior,before,after)
+  assert.deepEqual(pending,{'@native':1,[usd]:0,[token]:null})
+  assert.deepEqual(editedEvmBalances(pending,after,before),prior)
+  assert.deepEqual(prior,{'@native':1,[usd]:0})
+})
 
 test('EVM uses only read-only calls at the selected endpoint, aggregated across unique owners', async () => {
   for (const chain of ['ethereum', 'arbitrum']) {
     const cfg = {[chain]: {endpoint:base, addresses:[evm1, evm1, evm2], tokens:{[usd]:{decimals:6},[token]:{}}}}
+    const perOwner = chain === 'ethereum' ? 5 : 3
     const calls = []
     const balances = await readBalances(cfg, chain, async (url, message) => {
       assert.equal(url,base)
       assert.equal(message.jsonrpc,'2.0')
       assert.equal(message.id,calls.length + 1)
-      const owner = calls.length < 3 ? evm1 : evm2
+      const owner = calls.length < perOwner ? evm1 : evm2
       const [params,block] = message.params
       assert.equal(block,'latest')
       calls.push(message.method)
@@ -26,11 +84,12 @@ test('EVM uses only read-only calls at the selected endpoint, aggregated across 
       }
       assert.equal(message.method,'eth_call')
       assert.equal(params.data,'0x70a08231' + '0'.repeat(24) + owner.slice(2))
+      if (chain === 'ethereum' && [eurcv,zchf].includes(params.to.toLowerCase())) return {result:'0x0'}
       assert.ok(params.to === usd || params.to === token)
       return {id:message.id,result:params.to === usd ? '0x16e360' : '0x1'}
     })
     const cache = {[chain]:{liq:2,tok_agg:{[usd.toLowerCase()]:3,[token]:2e-18}}}
-    assert.equal(calls.length,6)
+    assert.equal(calls.length,2*perOwner)
     assert.deepEqual(balances,{'@native':2,[usd]:3,[token]:2e-18})
     assert.deepEqual(balances,cliBalances(JSON.stringify(cache),cfg)[chain])
   }

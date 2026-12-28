@@ -6,7 +6,7 @@ import {addressChains, secureEndpoint} from './rpc.js'
 import {automaticSolana} from './solana-directory.js'
 import {solanaPresets,basketCatalog} from './basket-tokens.js'
 import {canonicalId, tokenSymbols} from './quotes.js'
-import {cosmosDenoms, denomGecko, evmId} from './price-assets.js'
+import {cosmosDenoms, denomGecko, evmId, evmPresets, evmPreset} from './price-assets.js'
 import {solKey} from './spl.js'
 import osmosisDecimals, {symbols as osmosisSymbols} from './vendor/osmosis.js'
 
@@ -167,13 +167,13 @@ export function editAddresses({sheet,chain,cfg,names,raw,nodes,save}){
 // and recorded Jupiter assets. Symbols alone are never pricing identities.
 const presets={
   solana:solanaPresets,
-  ethereum:[['0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48','USDC','usd-coin',6]],
-  arbitrum:[['0xaf88d065e77c8cC2239327C5EDb3A432268e5831','USDC','usd-coin',6]],
+  ...evmPresets,
   osmosis:Object.values(cosmosDenoms).filter(denomGecko).map(id=>[id,osmosisSymbols[id],denomGecko(id),osmosisDecimals[id]])
 }
 function lookup(chain,mint){
+  if(isEvm(chain))return evmPreset(chain,mint)
   if(chain==='osmosis'&&Object.prototype.hasOwnProperty.call(osmosisSymbols,mint))return [mint,osmosisSymbols[mint],denomGecko(mint),osmosisDecimals[mint]]
-  return presets[chain]?.find(([id])=>keyOf(chain,mint)===keyOf(chain,id))
+  return presets[chain]?.find(([id])=>id===mint)
 }
 export function tokenList(cfg,assets,names){
   const entries=[],seen=new Set()

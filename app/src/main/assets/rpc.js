@@ -2,6 +2,7 @@
 // redirect, discover a fallback host, or send a configuration file to the node.
 import { solanaRows, CASH, transactionPayment } from './chain.js';
 import { readOther } from './altchains.js';
+import { evmBalanceTokens } from './price-assets.js';
 import { solKey, tokenPrograms, watchedMints, readTokens, balanceHints } from './spl.js';
 export { watchedMints } from './spl.js';
 import { mainnet } from './solana-directory.js';
@@ -202,7 +203,7 @@ export async function readBalances(config, chain, request, options = {}) {
   // Count validated logical operations, not HTTP attempts or pagination.
   let total = chain === 'solana' ? owners.length *
     (1 + (config.include_spl ? tokenPrograms.length : 0) + (config.include_sol_stake ? 2 : 0)) :
-    isEvm(chain) ? owners.length * (1 + Object.keys(config[chain].tokens || {}).length) :
+    isEvm(chain) ? owners.length * (1 + evmBalanceTokens(chain, config[chain].tokens).length) :
     chain === 'ux' ? 1 + 5 * owners.length : 4 * owners.length;
   let completed = 0;
   if(chain==='osmosis'&&options.orderRequest)total+=owners.length;
