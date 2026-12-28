@@ -108,10 +108,11 @@ export async function buildBatch(api,wallet,draft,progress=()=>{},excluded=new S
     progress(t('試算交易','Checking routes'),i+1,batch.legs.length,leg.asset.symbol)
     const x=ticket(order(leg,form))
     try{
-      const {r,out,min}=await quoteSwap(api,x)
+      const {r,out,min,scaledOut}=await quoteSwap(api,x)
       wallet.valid()
       if(r.router==='jupiterz')leg.rfqMinimum=min
       leg.estimate=units(out,x.output.d)+' '+x.output.symbol
+      if(scaledOut)leg.scaledEstimate=scaledOut
     }catch(e){quoteFailure(e,t('試算交易','Checking routes'),x)}
   }
   requireRoutes()
@@ -159,6 +160,7 @@ export function capPurchases(batch){
     buys.forEach((leg,i)=>{
       if(leg.amount!==amounts[i]){
         delete leg.estimate
+        delete leg.scaledEstimate
         if(leg.rfqMinimum)leg.rfqMinimum=ceil(leg.rfqMinimum*amounts[i],leg.amount)
       }
       leg.amount=amounts[i]

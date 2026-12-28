@@ -198,10 +198,11 @@ function batchReview(s){
     const {asset,side,amount,receipt:r}=l,sell=side==='sell'
     const detail=sell?units(amount,asset.d)+' '+asset.symbol:usdc(amount)
     const weight=b.rows.find(row=>positionAssets(row).some(a=>a.id===asset.id)).weight+'%'
-    const hint=dca?usdc(l.perRound)+' × '+form.count:l.estimate?'≈ '+l.estimate:weight
+    const hint=dca?usdc(l.perRound)+' × '+form.count:l.estimate?(l.scaledEstimate?t('鏈上 ≈ ','On-chain ≈ '):'≈ ')+l.estimate:weight
+    const scaled=l.scaledEstimate?'<small>'+e(t('顯示 ≈ ','Display ≈ ')+l.scaledEstimate)+'</small>':''
     return `<div class="basketRow">${tokenMark(asset)}<div class="stretch"><b class="${sell?'neg':'pos'}">${i+1}. ${direction(side)} ${e(asset.symbol)}${!rebal?' · '+e(weight):''}</b>
       <small>${e(r?.status||(l.userSkipped?t('已略過','Skipped'):l.skipped?t('可用賣款不足，已略過','Insufficient proceeds, skipped'):l===next?t('待核對','Next to review'):t('未送出','Not submitted')))}</small></div>
-      <div class="right"><b>${e(detail)}</b><small>${e(hint)}</small></div></div>`+
+      <div class="right"><b>${e(detail)}</b><small>${e(hint)}</small>${scaled}</div></div>`+
       (r?`<details class="basketReceipt"><summary>${t('交易回報','Receipt')} · ${e(short(r.id))}</summary>`+
         idCard(t('交易識別碼','Transaction ID'),r.id)+(r.order?idCard(t('訂單編號','Order ID'),r.order):'')+'</details>':'')
   }).join('')

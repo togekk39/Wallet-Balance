@@ -55,6 +55,13 @@ export async function quoteSwap(api,x,owner,excludeJupiterZ=false){
   const r=await api('jup',swap+'/order?'+params(query))
   return verifyQuote(r,x,owner)
 }
+// Token-2022 wallets may display a scaled quantity. This string is for
+// comparison only. Verify and sign using the untouched atomic out/min values.
+function displayOutput(asset,amount){
+  if(!asset.multiplier||asset.multiplier===power(18))return ''
+  const exact=units(amount*asset.multiplier,asset.d+18)
+  return exact.replace(/(\.\d{12})\d+$/,'$1…')+' '+asset.symbol
+}
 function verifyQuote(r,x,owner){
   if(['NO_ROUTES_FOUND','COULD_NOT_FIND_ANY_ROUTE','TOKEN_NOT_TRADABLE'].includes(r.errorCode)||
     typeof r.error==='string'&&/^(no route(s)?( found)?|could not find any route|failed to get quotes)$/i.test(r.error))
@@ -65,16 +72,19 @@ function verifyQuote(r,x,owner){
   const out=raw(r.outAmount,0,maxSol),min=raw(r.otherAmountThreshold,0,maxSol)
   const bps=integer(r.slippageBps,0,x.bps)
   check(min<=out&&min>=out*BigInt(10000-bps)/10000n)
-  const lines=[[t('預估收到','Est. proceeds'),units(out,x.output.d)+' '+x.output.symbol],
-    unitPrice(x,out),[t('最低收到','Minimum'),units(min,x.output.d)+' '+x.output.symbol],
-    [t('滑價上限','Max slippage'),x.bps/100+'%']]
+  const scaledOut=displayOutput(x.output,out)
+  const lines=[[scaledOut?t('預估收到（鏈上）','Est. on-chain'):t('預估收到','Est. proceeds'),units(out,x.output.d)+' '+x.output.symbol]]
+  if(scaledOut)lines.push([t('預估收到（顯示量）','Est. display amount'),scaledOut])
+  lines.push(unitPrice(x,out),[scaledOut?t('最低收到（鏈上）','Min. on-chain'):t('最低收到','Minimum'),units(min,x.output.d)+' '+x.output.symbol])
+  if(scaledOut&&out!==min)lines.push([t('最低收到（顯示量）','Min. display amount'),displayOutput(x.output,min)])
+  lines.push([t('滑價上限','Max slippage'),x.bps/100+'%'])
   if(bps<x.bps)lines.push([t('Jupiter 報價滑價','Jupiter quoted slippage'),bps/100+'%'])
   lines.push([t('路由','Route'),r.router||'Jupiter'])
   if(r.feeBps!=null)lines.push([t('路由費率','Route fee'),integer(r.feeBps,0,10000)/100+'%'])
   if(r.priceImpact!=null&&Number.isFinite(+r.priceImpact))lines.push([t('價格影響','Price impact'),Number(r.priceImpact).toFixed(3)+'%'])
   // For a wallet order the review uses the rent checked against that transaction.
   if(!owner&&r.rentFeeLamports)lines.push([t('帳戶租金','Rent'),units(integer(r.rentFeeLamports),9)+' SOL'])
-  return {r,out,min,lines}
+  return {r,out,min,lines,scaledOut}
 }
 export async function solStatus(api,id){
   check(typeof id==='string'&&id.length<=88&&base58.decode(id).length===64)
@@ -421,16 +431,21 @@ export function checkDcaCapacity(page){
     t('每個錢包最多 10 張進行中的 DCA 委託，請先核對現有委託。','A wallet can have up to 10 active DCA orders. Check existing orders first.'))
 }
 
-function belowMinimum(x,minimum,received,failedRFQ){
+function belowMinimum(x,minimum,received,failedRFQ,router){
   const asset=' '+x.output.symbol
   const old=units(minimum,x.output.d)+asset,next=units(received,x.output.d)+asset
   const bps=(minimum-received)*10000n/minimum
   const loss=(bps?units(bps,2):'<0.01')+'%'
-  const label=failedRFQ?t('JupiterZ 模擬失敗。替代路徑','JupiterZ simulation failed. The alternate route'):
-    t('新報價','The new quote')
-  const message=units(x.amount,x.input.d)+' '+x.input.symbol+' → '+x.output.symbol+' · '+label+
-    t('最低收款少 '+loss+'（'+old+' → '+next+'）。本筆未簽署。',
-      ' pays at least '+next+', down '+loss+' from '+old+'. Nothing signed.')
+  const pair=units(x.amount,x.input.d)+' '+x.input.symbol+' → '+x.output.symbol
+  let label=t('新報價','The new quote')
+  if(failedRFQ){
+    const quote=failedRFQ.scaledOut||units(failedRFQ.out,x.output.d)+asset
+    const route={metis:'Metis',dflow:'DFlow',okx:'OKX'}[router]
+    label=t('JupiterZ 已報價約 '+quote+'，但模擬失敗。供應端或中間帳戶可能缺幣。替代路徑 '+route,
+      'JupiterZ quoted ≈ '+quote+'. Simulation failed, possibly due to low provider or route balances. The '+route+' alternative')
+  }
+  const message=pair+' · '+label+t(' 最低收款少 '+loss+'（鏈上門檻 '+old+' → '+next+'）。本筆未簽署。',
+    ' pays '+loss+' less ('+old+' on-chain minimum → '+next+'). Nothing signed.')
   return Object.assign(Error(message),{missingQuote:true,belowMinimum:true,routeFloor:minimum})
 }
 
@@ -440,7 +455,7 @@ async function marketReview(api,x,owner,{routeFloor,rfqMinimum},review,backgroun
   const first=await quoteSwap(api,x,owner)
   const switched=rfqMinimum&&first.r.router!=='jupiterz'
   const floor=switched&&rfqMinimum>(routeFloor||0n)?rfqMinimum:routeFloor
-  if(floor&&first.min<floor)throw belowMinimum(x,floor,first.min,false)
+  if(floor&&first.min<floor)throw belowMinimum(x,floor,first.min)
   if(switched)first.lines.push([t('路由變更','Route change'),'JupiterZ → '+(first.r.router||'Jupiter')])
   try{return await review(first,!!switched)}
   catch(e){
@@ -455,7 +470,7 @@ async function marketReview(api,x,owner,{routeFloor,rfqMinimum},review,backgroun
       }
       // A fresh RFQ may now be fillable. One more competition, never a
       // replay of the rejected order. Background checks already have a timer.
-      const blocked=belowMinimum(x,minimum,alternate.min,true)
+      const blocked=belowMinimum(x,minimum,alternate.min,first,alternate.r.router)
       if(background)throw blocked
       const fresh=await quoteSwap(api,x,owner)
       if(fresh.min<minimum||fresh.r.requestId===first.r.requestId||

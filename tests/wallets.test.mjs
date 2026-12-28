@@ -351,7 +351,7 @@ test('USDC to GEx output shortage tries one alternate, rejects worse minima and 
   const j=new Jupiter(api,{chain:SOL,account:owner,valid:noop,signTransaction:deny})
   alt={...quote,router:'metis',outAmount:'116',otherAmountThreshold:'115',requestId:'bad'}
   await assert.rejects(j.prepare(order,{}),e=>{
-    assert.match(e.message,/JupiterZ 模擬失敗.*最低收款少 88.44%.*未簽署/)
+    assert.match(e.message,/JupiterZ 已報價.*模擬失敗.*替代路徑 Metis 最低收款少 88\.44%.*未簽署/)
     assert.doesNotMatch(e.message,/核對支付帳戶/)
     return e.routeFloor===995n&&e.missingQuote
   })
@@ -376,10 +376,10 @@ test('USDC to GEx output shortage tries one alternate, rejects worse minima and 
     e.simulationFailed&&e.routeFloor===995n&&e.status===429&&e.retryAfterMs===60000)
 })
 test('GEx requotes once at the same amount after a poor alternative, checking the new simulation before review',async()=>{
-  const ge={id:'XsfsBjSZoXXKJsxoSt8TyLYsjhBAKFaDPZTCQbFRirP',symbol:'GEx',d:8,tokenProgram:tokenPrograms[1]}
+  const ge={id:'XsfsBjSZoXXKJsxoSt8TyLYsjhBAKFaDPZTCQbFRirP',symbol:'GEx',d:8,multiplier:1001977354128372500n,tokenProgram:tokenPrograms[1]}
   const order=ticket({chain:SOL,base:ge,quote:{...mints[1],tokenProgram:tokenPrograms[0]},side:'buy',mode:'market',amount:'19.2138',bps:50})
   const {quote,simulation}=await rentFixture(false,order)
-  const primary={...quote,router:'jupiterz',outAmount:'5289085',otherAmountThreshold:'5289085'}
+  const primary={...quote,router:'jupiterz',outAmount:'5311575',otherAmountThreshold:'5311575'}
   const poor={...quote,router:'metis',outAmount:'619693',otherAmountThreshold:'616595',requestId:'poor'}
   let orders=[],checks=0,pass=false
   const api=async(service,path,body)=>{
@@ -399,20 +399,20 @@ test('GEx requotes once at the same amount after a poor alternative, checking th
   }
   const j=new Jupiter(api,{chain:SOL,account:owner,valid:noop,signTransaction:deny})
   orders=[poor]
-  await assert.rejects(j.prepare(order,{rfqMinimum:5289085n}),/少 88.34%/)
+  await assert.rejects(j.prepare(order,{rfqMinimum:5311575n}),/少 88\.39%/)
   assert.equal(checks,0)
   const fresh={...primary,requestId:'fresh'}
   orders=[primary,poor,fresh]
-  await assert.rejects(j.prepare(order,{}),/少 88.34%.*0.05289085 GEx → 0.00616595 GEx/)
+  await assert.rejects(j.prepare(order,{}),/JupiterZ 已報價約 0\.053220778647… GEx.*模擬失敗.*Metis 最低收款少 88\.39%.*0\.05311575 GEx → 0\.00616595 GEx/)
   assert.equal(checks,2)
   orders=[primary,poor,fresh]
   pass=true
   const plan=await j.prepare(order,{})
-  assert.equal(plan.minimum,5289085n)
+  assert.equal(plan.minimum,5311575n)
   assert.equal(plan.walletRequested(),false)
   assert.equal(checks,4)
   orders=[primary,poor]
-  await assert.rejects(probeMarket(api,order,owner),/少 88.34%/)
+  await assert.rejects(probeMarket(api,order,owner),/少 88\.39%/)
   assert.equal(checks,5)
 })
 test('a failed local dispatch lock prevents a signed order from being sent',async()=>{

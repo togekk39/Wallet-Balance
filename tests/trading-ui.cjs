@@ -99,7 +99,10 @@ osmosis:
         }
         const mint=b.method==='getTokenAccountsByOwner'?b.params[1].mint:b.params[0]
         const decimals=mints.find(a=>a.id===mint)?.d
-        const value=b.method==='getAccountInfo'?{owner:spl,data:{parsed:{type:'mint',info:{isInitialized:true,decimals}}}}:
+        const extensions=[nvda.id,nvdaOn.id].includes(mint)?[{extension:'scaledUiAmountConfig',
+          state:{multiplier:'1.0019773541283725',newMultiplier:'1.0019773541283725',newMultiplierEffectiveTimestamp:1}}]:[]
+        const value=b.method==='getAccountInfo'?{owner:extensions.length?'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb':spl,
+          data:{parsed:{type:'mint',info:{isInitialized:true,decimals,extensions}}}}:
           b.method==='getTokenAccountsByOwner'?[{account:{data:{parsed:{info:{owner,state:'initialized',mint,tokenAmount:{amount:String(balances.get(mint)),decimals}}}}}}]:5000
         return {result:{value},id:1}
       }
@@ -454,7 +457,8 @@ osmosis:
       const fact=label=>p.locator('.deskFacts').getByText(label,{exact:true}).locator('..').locator('dd').innerText()
       assert.equal(await fact('滑價上限'),Number(bps)/100+'%')
       assert.equal(await fact('Jupiter 報價滑價'),'0%')
-      assert.equal(await fact('最低收到'),'1.25 NVDAx')
+      assert.equal(await fact('最低收到（鏈上）'),'1.25 NVDAx')
+      assert.equal(await fact('預估收到（顯示量）'),'1.252471692660… NVDAx')
     }
     await slippage.selectOption('30')
     await click('quote')
@@ -495,6 +499,7 @@ osmosis:
     await click('preview');await desk('sign').waitFor()
     await checkSlippage('200')
     assert.equal(broadcasts,0)
+    assert.match(await p.innerText('.desk'),/預估收到（鏈上）\s*1\.25 NVDAx/)
     await shot('trade-review')
     await click('return');assert.equal(broadcasts,0)
     extraApproval=true
@@ -772,10 +777,14 @@ osmosis:
     await click('basketBuy:0:'+nvdaOn.id)
     balances.set(nvda.id,75000000n) // 0.75 NVDAx = 90 USDC
     balances.set(nvdaOn.id,300000000n) // 0.3 NVDAon = 30 USDC
-    const checkSharedBuys=async()=>{
+    const checkSharedBuys=async(dca=false)=>{
       await click('basketPreview')
       await desk('basketNext').waitFor()
       assert.deepEqual(await p.locator('.basketRow .pos').allTextContents(),['1. 買入 NVDAon · 50%','2. 買入 JUP · 50%'])
+      if(!dca){
+        assert.match(await p.innerText('.desk'),/鏈上 ≈ 0\.5 NVDAon\s*顯示 ≈ 0\.500988677064… NVDAon/)
+        await shot('basket-scaled-output')
+      }
       await click('return')
     }
     await type('basketAmount','100')
@@ -784,7 +793,7 @@ osmosis:
     await type('basketAmount','20')
     assert.deepEqual(await p.locator('.basketShareValue').allTextContents(),['10 USDC','10 USDC'])
     await shot('basket-issuers')
-    await checkSharedBuys()
+    await checkSharedBuys(true)
     await click('basketMode:rebalance')
     const previewWithJup=async value=>{
       balances.set(jup.id,BigInt(value)*1000000n)

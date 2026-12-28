@@ -55,7 +55,7 @@ function orderForm(s){
       ${button('balance',icon('refresh',14)+t('查餘額','Balance'),'textbtn')}</div>`+
       (balance>0n?bar('pct',['25','50','75','100'].map(n=>[n,n+'%']),'','deskFractions'):''):'')+
     extras(f)+
-    (market?`<div class="deskQuote"><div><small>${t('預估收到','Est. proceeds')}</small><b id="deskOutput">${s.quote?e(units(s.quote.out,out.d)):'—'} ${e(out.symbol)}</b></div>
+    (market?`<div class="deskQuote"><div><small>${s.quote?.scaledOut?t('預估收到（鏈上）','Est. on-chain'):t('預估收到','Est. proceeds')}</small><b id="deskOutput">${s.quote?e(units(s.quote.out,out.d)):'—'} ${e(out.symbol)}</b></div>
       ${button('quote',icon('refresh',16)+t('試算','Quote'),'pill')}</div>`:'')+
     (s.quote?`<div id="quoteDetails">${facts(s.quote.lines.slice(1))}${note(t('試算報價，確認前會重新取得。','Indicative only. Refreshed before review.'))}</div>`:'')+
     (f.mode==='limit'?`<div class="deskQuote"><div><small>${t('依限價估計收到（未扣費）','At limit, before fees')}</small><b id="deskLimit">${e(s.limitOutput())}</b></div></div>`:'')+
