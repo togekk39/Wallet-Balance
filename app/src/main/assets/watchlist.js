@@ -1,11 +1,11 @@
 import {canonicalId,tokenSymbols,getQuote} from './quotes.js'
 import {compareIssuers,instrument,tickerPattern,stockQuote} from './equities.js'
-import {directory,findListings} from './market-directory.js'
+import {directory,findListings,mintListings} from './market-directory.js'
 import {confirmedAsset,identity,spotKey} from './price-assets.js'
 import stockTokens from './vendor/stock-tokens.js'
 
-// Wallet tokens use their full chain/mint identity. A public quote has no
-// account, balance, mint or transaction history and never enters the portfolio.
+// A public quote has no account, balance or transaction history and never
+// enters the portfolio. A mint-based quote shares the wallet's chain ID.
 export const companies={
   NVDA:'NVIDIA',AAPL:'Apple',TSLA:'Tesla',MSFT:'Microsoft',AMZN:'Amazon',
   GOOGL:'Alphabet',META:'Meta',AMD:'AMD',TSM:'TSMC',PLTR:'Palantir',
@@ -24,6 +24,14 @@ function stock(code){
   const symbol=code.trim().toUpperCase().replace('.','-')
   if(!tickerPattern.test(symbol))return null
   return {id:'stock:'+symbol,symbol,equity:true,publicQuote:true,members:[]}
+}
+
+// Restore an exact, bundled Solana identity. Arbitrary addresses and symbols
+// cannot authorize a quote, and search hits never become issuer averages.
+export function mintQuote(id){
+  if(!id.startsWith('solana:'))return null
+  const listing=mintListings().get(id.slice(7))
+  return listing?{...listing,id,chain:'solana',stock:true,publicQuote:true,quoteApproved:true}:null
 }
 
 // Only an explicit CoinGecko ID or US ticker can create a new public
@@ -60,11 +68,23 @@ export function searchWatch(catalog,mode,text,{saved=new Set(),hideSaved=false,l
   // Never duplicate them as generic quotes or add search hits to the wallet.
   const q=term.toLowerCase(),hits=findListings(mode,term),covered=new Set(),matches=new Set()
   const groups=[[],[],[],[]]
+  // Search the mint index only on demand. The catalog already contains any
+  // saved or held rows, which keep their local labels and list order.
+  const mints=new Map()
+  if(mode==='token'){
+    const code=q.replace('-','.')
+    for(const {mint,symbol,name} of mintListings().values()){
+      const s=symbol.toLowerCase(),n=name.toLowerCase()
+      const rank=mint===term||s===code?0:n===q?1:s.startsWith(code)||n.startsWith(q)?2:
+        s.includes(code)||n.includes(q)?3:null
+      if(rank!=null)mints.set('solana:'+mint,rank)
+    }
+  }
   for(const a of catalog.values()){
     const key=quoteKey(a)
     if(!a.pegged)covered.add(key)
     const symbol=a.symbol.toLowerCase()
-    let rank=hits.get(key)
+    let rank=mints.get(a.id)??hits.get(key)
     const company=companies[a.instrument?.ticker||key]
     if(symbol===q||key===q||typeof company==='string'&&company.toLowerCase()===q)rank=0
     else if(rank==null){
@@ -78,6 +98,7 @@ export function searchWatch(catalog,mode,text,{saved=new Set(),hideSaved=false,l
     }
     groups[rank].push(a)
   }
+  for(const [id,rank] of mints)if(!catalog.has(id))groups[rank].push(mintQuote(id))
   for(const [key,rank] of hits)if(!covered.has(key))groups[rank].push(key)
   const rank=groups.findIndex(group=>group.length)
   const found=savedFirst(groups.flat(),matches)
@@ -143,7 +164,10 @@ export function watchlist(assets,saved,demo=false){
     for(const symbol of Object.keys(companies))add(stock(symbol))
   }
   for(const list of source){
-    for(const id of list.token)if(id.startsWith('coin:'))add(coin(id.slice(5)))
+    for(const id of list.token){
+      if(id.startsWith('coin:'))add(coin(id.slice(5)))
+      else if(!token.has(id))add(mintQuote(id))
+    }
     for(const id of list.stock)if(id.startsWith('stock:'))add(stock(id.slice(6)))
   }
   // Match the holdings view's issuer set and share ratios when configured.
@@ -167,10 +191,10 @@ export function watchlist(assets,saved,demo=false){
   return {catalog,mode,lists,current,savedIds}
 }
 
-export function watchQuote(a,unit,cache,example,requested=false){
+export function watchQuote(a,unit,cache,example,requested=false,useChain=true){
   if(!a.publicQuote)return a
-  if(!a.equity)return {...a,...(example?example.quote(a)??{price:null,time:null,change:null,series:[]}:getQuote(a,unit,cache))}
-  const members=a.members.map(m=>watchQuote(m,unit,cache,example))
+  if(!a.equity)return {...a,...(example?example.quote(a)??{price:null,time:null,change:null,series:[]}:getQuote(a,unit,cache,useChain))}
+  const members=a.members.map(m=>watchQuote(m,unit,cache,example,false,useChain))
   const q=requested&&(example?example.stock(a.symbol):stockQuote(cache,a.symbol,unit))
   return {...a,members,...compareIssuers(members,q,requested,Date.now())}
 }

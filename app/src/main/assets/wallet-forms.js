@@ -2,6 +2,8 @@ import {locale, uiText, watchText} from './language.js'
 import {esc, icon, mark} from './icons.js'
 import {editConfig, editToken} from './config.js'
 import {trackedInstrument} from './portfolio.js'
+import {isXStock} from './stock-identity.js'
+import {mintListings} from './market-directory.js'
 import {addressChains, secureEndpoint} from './rpc.js'
 import {automaticSolana} from './solana-directory.js'
 import {solanaPresets,basketCatalog} from './basket-tokens.js'
@@ -171,6 +173,8 @@ const presets={
   osmosis:Object.values(cosmosDenoms).filter(denomGecko).map(id=>[id,osmosisSymbols[id],denomGecko(id),osmosisDecimals[id]])
 }
 function lookup(chain,mint){
+  const listing=chain==='solana'&&mintListings().get(mint)
+  if(listing)return [mint,listing.symbol,'']
   if(isEvm(chain))return evmPreset(chain,mint)
   if(chain==='osmosis'&&Object.prototype.hasOwnProperty.call(osmosisSymbols,mint))return [mint,osmosisSymbols[mint],denomGecko(mint),osmosisDecimals[mint]]
   return presets[chain]?.find(([id])=>id===mint)
@@ -283,9 +287,10 @@ function tokenChanges(chain,entry,cfg,names){
       invalid($('#tokenId'),t('已有這個代幣，請從「管理代幣」編輯。','已有此代币，请从「管理代币」编辑。','This token already exists. Edit it in Manage tokens.'))
   }
   if(!symbol&&(sol||evm))invalid($('#tokenSymbol'),uiText('請填寫代幣代號'))
-  if((gecko||sol||evm)&&!canonicalId(gecko)&&gecko!==rule.coingecko)invalid($('#tokenGecko'),uiText('請填入有效的 CoinGecko ID'))
+  const mintOnly=sol&&!gecko&&isXStock(mint)
+  if(!mintOnly&&(gecko||sol||evm)&&!canonicalId(gecko)&&gecko!==rule.coingecko)invalid($('#tokenGecko'),uiText('請填入有效的 CoinGecko ID'))
   change('symbol',symbol||null)
-  change('coingecko',gecko||null)
+  change('coingecko',mintOnly?'':gecko||null)
   if(sol){
     const base=group>=0?cfg.solana.tokens[entry.mint]:null
     for(const key of Object.keys(flagLabels())){
@@ -359,6 +364,10 @@ export function editWalletToken({sheet,confirmBox,entry={},cfg,names,cur,conceal
     function suggest(){
       suggestion.innerHTML=''
       if(!symbol.value.trim()||gecko.value.trim())return
+      if(chain==='solana'&&mintListings().has(id.value.trim())){
+        suggestion.innerHTML=hint(mintPricingHint())
+        return
+      }
       const match=[...tokenSymbols].find(([,s])=>s.toLowerCase()===symbol.value.trim().toLowerCase())
       if(!match)return
       suggestion.innerHTML=button('useGecko',icon('plus',16)+esc(match[1])+' · '+esc(match[0]),'pill')
@@ -457,8 +466,10 @@ export function editCurrencies({sheet,units,builtInUnits,cur,raw,save}){
 }
 
 const shortMint=mint=>mint.length>16?mint.slice(0,6)+'…'+mint.slice(-5):mint
+const mintPricingHint=()=>t('可留空。開啟分鏈報價後，會用 Mint 向 Jupiter 查價。',
+  '可留空。开启分链报价后，会用 Mint 向 Jupiter 查价。','Optional. Chain pricing uses the mint to check Jupiter.')
 function basketResult(a){
-  const issuer=a.instrument?.issuer,name=a.name
+  const issuer=a.instrument?.issuer||a.issuer,name=a.name
   return `<button type="button" class="basketResult" value="${esc(a.mint)}">
     ${mark(a,false)}<span class="stretch">
       <strong dir="auto">${esc(a.symbol)}</strong>${issuer?' <span class="issuer">'+esc(issuer)+'</span>':''}
@@ -528,7 +539,8 @@ function addRule(rows,a={}){
     <div class="ruleInputs">
       ${input('symbol',uiText('代號'),a.symbol,'NVDAx')}
       ${input('mint','Solana Mint',a.mint,uiText('代幣鑄造地址'))}
-      ${input('gecko','CoinGecko ID',a.coingecko,'nvidia-xstock')}
+      ${input('gecko','CoinGecko ID',a.coingecko,isXStock(a.mint)?optional():'nvidia-xstock')}
+      ${!a.coingecko&&isXStock(a.mint)?hint(mintPricingHint()):''}
     </div>`
   const info=node.querySelector('.ruleInfo'),inputs=node.querySelector('.ruleInputs')
   function describe(){
@@ -561,7 +573,7 @@ function readRules(rows,choices,addresses,targetConflict){
       invalid(el.querySelector('.'+key)||el.querySelector('.ruleTarget button'),message)
     }
     if(!symbol)reject('symbol',uiText('請填寫代幣代號'))
-    if(!canonicalId(coingecko))reject('gecko',uiText('請填入有效的 CoinGecko ID'))
+    if(!canonicalId(coingecko)&&(coingecko||!isXStock(mint)))reject('gecko',uiText('請填入有效的 CoinGecko ID'))
     if(!mint||/\s/.test(mint)||['__proto__','prototype','constructor','@native','portfolio'].includes(mint)||tokens[mint]||
       !choices.has(mint)&&!solKey(mint))reject('mint',uiText('代幣重複或 Mint 格式有誤'))
     if(addresses.includes(mint))reject('mint',t('這是你的錢包地址，請改填代幣地址。','这是你的钱包地址，请填写代币地址。','This is a wallet address. Enter the token address.'))

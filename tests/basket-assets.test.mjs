@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
-import {stockByMint,stockMatches} from '../app/src/main/assets/stock-identity.js'
+import {stockByMint,stockMatches,hasStockMint} from '../app/src/main/assets/stock-identity.js'
 import {tracked,validatePositions,positionAssets} from '../app/src/main/assets/basket-assets.js'
 import {mints} from '../app/src/main/assets/trade-core.js'
 import entries from '../app/src/main/assets/vendor/stock-mints.js'
-const {tickers,issuers}=JSON.parse(readFileSync(new URL('../app/src/main/assets/stock-mints.json',import.meta.url)))
+const {tickers,issuers,tokenOnly}=JSON.parse(readFileSync(new URL('../app/src/main/assets/stock-mints.json',import.meta.url)))
 const [,,usdt,,,x,on,apple]=mints
 const member=(a,target_pct)=>({mint:a.id,symbol:a.symbol,target_pct,stock:a.stock})
 const load=(...assets)=>tracked({name:'Stocks',assets})
@@ -23,6 +23,14 @@ test('the offline issuer index matches every native mint, ticker and issuer',()=
   assert.deepEqual(stockMatches('BRK.B'),stockMatches('BRK-B'))
   assert.equal(stockMatches(x.id)[0].id,x.id)
   assert.equal(stockByMint(usdt.id),undefined)
+  for(const [symbol,id,name] of tokenOnly){
+    assert.deepEqual(stockByMint(id),{symbol,name,issuer:'xStocks'})
+  }
+  const mtu={id:'XsQjhmAtvidv654AAcbagbRiPnhibNpdmpirHyefKch',symbol:'MTX.DEx',stock:true}
+  for(const q of ['MTX.DEx','mtx-de','MTX.DE',mtu.id])assert.deepEqual(stockMatches(q),[mtu])
+  assert(!stockMatches('MTX').some(a=>a.id===mtu.id))
+  assert(!hasStockMint('MTX-DE'))
+  assert.equal(stockMatches('sarox')[0].id,tickers.SARO.xstocks)
 })
 
 test('a repeated tracked target counts once, omitted issuers stay excluded and legacy conflicts need a decision',()=>{

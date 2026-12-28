@@ -127,6 +127,11 @@ solana:
     assert.equal(await issuerAction(mints[6].id).getAttribute('aria-pressed'),'true')
     assert.equal(await input('basketAmount').inputValue(),'')
     await click('pick:basket')
+    for(const symbol of ['SAROx','MTX.DEx']){
+      await input('search').fill(symbol)
+      assert.equal(await p.locator('.deskOption b').innerText(),symbol)
+      assert.match(await p.innerText('#tokenResults'),/xStocks/)
+    }
     await input('search').fill('NVDA')
     assert.equal(await p.locator('.deskOption').count(),1)
     assert.match(await p.innerText('#tokenResults'),/Backpack Securities/)

@@ -33,7 +33,8 @@ const byValue = (a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity)
 // symbol. Keep user-specified share conversions and support unlisted issuers.
 export function trackedInstrument(mint, rule) {
   const listed = stockByMint(mint)
-  return listed ? {ticker:listed.ticker, issuer:listed.issuer, ratio:rule.shares_per_token ?? 1} : instrument(rule)
+  if (!listed) return instrument(rule)
+  return listed.ticker ? {ticker:listed.ticker, issuer:listed.issuer, ratio:rule.shares_per_token ?? 1} : null
 }
 
 // A present chain is a complete balance response, so an omitted mint has
@@ -78,7 +79,8 @@ function descriptors(config, holdings) {
       const skipped = chain === 'solana' && mint !== '@native' && config.include_spl === false
       const qty = !balances ? null : own(balances, key) ? number(balances[key]) : skipped ? null : 0
       // Recognize a cached contract for display without granting a price lookup.
-      const localSymbol=chain==='osmosis'&&own(osmosisSymbols,mint)?osmosisSymbols[mint]:evmPreset(chain,mint)?.[1]
+      const localSymbol=chain==='solana'?stockByMint(mint)?.symbol:
+        chain==='osmosis'&&own(osmosisSymbols,mint)?osmosisSymbols[mint]:evmPreset(chain,mint)?.[1]
       const label = rule.symbol || localSymbol || (mint.length > 16 ? mint.slice(0, 6) + '…' + mint.slice(-4) : mint)
       if (rule.symbol && rule.coingecko) bases.set(rule.symbol, rule.coingecko)
       const quoteApproved=rules.has(mint)&&!owners.has(mint.toLowerCase())&&!(rule.peg&&!rule.coingecko)
@@ -89,10 +91,12 @@ function descriptors(config, holdings) {
     // Never infer a price query from an unconfigured address or raw mint.
     const sol = asset.chain === 'solana'
     const base = rule.peg?.base ?? rule.symbol
-    const coingecko = rule.coingecko || (asset.chain==='osmosis'&&!rule.peg&&denomGecko(asset.mint)) || bases.get(base) || null
+    // A mint-only xStock must not borrow another asset's ID via its label.
+    const mintOnly = sol && rule.coingecko === ''
+    const coingecko = mintOnly ? null : rule.coingecko || (asset.chain==='osmosis'&&!rule.peg&&denomGecko(asset.mint)) || bases.get(base) || null
     const multiplier = !rule.coingecko && rule.peg ? rule.peg.ratio : 1
     const underlying = sol && asset.quoteApproved ? trackedInstrument(asset.mint,rule) : instrument(rule)
-    const stock = !!underlying || /xstock|ondo-tokenized/i.test(coingecko)
+    const stock = !!underlying || /xstock|ondo-tokenized/i.test(coingecko) || !!(sol && asset.quoteApproved && stockByMint(asset.mint))
     return {
       ...asset, coingecko, multiplier, pegged:!!rule.peg&&!rule.coingecko, stock, instrument:underlying,
       target_pct: sol ? number(rule.target_pct) : null,
