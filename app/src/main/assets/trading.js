@@ -46,6 +46,10 @@ export class TradingDesk {
     this.strategies=new StrategyDesk(this,call)
     this.reset(SOL)
     document.addEventListener('visibilitychange',()=>{
+      if(document.hidden&&this.plan?.rfqAccepted){
+        this.plan.rfqAccepted=false
+        this.paint()
+      }
       if(!document.hidden&&active()&&['connect','walletInfo'].includes(this.screen)&&!this.task)
         this.action('refreshWallets')
     })
@@ -56,6 +60,10 @@ export class TradingDesk {
     document.addEventListener('input',event=>{
       const node=event.target,k=node.dataset.field
       if(!k||!active()||this.task)return
+      if(this.rfqOffer){
+        this.rfqOffer=null
+        query('[data-rfq-offer]')?.remove()
+      }
       if(k.startsWith('strategy.'))return this.strategies.input(k.slice(9),node.value)
       if(k.startsWith('basket')||k.startsWith('weight:'))return this.baskets.input(k,node.value)
       if(k==='search'){
@@ -81,6 +89,7 @@ export class TradingDesk {
     document.addEventListener('change',event=>{
       const k=event.target.dataset.choice
       if(k&&active()&&!this.task){
+        this.rfqOffer=null
         if(k.startsWith('strategy.'))return this.strategies.input(k.slice(9),event.target.value,true)
         if(k==='basketBps')return this.baskets.input(k,event.target.value)
         this.f[k]=event.target.value
@@ -101,7 +110,7 @@ export class TradingDesk {
   clear(){
     this.endBatch()
     this.probeAccount=null
-    this.balance=this.history=this.quote=this.plan=null
+    this.balance=this.history=this.quote=this.plan=this.rfqOffer=null
     this.notice=''
     this.screen=this.error=''
     this.cancelRow=this.editRow=this.edit=null
@@ -193,7 +202,7 @@ export class TradingDesk {
     this.screen=this.batch?'batch':previous[this.screen]||''
     this.error=this.notice=''
     this.cancelRow=this.editRow=this.edit=null
-    this.resume=this.plan=null
+    this.resume=this.plan=this.rfqOffer=null
     this.paint(true)
     return true
   }
@@ -328,11 +337,15 @@ export class TradingDesk {
   async run(title,fn){
     if(this.task)return
     this.task=title
+    this.rfqOffer=null
     this.error=''
     this.paint()
     query('.deskWait')?.scrollIntoView({block:'nearest'})
     try{await fn()}
-    catch(e){this.error=errorText(e)}
+    catch(e){
+      this.error=errorText(e)
+      if(e.rfqOffer&&this.wallet)this.rfqOffer=e.rfqOffer
+    }
     finally{this.task='';this.paint(true)}
   }
   auth(continuation){
@@ -348,13 +361,13 @@ export class TradingDesk {
     this.plan={...plan,wallet,label,ids,side,till:plan.till||Date.now()+60000}
     this.screen='review'
   }
-  async prepareLeg(){
+  async prepareLeg(offer){
     const batch=this.batch
     const leg=nextLeg(batch)
-    if(leg)delete leg.unavailable
+    if(leg&&!offer)delete leg.unavailable
     const f=await nextOrder(this.api,batch,this.wallet)
     check(this.batch===batch)
-    try{await this.prepareOrder(f)}
+    try{await this.prepareOrder(f,undefined,offer)}
     catch(e){
       if(e.routeFloor)leg.routeFloor=e.routeFloor
       if(f.mode==='market'&&(e.missingQuote||e.simulationFailed))leg.unavailable=true
@@ -365,7 +378,7 @@ export class TradingDesk {
     this.plan.label=strategies()[batch.mode]+' · '+(batch.legs.indexOf(leg)+1)+'/'+batch.legs.length+' · '+this.plan.label
     this.plan.lines.unshift([t('投資組合','Portfolio'),batch.name])
   }
-  async prepareOrder(form=this.f,guard){
+  async prepareOrder(form=this.f,guard,offer){
     const f={...form},wallet=this.wallet
     check(wallet)
     // Strategy review has just checked both mints and the full remaining budget.
@@ -393,7 +406,7 @@ export class TradingDesk {
       const reserve=this.batch?.mode==='rebalance'&&x.buy?this.batch.initial:0n
       if(!this.batch)this.balance=balance
       check(balance>=x.amount+reserve,t('已連結錢包的可用餘額不足。','Insufficient connected wallet balance.'))
-      plan=await this.jup.prepare(x,f)
+      plan=await this.jup.prepare(x,f,undefined,offer)
     }else{
       const order=await osmoOrder(this.api,x,f.price,wallet.account)
       plan=await prepareCosmos(this.api,wallet,{...order,input:{id:x.input.id,amount:x.amount}},x.mode==='market'?20000:60000)
@@ -438,12 +451,15 @@ export class TradingDesk {
   async sign(){
     const plan=this.plan
     check(plan&&this.screen==='review')
+    const batch=this.batch
+    const consent=()=>plan.rfqAccepted===true&&this.active()&&!document.hidden&&this.wallet===plan.wallet&&
+      (!plan.leg||this.batch===batch&&!batch.stopped&&nextLeg(batch)===plan.leg&&!plan.leg.receipt)
+    if(plan.rfqReceiver)check(consent())
     this.plan=null
     this.screen=plan.leg?'batch':''
     this.history=this.quote=this.balance=null
     check(Date.now()<plan.till,t('報價已過期，請重新預覽。','Quote expired. Preview again.'))
     plan.wallet.valid()
-    const batch=this.batch
     if(plan.leg)check(batch&&nextLeg(batch)===plan.leg&&!plan.leg.receipt)
     let r
     const saved=plan.leg&&batch.retryEntry
@@ -451,7 +467,7 @@ export class TradingDesk {
       check(this.batch===batch&&this.wallet===plan.wallet&&saved.account===plan.wallet.account)
       await this.baskets.queue.change(saved,'lock')
     }:undefined
-    try{r=await plan.send(beforeExecute)}
+    try{r=await plan.send(beforeExecute,plan.rfqReceiver?consent:undefined)}
     catch(e){
       if(plan.leg&&e.unknown)batch.stopped=true
       if(plan.leg&&e.simulationFailed&&!plan.walletRequested()){
@@ -502,9 +518,25 @@ export class TradingDesk {
     if(this.task||this.wallets.pending&&id!=='return')return
     if(id==='basketRetryStop')return this.retry.stop()
     if(this.retry.job&&id!=='return')return
+    const offer=this.rfqOffer
+    this.rfqOffer=null
     this.error=this.notice=''
     const colon=id.indexOf(':'),k=colon<0?id:id.slice(0,colon),v=colon<0?'':id.slice(colon+1)
     const f=this.f,working=t('正在核對資料…','Verifying details…')
+    if(id==='rfqReview'){
+      if(!offer||!this.sol||!this.active()||document.hidden)return
+      if(this.section==='basket'&&this.screen==='batch'&&this.batch&&nextLeg(this.batch)?.unavailable)
+        return this.run(working,()=>this.prepareLeg(offer))
+      if(this.section==='ticket'&&!this.screen&&f.mode==='market')
+        return this.run(working,()=>this.prepareOrder(f,undefined,offer))
+      return
+    }
+    if(id==='rfqAccept'){
+      if(this.screen!=='review'||!this.plan?.rfqReceiver||this.plan.wallet!==this.wallet||
+        !this.active()||document.hidden||Date.now()>=this.plan.till)return
+      this.plan.rfqAccepted=!this.plan.rfqAccepted
+      return this.paint()
+    }
     if(id==='basketRetryStart'){
       try{await this.retry.start()}
       catch(e){this.error=errorText(e);this.paint(true)}

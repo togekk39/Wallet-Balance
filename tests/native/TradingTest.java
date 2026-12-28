@@ -36,6 +36,7 @@ public class TradingTest {
         deny(()->Trading.request(new JSONObject().put("service","jup").put("path","/trigger/v2/auth/challenge")
             .put("body","{}").toString(),""));
         String[] get={"/tokens/v2/search?query=SOL","/swap/v2/order?inputMint=SOL&amount=100",
+            "/swap/v2/order?inputMint=USDC&amount=19213800&excludeRouters=metis%2Cdflow%2Cokx",
             "/trigger/v1/getTriggerOrders?user=123","/trigger/v2/vault","/trigger/v2/vault/register",
             "/trigger/v2/orders/history/dca?state=past","/trigger/v2/orders/history?state=active",
             "/recurring/v1/getRecurringOrders?recurringType=time"};

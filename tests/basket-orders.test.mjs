@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {SOL,OSMO,mints,ticket} from '../app/src/main/assets/trade-core.js'
 import {triggerTerms} from '../app/src/main/assets/jupiter.js'
-import {buildBatch,nextLeg,nextOrder,capPurchases,skipUnavailable} from '../app/src/main/assets/basket-orders.js'
+import {buildBatch,nextLeg,nextOrder,capPurchases,skipUnavailable,reviewGroups} from '../app/src/main/assets/basket-orders.js'
 import {positionKey} from '../app/src/main/assets/basket-assets.js'
 
 const [sol,usdc,usdt,jup,,stock,ondo]=mints
@@ -303,6 +303,45 @@ test('late skip preserves receipts and frees only the unavailable buy amount',as
   assert.equal(batch.unspent,10000000n)
   balances.set(usdc.id,20000000n)
   assert.equal((await nextOrder(api,batch,wallet)).base.id,next.asset.id)
+})
+
+test('review skips multiple unsent positions together, protecting receipts and untouched budgets',async()=>{
+  const {api,wallet}=fixture()
+  const batch=await buildBatch(api,wallet,draft)
+  const [done,miss,keep,other]=batch.legs
+  done.receipt={id:'confirmed'}
+  miss.unavailable=true
+  const keys=(...legs)=>new Set(legs.map(l=>positionKey(l.asset)))
+  assert.deepEqual(new Set(reviewGroups(batch).keys()),keys(miss,keep,other))
+  for(const invalid of [keys(),keys(done,miss),keys(miss,{asset:{id:'unknown'}})])
+    assert.throws(()=>skipUnavailable(batch,wallet,invalid))
+  for(const flag of ['pending','failed','unverified']){
+    miss.receipt={[flag]:true}
+    assert.throws(()=>skipUnavailable(batch,wallet,keys(other)))
+  }
+  delete miss.receipt
+  assert.throws(()=>skipUnavailable({...batch,mode:'dca'},wallet,keys(miss)))
+  skipUnavailable(batch,wallet,keys(miss,other))
+  assert.equal(done.receipt.id,'confirmed')
+  assert.equal(batch.unspent,20000000n)
+  assert.equal(batch.total,20000000n)
+  assert.equal(nextLeg(batch),keep)
+  assert.equal((await nextOrder(api,batch,wallet)).amount,'10')
+  assert.throws(()=>skipUnavailable(batch,wallet,keys(miss,other)))
+})
+
+test('reviewing sales and buys together cannot revive a skipped purchase when sale proceeds arrive',async()=>{
+  const {api,wallet}=fixture()
+  const batch=await buildBatch(api,wallet,rebalance)
+  const [a,b,c,d]=batch.legs
+  skipUnavailable(batch,wallet,new Set([positionKey(a.asset),positionKey(c.asset)]))
+  assert.equal(nextLeg(batch),b)
+  b.minimum=12000000n
+  b.receipt={id:'confirmed'}
+  capPurchases(batch)
+  assert.equal(nextLeg(batch),d)
+  assert.equal(d.amount,6000000n)
+  assert.equal(c.skipped,true)
 })
 
 test('skipped sales never fund purchases or consume existing cash',async()=>{

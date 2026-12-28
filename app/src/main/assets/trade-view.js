@@ -268,13 +268,22 @@ function panel(s){
     note(t('開始撤單後會停止執行，無法恢復。接著請簽署退款交易。若中途離開，請再查詢委託並完成退款。','Starting cancellation stops execution irreversibly. Sign the withdrawal next. If interrupted, reopen orders to finish the refund.'))+
     main('initCancel',t('開始撤單','Start cancellation'),'sell')
   if(screen==='review')return `<div class="deskReview">${e(plan.label)}</div><div id="deskExpiry"></div>`+
+    (plan.rfqReceiver?'<div class="deskError" role="alert">'+t(
+      '單筆模擬失敗。報價商帳戶的股票代幣不足，可能到結算時才補足。固定價只適用於成交時，簽署後仍可能交易失敗。',
+      'Simulation failed. The maker lacks stock tokens and may supply them at settlement. The price is fixed only if filled. The trade can still fail after signing.')+'</div>'+
+      idCard(t('你的收款代幣帳戶','Your receiving token account'),plan.rfqReceiver):'')+
     facts(plan.lines)+idCard(t('簽署帳戶','Signing account')+' · '+name(plan.wallet.chain),plan.wallet.account)+
     plan.ids.map(([label,id])=>idCard(label,id)).join('')+
     (s.section==='strategy'?note(t('本次只授權這一筆預存。Privy 託管全額，Jupiter 在關閉 Luma 後仍可執行。費用與最終成交價可能改變。','Approve only this deposit. Privy holds the funds. Jupiter can execute with Luma closed. Fees and fill price may change.')):'')+
     (plan.update?note(t('修改後可能立即成交。確認後直接透過 Jupiter 登入更新，不再要求錢包簽署。','Changes may trigger an immediate fill. Confirmation updates the order using your Jupiter login without a new signature.'))+
       main('sign',t('確認修改','Confirm changes')):
     note(t('請在錢包再次核對金額、收款人、費用及權限。若與上方不符或無法辨識，請拒絕簽署。','Verify amounts, recipients, fees and approvals in your wallet. Reject any mismatch or unknown operation.'))+
-    main('sign',icon('lock',17)+t('確認並請求簽署','Confirm and request signature'),plan.side))
+    (plan.rfqReceiver?
+      button('rfqAccept',(plan.rfqAccepted?'✓ ':'')+t('我了解本筆模擬失敗，仍願承擔風險','I accept the risk of this failed simulation'),
+        'soft','','aria-pressed="'+!!plan.rfqAccepted+'"')+
+      button('sign',icon('lock',17)+t('仍要請求錢包簽署','Request wallet signature anyway'),'primary '+plan.side,'',plan.rfqAccepted?'':'disabled'):
+      main('sign',icon('lock',17)+t('確認並請求簽署','Confirm and request signature'),plan.side)))+
+    (plan.leg&&s.batch?.mode!=='dca'?button('basketPickSkip',t('略過這檔或選擇多檔','Skip this or select several'),'soft'):'')
   if(screen==='result'){
     const r=s.receipts[0]
     return section(r.status)+note(r.label)+idCard(r.updated?t('訂單編號','Order ID'):t('交易識別碼','Transaction ID'),r.id)+recheck(r,0)+
@@ -305,6 +314,10 @@ export function tradeView(s){
   const contentView=()=>s.section==='strategy'?strategyView(s):s.section==='basket'?basketForm(s):s.section==='ticket'?orderForm(s):s.section==='orders'?orderList(s):funding(s)
   const message=s.error?`<div class="deskError" role="alert">${e(s.error)}</div>`:
     s.notice?`<div class="deskNotice" role="status">${e(s.notice)}</div>`:''
+  const offer=s.error&&s.rfqOffer&&s.wallet&&s.sol&&(screen==='batch'||!screen&&s.section==='ticket')?
+    '<div data-rfq-offer>'+note(t('已核對到報價商轉出時缺幣。可另取固定價核對，這一步不會簽署。',
+      'The maker lacked tokens during transfer. Request a fresh fixed quote for review. This step does not sign.'))+
+      button('rfqReview',t('重新取得 JupiterZ 固定價並核對','Review a fresh JupiterZ fixed price'),'soft')+'</div>':''
   if(['walletInfo','connect','pair','probeResult'].includes(screen)){
     const content=panel(s)
     return `<section class="desk"><div inert aria-hidden="true">${chainTabs(s)}${bar('section',pages,s.section,'deskSections')}${contentView()}</div>
@@ -319,7 +332,7 @@ export function tradeView(s){
     button(s.wallet?'accounts':'connect',icon('wallet',17)+(s.wallet?e(short(s.wallet.account)):connectLabel()),'pill')+
     button('settings',icon('sliders',20),'iconbtn',titles.settings)}</header>
     ${task?'<div class="deskWait" role="status">'+e(task)+'</div>':''}
-    ${message}
+    ${message}${offer}
     ${screen?panel(s):chainTabs(s)+bar('section',pages,s.section,'deskSections')+contentView()}
     ${!screen&&s.sessions.size&&!s.wallet?button('accounts',titles.accounts,'soft'):''}</section>`
 }

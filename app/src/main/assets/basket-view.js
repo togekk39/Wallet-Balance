@@ -3,7 +3,7 @@ import {stockByMint} from './stock-identity.js'
 import {esc as e,icon,colors,ring,mark} from './icons.js'
 import {t,units,short} from './trade-core.js'
 import {weights} from './basket.js'
-import {splitBudget,strategies,nextLeg} from './basket-orders.js'
+import {splitBudget,strategies,nextLeg,reviewGroups} from './basket-orders.js'
 import {button,bar,field,section,select,note,facts,idCard,main,tokenMark} from './trade-controls.js'
 
 export const basketTitles=routes=>({
@@ -12,6 +12,7 @@ export const basketTitles=routes=>({
   basketPaste:t('貼上配置','Paste allocation'),basketImport:t('核對配置','Check allocation'),
   basketShare:t('複製配置','Copy allocation'),batch:t('批次交易','Batch review'),
   basketSkipped:t('待重試','Skipped orders'),basketDeleteSaved:t('移除待重試項目','Remove skipped order'),
+  basketSkipReview:t('選擇要略過的項目','Choose orders to skip'),
   basketRoutes:routes?.ready?t('已取得報價','Quotes available'):t('暫無交易路徑','No route available')
 })
 const periods=()=>[['1440',t('每天','Daily')],['10080',t('每週','Weekly')],['20160',t('每兩週','Biweekly')],['43200',t('每 30 天','30 days')]]
@@ -173,6 +174,26 @@ function routeChoices(b){
     button('return',t('返回組合','Back to portfolio'),'soft')
 }
 
+function skipReview(batch){
+  const {selection,mode}=batch
+  const list=[...reviewGroups(batch)].map(([key,items])=>{
+    const {asset}=items[0],checked=selection.has(key)
+    const detail=items.map(l=>direction(l.side)+' '+l.asset.symbol+' · '+
+      (l.side==='buy'?usdc(l.amount):units(l.amount,l.asset.d))).join(' / ')
+    const status=items.some(l=>l.unavailable)?t('核對未通過','Review failed'):t('尚未送出','Not submitted')
+    return button('basketSelectLeg:'+asset.id,tokenMark(asset)+
+      '<span class="stretch"><b>'+e(detail)+'</b><small>'+e(status)+'</small></span>'+
+      '<span class="skipMark" aria-hidden="true">'+(checked?'✓':'')+'</span>',
+      'issuerPick routePick','','aria-pressed="'+checked+'"')
+  }).join('')
+  return note(t('勾選要存到「待重試」的項目。已送出的交易不受影響。','Choose orders to save for later. Submitted orders are unaffected.'))+
+    '<div class="basketIssuers">'+list+'</div>'+
+    note(mode==='rebalance'?t('同檔未送出的訂單會一併略過。只用已確認的賣款買入，下次重試會重新計算。','All unsubmitted issuers of the selected stocks are skipped. Only confirmed sales fund purchases. Retrying recalculates the rebalance.'):
+      t('略過的預算保留為 USDC，其他買入金額不變。','Skipped funds remain in USDC. Other purchases keep their amounts.'))+
+    (selection.size?main('basketSaveSelection',t('略過 '+selection.size+' 檔並繼續','Skip '+selection.size+' and continue')):'')+
+    button('return',t('返回核對','Back to review'),'soft')
+}
+
 function batchReview(s){
   const b=s.batch,{form,legs,mode}=b,dca=mode==='dca',rebal=mode==='rebalance'
   const next=nextLeg(b),done=legs.filter(l=>l.receipt&&!l.receipt.pending&&!l.receipt.failed&&!l.receipt.unverified).length
@@ -206,7 +227,7 @@ function batchReview(s){
       (r?`<details class="basketReceipt"><summary>${t('交易回報','Receipt')} · ${e(short(r.id))}</summary>`+
         idCard(t('交易識別碼','Transaction ID'),r.id)+(r.order?idCard(t('訂單編號','Order ID'),r.order):'')+'</details>':'')
   }).join('')
-  let action=''
+  let action='',skip=''
   if(!legs.length)action=note(b.total?t('沒有可執行的差額。','No actionable difference.'):t('這些資產沒有可用持倉。','No available holdings in these assets.'))
   else if(!next)action=`<div class="deskNotice" role="status">${skipped?t('本批結束，已確認 '+done+' 筆，略過 '+skipped+' 筆。','Batch ended. Confirmed '+done+', skipped '+skipped+'.'):dca?t('已完成排程設定，請至委託查詢各期成交。','Schedules submitted. Check Orders for fills.'):t('批次交易已完成。','Batch complete.')}</div>`
   else if(b.stopped||next.receipt?.failed)action=note(t('已停止，請核對委託與鏈上紀錄，切勿重複送單。','Stopped. Verify orders and chain activity before trying again.'))
@@ -216,14 +237,16 @@ function batchReview(s){
   else if(s.retry?.job)action=retryControls(s,true)
   else {
     action=main('basketNext',t('核對第 ','Review ')+(legs.indexOf(next)+1)+' / '+legs.length+t(' 筆','')+' · '+direction(next.side)+' '+e(next.asset.symbol))
+    const pick=button('basketPickSkip',t('選擇要略過的項目','Choose orders to skip'),'soft')
     if(next.unavailable&&!dca){
       const names=legs.filter(l=>!l.receipt&&!l.skipped&&positionKey(l.asset)===positionKey(next.asset)).map(l=>l.asset.symbol)
-      action+=retryControls(s,true)+note(next.side==='sell'?t('略過後只用已確認的賣款買入，買入金額可能減少至零。','Only confirmed sales fund purchases. Skipping may reduce buys to zero.'):
+      skip=note(next.side==='sell'?t('略過後只用已確認的賣款買入，買入金額可能減少至零。','Only confirmed sales fund purchases. Skipping may reduce buys to zero.'):
         t('略過後會存到「待重試」，這筆 USDC 會留在錢包。','Saved for later. Skipped USDC stays in the wallet.'))+
-        button('basketSkipLeg:'+next.asset.id,t('略過 ','Skip ')+e(names.join(' / '))+t(' 並繼續',' and continue'),'soft')
-    }
+        button('basketSkipLeg:'+next.asset.id,t('略過 ','Skip ')+e(names.join(' / '))+t(' 並繼續',' and continue'),'soft')+
+        (reviewGroups(b).size>1?pick:'')+retryControls(s,true)
+    }else if(!dca)action+=pick
   }
-  return `<div class="deskReview">${e(b.name)} · ${strategies()[mode]}</div>`+
+  return skip+`<div class="deskReview">${e(b.name)} · ${strategies()[mode]}</div>`+
     facts(summary)+(b.omitted?.length?note(t('本次已略過 ','Skipped this time ')+b.omitted.map(positionLabel).join(' / ')):'')+
     positions+(legs.length?section(t('交易明細','Orders'),skipped===legs.length?'':`<small>${t('已確認 ','Confirmed ')}${done} / ${legs.length-skipped}</small>`)+orders:'')+
     (rebal&&legs.length?note(t('買入金額以已確認賣單的最低收款為上限，保留原有 USDC。成交後比重可能略有偏差。','Purchases are capped at confirmed sales’ minimum proceeds. Existing USDC is reserved. Final weights may vary.')):'')+
@@ -236,6 +259,7 @@ function batchReview(s){
 export function basketPanel(s){
   const {screen,baskets:b}=s
   switch(screen){
+    case 'basketSkipReview':return skipReview(s.batch)
     case 'basketSkipped':return skippedOrders(s)
     case 'basketDeleteSaved':return note(skippedLabel(b.pending))+
       note(t('只移除此裝置上的待重試紀錄，已送出的交易不受影響。','Only remove the saved entry. Submitted transactions are unaffected.'))+

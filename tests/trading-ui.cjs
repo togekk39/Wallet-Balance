@@ -61,7 +61,7 @@ osmosis:
     const balances=new Map([[usdc.id,500000000n],[wbtc.id,100000000n],[jup.id,20000000n]])
     const fills=[],deposits=[],signatures=[]
     let retryingSaved=false,skippedStore='',strategyStore='',strategyOrders=0,testingStrategy=false
-    let swap,extraApproval=false,simulationError
+    let swap,extraApproval=false,simulationError,rfq,rfqSerial=0
     const missingRoutes=new Set()
     let retry
     const spl='TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
@@ -81,12 +81,15 @@ osmosis:
       calls.push(route)
       const b=body&&JSON.parse(body)
       if(service==='solana'){
+        if(rfq&&b.method==='getFeeForMessage')return {id:1,result:{value:rfq.fee}}
+        if(rfq&&b.method==='getAccountInfo'&&b.params[0]===nvda.id)return {id:1,result:{value:rfq.mintData}}
         if(b.method==='simulateTransaction'){
           assert.equal(b.params[1].sigVerify,false)
           assert.equal(b.params[1].innerInstructions,true)
           const balance=(mint,amount)=>({owner,mint,uiTokenAmount:{amount}})
           assert.equal(b.params[0],swap.transaction)
           if(simulationError)return {id:1,result:{value:simulationError}}
+          if(rfq)return {id:1,result:{value:rfq.simulation()}}
           const instructions=[{type:'transfer',info:{source,destination:deposit,authority:owner,amount:swap.inAmount}}]
           if(extraApproval)instructions.push({type:'approve',info:{owner,delegate:deposit}})
           return {id:1,result:{value:{err:null,preBalances:[12000],postBalances:[7000],
@@ -126,6 +129,11 @@ osmosis:
           otherAmountThreshold:String(BigInt(outAmount)*BigInt(10000-slippageBps)/10000n),slippageBps,router:'metis'}
         if(!q.has('taker'))return quote
         assert.equal(q.get('taker'),owner)
+        if(rfq){
+          if(q.get('excludeRouters')==='jupiterz')return {errorCode:'NO_ROUTES_FOUND'}
+          swap=rfq.quote(++rfqSerial)
+          return swap
+        }
         swap={...quote,taker:owner,transaction:swapTx(broadcasts),requestId:'local-'+broadcasts}
         return swap
       }
@@ -502,6 +510,31 @@ osmosis:
     assert.match(await p.innerText('.desk'),/預估收到（鏈上）\s*1\.25 NVDAx/)
     await shot('trade-review')
     await click('return');assert.equal(broadcasts,0)
+    // First failure offers only a reprice. Confirming risk is separate
+    // from signing and is discarded when leaving this exact review.
+    const {rfqFixture}=await import('./rfq-fixture.mjs')
+    rfq=await rfqFixture({stock:nvda,inAmount:'150000000',outAmount:'125000000',sponsored:true})
+    for(const leave of [true,false]){
+      await click('preview')
+      await desk('rfqReview').waitFor()
+      assert.equal(await desk('sign').count(),0)
+      await click('rfqReview')
+      await desk('rfqAccept').waitFor()
+      assert.match(await p.innerText('.deskError'),/單筆模擬失敗.*仍可能交易失敗/)
+      assert((await p.innerText('.desk')).includes(rfq.receiver))
+      assert.equal(await desk('sign').isDisabled(),true)
+      await click('rfqAccept')
+      assert.equal(await desk('sign').isEnabled(),true)
+      assert.deepEqual(signatures,[])
+      if(leave)await click('return')
+    }
+    simulationError=rfq.simulation()
+    simulationError.innerInstructions.at(-1).instructions[1].parsed.info.destination=owner
+    await click('sign')
+    await p.locator('.deskError').filter({hasText:'簽署前核對'}).waitFor()
+    assert.deepEqual(signatures,[])
+    assert.equal(broadcasts,0)
+    simulationError=rfq=null
     extraApproval=true
     await click('preview');await click('sign')
     await p.locator('.deskError').filter({hasText:'額外授權'}).waitFor()
@@ -622,6 +655,23 @@ osmosis:
     missingRoutes.clear()
     const saved=JSON.parse(skippedStore).entries
     assert.deepEqual(saved.map(row=>[row.rows[0].asset.symbol,row.amount]),[['JUP','50'],['WBTC','50']])
+    // A completed preview can still fail during wallet-bound review.
+    // Select both unsent stocks at that point, without duplicating saved orders.
+    await click('basketPreview')
+    await desk('basketNext').waitFor()
+    missingRoutes.add(wbtc.id)
+    await click('basketNext')
+    await desk('basketSkipLeg:'+wbtc.id).waitFor()
+    await click('basketPickSkip')
+    assert.equal(await desk('basketSelectLeg:'+wbtc.id).getAttribute('aria-pressed'),'true')
+    await click('basketSelectLeg:'+jup.id)
+    assert.match(await desk('basketSaveSelection').innerText(),/略過 2 檔/)
+    await click('basketSaveSelection')
+    await p.locator('.deskNotice').filter({hasText:'略過 2 筆'}).waitFor()
+    assert.deepEqual(JSON.parse(skippedStore).entries,saved)
+    assert.deepEqual(signatures,[])
+    await click('return')
+    missingRoutes.clear()
     await click('basketSkipped')
     await desk('basketRetrySaved:'+saved[0].id).waitFor()
     assert.match(await p.innerText('.desk'),/50 USDC → WBTC/)
@@ -646,7 +696,11 @@ osmosis:
     await shot('basket-invest')
     await click('basketNext')
     await desk('sign').waitFor()
+    await click('basketPickSkip')
+    assert.equal(await desk('sign').count(),0)
+    assert.equal(await desk('basketSelectLeg:'+wbtc.id).getAttribute('aria-pressed'),'true')
     await click('return')
+    await desk('basketNext').waitFor()
     assert.deepEqual(signatures,[])
     assert.deepEqual(fills,[])
     const approveSwap=async(input,output,amount)=>{
@@ -774,6 +828,31 @@ osmosis:
     }
     assert.equal(await p.locator('.basketWeight').count(),2)
     await click('basketEqual')
+    // A basket that already has a public price must still offer skipping
+    // alongside a verified maker failure, and from its manual review.
+    const savedBalance=balances.get(usdc.id)
+    balances.set(usdc.id,500000000n)
+    await type('basketAmount','300')
+    await click('basketPreview')
+    await desk('basketNext').waitFor()
+    rfq=await rfqFixture({stock:nvda,inAmount:'150000000',outAmount:'125000000'})
+    await click('basketNext')
+    await desk('rfqReview').waitFor()
+    assert.equal(await desk('basketSkipLeg:'+nvda.id).count(),1)
+    assert.equal(await desk('basketRetryStart').count(),1)
+    await click('rfqReview')
+    await desk('rfqAccept').waitFor()
+    assert.equal(await desk('sign').isDisabled(),true)
+    await click('basketPickSkip')
+    await click('basketSelectLeg:'+jup.id)
+    assert.match(await desk('basketSaveSelection').innerText(),/略過 2 檔/)
+    await click('return')
+    assert.equal(await desk('rfqAccept').count(),0)
+    assert.equal(await desk('sign').count(),0)
+    assert.equal(signatures.length,7)
+    await click('return')
+    rfq=null
+    balances.set(usdc.id,savedBalance)
     await click('basketBuy:0:'+nvdaOn.id)
     balances.set(nvda.id,75000000n) // 0.75 NVDAx = 90 USDC
     balances.set(nvdaOn.id,300000000n) // 0.3 NVDAon = 30 USDC

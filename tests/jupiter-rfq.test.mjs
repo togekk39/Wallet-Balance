@@ -1,0 +1,208 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {base58,base64,ed25519,getTransactionDecoder} from '../app/src/main/assets/vendor/protocol.js'
+import {SOL,ticket} from '../app/src/main/assets/trade-core.js'
+import {Jupiter,probeMarket} from '../app/src/main/assets/jupiter.js'
+import {verifyMakerShortfall} from '../app/src/main/assets/jupiter-rfq.js'
+import {rfqFixture} from './rfq-fixture.mjs'
+
+globalThis.isSecureContext=true
+const decode=r=>getTransactionDecoder().decode(base64.decode(r.transaction))
+const floor=5307875n
+
+async function setup(opts){
+  const f=await rfqFixture(opts)
+  const x=ticket({chain:SOL,side:'buy',mode:'market',base:f.base,quote:f.cash,amount:'19.2138',bps:'50'})
+  const calls={orders:[],simulations:0,mints:0,wallet:0,executes:0}
+  const hooks={}
+  let serial=0,order
+  const wallet={account:f.owner,chain:SOL,valid(){},async signTransaction(transaction){
+    assert.equal(transaction,order.transaction)
+    calls.wallet++
+    return {signature:base58.encode(ed25519.sign(decode(order).messageBytes,new Uint8Array(32).fill(7)))}
+  }}
+  const api=async(service,path,body)=>{
+    if(service==='solana'){
+      let value
+      if(body.method==='getFeeForMessage')value=hooks.fee??f.fee
+      else if(body.method==='simulateTransaction'){
+        assert.equal(body.params[0],order.transaction)
+        assert.equal(body.params[1].innerInstructions,true)
+        calls.simulations++
+        value=f.simulation()
+        hooks.sim?.(value)
+      }else{
+        assert.equal(body.method,'getAccountInfo')
+        assert.equal(body.params[0],f.base.id)
+        calls.mints++
+        value=structuredClone(f.mintData)
+        hooks.mint?.(value.data.parsed.info)
+      }
+      return {id:1,result:{value}}
+    }
+    assert.equal(service,'jup')
+    if(path==='/swap/v2/execute'){
+      assert.equal(body.requestId,order.requestId)
+      assert.deepEqual(decode({transaction:body.signedTransaction}).messageBytes,decode(order).messageBytes)
+      calls.executes++
+      return {status:'Success',signature:'offline-fill'}
+    }
+    const query=new URL(path,'https://offline.invalid').searchParams
+    assert.equal(query.get('taker'),f.owner)
+    assert.equal(query.get('amount'),'19213800')
+    const exclude=query.get('excludeRouters')
+    calls.orders.push(exclude)
+    if(exclude==='jupiterz')return {...order,router:'metis',outAmount:'616595',otherAmountThreshold:'616595'}
+    order=f.quote(++serial)
+    hooks.quote?.(order)
+    return order
+  }
+  const j=new Jupiter(api,wallet)
+  const offer=async()=>{
+    let failure
+    await assert.rejects(j.prepare(x,{}),e=>{failure=e;return e.belowMinimum&&!!e.rfqOffer})
+    assert.equal(failure.routeFloor,floor)
+    assert.match(failure.message,/88.38%/)
+    assert.deepEqual(Object.keys(failure.rfqOffer),[])
+    return failure.rfqOffer
+  }
+  const review=async()=>j.prepare(x,{routeFloor:floor},undefined,await offer())
+  return {f,x,wallet,api,j,calls,hooks,offer,review}
+}
+
+test('USDC → GEx requires a new fixed order, manual consent and a final maker proof for this exact message',async()=>{
+  for(const opts of [{},{sponsored:true},{existing:true}]){
+    const {f,review,calls}=await setup(opts)
+    const plan=await review()
+    assert.equal(plan.rfqReceiver,f.receiver)
+    assert.equal(plan.minimum,floor)
+    assert.equal(new Map(plan.lines).get('JupiterZ 固定收款（鏈上）'),'0.05307875 GEx')
+    assert.equal(new Map(plan.lines).get('帳戶租金上限'),opts.sponsored||opts.existing?undefined:'0.000790525 SOL')
+    assert.deepEqual(calls,{orders:[null,'jupiterz','metis,dflow,okx'],simulations:2,mints:2,wallet:0,executes:0})
+    assert.equal(plan.walletRequested(),false)
+    const result=await plan.send(undefined,()=>true)
+    assert.equal(result.id,'offline-fill')
+    assert.equal(plan.walletRequested(),true)
+    await assert.rejects(plan.send(undefined,()=>true))
+    assert.deepEqual([calls.simulations,calls.mints,calls.wallet,calls.executes],[3,3,1,1])
+  }
+})
+
+test('background and generic Token-2022 failures never create an exception',async()=>{
+  const {api,x,f,calls,j,hooks}=await setup()
+  await assert.rejects(probeMarket(api,x,f.owner),e=>e.simulationFailed&&!e.rfqOffer)
+  assert.equal(calls.mints,0)
+  hooks.sim=sim=>{sim.innerInstructions=[]}
+  await assert.rejects(j.prepare(x,{rfqOffer:true,manualRfq:true}),e=>e.belowMinimum&&!e.rfqOffer)
+  hooks.sim=sim=>{sim.err={InstructionError:[3,{Custom:3012}]}}
+  await assert.rejects(j.prepare(x,{}),e=>e.simulationFailed&&!e.rfqOffer)
+  await assert.rejects(j.prepare(x,{},undefined,{}))
+  assert.equal(calls.wallet,0)
+})
+
+test('a review request is single-use and bound to this wallet session, amount and slippage',async()=>{
+  const {j,api,x,wallet,calls,offer}=await setup()
+  const token=await offer()
+  await assert.rejects(new Jupiter(api,{...wallet}).prepare(x,{},undefined,token))
+  await assert.rejects(j.prepare(x,{},undefined,token))
+  for(const patch of [{amount:x.amount+1n},{bps:100},{buy:false},{output:x.input}]){
+    await assert.rejects(j.prepare({...x,...patch},{},undefined,await offer()))
+  }
+  assert(!calls.orders.includes('metis,dflow,okx'))
+  assert.equal(calls.wallet,0)
+})
+
+test('manual reprice never accepts worse, non-fixed, expired, replayed or unverifiable quotes',async()=>{
+  for(const [patch,form] of [
+    [{outAmount:'616595',otherAmountThreshold:'616595'},{}],[{router:'metis'},{}],[{guaranteedPrice:false},{}],
+    [{requestId:'order-1'},{}],[{quoteId:'quote-1'},{}],[{expireAt:'1000000000'},{}],[{maker:'bad'},{}],
+    [{},{rfqMinimum:floor+1n}],[{},{routeFloor:floor+1n}]
+  ]){
+    const {j,x,calls,hooks,offer}=await setup()
+    const token=await offer()
+    hooks.quote=r=>Object.assign(r,patch)
+    await assert.rejects(j.prepare(x,form,undefined,token),e=>!e.rfqOffer)
+    assert.deepEqual(calls.orders,[null,'jupiterz','metis,dflow,okx'])
+    assert.equal(calls.wallet,0)
+  }
+  const {j,x,hooks,offer,f}=await setup()
+  const stale=await offer()
+  hooks.quote=r=>r.transaction=f.quote(1).transaction
+  await assert.rejects(j.prepare(x,{},undefined,stale),/JupiterZ/)
+})
+
+test('missing acknowledgement or leaving the foreground stops the request, including during the last simulation',async()=>{
+  for(const consent of [undefined,true,()=>false,(()=>{let active=true;return ()=>{const ok=active;active=false;return ok}})()]){
+    const {calls,review}=await setup()
+    const plan=await review()
+    await assert.rejects(plan.send(undefined,consent))
+    assert.equal(plan.walletRequested(),false)
+    assert.equal(calls.wallet,0)
+    assert.equal(calls.executes,0)
+  }
+})
+
+test('changes to the fee, actual rent, mint or either transfer stop signing even after consent',async()=>{
+  for(const change of [
+    h=>h.fee=100,
+    h=>h.mint=m=>m.extensions.push({extension:'transferFeeConfig'}),
+    h=>h.sim=s=>s.innerInstructions[0].instructions[1].parsed.info.lamports++,
+    h=>h.sim=s=>s.innerInstructions[1].instructions[1].parsed.info.destination='wrong',
+    h=>h.sim=s=>s.innerInstructions[1].instructions[0].parsed.info.amount='19213801',
+    h=>h.sim=s=>s.err={InstructionError:[3,{Custom:17}]},
+    h=>h.sim=s=>s.err=null
+  ]){
+    const {calls,hooks,review}=await setup()
+    const plan=await review()
+    change(hooks)
+    await assert.rejects(plan.send(undefined,()=>true))
+    assert.equal(calls.wallet,0)
+    assert.equal(calls.executes,0)
+  }
+})
+
+test('proof rejects spoofed programs, modified fill, route, wrong accounts, incomplete evidence and unrelated debits',async()=>{
+  const {f,x}=await setup()
+  const cases=[
+    p=>p.r.routePlan[0].swapInfo.ammKey=f.owner,
+    p=>p.r.routePlan.push(p.r.routePlan[0]),
+    p=>p.r.swapType='aggregator',
+    p=>p.r.slippageBps=1,
+    p=>p.r.inAmount='19213801',
+    p=>p.r.outAmount='5307874',
+    p=>p.r.expireAt='1000000000',
+    p=>p.r.rentFeePayer=f.maker,
+    p=>p.x.output.id=f.owner,
+    p=>p.x.input.id=f.maker,
+    p=>p.tx.messageBytes[5]^=1,
+    p=>p.tx.messageBytes[p.tx.messageBytes.length-39-6]^=1,
+    p=>p.tx.messageBytes[p.tx.messageBytes.length-30]^=1,
+    p=>p.tx.messageBytes[p.tx.messageBytes.length-22]^=1,
+    p=>p.tx.messageBytes[p.tx.messageBytes.length-2]^=1,
+    p=>p.sim.logs[2]='Program log: '+p.sim.logs[2],
+    p=>p.sim.err.InstructionError[0]=2,
+    p=>p.sim.innerInstructions[1].instructions.reverse(),
+    p=>p.sim.innerInstructions[1].instructions.push(p.sim.innerInstructions[1].instructions[0]),
+    p=>p.sim.innerInstructions[1].instructions[0].parsed.info.source=f.receiver,
+    p=>p.sim.innerInstructions[1].instructions[1].parsed.info.authority=f.owner,
+    p=>p.sim.innerInstructions[1].instructions[1].parsed.info.source=f.receiver,
+    p=>p.sim.innerInstructions[1].instructions[1].parsed.info.tokenAmount.amount='1',
+    p=>p.sim.innerInstructions[0].instructions[1].parsed.info.newAccount=f.maker,
+    p=>p.sim.postBalances[1]--,
+    p=>p.sim.preTokenBalances[0].owner=f.maker,
+    p=>p.sim.preTokenBalances.pop(),
+    p=>p.sim.postTokenBalances[0].uiTokenAmount.amount='1',
+    p=>{for(const rows of [p.sim.preTokenBalances,p.sim.postTokenBalances])rows[0].uiTokenAmount.amount='1'},
+    p=>{for(const rows of [p.sim.preTokenBalances,p.sim.postTokenBalances])rows[2].uiTokenAmount.amount='5307875'},
+    p=>p.mint.mintAuthority=f.owner,
+    p=>p.mint.extensions[0].state.programId=f.maker,
+    p=>p.mint.extensions.push({extension:'unknown'})
+  ]
+  for(const edit of cases){
+    const r=f.quote(),account=structuredClone(f.mintData)
+    const input={r,tx:decode(r),x:structuredClone(x),owner:f.owner,minimum:floor,fee:f.fee,sim:f.simulation(),
+      mint:account.data.parsed.info,readMint:async()=>account}
+    edit(input)
+    await assert.rejects(verifyMakerShortfall(input),String(edit))
+  }
+})

@@ -128,13 +128,31 @@ function currentLeg(batch,wallet){
   check(Date.now()-batch.created<15*60000,t('批次預覽已過期，請核對已完成的交易後重新計算。','Batch preview expired. Check completed orders before recalculating.'))
   return leg
 }
-export function skippable(batch,wallet,id){
-  const leg=currentLeg(batch,wallet)
-  check(batch.mode!=='dca'&&leg.unavailable&&leg.asset.id===id)
-  return batch.legs.filter(item=>!item.receipt&&!item.skipped&&positionKey(item.asset)===positionKey(leg.asset))
+// Group only outstanding market legs. A previously submitted issuer stays
+// in the batch even if its other issuers are selected for later review.
+export function reviewGroups(batch){
+  const groups=new Map()
+  for(const item of batch.legs){
+    if(item.skipped||item.receipt)continue
+    const key=positionKey(item.asset)
+    if(!groups.has(key))groups.set(key,[])
+    groups.get(key).push(item)
+  }
+  return groups
 }
-export function skipUnavailable(batch,wallet,id){
-  for(const item of skippable(batch,wallet,id)){
+export function skippable(batch,wallet,selection){
+  const leg=currentLeg(batch,wallet)
+  check(batch.mode!=='dca')
+  const groups=reviewGroups(batch)
+  if(selection instanceof Set){
+    check(selection.size>0&&[...selection].every(key=>groups.has(key)))
+    return [...selection].flatMap(key=>groups.get(key))
+  }
+  check(leg.unavailable&&leg.asset.id===selection)
+  return groups.get(positionKey(leg.asset))
+}
+export function skipUnavailable(batch,wallet,selection){
+  for(const item of skippable(batch,wallet,selection)){
     item.skipped=true
     item.userSkipped=true
     if(batch.mode==='invest'){
@@ -164,7 +182,7 @@ export function capPurchases(batch){
         if(leg.rfqMinimum)leg.rfqMinimum=ceil(leg.rfqMinimum*amounts[i],leg.amount)
       }
       leg.amount=amounts[i]
-      leg.skipped=!leg.amount
+      leg.skipped=!!leg.userSkipped||!leg.amount
     })
   }
   batch.capped=true

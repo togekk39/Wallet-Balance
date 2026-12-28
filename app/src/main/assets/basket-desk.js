@@ -1,10 +1,10 @@
-import {appendAsset,basketAsset,hasMint,positionAssets,tokenCount,tracked} from './basket-assets.js'
+import {appendAsset,basketAsset,hasMint,positionAssets,positionKey,tokenCount,tracked} from './basket-assets.js'
 import {SOL,mints,t,units,check} from './trade-core.js'
 import {weights,distribute} from './basket.js'
 import {loadBaskets,saveBaskets,encodeBasket,decodeBasket} from './basket-store.js'
 import {call} from './bridge.js'
 import {SkippedOrders,skippedIntents} from './skipped-orders.js'
-import {buildBatch,strategies,skipUnavailable,skippable} from './basket-orders.js'
+import {buildBatch,strategies,skipUnavailable,skippable,nextLeg,reviewGroups} from './basket-orders.js'
 import {refreshBasket} from './basket-view.js'
 
 const defaults=()=>({mode:'invest',amount:'',count:'4',interval:'10080',start:'',bps:'50'})
@@ -247,11 +247,35 @@ export class BasketDesk {
         else selected.add(item.key)
         return s.paint()
       }
-      case 'basketSkipLeg':
-        if(s.screen!=='batch'||!s.batch||s.plan)return
+      case 'basketPickSkip':{
+        const {batch,wallet,screen,plan}=s
+        if(!batch||!['batch','review'].includes(screen))return
+        const leg=nextLeg(batch)
+        check(leg&&(screen==='batch'?!plan:plan?.leg===leg))
+        const key=positionKey(leg.asset)
+        skippable(batch,wallet,new Set([key]))
+        batch.selection=new Set(leg.unavailable||plan?[key]:[])
+        s.plan=null
+        s.screen='basketSkipReview'
+        return s.paint(true)
+      }
+      case 'basketSelectLeg':{
+        if(s.screen!=='basketSkipReview'||!s.batch||s.plan)return
+        const {selection}=s.batch
+        const group=[...reviewGroups(s.batch).values()].find(items=>items[0].asset.id===v)
+        check(group)
+        const key=positionKey(group[0].asset)
+        if(selection.has(key))selection.delete(key)
+        else selection.add(key)
+        return s.paint()
+      }
+      case 'basketSaveSelection':case 'basketSkipLeg':{
+        const multi=k==='basketSaveSelection'
+        if(s.screen!==(multi?'basketSkipReview':'batch')||!s.batch||s.plan)return
+        const selection=multi?new Set(s.batch.selection):v
         return s.run(working,async()=>{
           const {batch,wallet}=s
-          const items=skippable(batch,wallet,v)
+          const items=skippable(batch,wallet,selection)
           await this.saveSkipped(wallet,batch.source,items)
           if(batch.retryEntry){
             const latest=await this.queue.list(wallet.account)
@@ -260,8 +284,11 @@ export class BasketDesk {
             batch.retryEntry=entry
           }
           check(batch===s.batch&&wallet===s.wallet)
-          skipUnavailable(batch,wallet,v)
+          skipUnavailable(batch,wallet,selection)
+          delete batch.selection
+          s.screen='batch'
         })
+      }
       case 'basketNext':
         if(s.screen!=='batch')return
         return s.run(working,()=>s.prepareLeg())
