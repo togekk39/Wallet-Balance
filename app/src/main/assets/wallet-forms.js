@@ -8,7 +8,8 @@ import {addressChains, secureEndpoint} from './rpc.js'
 import {automaticSolana} from './solana-directory.js'
 import {solanaPresets,basketCatalog} from './basket-tokens.js'
 import {canonicalId, tokenSymbols} from './quotes.js'
-import {cosmosDenoms, denomGecko, evmId, evmPresets, evmPreset} from './price-assets.js'
+import {cosmosDenoms, denomGecko, evmId} from './price-assets.js'
+import {contractMarket} from './contract-market.js'
 import {solKey} from './spl.js'
 import osmosisDecimals, {symbols as osmosisSymbols} from './vendor/osmosis.js'
 
@@ -169,13 +170,16 @@ export function editAddresses({sheet,chain,cfg,names,raw,nodes,save}){
 // and recorded Jupiter assets. Symbols alone are never pricing identities.
 const presets={
   solana:solanaPresets,
-  ...evmPresets,
   osmosis:Object.values(cosmosDenoms).filter(denomGecko).map(id=>[id,osmosisSymbols[id],denomGecko(id),osmosisDecimals[id]])
 }
-function lookup(chain,mint){
+function lookup(chain,mint,details){
   const listing=chain==='solana'&&mintListings().get(mint)
   if(listing)return [mint,listing.symbol,'']
-  if(isEvm(chain))return evmPreset(chain,mint)
+  if(isEvm(chain)){
+    const market=contractMarket(chain,mint)
+    const info=details?.[chain]?.discovered?.[mint.toLowerCase()]
+    if(market||info)return [mint,market?.symbol||info?.symbol,market?.coingecko,info?.decimals]
+  }
   if(chain==='osmosis'&&Object.prototype.hasOwnProperty.call(osmosisSymbols,mint))return [mint,osmosisSymbols[mint],denomGecko(mint),osmosisDecimals[mint]]
   return presets[chain]?.find(([id])=>id===mint)
 }
@@ -325,7 +329,7 @@ function tokenChanges(chain,entry,cfg,names){
   return {chain,group,previous,mint,changes}
 }
 
-export function editWalletToken({sheet,confirmBox,entry={},cfg,names,cur,concealed,raw,save}){
+export function editWalletToken({sheet,confirmBox,entry={},cfg,names,cur,concealed,raw,save,nativeDetails}){
   const {rule,group=-1}=entry
   const shared=sharedTarget(entry,cfg)
   const initial=entry.chain||Object.keys(names).find(k=>cfg[k]?.addresses?.length)||'solana'
@@ -388,7 +392,7 @@ export function editWalletToken({sheet,confirmBox,entry={},cfg,names,cur,conceal
       suggest()
     }
     if(!rule){
-      id.oninput=()=>fill(lookup(chain,id.value.trim()))
+      id.oninput=()=>fill(lookup(chain,id.value.trim(),nativeDetails))
       if(id.value)id.oninput()
       const quick=$('.quickTokens')
       if(quick)quick.onclick=e=>{

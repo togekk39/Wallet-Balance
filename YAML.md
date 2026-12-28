@@ -24,18 +24,11 @@ App 使用本機的 [yaml 2.9.1](https://www.npmjs.com/package/yaml/v/2.9.1) 瀏
 
 詳見[公開行情與隱私範圍](PRICES.md#啟用公開行情時)。
 
-## Ethereum 主網代幣
+## Ethereum 與 Arbitrum 代幣
 
-App 同步 Ethereum 時會自動查詢 EURCV 和 ZCHF，無須修改 YML。以下是內建設定，匯出 YML 時不會自動寫入。若要自訂代號或在 CLI 追蹤，可將對應的合約加入現有的 `ethereum.tokens`。App 會優先使用你的設定，合約地址比對時不分大小寫。
+開啟[自動偵測 ERC-20 代幣](docs/rpc.md#搜尋尚未顯示的持倉)後，App 會按錢包地址搜尋合約，不需要逐筆填寫 `ethereum.tokens` 或 `arbitrum.tokens`。結果只存入裝置上的加密快取，匯出 YML 不會新增自動偵測的合約。
 
-```yaml
-ethereum:
-  tokens:
-    "0x5F7827FDeb7c20b443265Fc2F40845B715385Ff2": { symbol: EURCV, coingecko: societe-generale-forge-eurcv, decimals: 18 }
-    "0xB58E61C3098d85632Df34EecfB899A1Ed80921cB": { symbol: ZCHF, coingecko: frankencoin, decimals: 18 }
-```
-
-可在 CoinGecko 的 [EUR CoinVertible](https://api.coingecko.com/api/v3/coins/societe-generale-forge-eurcv) 與 [Frankencoin](https://api.coingecko.com/api/v3/coins/frankencoin) 資料中核對 `detail_platforms.ethereum`。
+若想自訂代號、指定行情 ID 或在 CLI 追蹤，可繼續設定 `tokens`。同鏈合約地址比對不分大小寫，已設定的代號、`coingecko` 和 `decimals` 優先。自動偵測開啟時，未指定的小數位會向節點查詢。若關閉自動偵測，App 只更新 ETH 和已設定的合約，未指定 `decimals` 時沿用 18 位。
 
 ## 驗證與重建
 

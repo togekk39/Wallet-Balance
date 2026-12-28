@@ -2,7 +2,7 @@
 // completed chain. No previous balance is mutated if a request fails.
 import osmosisDecimals from './vendor/osmosis.js'
 import {readOrders} from './orders.js'
-import {evmBalanceTokens} from './price-assets.js'
+import {discoverTokens} from './evm-discovery.js'
 
 const nativeDenom = {tia:'utia', sei:'usei', osmosis:'uosmo', ux:'uumee'}
 const evmAddress = /^0x[0-9a-fA-F]{40}$/
@@ -51,43 +51,46 @@ function accumulator(chain) {
   return {add, balances}
 }
 
-async function evm(chain, cfg, owners, url, request, add, {step,tokenCheck}) {
-  const tokens = evmBalanceTokens(chain, cfg.tokens, tokenCheck)
-  const unique = new Set()
+async function evm(chain, cfg, owners, url, request, add, options, details) {
+  const {step,evmPage:scan}=options
+  const tokens = Object.entries(cfg.tokens||{})
+  const tracked = new Map()
   for (const [contract, rule] of tokens) {
     check(evmAddress.test(contract), 'ERC-20 合約地址格式有誤。')
-    check(!unique.has(contract.toLowerCase()), 'ERC-20 合約地址重複，請檢查大小寫。')
-    unique.add(contract.toLowerCase())
-    exponent(rule.decimals ?? 18)
+    check(!tracked.has(contract.toLowerCase()), 'ERC-20 合約地址重複，請檢查大小寫。')
+    const decimals=scan&&rule.decimals==null?null:exponent(rule.decimals ?? 18)
+    tracked.set(contract.toLowerCase(),{key:contract,decimals,positive:false})
   }
   let id = 0
-  async function rpc(method, params) {
+  async function rpc(method, params, optional=false) {
     const body = {jsonrpc:'2.0', id:++id, method, params}
-    const reply = await request(url, body)
+    const reply = await request(url, body, undefined, optional?{optional}:undefined)
     check(reply && reply.error == null && (reply.id === undefined || reply.id === body.id)
       && typeof reply.result === 'string' && /^0x[0-9a-fA-F]{1,64}$/.test(reply.result),
       'EVM 節點未回傳有效餘額，請確認網路與合約地址。')
     // balanceOf returns an ABI uint256, unlike the compact native balance.
-    if (chain === 'ethereum' && method === 'eth_call') check(reply.result.length === 66,
-      'Ethereum 節點回傳的代幣餘額不完整，已保留上次餘額。')
+    if (method === 'eth_call') check(reply.result.length === 66,
+      'EVM 節點回傳的代幣餘額不完整，已保留上次餘額。')
     return BigInt(reply.result).toString()
   }
-  if (chain === 'ethereum') {
-    check(await rpc('eth_chainId', []) === '1', '請使用 Ethereum 主網節點，已保留上次餘額。')
-    step?.()
-  }
+  const mainnet=chain==='ethereum'
+  check(await rpc('eth_chainId', []) === (mainnet?'1':'42161'),
+    mainnet?'請使用 Ethereum 主網節點，已保留上次餘額。':'請使用 Arbitrum One 主網節點，已保留上次餘額。')
+  step?.()
   for (const owner of owners) {
-    if (!tokenCheck) {
-      add('@native', await rpc('eth_getBalance', [owner, 'latest']), 18)
-      step?.()
-    }
+    add('@native', await rpc('eth_getBalance', [owner, 'latest']), 18)
+    step?.()
     const data = '0x70a08231' + owner.slice(2).padStart(64,'0')
-    for (const [to, rule] of tokens) {
+    for (const [to] of tokens) {
       const units = await rpc('eth_call', [{to, data}, 'latest'])
-      if (tokenCheck || units !== '0' || owns(cfg.tokens || {}, to)) add(to, units, rule.decimals ?? 18)
+      const token=tracked.get(to.toLowerCase())
+      if(token.decimals===null)token.decimals=exponent(await rpc('eth_call',[{to,data:'0x313ce567'},'latest']))
+      if(units!=='0')token.positive=true
+      add(to, units, token.decimals)
       step?.()
     }
   }
+  if(scan)await discoverTokens(chain,owners,tracked,rpc,add,options,details)
 }
 
 function restClient(url, request) {
@@ -210,8 +213,8 @@ export async function readOther(config, chain, url, owners, request, options = {
   const {add, balances} = accumulator(chain)
   const details = {}
   if (isEvm) {
-    await evm(chain, cfg, owners, url, request, add, options)
-    if (!options.tokenCheck) details.liquid=balances()['@native']
+    await evm(chain, cfg, owners, url, request, add, options, details)
+    details.liquid=balances()['@native']
   } else {
     const get=restClient(url,request)
     if (chain==='ux') {
@@ -224,7 +227,7 @@ export async function readOther(config, chain, url, owners, request, options = {
     }
   }
   const result=balances()
-  if (options.tokenCheck) delete result['@native']
+  for(const [id,info] of Object.entries(details.discovered||{}))if(info.unverified)result[info.key||id]=null
   if (options.breakdown) Object.assign(options.breakdown,details)
   return result
 }

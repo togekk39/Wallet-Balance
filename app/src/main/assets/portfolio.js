@@ -4,7 +4,8 @@ import {instrument, compareIssuers} from './equities.js'
 import {stockByMint} from './stock-identity.js'
 import {bound,startTolerance,exchangeTolerance} from './chart.js'
 import {symbols as osmosisSymbols} from './vendor/osmosis.js'
-import {denomGecko,evmPreset,evmBalanceTokens} from './price-assets.js'
+import {denomGecko} from './price-assets.js'
+import {contractMarket} from './contract-market.js'
 
 // Pure valuation of the local wallet snapshot. Monetary values are display
 // estimates in the selected currency. Null means unknown, including for cost.
@@ -18,7 +19,6 @@ const NATIVE = {
   ux: ['UX', 'ux-chain', 'uumee']
 }
 const AS_OF_LIMIT = 36 * 3600_000
-const ethereumDefaults = new Map(evmBalanceTokens('ethereum').map(([id,rule]) => [id.toLowerCase(),rule]))
 // An underlying share can close on Friday and next trade on Tuesday.
 // Tokenized shares priced by issuers still trade throughout the weekend.
 const quoteLimit = asset => asset.source==='stock' ? exchangeTolerance : AS_OF_LIMIT
@@ -39,7 +39,7 @@ export function trackedInstrument(mint, rule) {
 
 // A present chain is a complete balance response, so an omitted mint has
 // quantity zero. A missing chain (e.g. before first sync) has no known amounts.
-function descriptors(config, holdings, transactions) {
+function descriptors(config, holdings, transactions, nativeDetails) {
   const bases = new Map(Object.values(NATIVE).map(([symbol, id]) => [symbol, id]))
   const all = []
   const owners=new Set(Object.keys(NATIVE).flatMap(k=>config[k]?.addresses||[])
@@ -50,9 +50,9 @@ function descriptors(config, holdings, transactions) {
     let balances = holdings[chain]
     const [symbol, coingecko, denom] = NATIVE[chain]
     const rules = new Map(Object.entries(cfg.tokens || {}))
-    // Only held defaults enter the portfolio and price list. Imported snapshots
-    // can use a different case from the checksummed mainnet contract.
-    if (chain === 'ethereum' && balances) {
+    const discoveries=nativeDetails[chain]?.discovered
+    // Keep configured spellings and combine case variants into one position.
+    if ((chain === 'ethereum'||chain === 'arbitrum') && balances) {
       const keys = new Map([...rules.keys()].map(id=>[id.toLowerCase(),id]))
       const normalized = {}
       for (const [id, qty] of Object.entries(balances)) {
@@ -63,8 +63,15 @@ function descriptors(config, holdings, transactions) {
       }
       balances = normalized
       for (const [mint,qty] of Object.entries(balances)) {
-        const rule = ethereumDefaults.get(mint.toLowerCase())
-        if (rule && positive(qty) && !rules.has(mint)) rules.set(mint, rule)
+        const id=mint.toLowerCase()
+        if (rules.has(mint)) continue
+        if (discoveries?.[id]?.spam) {
+          if(!discoveries[id].visible)delete balances[mint]
+          continue
+        }
+        if (!positive(qty)||owners.has(id)||discoveries?.[id]?.unverified) continue
+        const market=contractMarket(chain,id)
+        if (market) rules.set(mint,market)
       }
     }
     for (const p of chain === 'solana' ? cfg.portfolios || [] : []) {
@@ -96,9 +103,12 @@ function descriptors(config, holdings, transactions) {
       const qty = !balances ? null : own(balances, key) ? number(balances[key]) : skipped ? null : 0
       // Recognize a cached contract for display without granting a price lookup.
       const localSymbol=chain==='solana'?stockByMint(mint)?.symbol:
-        chain==='osmosis'&&own(osmosisSymbols,mint)?osmosisSymbols[mint]:evmPreset(chain,mint)?.[1]
+        chain==='osmosis'&&own(osmosisSymbols,mint)?osmosisSymbols[mint]:
+        discoveries?.[mint.toLowerCase()]?.symbol
       const label = rule.symbol || localSymbol || (mint.length > 16 ? mint.slice(0, 6) + '…' + mint.slice(-4) : mint)
-      if (rule.symbol && rule.coingecko) bases.set(rule.symbol, rule.coingecko)
+      // A new contract cannot change pricing for an unrelated configured peg.
+      if (rule.symbol && rule.coingecko && (chain!=='ethereum'&&chain!=='arbitrum'||own(cfg.tokens,mint)))
+        bases.set(rule.symbol, rule.coingecko)
       const quoteApproved=rules.has(mint)&&!owners.has(mint.toLowerCase())&&!(rule.peg&&!rule.coingecko)
       all.push({id: chain + ':' + mint, chain, mint, symbol: label, rule, qty,quoteApproved})
     }
@@ -562,11 +572,11 @@ function stockView(total, portfolios, costs, displayTx, prices, now) {
   return {assets:all.assets,total:all,portfolios:portfolios.map(reprice)}
 }
 
-export function buildPortfolio(config, holdings, rows, quote, currency, now = Date.now(), cachedCosts = {}, prices = null, rawBalances = {}, exclusions = new Map()) {
+export function buildPortfolio(config, holdings, rows, quote, currency, now = Date.now(), cachedCosts = {}, prices = null, rawBalances = {}, exclusions = new Map(), nativeDetails = {}) {
   const unit = currency.toUpperCase()
   const tx = movements(rows, now)
   const displayTx = new Map()
-  const marketRows = descriptors(config, holdings, tx).map(a => market(a, quote, unit, now))
+  const marketRows = descriptors(config, holdings, tx, nativeDetails).map(a => market(a, quote, unit, now))
   const convert = converter(marketRows, quote, unit)
   const costs = new Map()
   // The CLI cache is keyed by symbol. Never allocate an aggregate cost to

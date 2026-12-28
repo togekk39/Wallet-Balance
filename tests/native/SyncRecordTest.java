@@ -25,6 +25,22 @@ final class SyncRecordTest {
             try { SyncRecord.orderOwners(planOsm.toString()); throw new AssertionError(); }
             catch(JSONException expected){}
         }
+        String ownerEvm="0x"+"Ab".repeat(20);
+        JSONArray tokenScope=new JSONArray().put("ethereum").put(endpoint).put(new JSONArray().put(ownerEvm))
+            .put(new JSONArray()).put(false).put(false).put("erc20-index-v1").put(true);
+        JSONObject evm=new JSONObject().put("chain","ethereum").put("endpoint",endpoint)
+            .put("discoverTokens",false).put("scope",tokenScope.toString());
+        JSONObject planEvm=new JSONObject().put("jobs",new JSONArray().put(evm));
+        assert SyncRecord.evmOwners(planEvm.toString()).isEmpty();
+        evm.put("discoverTokens",true);
+        assert SyncRecord.evmOwners(planEvm.toString()).equals(java.util.Collections.singleton("ethereum:"+ownerEvm.toLowerCase()));
+        for(String bad:new String[]{tokenScope.toString().replace("ethereum","arbitrum"),
+            tokenScope.toString().replace("osmo.test","other.test"),tokenScope.toString().replace("index-v1","index-v2"),
+            tokenScope.put(7,false).toString(),"[]"}){
+            evm.put("scope",bad);
+            try { SyncRecord.evmOwners(planEvm.toString()); throw new AssertionError(); }
+            catch(JSONException expected){}
+        }
         JSONArray jobs=new JSONArray();
         for (String chain : new String[]{"solana","ethereum"}) {
             jobs.put(new JSONObject().put("chain",chain).put("phase","queued")

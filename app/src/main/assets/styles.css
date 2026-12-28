@@ -200,7 +200,6 @@ nav button.selected svg{fill:var(--wash);stroke-width:2.1}
 .tile{background:var(--wash);display:flex;align-items:center;color:var(--blue);width:38px;height:38px;border-radius:12px}
 .actionrow{font-weight:550;min-height:62px;gap:13px}
 .actionrow small{margin-top:4px}
-.actionrow[data-action="checkToken"] small{white-space:normal;overflow-wrap:anywhere}
 .actionrow>svg{color:var(--muted)}
 .note{color:var(--muted);line-height:1.75;font-size:13px;margin:14px 0;overflow-wrap:anywhere}
 .node{font-weight:650;color:var(--blue);overflow-wrap:anywhere}

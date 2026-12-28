@@ -167,7 +167,7 @@ final class NodeReader {
             case "eth_call":
                 JSONObject call = params.getJSONObject(0);
                 check(call.getString("to").matches("0x[a-fA-F0-9]{40}") &&
-                      call.getString("data").matches("0x70a082310{24}[a-fA-F0-9]{40}"));
+                      call.getString("data").matches("0x(?:70a082310{24}[a-fA-F0-9]{40}|313ce567)"));
                 break;
             default: throw new IOException();
         }
@@ -223,6 +223,32 @@ final class NodeReader {
         } else {
             check(url.startsWith(lcd) && url.substring(lcd.length()).matches(
                 "osmo1[02-9ac-hj-np-z]{58}/smart/eyJnZXRfbWFrZXJfZmVlIjp7fX0="));
+        }
+        return download(new URI(url),null,false);
+    }
+
+    // Only Blockscout's ERC-20 balance index. Never forward an RPC path, key,
+    // opaque continuation URL, or arbitrary query parameters to a second host.
+    static String evmTokens(String payload, java.util.Set<String> owners) throws Exception {
+        check(payload.length()<=1024);
+        JSONObject page=new JSONObject(payload);
+        String chain=page.getString("chain"), owner=page.getString("owner");
+        check(page.length()==(page.has("cursor")?3:2) && owner.matches("0x[0-9a-f]{40}") &&
+              owners.contains(chain+":"+owner));
+        String host;
+        switch(chain) {
+            case "ethereum": host="eth.blockscout.com"; break;
+            case "arbitrum": host="arbitrum.blockscout.com"; break;
+            default: throw new IOException();
+        }
+        String url="https://"+host+"/api/v2/addresses/"+owner+"/tokens?type=ERC-20";
+        if (page.has("cursor")) {
+            JSONObject cursor=page.getJSONObject("cursor");
+            String id=cursor.getString("id"), value=cursor.getString("value"), fiat=cursor.getString("fiat_value");
+            String number="[0-9]{1,100}(?:[.][0-9]{1,100})?(?:[Ee][+-]?[0-9]{1,3})?";
+            check(cursor.length()==3 && id.matches("[0-9]{1,20}") && value.matches(number) &&
+                  ("null".equals(fiat) || fiat.matches(number)));
+            url+="&id="+id+"&value="+value.replace("+","%2B")+"&fiat_value="+fiat.replace("+","%2B");
         }
         return download(new URI(url),null,false);
     }

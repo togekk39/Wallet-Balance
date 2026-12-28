@@ -21,6 +21,7 @@ final class SyncWorker {
     private volatile boolean closed, paused;
     private String node = "";
     private Set<String> orderOwners;
+    private Set<String> evmOwners;
 
     SyncWorker(SyncService service, String plan, Set<String> approved) {
         this.service = service;
@@ -120,6 +121,11 @@ final class SyncWorker {
                     if (!value.isEmpty() && !approved.contains(value)) throw new IOException();
                     node = value;
                     break;
+                case "evmTokens":
+                    if (paused || !node.isEmpty()) throw new IOException();
+                    if (evmOwners==null) evmOwners=SyncRecord.evmOwners(plan);
+                    result=NodeReader.evmTokens(value,evmOwners);
+                    break;
                 case "orders":
                     if (paused || !node.isEmpty()) throw new IOException();
                     if (orderOwners==null) orderOwners=SyncRecord.orderOwners(plan);
@@ -139,7 +145,8 @@ final class SyncWorker {
                  java.net.SocketException | java.net.UnknownHostException e) {
             reply(id,false,"節點連線中斷或逾時",-1,0);
         } catch (Exception e) {
-            reply(id,false,"orders".equals(op) ? "Osmosis 掛單查詢未完成，請稍後重試" :
+            reply(id,false,"evmTokens".equals(op) ? "Blockscout 代幣查詢未完成，請稍後重試" :
+                "orders".equals(op) ? "Osmosis 掛單查詢未完成，請稍後重試" :
                 "query".equals(op) ? "節點無法連線或拒絕此查詢，請檢查 HTTPS 網址" :
                 "無法存取加密資料，請檢查裝置金鑰或可用空間",0,0);
         }

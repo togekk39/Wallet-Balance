@@ -26,6 +26,28 @@ final class SyncRecord {
         return owners;
     }
 
+    // Bind each address to a chain. A saved RPC-only grant cannot authorize
+    // the index, even when the same address is watched on both networks.
+    static java.util.Set<String> evmOwners(String plan) throws JSONException {
+        java.util.Set<String> owners=new java.util.HashSet<>();
+        JSONArray jobs=new JSONObject(plan).getJSONArray("jobs");
+        for (int i=0;i<jobs.length();i++) {
+            JSONObject job=jobs.getJSONObject(i);
+            if (!Boolean.TRUE.equals(job.opt("discoverTokens"))) continue;
+            String chain=job.getString("chain");
+            JSONArray scope=new JSONArray(job.getString("scope"));
+            if (!("ethereum".equals(chain) || "arbitrum".equals(chain)) ||
+                scope.length()!=8 || !chain.equals(scope.getString(0)) ||
+                !job.getString("endpoint").equals(scope.getString(1)) ||
+                !"erc20-index-v1".equals(scope.getString(6)) || !Boolean.TRUE.equals(scope.get(7)))
+                throw new JSONException("Invalid ERC-20 scope");
+            JSONArray list=scope.getJSONArray(2);
+            for (int j=0;j<list.length();j++)
+                owners.add(chain+":"+list.getString(j).toLowerCase(java.util.Locale.ROOT));
+        }
+        return owners;
+    }
+
     static String encode(String snapshot, String request) throws JSONException {
         JSONObject view = new JSONObject(snapshot);
         JSONObject plan = new JSONObject(view.getString("plan"));

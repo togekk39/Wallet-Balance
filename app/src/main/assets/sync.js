@@ -1,7 +1,7 @@
 import {endpoints, readBalances, syncTransactions, watchedMints, solanaBackups, reviewTransaction, solSignature, missingTrade} from './rpc.js'
 import {checkRunning, nodeRequests, sleep} from './retry.js'
 import {sqs,feeHost} from './orders.js'
-import {evmBalanceTokens} from './price-assets.js'
+import {indexHosts} from './evm-discovery.js'
 import {isXStock} from './stock-identity.js'
 
 export const owners=(c,k)=>[...new Set((c[k]?.addresses||[]).map(x=>x.trim()))].sort()
@@ -31,14 +31,10 @@ export function queueTradeDetails(config,{rows,sync},receipts){
 
 // Match the full approved URL, including path and query. Only the host is
 // displayed because a path or query can contain a node API key.
-export function permissionScope(config,chain,url,tx,orders=false,tokenCheck){
-  if(tokenCheck!==undefined){
-    const contracts=evmBalanceTokens(chain,config[chain].tokens,tokenCheck).map(([id])=>id)
-    return JSON.stringify([chain,url,owners(config,chain),contracts,'ethereum-token-v1',tokenCheck])
-  }
+export function permissionScope(config,chain,url,tx,orders=false,discoverTokens=false){
   const sol=chain==='solana'
   const contracts=sol&&config.include_spl?[...watchedMints(config)].sort():
-    ['ethereum','arbitrum'].includes(chain)?evmBalanceTokens(chain,config[chain].tokens).map(([id])=>id).sort():[]
+    ['ethereum','arbitrum'].includes(chain)?Object.keys(config[chain].tokens||{}).sort():[]
   const scope=[chain,url,owners(config,chain),contracts,sol&&!!config.include_spl,sol&&!!config.include_sol_stake]
   if(sol&&config.solanaNodes?.length)scope.push(config.solanaNodes)
   if(sol&&config.discovered?.length)scope.push(config.discovered)
@@ -49,13 +45,14 @@ export function permissionScope(config,chain,url,tx,orders=false,tokenCheck){
   if(sol&&config.include_sol_stake||chain==='ux')scope.push('native-stake-v1')
   // Never use an old LCD-only approval for the additional SQS host.
   if(chain==='osmosis')scope.push('osmosis-orders-v1',!!orders)
+  if(indexHosts[chain])scope.push('erc20-index-v1',discoverTokens===true)
   return JSON.stringify(scope)
 }
 export function validApprovals(config,approvals){
   const valid={}
   for(const [chain,url] of Object.entries(endpoints(config))){
     const saved=approvals?.[chain]
-    if(saved&&saved.scope===permissionScope(config,chain,url,saved.tx,saved.orders))valid[chain]=saved
+    if(saved&&saved.scope===permissionScope(config,chain,url,saved.tx,saved.orders,saved.discoverTokens))valid[chain]=saved
   }
   return valid
 }
@@ -68,6 +65,7 @@ export function syncPlan(config,approvals,only){
       backups:chain==='solana'?solanaBackups(endpoint,config.solanaNodes):[],
       tx:chain==='solana'&&!!config.include_spl&&(approved[chain]?.tx??true),
       orders:chain==='osmosis'&&(!approved[chain]||approved[chain].orders===true),
+      ...(indexHosts[chain]?{discoverTokens:!approved[chain]||approved[chain].discoverTokens===true}:{}),
       accounts:{},warnings:[],added:0,phase:'queued'
     }))
 }
@@ -84,7 +82,7 @@ function serialized(){
   }
 }
 
-async function updateChain(config,job,request,current,commit,signal,report,{now=Date.now,pause=sleep},orderRequest){
+async function updateChain(config,job,request,current,commit,signal,report,{now=Date.now,pause=sleep},orderRequest,evmPage){
   const wait=async (ms,pending)=>{
     const until=now()+ms
     job.wait={status:'details',until,pending,continuous:true}
@@ -128,7 +126,8 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
     const audit={},breakdown={}
     const balances=await readBalances(config,chain,request,{
       audit,breakdown,orderRequest,previous:current().holdings?.solana,rows:current().rows,
-      recheck:job.recheck,minContextSlot:job.minContextSlot,tokenCheck:job.tokenCheck,
+      recheck:job.recheck,minContextSlot:job.minContextSlot,evmPage,
+      previousTokens:current().nativeDetails?.[chain]?.discovered,previousBalances:current().holdings?.[chain],
       discoverStocks:chain==='solana'&&job.tx&&job.recent&&!job.tradeSignatures,
       history:job.tx&&!job.recent?current().sync:undefined,
       accounts,onWarning:t=>warnings.add(t),
@@ -139,22 +138,7 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
     if(nativeOnly&&watchedMints(config).size)warnings.add('未啟用 SPL 查詢，本次只更新 SOL。請到「錢包 → Solana」開啟。')
     const savedAt=Date.now()
     await commit(state=>{
-      if(job.tokenCheck){
-        // A contract-only refresh cannot date or zero the rest of the chain.
-        const [[id,qty]]=Object.entries(balances)
-        const previous=state.holdings?.ethereum
-        const next=previous?{...previous}:{'@native':null,...Object.fromEntries(
-          Object.keys(config.ethereum.tokens||{}).map(key=>[key,null]))}
-        for(const key of Object.keys(next))if(key.toLowerCase()===id.toLowerCase())delete next[key]
-        if(qty>0||Object.hasOwn(config.ethereum.tokens||{},id))next[id]=qty
-        const prior=state.nativeDetails?.ethereum
-        const tokenChecks={...prior?.tokenChecks,[job.tokenCheck]:savedAt}
-        return {holdings:{...state.holdings,ethereum:next},
-          nativeDetails:{...state.nativeDetails,ethereum:{...prior,tokenChecks}}}
-      }
       const details={...breakdown,time:savedAt}
-      if(chain==='ethereum')details.tokenChecks=Object.fromEntries(
-        evmBalanceTokens(chain).map(([,rule])=>[rule.symbol,savedAt]))
       // The raw and display quantities belong to the same SPL snapshot.
       // Refresh all SOL fields, including removing stale staking details.
       const rawBalances=state.nativeDetails?.solana?.rawBalances
@@ -168,6 +152,11 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
       }
     })
     if(spl)job.audit=audit
+    if(evmPage){
+      const entries=Object.values(breakdown.discovered)
+      job.detected=entries.filter(info=>!info.spam&&!info.unverified).length
+      job.filtered=entries.filter(info=>info.spam).length
+    }
     job.warnings=[...warnings]
     job.balancesSaved=true
     job.progress.current=job.progress.total
@@ -312,7 +301,7 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
         const backups=chain==='solana'?solanaBackups(endpoint,config.solanaNodes):[]
         if(endpoints(config)[chain]!==endpoint || JSON.stringify(job.backups||[])!==JSON.stringify(backups) ||
            (job.tx&&(chain!=='solana'||!config.include_spl))||(job.orders&&chain!=='osmosis')||
-           (job.tokenCheck!==undefined&&(chain!=='ethereum'||job.remembered||job.balancesSaved))){
+           job.tokenCheck!==undefined||(job.discoverTokens&&(!indexHosts[chain]||job.discoverTokens!==true))){
           throw Error('請重新確認節點與同步範圍')
         }
         if(backups.length)job.activeHost=new URL(endpoint).host
@@ -367,7 +356,13 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
           }))
           return sources.get(host)(url)
         }:undefined
-        const complete=await updateChain(config,job,request,current,commit,signal,report,timing,orderRequest)
+        const evmPage=job.discoverTokens?payload=>network(async()=>{
+          checkRunning(signal)
+          const page=JSON.parse(await call('evmTokens',JSON.stringify(payload)))
+          checkRunning(signal)
+          return page
+        }):undefined
+        const complete=await updateChain(config,job,request,current,commit,signal,report,timing,orderRequest,evmPage)
         job.phase=complete?'done':'partial'
       }catch(error){
         job.phase=signal.aborted?'paused':'failed'

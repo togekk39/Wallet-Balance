@@ -61,6 +61,8 @@ const palette=['#345cc1','#087b73','#7254ba','#a84d29','#ae466a','#326e8b']
 // Both token issuers and the combined equity share the same company image.
 // Keep this mapping independent of portfolio membership and valuation.
 export function logoKey(asset){
+  // A label supplied by an index must never impersonate a known coin's icon.
+  if((asset.chain==='ethereum'||asset.chain==='arbitrum')&&asset.mint!=='@native'&&asset.quoteApproved===false&&!asset.coingecko)return ''
   if(asset.equity&&asset.members?.length)return logoKey(asset.members[0])
   const {symbol,instrument,equity,coingecko}=typeof asset==='string'?{symbol:asset}:asset
   const code=symbol.trim().toUpperCase().replace('.','-')

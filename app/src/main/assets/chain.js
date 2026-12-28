@@ -1,5 +1,5 @@
 import {uiText} from './language.js'
-import {evmId,evmBalanceTokens} from './price-assets.js'
+import {evmId} from './price-assets.js'
 // Pure parsers for local files and previously fetched transaction objects.
 const chains = ['solana', 'ethereum', 'arbitrum', 'tia', 'sei', 'osmosis'];
 const cosmos = { tia: 'utia', sei: 'usei', osmosis: 'uosmo' };
@@ -120,7 +120,7 @@ export function cliBalances(raw, config, breakdown = {}) {
       add(map, '@native', quantity(record.unbd ?? 0) + quantity(record.rewards_native ?? 0));
     }
     const evm = chain === 'ethereum' || chain === 'arbitrum';
-    const byLower = evm && new Map(evmBalanceTokens(chain, config[chain].tokens).map(([k]) => [k.toLowerCase(),k]));
+    const byLower = evm && new Map(Object.keys(config[chain].tokens||{}).map(k => [k.toLowerCase(),k]));
     for (const field of ['tok_agg', 'reward_tokens']) {
       if (!own(record, field)) continue;
       requireData(isObject(record[field]), message);

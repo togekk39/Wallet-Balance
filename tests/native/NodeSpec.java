@@ -49,6 +49,26 @@ class NodeSpec {
     URL.setURLStreamHandlerFactory(protocol -> !protocol.equals("https") ? null : new URLStreamHandler() {
       protected URLConnection openConnection(URL url) { opened=new Fake(url); return opened; }
     });
+    for(String chain:Arrays.asList("ethereum","arbitrum")){
+      String host=chain.equals("ethereum")?"eth":"arbitrum";
+      Set<String> approved=Collections.singleton(chain+":"+evm);
+      org.json.JSONObject page=new org.json.JSONObject().put("owner",evm).put("chain",chain);
+      String root="https://"+host+".blockscout.com/api/v2/addresses/"+evm+"/tokens?type=ERC-20";
+      check(NodeReader.evmTokens(page.toString(),approved).equals("{}"));
+      check(root.equals(opened.getURL().toString()) && opened.closed && opened.getRequestMethod().equals("GET"));
+      check(!opened.getInstanceFollowRedirects() && !opened.getUseCaches() && opened.payload.size()==0);
+      org.json.JSONObject cursor=new org.json.JSONObject().put("id","123").put("value","1E+22").put("fiat_value","null");
+      page.put("cursor",cursor);
+      NodeReader.evmTokens(page.toString(),approved);
+      check(opened.getURL().toString().equals(root+"&id=123&value=1E%2B22&fiat_value=null"));
+      for(String bad:Arrays.asList(page.toString().replace(chain,"solana"),page.toString().replace(evm,"0x"+"b".repeat(40)),
+          page.toString().replace("123","1&url=evil"),page.toString().replace("1E+22","abc"),
+          page.put("url","https://example.org").toString())){
+        opened=null;
+        try { NodeReader.evmTokens(bad,approved);throw new AssertionError(); }
+        catch(Exception expected){check(opened==null);count++;}
+      }
+    }
     String osmo="osmo1"+"q".repeat(38),book="osmo1"+"p".repeat(58);
     String sqs="https://sqs.osmosis.zone/passthrough/active-orders?userOsmoAddress=";
     String fee="https://osmosis-rest.publicnode.com/cosmwasm/wasm/v1/contract/"+book+"/smart/eyJnZXRfbWFrZXJfZmVlIjp7fX0=";
@@ -91,6 +111,7 @@ class NodeSpec {
     reject(base,body("getTokenAccountBalance","\""+owner+"\",{\"commitment\":\"finalized\",\"other\":true}"));
     accept(base,body("getTransaction", "\""+owner+owner+"\""));
     accept(base, body("eth_getBalance","\""+evm+"\",\"latest\""));
+    accept(base,body("eth_call","{\"to\":\""+evm+"\",\"data\":\"0x313ce567\"},\"latest\""));
     accept(base,body("eth_call","{\"to\":\""+evm+"\",\"data\":\"0x70a08231000000000000000000000000"+evm.substring(2)+"\"},\"latest\""));
     for(String p : Arrays.asList(path, "cosmos/staking/v1beta1/delegations/sei1test","cosmos/staking/v1beta1/delegators/sei1test/unbonding_delegations","cosmos/distribution/v1beta1/delegators/celestia1test/rewards")) {
       accept(url+p+query+"&pagination.limit=500&pagination.key=bA%2F%2B%3D","");

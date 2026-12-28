@@ -22,7 +22,7 @@ function success({url,method}){
   if(method==='getBalance')return {result:{value:1e9}}
   if(method==='getTokenAccountsByOwner'||method==='getProgramAccounts')return {result:{value:[]}}
   if(method==='eth_getBalance')return {result:'0xde0b6b3a7640000'}
-  if(method==='eth_chainId')return {result:'0x1'}
+  if(method==='eth_chainId')return {result:(url.includes('arb.test')||url.endsWith('/different'))?'0xa4b1':'0x1'}
   if(method==='eth_call')return {result:'0x'+'0'.repeat(64)}
   if(url.includes('/cosmos/bank/'))return {balances:[]}
   if(url.includes('/unbonding_delegations'))return {unbonding_responses:[]}
@@ -33,7 +33,7 @@ function success({url,method}){
   throw Error('Unexpected request')
 }
 
-function harness(cfg,respond,initial={}){
+function harness(cfg,respond,initial={},index=()=>({items:[],next_page_params:null})){
   let profile={dates:{},holdings:{},costs:{},sync:{},rows:[],...initial}
   let gate='',writing=false,clock=100000
   const events=[],waits=[],violations=[]
@@ -53,6 +53,10 @@ function harness(cfg,respond,initial={}){
         if(value&&gate)violations.push('node changed without close')
         gate=value
         return
+      }
+      if(op==='evmTokens'){
+        if(gate)violations.push('index request used the wallet node')
+        return JSON.stringify(await index(JSON.parse(value)))
       }
       if(op==='orders'){
         if(gate)violations.push('order request used the wallet node')
@@ -100,99 +104,60 @@ test('bulk consent honours each saved scope, ignores invalid and disabled chains
   }
 })
 
-test('Ethereum approval covers both default tokens and a failed balanceOf keeps the last full snapshot',async()=>{
+test('ERC-20 discovery requires a new chain-scoped grant and can be disabled without contacting the index',async()=>{
   const cfg={ethereum}
-  const scope=permissionScope(cfg,'ethereum',ethereum.endpoint,false)
-  const [eurcv,zchf]=JSON.parse(scope)[3]
-  assert.deepEqual([eurcv,zchf].map(k=>k.toLowerCase()),[
-    '0x5f7827fdeb7c20b443265fc2f40845b715385ff2','0xb58e61c3098d85632df34eecfb899a1ed80921cb'
-  ])
   const old=JSON.stringify(['ethereum',ethereum.endpoint,[eth],[],false,false])
   assert.equal(syncPlan(cfg,{ethereum:{scope:old}})[0].remembered,false)
-  assert.equal(syncPlan(cfg,{ethereum:{scope}})[0].remembered,true)
-  const prior={holdings:{ethereum:{'@native':7,[eurcv]:5,[zchf]:10}},dates:{ethereum:42}}
-  const h=harness(cfg,e=>e.params[0]?.to===zchf?{result:'0x'}:success(e),prior)
+  const scope=permissionScope(cfg,'ethereum',ethereum.endpoint,false,false,true)
+  assert.deepEqual(JSON.parse(scope),[...JSON.parse(old),'erc20-index-v1',true])
+  assert.equal(syncPlan(cfg,{ethereum:{scope,discoverTokens:true}})[0].remembered,true)
+  assert.equal(syncPlan(cfg,{ethereum:{scope,discoverTokens:false}})[0].remembered,false)
+  const disabled={discoverTokens:false,scope:permissionScope(cfg,'ethereum',ethereum.endpoint,false,false,false)}
+  let probes=0
+  const h=harness(cfg,success,{},()=>{probes++})
+  Object.assign(h.jobs[0],syncPlan(cfg,{ethereum:disabled})[0])
+  assert(h.jobs[0].remembered&&!h.jobs[0].discoverTokens)
+  await h.run()
+  assert.equal(probes,0)
+  assert.deepEqual(h.events.map(e=>e.method),['eth_chainId','eth_getBalance'])
+})
+
+test('an unavailable index retains known ERC-20 contracts, verifies their current balance and reports incomplete discovery',async()=>{
+  const id='0x5f7827fdeb7c20b443265fc2f40845b715385ff2'
+  const prior={holdings:{ethereum:{[id]:1}},nativeDetails:{ethereum:{discovered:{[id]:{symbol:'EURCV',decimals:18,spam:false}}}}}
+  const h=harness({ethereum},e=>{
+    if(e.method!=='eth_call')return success(e)
+    return {result:'0x'+(e.params[0].data==='0x313ce567'?18n:2000000000000000000n).toString(16).padStart(64,'0')}
+  },prior,()=>{throw Error('sensitive query')})
   const state=await h.run()
-  assert.equal(h.jobs[0].phase,'failed')
+  assert.equal(state.holdings.ethereum[id],2)
+  assert.equal(state.holdings.ethereum['@native'],1)
+  assert.equal(h.jobs[0].detected,1)
+  assert.match(h.jobs[0].warnings.join(),/Blockscout/)
+  assert.doesNotMatch(h.jobs[0].warnings.join(),/sensitive/)
+  const sold=await harness({ethereum},success,state).run()
+  assert.deepEqual(sold.holdings.ethereum,{'@native':1})
+  assert.deepEqual(sold.nativeDetails.ethereum.discovered,{})
+})
+
+test('pausing during a page prevents an incomplete balance commit',async()=>{
+  const prior={dates:{ethereum:42},holdings:{ethereum:{'@native':99}}}
+  const h=harness({ethereum},success,prior,()=>{
+    h.controller.abort()
+    return {items:[],next_page_params:null}
+  })
+  const state=await h.run()
+  assert.equal(h.jobs[0].phase,'paused')
   assert.deepEqual(state.holdings,prior.holdings)
-  assert.equal(state.dates.ethereum,42)
-})
-
-test('standalone EURCV check is scoped to its contract and preserves native ETH, other tokens and chain dates',async()=>{
-  const eurcv='0x5f7827fdeb7c20b443265fc2f40845b715385ff2'
-  const other='0x'+'b'.repeat(40),lookalike='0x'+'c'.repeat(40)
-  const cfg={ethereum:{...ethereum,addresses:[eth,other,eth.toUpperCase().replace('0X','0x')],
-    tokens:{[lookalike]:{symbol:'EURCV'},[eurcv]:{symbol:'Personal',decimals:18}}}}
-  const [original,zchf]=JSON.parse(permissionScope({ethereum},'ethereum',ethereum.endpoint,false))[3]
-  const scope=permissionScope(cfg,'ethereum',ethereum.endpoint,false,false,'EURCV')
-  assert.deepEqual(JSON.parse(scope)[3],[eurcv])
-  assert.equal(syncPlan(cfg,{ethereum:{scope}})[0].remembered,false)
-  const prior={holdings:{ethereum:{'@native':0,[original]:9,[zchf]:4,[lookalike]:7},solana:{'@native':5}},
-    dates:{ethereum:42},nativeDetails:{ethereum:{time:42,liquid:0,tokenChecks:{ZCHF:42}}}}
-  const h=harness(cfg,e=>{
-    if(e.method==='eth_chainId')return {result:'0x1'}
-    assert.equal(e.method,'eth_call')
-    assert.equal(e.params[0].to,eurcv)
-    const units=e.params[0].data.endsWith(other.slice(2))?250000000000000000n:1000000000000000000n
-    return {result:'0x'+units.toString(16).padStart(64,'0')}
-  },prior)
-  h.jobs[0].tokenCheck='EURCV'
-  const result=await h.run()
-  assert.equal(h.jobs[0].phase,'done')
-  assert.deepEqual(h.events.map(e=>e.method),['eth_chainId','eth_call','eth_call'])
-  assert.equal(h.jobs[0].progress.total,3)
-  assert.deepEqual(result.holdings,{ethereum:{'@native':0,[eurcv]:1.25,[zchf]:4,[lookalike]:7},solana:{'@native':5}})
-  assert.deepEqual(result.dates,prior.dates)
-  assert.equal(result.nativeDetails.ethereum.time,42)
-  assert.equal(result.nativeDetails.ethereum.tokenChecks.ZCHF,42)
-  assert(result.nativeDetails.ethereum.tokenChecks.EURCV>42)
-  const zero=harness(cfg,success,result)
-  zero.jobs[0].tokenCheck='EURCV'
-  assert.equal((await zero.run()).holdings.ethereum[eurcv],0)
-})
-
-test('a first EURCV-only check leaves unqueried assets unknown and does not grant a full sync',async()=>{
-  const other='0x'+'e'.repeat(40)
-  const cfg={ethereum:{...ethereum,tokens:{[other]:{symbol:'OTHER'}}}}
-  const h=harness(cfg,success)
-  h.jobs[0].tokenCheck='EURCV'
-  const first=await h.run()
-  assert.deepEqual(h.events.map(e=>e.method),['eth_chainId','eth_call'])
-  assert.deepEqual(first.holdings.ethereum,{'@native':null,[other]:null})
-  assert.equal(first.dates.ethereum,undefined)
-  assert(first.nativeDetails.ethereum.tokenChecks.EURCV)
-  assert.equal(first.nativeDetails.ethereum.tokenChecks.ZCHF,undefined)
-  const full=harness(cfg,success,first)
-  const next=await full.run()
-  assert.equal(next.nativeDetails.ethereum.tokenChecks.EURCV,next.dates.ethereum)
-  assert.equal(next.nativeDetails.ethereum.tokenChecks.ZCHF,next.dates.ethereum)
-})
-
-test('a failed one-token check never commits a partial total or accepts a ticker as a contract',async()=>{
-  const cfg={ethereum:{...ethereum,addresses:[eth,'0x'+'e'.repeat(40)]}}
-  const [id]=JSON.parse(permissionScope(cfg,'ethereum',ethereum.endpoint,false))[3]
-  const prior={holdings:{ethereum:{[id]:5}},dates:{ethereum:100},nativeDetails:{ethereum:{tokenChecks:{EURCV:80}}}}
-  for(const [tokenCheck,mode] of [['EURCV','truncated'],['EURCV','wrong-chain'],['USDC','unsupported'],[id,'unsupported']]){
-    const h=harness(cfg,(e,index)=>{
-      if(mode==='wrong-chain')return {result:'0xa4b1'}
-      if(index===3)return {result:'0x0'}
-      return success(e)
-    },prior)
-    h.jobs[0].tokenCheck=tokenCheck
-    const result=await h.run()
-    assert.equal(h.jobs[0].phase,'failed')
-    assert.equal(h.events.length,mode==='unsupported'?0:mode==='wrong-chain'?1:3)
-    assert.deepEqual(result.holdings,prior.holdings)
-    assert.deepEqual(result.nativeDetails,prior.nativeDetails)
-    assert.deepEqual(result.dates,prior.dates)
-  }
+  assert.deepEqual(state.dates,prior.dates)
 })
 
 test('wrong Ethereum chain or incomplete balanceOf cannot erase a prior EURCV balance',async()=>{
   const eurcv='0x5F7827FDeb7c20b443265Fc2F40845B715385Ff2'
+  const cfg={ethereum:{...ethereum,tokens:{[eurcv]:{decimals:18}}}}
   const prior={holdings:{ethereum:{'@native':0,[eurcv]:1.25}},dates:{ethereum:42}}
   for(const wrongChain of [true,false]){
-    const h=harness({ethereum},e=>{
+    const h=harness(cfg,e=>{
       if(wrongChain)return {result:'0xa4b1'}
       if(e.method==='eth_call'&&e.params[0].to===eurcv)return {result:'0x0'}
       return success(e)
@@ -206,10 +171,10 @@ test('wrong Ethereum chain or incomplete balanceOf cannot erase a prior EURCV ba
       assert(!JSON.stringify(h.events).includes(eth))
     }
   }
-  const valid=harness({ethereum},success,prior)
+  const valid=harness(cfg,success,prior)
   const state=await valid.run()
   assert.equal(valid.jobs[0].phase,'done')
-  assert.equal(state.holdings.ethereum[eurcv],undefined)
+  assert.equal(state.holdings.ethereum[eurcv],0)
 })
 
 test('seven chains share the native gate without losing writes and retry both GET and POST',async()=>{
@@ -247,12 +212,12 @@ test('one throttled origin yields to another and obeys Retry-After before retryi
   const finished=h.run()
   for(let i=0;i<20&&h.jobs[1].phase!=='done';i++)await tick()
   assert.equal(h.jobs[1].phase,'done')
-  assert.deepEqual(h.events.map(e=>e.method),['getBalance','eth_chainId','eth_getBalance','eth_call','eth_call'])
+  assert.deepEqual(h.events.map(e=>e.method),['getBalance','eth_chainId','eth_getBalance'])
   assert.equal(h.jobs[0].wait.status,429)
   release()
   const state=await finished
-  assert(h.events[5].at-h.events[0].at>=10000)
-  assert.equal(h.events[5].body,h.events[0].body)
+  assert(h.events[3].at-h.events[0].at>=10000)
+  assert.equal(h.events[3].body,h.events[0].body)
   assert.equal(state.holdings.solana['@native'],1)
 })
 
@@ -294,7 +259,7 @@ test('a single host retains long Retry-After across restarts and paths, then wak
   assert.equal(snapshot.cooldowns['https://eth.test'].until,190000)
   const again=harness(cfg,success,snapshot)
   await again.run()
-  assert.equal(again.events.length,5)
+  assert.equal(again.events.length,4)
   assert.equal(again.events[0].at,190000)
   assert(again.jobs.every(job=>job.phase==='done'))
 })
@@ -608,7 +573,7 @@ test('per-chain meters count validated balance operations, not pages or retries'
   await h.run()
   assert.equal(bank,3)
   assert(h.jobs.every(j=>j.phase==='done'))
-  for(const [key,total] of Object.entries({solana:5,ethereum:5,arbitrum:1,tia:4,sei:4,osmosis:5,ux:6})){
+  for(const [key,total] of Object.entries({solana:5,ethereum:4,arbitrum:3,tia:4,sei:4,osmosis:5,ux:6})){
     assert.deepEqual([...values[key]],Array.from({length:total+1},(_,i)=>i+'/'+total))
   }
 })

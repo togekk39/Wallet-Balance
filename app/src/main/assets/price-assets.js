@@ -7,39 +7,6 @@ export const wrapped={
   ethereum:'0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2',
   arbitrum:'0x82af49447d8a07e3bd95bd0d56f35241523fbab1'
 }
-// Contract, symbol, CoinGecko ID and decimals (detail_platforms[chain]).
-const ethereumDefaults=[
-  ['0x5F7827FDeb7c20b443265Fc2F40845B715385Ff2','EURCV','societe-generale-forge-eurcv',18],
-  ['0xB58E61C3098d85632Df34EecfB899A1Ed80921cB','ZCHF','frankencoin',18]
-]
-export const evmPresets={
-  ethereum:[
-    ['0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48','USDC','usd-coin',6],
-    ...ethereumDefaults
-  ],
-  arbitrum:[['0xaf88d065e77c8cC2239327C5EDb3A432268e5831','USDC','usd-coin',6]]
-}
-export const evmPreset=(chain,mint)=>evmPresets[chain]?.find(([id])=>id.toLowerCase()===mint.toLowerCase())
-// Consent, progress and balanceOf must cover the same contracts. Keep the
-// configured key and rule when the user's YML already includes a default.
-export function evmBalanceTokens(chain,tokens={},only){
-  const entries=Object.entries(tokens)
-  // A single-token check identifies a bundled Ethereum contract. A user
-  // label (even an identical ticker) can never select a different contract.
-  if(only!==undefined){
-    const target=chain==='ethereum'&&ethereumDefaults.find(([,symbol])=>symbol===only)
-    if(!target)throw Error('請重新選擇 Ethereum 代幣')
-    const [id,symbol,coingecko,decimals]=target
-    const matches=entries.filter(([key])=>key.toLowerCase()===id.toLowerCase())
-    return matches.length?matches:[[id,{symbol,coingecko,decimals}]]
-  }
-  if(chain!=='ethereum')return entries
-  const configured=new Set(entries.map(([id])=>id.toLowerCase()))
-  for(const [id,symbol,coingecko,decimals] of ethereumDefaults){
-    if(!configured.has(id.toLowerCase()))entries.push([id,{symbol,coingecko,decimals}])
-  }
-  return entries
-}
 export const cosmosDenoms={
   osmosis:'uosmo',
   tia:'ibc/D79E7D83AB399BFFF93433E54FAA480C191248FC556924A2A8351AE2638B3877',
@@ -105,7 +72,7 @@ export function usesDirectPrice({pegged,multiplier=1}){
 }
 
 // A token observed by a balance scan does not thereby become a public
-// price target. Only configured or built-in rules, natives and registered denoms do.
+// price target. Only configured rules, recognized contracts, natives and registered denoms do.
 export function confirmedAsset(asset){
   if(!asset||!usesDirectPrice(asset))return false
   if(asset.mint!=='@native'&&!asset.quoteApproved&&
