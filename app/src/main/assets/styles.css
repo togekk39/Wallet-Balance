@@ -89,6 +89,7 @@ h2{font-size:19px;line-height:1.4;letter-spacing:-.35px}
 .asset strong{font-size:16px;font-weight:650;letter-spacing:-.25px}
 .asset .right{min-width:24%;max-width:42%}
 .asset small,.trade small{margin-top:4px;font-size:13px;color:var(--muted)}
+.asset small.pendingBalance{white-space:normal;overflow-wrap:anywhere;line-height:1.5;color:var(--ink)}
 .asset .right strong{font-size:16px}
 .quoteRow .right{min-width:26%}
 .quoteRow .right small .pos,.quoteRow .right small .neg{display:inline-block;background:var(--profit);border-radius:7px;padding:3px 7px;line-height:1.14}
@@ -261,6 +262,7 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 .syncOne{background:var(--wash);color:var(--blue)}
 .singleReview{background:var(--panel);border-radius:16px;padding:15px;overflow-wrap:anywhere}
 .singleReview small{display:block;margin-top:4px}
+.singleReview .evmAddress{font-family:monospace;font-size:13px;line-height:1.55;user-select:text}
 .singleReview+.singleReview{margin-top:10px}
 .syncControls{margin-top:9px}
 .sheet .syncHide{align-self:center;margin:3px auto 0;min-height:40px}

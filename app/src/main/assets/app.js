@@ -637,22 +637,28 @@ function row(a,context='holdings'){
   return btn(a.publicQuote?'watch':a.equity?'equity':'asset',mark(a)+rowContent(a,context),
     a.id,'asset quoteRow'+(a.equity?' equity':''))
 }
-function evmDispute(a){
-  if(!evmChain(a.chain)||a.qty!==null)return ''
+const pendingLabel=()=>walletText('待核對','待核对','Unconfirmed')
+const rpcLabel=()=>walletText('節點','节点','RPC')
+const baseUnits=units=>esc(units)+' '+walletText('最小單位','最小单位','base units')
+const indexedAmount=info=>known(info.indexed)?amount(info.indexed):baseUnits(info.indexUnits)
+function evmPending(a){
+  if(!evmChain(a.chain)||a.qty!==null)return
   const info=state.nativeDetails?.[a.chain]?.discovered?.[a.mint.toLowerCase()]
-  if(!info?.indexUnits)return ''
-  const indexed=known(info.indexed)?amount(info.indexed):info.indexUnits+' '+walletText('最小單位','最小单位','base units')
-  return walletText('待核對','待核对','Unconfirmed')+' · Blockscout '+privateText(esc(indexed))+' · '+
-    walletText('節點','节点','RPC')+' '+privateText('0')
+  if(info?.unverified)return info
 }
 function rowContent(a,context){
   const preview=context==='home',market=context==='market'
   const unit=preview?(a.equity?uiText('股等值'):uiText('枚')):esc(a.symbol)
   const unlisted=evmChain(a.chain)&&a.mint!=='@native'&&!a.quoteApproved
-  const units=unlisted&&state.nativeDetails?.[a.chain]?.discovered?.[a.mint.toLowerCase()]?.units
-  const dispute=evmDispute(a)
-  const desc=market?esc(watchDescription(a)):dispute?dispute:
-    units?privateText(esc(units)+' '+walletText('最小單位','最小单位','base units')):
+  const pending=!market&&evmPending(a)
+  if(pending){
+    const comparison=pending.indexUnits?' · Blockscout '+privateText(indexedAmount(pending))+' · '+rpcLabel()+' '+privateText('0'):
+      pending.units?' · '+privateText(baseUnits(pending.units)):''
+    return `<div class="stretch"><strong>${listSymbol(a)}</strong>
+      <small class="pendingBalance">${pendingLabel()}${comparison}</small>
+      ${preview?'':`<small>${esc(short(a.mint))}</small>`}</div>${icon('right',17)}`
+  }
+  const desc=market?esc(watchDescription(a)):
     privateText(known(a.qty)?amount(a.qty)+' '+unit:'—')
   const series=slice(a.series,1)
   const details=market?money(a.price,true):privateText(money(a.value))
@@ -664,7 +670,7 @@ function rowContent(a,context){
     spark(series.length>1?series:slice(a.series,30),a.change)+
     `<div class="right"><strong>${details}</strong><small>${pct(a.change)}</small></div>`
   return `<div class="stretch"><strong>${listSymbol(a)}</strong>
-    ${preview&&!known(a.qty)&&!dispute?'':`<small>${desc}</small>`}${preview||market?stockStamp(a):''}${unlisted&&!market&&!preview?`<small>${esc(short(a.mint))}</small>`:''}${flags||quoteNote?`<small class="warningText">${flags||quoteNote}</small>`:''}</div>
+    ${preview&&!known(a.qty)?'':`<small>${desc}</small>`}${preview||market?stockStamp(a):''}${unlisted&&!market&&!preview?`<small>${esc(short(a.mint))}</small>`:''}${flags||quoteNote?`<small class="warningText">${flags||quoteNote}</small>`:''}</div>
     ${prices}`
 }
 function sourceLabel(a){
@@ -1134,7 +1140,7 @@ function holdingsRows(full){
   const searching=term&&!route().held
   const lookup=searching?holdingLookup(term):''
   const rows=view().assets.filter(a=>
-    (a.qty!==0||a.hasMovements||searching)&&(!full||matches(a,term)&&(!route().held||a.qty>0||evmDispute(a))))
+    (a.qty!==0||a.hasMovements||searching)&&(!full||matches(a,term)&&(!route().held||a.qty>0||evmPending(a)?.indexUnits)))
   if(full&&sort==='change')rows.sort((a,b)=>(b.change??-Infinity)-(a.change??-Infinity))
   if(full&&sort==='name')rows.sort((a,b)=>a.symbol.localeCompare(b.symbol))
   const items=full?rows:rows.slice(0,5)
@@ -2123,19 +2129,47 @@ function tradeHistoryActions(){
   return (saved&&!saved.tx?note(walletText('目前只自動更新餘額。','目前只自动更新余额。','Automatic sync covers balances only.')):'')+
     btn('repairTrades',icon('refresh',16)+(activeSync?uiText('查看進度'):repairTradesLabel()),'','soft')
 }
+function evmContract(a){
+  return `<div class="singleReview"><strong>${names[a.chain]} · ERC-20</strong><small dir="ltr" class="evmAddress">${esc(a.mint.slice(0,22))}<wbr>${esc(a.mint.slice(22))}</small></div>`
+}
+// Show the two sources separately. Keep pending quantities out of the
+// portfolio, and don't prompt for a price ID to fix a balance discrepancy.
+function evmBalanceDetail(a,pending){
+  const chain=a.chain,endpoint=endpoints(cfg)[chain]
+  const name=mark(a)+`<span class="instrumentName">${esc(a.symbol)}<small>${names[chain]}</small></span>`
+  const comparison=pending?.indexUnits
+  const value=pending?.units?baseUnits(pending.units):amount(a.qty)
+  const stats=comparison?stat('Blockscout',indexedAmount(pending))+stat(rpcLabel(),'0'):
+    stat(uiText('持有數量'),value)+stat(uiText('持倉市值'),'—')
+  const reason=comparison?walletText(
+    '索引和節點的餘額不同，可能有更新時間差。這筆暫不計入總資產。',
+    '索引和节点的余额不同，可能有更新时间差。这笔暂不计入总资产。',
+    'The index and node disagree. They may update at different times. This balance is excluded from totals.'):
+    pending?walletText('餘額或小數位尚未核實，未計入總資產。','余额或小数位尚未核实，未计入总资产。',
+      'The balance or decimals could not be verified. Excluded from totals.'):
+      walletText('此合約尚未配對行情，僅顯示持有數量。','此合约尚未匹配行情，仅显示持有数量。',
+        'There is no market match for this contract. Only the quantity is shown.')
+  return header(name,true,privacyButton())+
+    title(pending?pendingLabel():uiText('我的持倉'),state.dates?.[chain]?`<small>${dt(state.dates[chain])}</small>`:'')+
+    `<div class="stats double">${stats}</div>`+note(reason)+evmContract(a)+
+    (endpoint?title(rpcLabel(),link('edit',uiText('編輯'),chain))+singleReview({chain,endpoint})+
+      btn('approve',icon('refresh',16)+uiText('同步')+' '+names[chain],chain,'soft'):'')+
+    (pending?'':link('assetToken',tokenLabel(),a.id))
+}
 function detail(a){
-  const dispute=evmDispute(a)
+  if(personal()&&evmChain(a.chain)&&a.mint!=='@native'){
+    const pending=evmPending(a)
+    if(pending||!a.quoteApproved&&!a.coingecko)return evmBalanceDetail(a,pending)
+  }
   const trades=a.chain==='solana'?tokenMovements(personal()?state.rows:example.rows,a.mint):[]
   const modes=[['price',uiText('價格')],['value',uiText('持倉市值')],['qty',uiText('數量')]]
   return instrumentHeader(a)+
-    (dispute?note(dispute+' · '+walletText('兩邊資料可能有時間差，未納入總資產。','两边数据可能有时间差，未纳入总资产。',
-      'The two sources may be out of sync. Excluded from totals.'))+btn('approve',uiText('同步')+' '+names[a.chain],a.chain,'soft'):'')+
     metricSwitch(modes)+graph(a,metric)+bookPanel(a)+
     (personal()&&['solana','osmosis'].includes(a.chain)?btn('tradeToken',icon('trade',18)+tradeLabel()+' '+esc(a.symbol),a.id,'soft'):'')+
     title(uiText('我的持倉'),personal()?link('quantity',uiText('編輯'),a.id):'')+
     `<div class="stats double">${stat(uiText('持倉市值'),money(a.value))}${stat(uiText('持有數量'),amount(a.qty))}
     ${holdingCost(a)}</div>`+
-    (evmChain(a.chain)&&a.mint!=='@native'?`<div class="singleReview"><strong>${names[a.chain]} · ERC-20</strong><small dir="ltr">${esc(a.mint)}</small></div>`:'')+
+    (evmChain(a.chain)&&a.mint!=='@native'?evmContract(a):'')+
     (a.mint==='@native'?chainSection(a.chain):stockNews(a))+
     (a.mint!=='@native'&&a.chain==='osmosis'&&personal()?
       actionRow('orders','list',uiText('Osmosis 掛單'),uiText('查看鎖定金額與成交待領明細')):'')+
