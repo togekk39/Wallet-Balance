@@ -1773,3 +1773,89 @@ test('SQS 429 retries only the auxiliary request, failed snapshots preserve bala
   assert.equal(updated.holdings.osmosis['@native'],0)
   assert.deepEqual(updated.nativeDetails.osmosis.orders,{locked:{},claimable:{},rows:[]})
 })
+
+test('WSS endpoints are EVM only, preserve the full grant, and never accept plain sockets or credentials',async()=>{
+  for(const chain of ['ethereum','arbitrum']){
+    const endpoint='wss://'+(chain==='ethereum'?'eth':'arb')+'.test:8443/private?key=example'
+    const cfg={[chain]:{...ethereum,endpoint}}
+    const h=harness(cfg,success)
+    assert.equal(h.jobs[0].endpoint,endpoint)
+    assert(!syncPlan(cfg,{[chain]:{scope:permissionScope(cfg,chain,endpoint.replace('wss:','https:'),false,false,true),discoverTokens:true}})[0].remembered)
+    h.jobs[0].discoverTokens=false
+    await h.run()
+    assert.deepEqual(h.events.map(e=>e.method),['eth_chainId','eth_getBalance'])
+    assert(h.events.every(e=>e.url===endpoint))
+    assert.equal(h.jobs[0].phase,'done')
+    for(const bad of ['ws://a.test','wss://user:secret@a.test','wss://a.test/#secret','wss://a.test/?q=1&q=2']){
+      assert.equal(syncPlan({[chain]:{...ethereum,endpoint:bad}}).length,0)
+    }
+  }
+  for(const chain of ['solana','tia','sei','ux','osmosis'])
+    assert.equal(syncPlan({[chain]:{...config[chain],endpoint:'wss://node.test'}}).length,0)
+})
+
+test('socket disconnect revalidates chain identity before sending the address again and meters the retry',async()=>{
+  for(const chain of ['ethereum','arbitrum']){
+    const h=harness({[chain]:config[chain]},(e,i)=>{
+      if(i===2)throw failure(-2)
+      return {id:e.id,...success(e)}
+    })
+    h.jobs[0].discoverTokens=false
+    const state=await h.run()
+    assert.equal(h.jobs[0].phase,'done')
+    assert.deepEqual(h.events.map(e=>e.method),['eth_chainId','eth_getBalance','eth_chainId','eth_getBalance'])
+    assert.deepEqual(h.events[2].params,[])
+    assert.deepEqual(h.events[1].params,h.events[3].params)
+    assert.equal(state.rpcUsage[chain].requests,4)
+    assert.equal(state.rpcUsage[chain].retries,1)
+    assert(h.events.every((e,i)=>!i||e.at>=h.events[i-1].at+100))
+  }
+})
+
+test('Multicall reconnects through the ordinary chain ID read, and invalid proofs cannot overwrite holdings',async()=>{
+  const initial={holdings:{ethereum:{'@native':55}},dates:{ethereum:99}}
+  for(const proof of [{id:0,result:'0x1'},{id:0,result:'0xa4b1'},{id:3,result:'0x1'},null]){
+    const h=harness({ethereum},e=>e.id===0?proof:success(e),initial)
+    const base=h.options.call
+    let attempts=0
+    h.options.call=(op,value)=>{
+      if(op==='evmBalances'&&++attempts===1)throw failure(-2)
+      return base(op,value)
+    }
+    const state=await h.run()
+    assert.deepEqual(h.events.slice(0,3).map(e=>e.method),['eth_chainId','eth_getBalance','eth_chainId'])
+    if(proof?.id===0&&proof.result==='0x1'){
+      assert.equal(h.jobs[0].phase,'done')
+      assert(attempts>1)
+      assert.equal(state.rpcUsage.ethereum.retries,1)
+    }else{
+      assert.equal(attempts,1)
+      assert.equal(h.events.length,3)
+      assert.equal(h.jobs[0].phase,'failed')
+      assert.deepEqual(state.holdings,initial.holdings)
+      assert.deepEqual(state.dates,initial.dates)
+    }
+  }
+})
+
+test('Solana signature events can shorten the grace period only with a history grant and a matching block',async()=>{
+  for(const result of ['finalized','pending','unavailable','limited','refused','balanceOnly','noSlot']){
+    const h=harness({solana,include_spl:true},e=>e.method==='getSignaturesForAddress'?{result:[]}:
+      {result:{context:{slot:120},value:e.method==='getBalance'?1e9:[]}})
+    const job=h.jobs[0],now=h.options.timing.now()
+    Object.assign(job,{tradeAt:now,tx:result!=='balanceOnly',minContextSlot:result==='noSlot'?undefined:120})
+    let calls=0
+    h.options.timing.finality=async()=>{
+      calls++
+      if(result==='refused')throw failure(429,20000)
+      return result
+    }
+    const state=await h.run()
+    assert.equal(calls,job.tx&&job.minContextSlot?1:0)
+    assert.equal(job.phase,'done')
+    assert.equal(h.events[0].at,now+(result==='finalized'?0:result==='refused'?20000:15000))
+    assert.equal(h.events[0].params[1].commitment,'finalized')
+    if(job.minContextSlot)assert.equal(h.events[0].params[1].minContextSlot,120)
+    assert.equal(state.rpcUsage.solana.requests,h.events.length+(['finalized','pending','limited'].includes(result)?1:0))
+  }
+})

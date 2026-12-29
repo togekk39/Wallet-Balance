@@ -39,6 +39,7 @@ public final class MainActivity extends Activity {
     private final java.util.concurrent.atomic.AtomicBoolean launcherStart =
         new java.util.concurrent.atomic.AtomicBoolean();
     private final QuoteReturn quoteReturn=new QuoteReturn();
+    private final SolanaConfirmations confirmations=new SolanaConfirmations();
     private final Consumer<String> sendQuote=script->
         runOnUiThread(()->{if (web!=null && !isDestroyed()) web.evaluateJavascript(script,null);});
     private final StockSocket.Channel stockChannel=StockSocket.INSTANCE.new Channel(false,sendQuote);
@@ -213,6 +214,7 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
     private void disposeWeb() {
+        confirmations.cancel();
         pendingTradeNotice=null;
         TradeRetryService.clearResult(this);
         if (retryId!=null) {
@@ -607,7 +609,7 @@ public final class MainActivity extends Activity {
                     try {
                         String config=vault.read("trading");
                         String key=config.isEmpty()?"":new JSONObject(config).optString("key","");
-                        reply(id,true,Trading.request(value,key));
+                        reply(id,true,Trading.request(value,key,confirmations));
                     } catch (Trading.Failure e) { reply(id,false,e.getMessage(),e.status,e.retryAfterMs); }
                     catch (Exception e) { reply(id,false,"trade-unavailable"); }
                 });

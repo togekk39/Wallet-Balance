@@ -141,6 +141,8 @@ class NodeSpec {
     reject(base,body("getTokenAccountBalance","\""+owner+"\",{\"commitment\":\"finalized\",\"other\":true}"));
     accept(base,body("getTransaction", "\""+owner+owner+"\""));
     accept(base, body("eth_getBalance","\""+evm+"\",\"latest\""));
+    reject(base, body("eth_getBalance","\""+evm+"\",\"pending\""));
+    reject(base,body("eth_call","{\"to\":\""+evm+"\",\"data\":\"0x313ce567\",\"value\":\"0x1\"},\"latest\""));
     accept(base,body("eth_call","{\"to\":\""+evm+"\",\"data\":\"0x313ce567\"},\"latest\""));
     accept(base,body("eth_call","{\"to\":\""+evm+"\",\"data\":\"0x70a08231000000000000000000000000"+evm.substring(2)+"\"},\"latest\""));
     for(String p : Arrays.asList(path, "cosmos/staking/v1beta1/delegations/sei1test","cosmos/staking/v1beta1/delegators/sei1test/unbonding_delegations","cosmos/distribution/v1beta1/delegators/celestia1test/rewards")) {

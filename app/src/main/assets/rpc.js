@@ -1,4 +1,4 @@
-// The caller obtains consent for a single HTTPS endpoint. Never follow a
+// The caller obtains consent for a single TLS endpoint. Never follow a
 // redirect, discover a fallback host, or send a configuration file to the node.
 import { solanaRows, CASH, transactionPayment } from './chain.js';
 import { readOther } from './altchains.js';
@@ -57,9 +57,9 @@ export function addressChains(value) {
     validAddress(isEvm(chain) ? key.toLowerCase() : key, chain));
   return matches.some(chain => prefixes[chain]) ? matches.filter(chain => chain !== 'solana') : matches;
 }
-export function secureEndpoint(value) {
-  check(typeof value === 'string' && /^https:\/\//i.test(value) && !/[\s\\#]/.test(value),
-    '請使用 HTTPS 節點');
+export function secureEndpoint(value, chain) {
+  check(typeof value === 'string' && (/^https:\/\//i.test(value) || isEvm(chain) && /^wss:\/\//i.test(value)) &&
+    !/[\s\\#]/.test(value), isEvm(chain)?'請使用 HTTPS 或 WSS 節點':'請使用 HTTPS 節點');
   let u;
   try { u = new URL(value); }
   catch { throw new Error('節點網址有誤'); }
@@ -89,7 +89,7 @@ export function endpoints(config) {
   for (const chain of Object.keys(defaults)) {
     const keys = addresses(config, chain);
     if (!keys.length || !keys.every(k => validAddress(k, chain))) continue;
-    try { result[chain] = secureEndpoint(config[chain].endpoint || defaults[chain]); }
+    try { result[chain] = secureEndpoint(config[chain].endpoint || defaults[chain],chain); }
     catch { /* Invalid endpoints are never eligible for network access. */ }
   }
   return result;

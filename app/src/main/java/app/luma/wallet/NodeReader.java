@@ -64,9 +64,18 @@ final class NodeReader {
     }
 
     private static URI parse(String value) throws Exception {
+        return parse(value,false);
+    }
+    static URI signatureNode(String value) throws Exception {
+        URI endpoint=parse(value);
+        query(endpoint);
+        return endpoint;
+    }
+    private static URI parse(String value,boolean allowWss) throws Exception {
         check(value != null && value.length() <= 8192);
         URI uri = new URI(value);
-        check("https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null &&
+        check(("https".equalsIgnoreCase(uri.getScheme()) || allowWss && "wss".equalsIgnoreCase(uri.getScheme())) &&
+              uri.getHost() != null &&
               uri.getRawUserInfo() == null && uri.getRawFragment() == null &&
               uri.getPort() != 0 && uri.getPort() <= 65535 &&
               uri.getRawAuthority().matches("[A-Za-z0-9.:\\[\\]-]+"));
@@ -162,11 +171,13 @@ final class NodeReader {
                 check(params.getString(0).matches("[1-9A-HJ-NP-Za-km-z]{64,88}"));
                 break;
             case "eth_getBalance":
-                check(params.getString(0).matches("0x[a-fA-F0-9]{40}"));
+                check(params.length()==2 && "latest".equals(params.get(1)) &&
+                    params.getString(0).matches("0x[a-fA-F0-9]{40}"));
                 break;
             case "eth_call":
                 JSONObject call = params.getJSONObject(0);
-                check(call.getString("to").matches("0x[a-fA-F0-9]{40}") &&
+                check(params.length()==2 && "latest".equals(params.get(1)) && call.length()==2 &&
+                      call.getString("to").matches("0x[a-fA-F0-9]{40}") &&
                       call.getString("data").matches("0x(?:70a082310{24}[a-fA-F0-9]{40}|313ce567)"));
                 break;
             default: throw new IOException();
@@ -187,8 +198,25 @@ final class NodeReader {
         }
     }
 
+    // This adapter only receives validated EVM reads, including the
+    // application-built Multicall. A WSS-only grant never authorizes POST.
+    interface EvmTransport {
+        String read(URI node,JSONObject request) throws Exception;
+    }
+    private static String readEvm(URI node,JSONObject request,EvmTransport transport) throws Exception {
+        if (transport!=null) {
+            String result=transport.read(node,request);
+            if (result!=null) return result;
+        }
+        check("https".equalsIgnoreCase(node.getScheme()));
+        return download(node,request.toString().getBytes(UTF_8),false);
+    }
     static String request(String approvedEndpoint, String url, String body) throws Exception {
-        URI approved = parse(approvedEndpoint), target = parse(url);
+        return request(approvedEndpoint,url,body,null);
+    }
+    static String request(String approvedEndpoint, String url, String body,EvmTransport transport) throws Exception {
+        URI approved = parse(approvedEndpoint,transport!=null), target = parse(url,transport!=null);
+        check(approved.getScheme().equalsIgnoreCase(target.getScheme()));
         check(approved.getRawAuthority().equalsIgnoreCase(target.getRawAuthority()));
         String base = path(approved), full = path(target);
         Map<String,String> args = query(target);
@@ -198,6 +226,7 @@ final class NodeReader {
         byte[] post = null;
         boolean verify = false;
         if (body == null || body.isEmpty()) {
+            check("https".equalsIgnoreCase(target.getScheme()));
             check(full.startsWith(base + "/"));
             checkGet(full.substring(base.length()), args);
         } else {
@@ -205,6 +234,8 @@ final class NodeReader {
             check(body.length() <= 4096);
             JSONObject message = new JSONObject(body);
             post = rpc(message);
+            if (message.getString("method").startsWith("eth_")) return readEvm(approved,message,transport);
+            check("https".equalsIgnoreCase(target.getScheme()));
             verify = "getGenesisHash".equals(message.getString("method"));
             if (verify) checkPublicHost(target);
         }
@@ -238,6 +269,9 @@ final class NodeReader {
     // every balanceOf(owner) here. The WebView cannot supply calldata, alter
     // the block tag or suggest another endpoint, method or multicall contract.
     static String evmBalances(String node, String payload, java.util.Set<String> owners) throws Exception {
+        return evmBalances(node,payload,owners,null);
+    }
+    static String evmBalances(String node, String payload, java.util.Set<String> owners,EvmTransport transport) throws Exception {
         check(payload.length()<=8192);
         JSONObject batch=new JSONObject(payload);
         String chain=batch.getString("chain"), owner=batch.getString("owner");
@@ -260,7 +294,7 @@ final class NodeReader {
         JSONObject call=new JSONObject().put("to","0xca11bde05977b3631167028862be2a173976ca11").put("data",data.toString());
         JSONObject rpc=new JSONObject().put("id",1).put("jsonrpc","2.0").put("method","eth_call")
             .put("params",new JSONArray().put(call).put("latest"));
-        return download(parse(node),rpc.toString().getBytes(UTF_8),false);
+        return readEvm(parse(node,transport!=null),rpc,transport);
     }
 
     // Only Blockscout's balance endpoints. Never forward an RPC path, key,

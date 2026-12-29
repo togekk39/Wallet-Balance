@@ -26,7 +26,7 @@ function publicJob({scope,accounts,error,review,tradeSignatures,...job},finished
   if(error){
     // Never serialize provider response bodies, JS traces, URLs or credentials.
     const safe=error instanceof Error&&error.constructor===Error&&typeof error.message==='string'&&
-      !/https?:|[a-z0-9]{32,}/i.test(error.message)
+      !/(?:https?|wss?):|[a-z0-9]{32,}/i.test(error.message)
     job.error={status:error.status,message:safe?error.message:'節點資料格式或同步狀態異常，請查看最近事件'}
   }
   return job
@@ -70,7 +70,8 @@ async function start(){
       sol.phase='done'
     }
   }
-  await runSync({config,jobs,startedAt,call,current:()=>state,save,signal,report:()=>publish(false),timing:{pause}})
+  const finality=()=>call('solanaFinality','')
+  await runSync({config,jobs,startedAt,call,current:()=>state,save,signal,report:()=>publish(false),timing:{pause,finality}})
   publish(true)
 }
 start().catch(()=>window.Luma.failed(stage))

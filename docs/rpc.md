@@ -36,6 +36,24 @@ Android 13 以上首次同步會詢問通知權限。允許後，收合通知可
 
 手動暫停後不會自動重啟。強制停止、重新開機、系統時限或省電限制仍可能中斷工作。Android 不保證重新交付，App 也不會在開機時主動查詢。若未自動恢復，可從「最近同步紀錄」按「重新確認並接續」。
 
+## WebSocket 支援範圍
+
+Ethereum、Arbitrum 可填入 `https://` 或 `wss://`。其他鏈沿用 HTTPS 節點設定。Luma 只會在授權的主機、連接埠、路徑和查詢參數下建立加密連線，不會猜測其他供應商的 WebSocket 網址或將金鑰轉給其他主機。更換網址會要求重新授權。暫停或結束同步時關閉同步用的連線。
+
+| 操作 | 連線方式與重試 |
+| --- | --- |
+| Ethereum、Arbitrum One 的 `eth_chainId`、`eth_getBalance`、`eth_call` | 包含 ERC-20 的 `balanceOf`、`decimals` 和整批 Multicall。HTTPS 節點先在同網址嘗試 WSS，支援時這次同步共用連線。交握不支援、斷線或方法不支援時，回到原 HTTPS 端點。若手動指定 `wss://`，只用 WSS。重連或切換後先核對原鏈 ID，通過才重新送出唯讀查詢。 |
+| Solana 交易狀態 | 查詢單一簽章時，向交易用的 Solana 主網節點短暫訂閱 `signatureSubscribe`。只有訂閱編號相符、已達 `finalized` 且沒有執行錯誤的回覆可直接確認。查舊交易、逾時、無法訂閱或結果不明時，仍用 `getSignatureStatuses` 查歷史。 |
+| Solana 成交後同步 | 已授權 SPL 交易紀錄，且本機待補查清單有符合成交區塊的交易簽章時，在原有 15 秒等候期內，向同步主節點訂閱最終確認。事件符合預期區塊即可提早查詢。只授權餘額時不送出簽章。最終餘額和明細仍逐項查證。 |
+| Solana 帳戶、歷史和模擬 | 同步用的 `getGenesisHash`、`getBalance`、`getTokenAccountsByOwner`、`getTokenAccountBalance`、`getMultipleAccounts`、`getProgramAccounts`、`getInflationReward`、`getSignaturesForAddress` 和 `getTransaction` 使用 HTTPS。交易用的 `getAccountInfo`、`getFeeForMessage`、`simulateTransaction` 也使用 HTTPS。帳戶變動事件無法提供完整快照、指定區塊下限、歷史分頁或交易模擬。 |
+| Jupiter 市價和股票路徑 | 公開試算與錢包取單均為 [GET /swap/v2/order](https://developers.jup.ag/docs/api-reference/swap/order)。股票清單的雙向試算使用 `/swap/v1/quote`。[JupiterZ 串流](https://developers.jup.ag/docs/swap/routing/rfq/v2/streaming) 提供報價商透過 gRPC 供應流動性。公開的錢包取單介面未列出對應的 WebSocket。背景重新取單約每 30 秒一次。[POST /swap/v2/execute](https://developers.jup.ag/docs/api-reference/swap/execute) 不會自動重送。 |
+| Jupiter 其他查詢 | [Price V3](https://developers.jup.ag/docs/price)、[Tokens V2 搜尋](https://developers.jup.ag/docs/api-reference/tokens/search)、Trigger V1、Recurring V1 和 [Trigger V2 訂單及 DCA 紀錄](https://developers.jup.ag/docs/trigger/order-history) 沿用各自的 HTTPS 介面。這些查詢沒有可替代錢包取單或核對交易的公開 WebSocket。 |
+| Celestia、Sei、Osmosis、UX，以及交易用的 Cosmos Hub 和 Noble | 使用 Cosmos LCD REST 查詢餘額、質押、借貸、合約、IBC 通道、交易和模擬。CometBFT 訂閱不提供同一組 LCD 回覆。Osmosis SQS 路由、訂單及價格和選用的 Blockscout 索引也維持 HTTPS。 |
+
+WebSocket 可重用連線，供應商仍可能逐次計費。每次讀取、重送、重查鏈別和已發出的同步訂閱都計入 RPC 用量。交握不另計。收到限流回覆或指定等候時間時保留原有退避機制。背景查價、訂閱通知及斷線重連都不會簽署或送單。
+
+協定依據包括 [Jupiter 公開介面清單](https://developers.jup.ag/docs/llms.txt)、Solana Agave 的 [PubSub](https://github.com/anza-xyz/agave/blob/master/rpc/src/rpc_pubsub.rs) 和 [RPC](https://github.com/anza-xyz/agave/blob/master/rpc/src/rpc.rs)、[Geth WebSocket](https://github.com/ethereum/go-ethereum/blob/master/rpc/websocket.go)、[Arbitrum Nitro](https://github.com/OffchainLabs/nitro/blob/master/cmd/nitro/nitro.go)、[Cosmos SDK API](https://github.com/cosmos/cosmos-sdk/blob/main/server/api/server.go) 及 [CometBFT RPC](https://github.com/cometbft/cometbft/blob/main/rpc/core/routes.go)。個別節點是否開放 WSS 取決於供應商的端點和方案。
+
 ## 同步 RPC 用量
 
 到「錢包 → RPC 用量」查看各條鏈的統計。同步進度和「最近同步紀錄」也會顯示各鏈的數字。
@@ -86,7 +104,7 @@ Solana 的 `getSignaturesForAddress` 用來逐頁列出交易簽章。若公共�
 
 ## 哪些資料會送到節點
 
-查詢時會直接向所選鏈的 HTTPS 節點傳送該鏈的公開地址及查詢參數。Solana 餘額查詢可能送出公開代幣帳戶地址及待核對的代幣 mint。交易查詢會送出相關代幣帳戶地址、交易簽章和分頁游標。EVM 的 ERC-20 查詢包含合約地址及編碼的錢包地址。節點可看到來源 IP 和查詢時間，並可能據此關聯多個地址。自訂網址中的 API 金鑰也會送到該節點。請確認供應商可信，勿在設定中填入私鑰或助記詞。
+查詢時會直接向所選鏈的 HTTPS 或 WSS 節點傳送該鏈的公開地址及查詢參數。Solana 餘額查詢可能送出公開代幣帳戶地址及待核對的代幣 mint。交易查詢會送出相關代幣帳戶地址、交易簽章和分頁游標。EVM 的 ERC-20 查詢包含合約地址及編碼的錢包地址。節點可看到來源 IP 和查詢時間，並可能據此關聯多個地址。自訂網址中的 API 金鑰也會送到該節點。請確認供應商可信，勿在設定中填入私鑰或助記詞。
 
 「自動偵測 ERC-20 代幣」預設只使用該鏈設定的 RPC 節點。只有另外勾選「Blockscout 補查」且執行完整掃描時，Ethereum 的 `eth.blockscout.com` 或 Arbitrum One 的 `arbitrum.blockscout.com` 也會收到你的 IP、該鏈公開地址及分頁參數。每條鏈可單獨決定是否開啟。App 會先查 `/api/v2/addresses/{address}/tokens?type=ERC-20`，分頁查詢失敗時改查同一主機的 `/api/v2/addresses/{address}/token-balances` 完整清單。遇到 HTTP 401、403、429 或指定等待時間時，會停止該鏈本輪的 Blockscout 查詢，保留節點查到的持倉。這兩個請求都不轉寄節點網址或金鑰，也不跟隨重新導向。這項授權和[公開行情](../PRICES.md#啟用公開行情時)分開管理。
 

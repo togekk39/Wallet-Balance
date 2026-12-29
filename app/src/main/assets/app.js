@@ -2006,7 +2006,7 @@ function erc20Panel(chain){
   const hidden=Object.entries(details).filter(([id,info])=>info.spam&&!configured.has(id))
   const ready=endpoints(cfg)[chain]
   const sync=ready?link('approve',uiText('同步'),chain):
-    link('edit',cfg[chain].addresses?.length?uiText('HTTPS 節點'):uiText('設定地址'),chain)
+    link('edit',cfg[chain].addresses?.length?walletText('HTTPS / WSS 節點','HTTPS / WSS 节点','HTTPS / WSS endpoint'):uiText('設定地址'),chain)
   const approval=validApprovals(cfg,state.approvals)[chain]
   const setting=ready?actionRow('evmScan','search',discoverLabel(),
     (approval?approval.discoverTokens?walletText('已開啟','已开启','Enabled'):walletText('已關閉','已关闭','Disabled'):

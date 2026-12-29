@@ -24,6 +24,8 @@ java -ea -cp "$work:$ANDROID_JSON_JAR" app.luma.wallet.TradingTest
 java -ea -cp "$work:$ANDROID_JSON_JAR" app.luma.wallet.WalletChecksTest
 if [[ -n "${STOCK_SOCKET_CLASSPATH:-}" ]]; then
   cp="$work:$ANDROID_JSON_JAR:$STOCK_SOCKET_CLASSPATH"
-  javac -cp "$cp" -d "$work" "$code/StockSocket.java" StockSocketTest.java
+  javac -cp "$cp" -d "$work" "$code/StockSocket.java" StockSocketTest.java \
+    "$code/RpcSocket.java" "$code/EvmSockets.java" "$code/SolanaConfirmations.java" RpcSocketTest.java
   java -ea -cp "$cp" app.luma.wallet.StockSocketTest
+  java -ea -cp "$cp" app.luma.wallet.RpcSocketTest
 fi

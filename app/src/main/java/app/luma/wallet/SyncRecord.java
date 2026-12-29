@@ -7,6 +7,49 @@ import org.json.*;
 final class SyncRecord {
     private SyncRecord() {}
 
+    static final class Receipt {
+        final String endpoint,signature;
+        final long slot,until;
+        Receipt(String endpoint,String signature,long slot,long until) {
+            this.endpoint=endpoint;
+            this.signature=signature;
+            this.slot=slot;
+            this.until=until;
+        }
+    }
+
+    // Read the signature only from the encrypted queue. It is never added to
+    // a service intent, bridge request, status report or diagnostic record.
+    static Receipt recentReceipt(String plan,String profile,long now) throws JSONException {
+        JSONArray jobs=new JSONObject(plan).getJSONArray("jobs");
+        for (int i=0;i<jobs.length();i++) {
+            JSONObject job=jobs.getJSONObject(i);
+            if (!"solana".equals(job.opt("chain")) || !Boolean.TRUE.equals(job.opt("tx"))) continue;
+            long at=job.optLong("tradeAt"),slot=job.optLong("minContextSlot");
+            if (at<=0 || at>now || now-at>=15000 || slot<=0) continue;
+            String endpoint=job.getString("endpoint");
+            JSONArray grant=new JSONArray(job.getString("scope"));
+            if (!"solana".equals(grant.opt(0)) || !endpoint.equals(grant.opt(1)) ||
+                !Boolean.TRUE.equals(grant.opt(4))) continue;
+            JSONObject sync=new JSONObject(profile).optJSONObject("sync");
+            if (sync==null) return null;
+            JSONArray owners=grant.getJSONArray(2);
+            for (int j=0;j<owners.length();j++) {
+                JSONObject state=sync.optJSONObject(owners.getString(j));
+                JSONArray items=state==null?null:state.optJSONArray("pending");
+                if (items==null) continue;
+                for (int k=0;k<items.length();k++) {
+                    JSONObject item=items.getJSONObject(k);
+                    if (!Boolean.TRUE.equals(item.opt("receipt")) || item.optLong("slot")!=slot) continue;
+                    String signature=item.optString("signature");
+                    if (signature.matches("[1-9A-HJ-NP-Za-km-z]{64,88}"))
+                        return new Receipt(endpoint,signature,slot,at+15000);
+                }
+            }
+        }
+        return null;
+    }
+
     // Scope is the private, versioned tuple checked again by the sync
     // worker. A balance-only session may not send any address to SQS.
     static java.util.Set<String> orderOwners(String plan) throws JSONException {

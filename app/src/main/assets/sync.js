@@ -99,7 +99,7 @@ function serialized(){
   }
 }
 
-async function updateChain(config,job,request,current,commit,signal,report,{now=Date.now,pause=sleep},orderRequest,evmPage,evmBatch){
+async function updateChain(config,job,request,current,commit,signal,report,{now=Date.now,pause=sleep},orderRequest,evmPage,evmBatch,transport){
   const wait=async (ms,pending)=>{
     const until=now()+ms
     job.wait={status:'details',until,pending,continuous:true}
@@ -136,8 +136,13 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
     // Wait in the pausable worker, then enforce the execution slot when known.
     if(chain==='solana'&&job.tradeAt){
       const grace=15000
-      const remaining=Math.min(grace,job.tradeAt+grace-now())
-      if(remaining>0)await pause(remaining,signal)
+      const until=Math.min(now(),job.tradeAt)+grace
+      // A confirmed trade can finalize during the existing grace period.
+      // The event is only a wakeup. Still read finalized snapshots at the
+      // execution slot and verify the transaction itself before recording it.
+      const done=job.tx&&job.minContextSlot>0&&until>now()&&await transport?.finality?.()
+      checkRunning(signal)
+      if(!done&&until>now())await pause(until-now(),signal)
       checkRunning(signal)
     }
     const audit={},breakdown={}
@@ -166,6 +171,7 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
       onBalance:(current,total)=>meter({stage:scanning?'catalog':job.orders&&current>=4*owners(config,chain).length?'orders':'balances',current,total})
     })
     checkRunning(signal)
+    if(transport?.evm?.invalid)throw transport.evm.invalid
     const nativeOnly=chain==='solana'&&!spl
     if(nativeOnly&&watchedMints(config).size)warnings.add('未啟用 SPL 查詢，本次只更新 SOL。請到「錢包 → Solana」開啟。')
     const savedAt=now()
@@ -411,9 +417,13 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
             await call('node','')
           }
         })
+        // Shared by native balance, ERC-20 and Multicall reads. The transport
+        // can change between any two of them, even during an optional scan.
+        const evm=chain==='ethereum'||chain==='arbitrum'?{id:chain==='ethereum'?1n:42161n}:null
+        const query=(url,body)=>call('query',JSON.stringify({url,body:body?JSON.stringify(body):''}))
         const callbacks={
           endpoint,signal,pace:paceFor(origin),backups,paceFor,cooldown,remember,...timing,
-          send:sendNode((url,body)=>call('query',JSON.stringify({url,body:body?JSON.stringify(body):''}))),
+          evm,send:sendNode(query),
           discovered:chain==='solana'?config.discovered:[],
           onIssue:event=>{
             const list=job.events??=[]
@@ -461,11 +471,25 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
         // Share pacing and cooldowns with ordinary reads but isolate a node
         // that refuses large calls. It may still support individual balanceOf.
         const batchRequest=job.discoverTokens&&nodeRequests({...callbacks,
-          send:sendNode((_url,body)=>call('evmBalances',JSON.stringify(body.params[0])))
+          send:sendNode((url,body)=>body.method==='eth_chainId'?query(url,body):
+            call('evmBalances',JSON.stringify(body.params[0])))
         })
         const evmBatch=batchRequest?(payload,retry)=>batchRequest(endpoint,
           {id:1,method:'eth_call',params:[payload]},undefined,{optional:true,retry}):undefined
-        const complete=await updateChain(config,job,request,current,commit,signal,report,timing,orderRequest,evmPage,evmBatch)
+        const finality=async()=>{
+          if(!timing.finality||cooldown(origin)?.until>now())return false
+          try{
+            const result=await timing.finality()
+            if(result==='finalized'||result==='pending'||result==='limited')count(job,false)
+            if(result==='limited')await remember({status:429,until:now()+2000},origin)
+            return result==='finalized'
+          }catch(e){
+            if(e.status===429||e.retryAfterMs>0)
+              await remember({status:e.status,until:now()+(e.retryAfterMs||2000)},origin)
+            return false
+          }
+        }
+        const complete=await updateChain(config,job,request,current,commit,signal,report,timing,orderRequest,evmPage,evmBatch,{evm,finality})
         job.phase=complete?'done':'partial'
       }catch(error){
         job.phase=signal.aborted?'paused':'failed'

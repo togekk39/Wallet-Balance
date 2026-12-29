@@ -10,6 +10,7 @@ final class SyncRecordTest {
         } catch (JSONException expected) { }
     }
     public static void main(String[] args) throws Exception {
+        receiptGrant();
         String osmo="osmo1"+"q".repeat(38),endpoint="https://osmo.test/";
         JSONArray scope=new JSONArray().put("osmosis").put(endpoint).put(new JSONArray().put(osmo))
             .put(new JSONArray()).put(false).put(false).put("osmosis-orders-v1").put(true);
@@ -103,5 +104,30 @@ final class SyncRecordTest {
         jobs.getJSONObject(0).put("phase","done");
         assert !SyncRecord.incomplete(plan.toString());
         System.out.println("SyncRecord privacy and recovery passed");
+    }
+    private static void receiptGrant() throws Exception {
+        String node="https://sol.test/private",account="A".repeat(44),signature="B".repeat(88);
+        JSONArray scope=new JSONArray().put("solana").put(node).put(new JSONArray().put(account))
+            .put(new JSONArray()).put(true).put(false);
+        JSONObject job=new JSONObject().put("chain","solana").put("endpoint",node).put("scope",scope.toString())
+            .put("tx",true).put("minContextSlot",123).put("tradeAt",10000);
+        JSONObject plan=new JSONObject().put("jobs",new JSONArray().put(job));
+        JSONObject item=new JSONObject().put("slot",123).put("signature",signature).put("receipt",true);
+        JSONObject state=new JSONObject().put("pending",new JSONArray().put(item));
+        JSONObject profile=new JSONObject().put("sync",new JSONObject().put(account,state));
+        String request=plan.toString(),data=profile.toString();
+        SyncRecord.Receipt found=SyncRecord.recentReceipt(request,data,20000);
+        assert found.signature.equals(signature) && found.slot==123 && found.endpoint.equals(node) && found.until==25000;
+        assert SyncRecord.recentReceipt(request,data,25000)==null;
+        assert SyncRecord.recentReceipt(request,data,9999)==null;
+        for (String bad:new String[]{data.replace(signature,"x"),data.replace(account,"not-watched"),
+            data.replace("123","456"),data.replace("true","false")})
+            assert SyncRecord.recentReceipt(request,bad,20000)==null;
+        job.put("tx",false);
+        assert SyncRecord.recentReceipt(plan.toString(),data,20000)==null;
+        job.put("tx",true).put("scope",scope.put(4,false).toString());
+        assert SyncRecord.recentReceipt(plan.toString(),data,20000)==null;
+        job.put("scope",scope.put(4,true).toString()).put("endpoint","https://elsewhere.test/");
+        assert SyncRecord.recentReceipt(plan.toString(),data,20000)==null;
     }
 }

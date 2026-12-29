@@ -37,12 +37,15 @@ function clearError(){
   $('[aria-invalid]')?.removeAttribute('aria-invalid')
 }
 function nodeField(value,evm){
-  return `<label>HTTPS RPC<input id="endpoint" type="url" ${off} value="${esc(value)}" placeholder="${evm?uiText('查詢前請指定 RPC'):uiText('留空使用預設節點')}"></label>`
+  return `<label>${evm?'HTTPS / WSS':'HTTPS'} RPC<input id="endpoint" type="url" ${off} value="${esc(value)}" placeholder="${evm?uiText('查詢前請指定 RPC'):uiText('留空使用預設節點')}"></label>`+
+    (evm?hint(t('HTTPS 節點會優先嘗試同網址的 WebSocket。填入 wss:// 則只使用加密 WebSocket。',
+      'HTTPS 节点会优先尝试同网址的 WebSocket。填入 wss:// 则只使用加密 WebSocket。',
+      'HTTPS endpoints try WebSocket at the same URL first. Use wss:// for secure WebSocket only.')):'')
 }
 function nodeChange(chain,item){
   const field=$('#endpoint'),endpoint=field.value.trim()
   if(endpoint===(item.endpoint||''))return []
-  try{if(endpoint)secureEndpoint(endpoint)}
+  try{if(endpoint)secureEndpoint(endpoint,chain)}
   catch(e){invalid(field,e.message)}
   return [{path:[chain,'endpoint'],value:endpoint,remove:!endpoint}]
 }
@@ -104,7 +107,7 @@ export function editAddresses({sheet,chain,cfg,names,raw,nodes,save}){
   sheet(names[chain],
     `<div class="between"><b>${uiText('公開地址')}</b>${button('appendAddress',icon('plus',16)+uiText('新增地址'))}</div>
     <div id="addressRows"></div>`+hint(publicOnly())+options+
-    more(uiText('HTTPS 節點'),nodeField(item.endpoint,isEvm(chain))+backups,isEvm(chain)||!!item.endpoint||sol&&nodes.length>0),
+    more(isEvm(chain)?t('HTTPS / WSS 節點','HTTPS / WSS 节点','HTTPS / WSS endpoint'):uiText('HTTPS 節點'),nodeField(item.endpoint,isEvm(chain))+backups,isEvm(chain)||!!item.endpoint||sol&&nodes.length>0),
     uiText('儲存'),()=>{
       const entries=[],seen=new Set()
       for(const field of rows.querySelectorAll('textarea')){

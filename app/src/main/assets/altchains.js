@@ -215,8 +215,9 @@ export async function readOther(config, chain, url, owners, request, options = {
   check(Array.isArray(owners) && owners.length && owners.every(owner =>
     typeof owner === 'string' && (isEvm ? evmAddress : /^[a-zA-Z0-9]{1,128}$/).test(owner)), '錢包地址格式有誤。')
   const endpoint = new URL(url)
-  check(endpoint.protocol === 'https:' && !endpoint.username && !endpoint.password && !endpoint.hash,
-    '請使用 HTTPS 節點。')
+  check((endpoint.protocol === 'https:' || isEvm && endpoint.protocol === 'wss:') &&
+    !endpoint.username && !endpoint.password && !endpoint.hash,
+    isEvm?'請使用 HTTPS 或 WSS 節點。':'請使用 HTTPS 節點。')
   const cfg = config[chain] || {}
   const {add, balances} = accumulator(chain)
   const details = {}
