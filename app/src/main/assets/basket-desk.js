@@ -101,50 +101,51 @@ export class BasketDesk {
       s.batch.selection=new Set([positionKey(step.leg.asset)])
       s.screen='basketSkipReview'
     }else{
-      const {wallet,draft,excluded,entry,key}=step
-      this.routes={wallet,draft,excluded,entry,missing:[],selected:new Set(key?[key]:[])}
+      const {wallet,draft,excluded,entry,key,skipQuotes}=step
+      this.routes={wallet,draft,excluded,entry,skipQuotes,missing:[],selected:new Set(key?[key]:[])}
       s.screen='basketRoutes'
     }
     s.retry.dismiss()
     s.notice=s.error=''
   }
-  async calculate(excluded=new Set(),f=this.draft,entry,retry){
+  async calculate(excluded=new Set(),f=this.draft,entry,options={}){
     const s=this.desk,wallet=s.wallet
     wallet.valid()
     if(entry)check(entry.account===wallet.account&&!entry.locked)
     const previous=this.routes
+    const skipQuotes=options.skipQuotes??previous?.skipQuotes??false
     const announced=new Set()
-    const onQuote=retry?.manual?x=>{
+    const onQuote=options.manual?x=>{
       const recovered=previous?.missing.some(({order})=>order.base.id===x.base.id&&order.buy===x.buy)
       const saved=!previous&&(entry?.mode==='invest'||entry?.targets?.includes(positionKey(x.base)))
       if((!recovered&&!saved)||s.wallet!==wallet||this.routes!==previous||announced.has(x.base.id))return
       announced.add(x.base.id)
       s.retry.success('quote',x.base)
     }:undefined
-    const step=this.checking({draft:f,excluded,entry})
+    const step=this.checking({draft:f,excluded,entry,skipQuotes})
     const read=step?async(...args)=>{
       check(!step.skip)
       const result=await s.api(...args)
       check(!step.skip)
       return result
-    }:retry?.read||s.api
+    }:options.read||s.api
     let batch
     try{
       batch=await buildBatch(read,wallet,{...f,...copy(f)},(label,i,n,symbol,key)=>{
         if(step)step.key=key
         const el=document.querySelector('.deskWait [data-progress]')
         if(el&&!step?.skip)el.textContent=label+' '+i+' / '+n+' · '+symbol
-      },excluded,onQuote)
+      },excluded,{onQuote,skipQuotes})
     }catch(e){
       if(!e.missingRoutes)throw e
-      retry?.guard?.()
+      options.guard?.()
       wallet.valid()
       check(wallet===s.wallet&&this.routes===previous)
-      this.routes={wallet,excluded,draft:f,entry,missing:e.missingRoutes,selected:new Set(e.missingRoutes.map(m=>m.key))}
+      this.routes={wallet,excluded,draft:f,entry,skipQuotes,missing:e.missingRoutes,selected:new Set(e.missingRoutes.map(m=>m.key))}
       s.screen='basketRoutes'
       return
     }
-    retry?.guard?.()
+    options.guard?.()
     wallet.valid()
     check(wallet===s.wallet&&this.routes===previous)
     this.routes=null
@@ -153,7 +154,7 @@ export class BasketDesk {
     if(entry?.minimum)batch.legs[0].previewMinimum=BigInt(entry.minimum)
     s.batch=batch
     s.screen='batch'
-    if(retry?.manual&&nextLeg(batch)){
+    if(options.manual&&!skipQuotes&&nextLeg(batch)){
       batch.autoReview=true
       await s.prepareLeg()
     }
@@ -257,10 +258,15 @@ export class BasketDesk {
           s.screen='basketSkipped'
         })
       }
-      case 'basketPickRoutes':case 'basketPreview':
+      case 'basketPickRoutes':case 'basketPreview':case 'basketFast':
         if(s.screen||s.batch)return
         weights(rows)
         if(!s.wallet)return s.run(working,()=>s.connect(SOL))
+        if(k==='basketFast'){
+          check(f.mode!=='dca')
+          return s.run(t('正在計算交易金額…','Calculating trade amounts…'),
+            ()=>this.calculate(new Set(),f,undefined,{skipQuotes:true}))
+        }
         if(k==='basketPickRoutes'){
           check(f.mode!=='dca')
           if(f.mode==='invest')splitBudget(f)
@@ -354,7 +360,7 @@ export class BasketDesk {
         return s.paint()
       case 'basketDirect':
         if(s.screen!=='batch'||!s.batch?.skipReview||!s.canSkipReview)return
-        return s.run(working,()=>s.signBatch())
+        return s.run(t('正在準備錢包交易…','Preparing the wallet request…'),()=>s.signBatch())
       case 'basketNext':
         if(s.screen!=='batch'||s.batch?.skipReview)return
         return s.run(working,()=>s.prepareLeg())

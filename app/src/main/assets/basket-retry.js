@@ -19,7 +19,7 @@ export class BasketRetry {
   success(stage,asset,job){
     const s=this.desk
     const label=asset?.symbol?asset.symbol+' · ':''
-    s.notice=label+(stage==='quote'?
+    this.notice=s.notice=label+(stage==='quote'?
       t('已取得報價，繼續核對中。','Quote available. Continuing checks.'):
       t('模擬已通過，請確認並簽署。尚未送單。','Simulation passed. Review and sign. No order submitted.'))
     const symbol=asset?.symbol
@@ -34,7 +34,9 @@ export class BasketRetry {
     if(!this.results.length)return
     this.results=[]
     this.unread=0
-    this.desk.notifyRetry?.('')
+    if(this.desk.notice===this.notice)this.desk.notice=''
+    this.desk.notifyRetry?.('',this.notice)
+    this.notice=''
     this.bridge('tradeRetryClear','{}').catch(()=>{})
   }
   async start(){

@@ -115,10 +115,11 @@ async function trading(token,orders=false,portfolio){
     const {TradingDesk}=await import('./trading.js')
     if(!desk)desk=new TradingDesk({
       active:()=>route().page==='trade',repaint:()=>render(),onTradeConfirmed,
-      notifyRetry:message=>{
+      notifyRetry:(message,cleared)=>{
         if(route().page==='notifications')render()
         else if($('.bell'))$('.bell').outerHTML=liquidityButton()
         $('nav').classList.toggle('retryReady',!!desk.retry.unread)
+        if(cleared&&$('#status').textContent===cleared)$('#status').hidden=true
         if(message&&(desk.retry.unread||desk.task||scrollY>120))notify(message,5500)
       },
       getStrategyMarket:()=>personal()?{

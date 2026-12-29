@@ -387,15 +387,29 @@ export class TradingDesk {
     this.plan={...plan,wallet,label,ids,side,till:plan.till||Date.now()+60000}
     this.screen='review'
   }
-  async prepareLeg(offer,retry){
+  async prepareLeg(offer,retry,directGuard){
     const batch=this.batch
     const leg=nextLeg(batch)
     const step=this.baskets.checking({batch,leg})
-    const resuming=!!(retry||batch.autoReview||leg?.unavailable)
+    const resuming=!!(retry||leg?.unavailable||batch.autoReview&&!directGuard)
     const f=await nextOrder(retry?.read||this.api,batch,this.wallet)
     retry?.guard()
     check(this.batch===batch&&!step?.skip)
-    if(resuming)f.recheck=true
+    let retried=false
+    if(directGuard){
+      const guard=()=>{
+        directGuard()
+        check(this.baskets.step===step&&!step.skip)
+      }
+      guard()
+      f.direct={guard,retryMissing:()=>{
+        guard()
+        retried=true
+        this.task=leg.asset.symbol+' · '+t('Jupiter 暫無報價，正在重取交易…','No Jupiter quote yet. Requesting the swap again…')
+        this.paint()
+      }}
+    }
+    if(resuming&&!(directGuard&&leg.noQuote))f.recheck=true
     try{
       const review=await this.prepareOrder(f,undefined,offer,retry)
       if(retry){
@@ -405,20 +419,36 @@ export class TradingDesk {
     }
     catch(e){
       if(retry)retry.guard()
-      if(f.mode==='market'&&(e.missingQuote||e.simulationFailed))leg.unavailable=true
+      if(f.mode==='market'&&(e.missingQuote||e.simulationFailed)){
+        leg.unavailable=true
+        leg.noQuote=!!e.missingQuote&&!e.simulationFailed
+        if(leg.noQuote&&!offer){
+          const {input,output,amount}=ticket(f)
+          const pair=units(amount,input.d)+' '+input.symbol+' → '+output.symbol
+          const status=e.status?' (HTTP '+e.status+')':''
+          e.message=pair+' · Jupiter'+status+' · '+(retried?
+            t('已重試一次，仍未取得可簽署的交易。','Retried once. No signable swap was returned.'):
+            t('暫時沒有可簽署的交易。','No signable swap is available.'))+
+            t('本筆未簽署，可重試或略過。',' Nothing signed for this swap. Retry or skip it.')
+        }
+      }
       throw e
     }
     check(!step?.skip)
     if(this.screen!=='review')return
     this.plan.leg=leg
     delete leg.unavailable
+    delete leg.noQuote
     if(this.plan.rfqReceiver){
       batch.skipReview=false
       leg.unavailable=true
     }
     this.plan.label=strategies()[batch.mode]+' · '+(batch.legs.indexOf(leg)+1)+'/'+batch.legs.length+' · '+this.plan.label
     this.plan.lines.unshift([t('投資組合','Portfolio'),batch.name])
-    if(!retry&&resuming&&!this.plan.rfqReceiver){
+    if(directGuard&&(retried||resuming)&&!this.plan.rfqReceiver){
+      this.plan.requoted=true
+      this.retry.success('quote',leg.asset)
+    }else if(!retry&&resuming&&!this.plan.rfqReceiver){
       batch.autoReview=true
       this.retry.success('review',leg.asset)
     }
@@ -525,9 +555,9 @@ export class TradingDesk {
       }
       guard()
       if(!this.plan){
-        this.task=leg.asset.symbol+' · '+t('正在核對報價與餘額…','Checking quote and balance…')
+        this.task=leg.asset.symbol+' · '+t('正在向 Jupiter 取得可簽署的交易…','Requesting a signable swap from Jupiter…')
         this.paint()
-        await this.prepareLeg()
+        await this.prepareLeg(undefined,undefined,guard)
       }
       const plan=this.plan
       if(plan?.rfqReceiver)return
@@ -551,7 +581,9 @@ export class TradingDesk {
     this.screen=plan.leg?'batch':''
     const waiting=this.task
     if(plan.leg&&batch.mode!=='dca'){
-      this.task=plan.leg.asset.symbol+' · '+t('正在進行簽署前模擬…','Running the final simulation…')
+      this.task=plan.leg.asset.symbol+' · '+(plan.requoted?
+        t('已重取交易，正在進行簽署前模擬…','Swap retrieved. Running the final simulation…'):
+        t('正在進行簽署前模擬…','Running the final simulation…'))
       if(plan.minimumChange)this.task+=' · '+plan.minimumChange
     }
     const step=plan.leg&&this.baskets.checking({batch,leg:plan.leg})

@@ -437,8 +437,16 @@ function minimumChange(x,previous,minimum){
 
 // Never switch transactions during signing. A wallet-bound order may already
 // have switched away from the public JupiterZ quote before the first simulation.
-async function marketReview(api,x,owner,{previewMinimum,previewRouter},review){
-  const first=await quoteSwap(api,x,owner)
+async function marketReview(api,x,owner,{previewMinimum,previewRouter},review,retryMissing){
+  let first
+  try{first=await quoteSwap(api,x,owner)}
+  catch(e){
+    // Only the first, unsigned GET can be repeated. A precise no-quote 400
+    // means there is no order to reuse. Never retry inspection or submission.
+    if(!retryMissing||e.status!==400||!e.missingQuote||e.retryAfterMs>0)throw e
+    retryMissing()
+    first=await quoteSwap(api,x,owner)
+  }
   const switched=previewRouter==='jupiterz'&&first.r.router!=='jupiterz'
   if(switched)first.lines.push([t('路由變更','Route change'),'JupiterZ → '+(first.r.router||'Jupiter')])
   try{return await review(first,switched,previewMinimum)}
@@ -595,7 +603,11 @@ export class Jupiter {
     const lines=[]
     let r,execute,terms={x}
     if(x.mode==='market'){
-      const valid=()=>{this.wallet.valid();check(this.wallet.account===owner)}
+      const direct=form.direct
+      if(direct)check(!offer&&!retryRead&&!guard)
+      // The limiter calls this again after any wait, before sending the
+      // wallet address. A skip or a paused foreground invalidates the GET.
+      const valid=()=>{this.wallet.valid();check(this.wallet.account===owner);direct?.guard()}
       const read=(service,path,body)=>{valid();return api(service,path,body,undefined,false,valid)}
       const review=({r,min,lines},alternate,reference)=>{
         valid()
@@ -607,7 +619,7 @@ export class Jupiter {
             ...(lastValidBlockHeight?{lastValidBlockHeight:String(lastValidBlockHeight)}:{})}))
       }
       if(offer)return repriceRfq(read,this.wallet,x,offer,review)
-      return marketReview(retryRead||read,x,owner,form,review)
+      return marketReview(retryRead||read,x,owner,form,review,direct?.retryMissing)
     }else if(x.mode==='limit'){
       const limit=exactTerms(x,form.price,form.days)
       terms.limit=limit

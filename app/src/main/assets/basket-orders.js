@@ -18,13 +18,13 @@ function order(leg,form){
 
 // The trading account is independent of tracked addresses. Never use balances,
 // prices or issuer display multipliers from the dashboard to size an order.
-export async function buildBatch(api,wallet,draft,progress=()=>{},excluded=new Set(),onQuote){
+export async function buildBatch(api,wallet,draft,progress=()=>{},excluded=new Set(),{onQuote,skipQuotes=false}={}){
   const {mode,bps,count,interval,start}=draft
   check(wallet&&wallet.chain===SOL&&Object.hasOwn(strategies(),mode))
   wallet.valid()
   const account=wallet.account
   const ratios=weights(draft.rows)
-  check(mode!=='dca'||!excluded.size)
+  check(mode!=='dca'||!excluded.size&&!skipQuotes)
   const omitted=[],remaining=[]
   let rows=draft.rows.filter(({asset},i)=>{
     if(excluded.has(positionKey(asset))){omitted.push(draft.rows[i]);return false}
@@ -104,8 +104,10 @@ export async function buildBatch(api,wallet,draft,progress=()=>{},excluded=new S
   const batch=plan||rebalance(rows,holdings)
   // A nonzero balance can have a sell route but no buy route, and a
   // zero-balance target has no valuation quote at all. Check the actual
-  // direction and size of every swap before offering the first signature.
-  if(mode!=='dca')for(const [i,leg] of batch.legs.entries()){
+  // direction and size for a full preview. When skipping indicative quotes,
+  // the wallet order will be the first quote for each actual swap. Valuations
+  // above are still needed to determine the rebalance sides and amounts.
+  if(mode!=='dca'&&!skipQuotes)for(const [i,leg] of batch.legs.entries()){
     if(unavailable.has(positionKey(leg.asset)))continue
     progress(t('試算交易','Checking routes'),i+1,batch.legs.length,leg.asset.symbol,positionKey(leg.asset))
     const x=ticket(order(leg,form))
@@ -121,7 +123,8 @@ export async function buildBatch(api,wallet,draft,progress=()=>{},excluded=new S
   }
   requireRoutes()
   check(wallet.account===account)
-  return {...batch,wallet,account,initial,mode,form,name:draft.name,rows,omitted,unspent,created:Date.now()}
+  return {...batch,wallet,account,initial,mode,form,name:draft.name,rows,omitted,unspent,created:Date.now(),
+    skipQuotes,skipReview:skipQuotes}
 }
 export function nextLeg(batch){
   return batch.legs.find(leg=>!leg.skipped&&(!leg.receipt||leg.receipt.pending||leg.receipt.failed||leg.receipt.unverified))

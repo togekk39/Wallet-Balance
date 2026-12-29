@@ -117,6 +117,38 @@ test('expired, stopped, pending and failed plans cannot advance or move to anoth
   assert.equal(calls.length,before)
 })
 
+test('skipping estimates never sends a public buy quote or starts a wallet order during allocation',async()=>{
+  const {wallet,api,quotes,balances}=fixture()
+  const fast=f=>buildBatch(api,wallet,f,undefined,undefined,{skipQuotes:true})
+  const batch=await fast(draft)
+  assert.equal(batch.skipReview,true)
+  assert.equal(batch.legs.length,4)
+  assert(!batch.legs.some(l=>l.estimate||l.previewMinimum))
+  assert.equal(ticket(await nextOrder(api,batch,wallet)).amount,10000000n)
+  assert.deepEqual(quotes,[])
+  balances.set(usdc.id,39999999n)
+  await assert.rejects(fast(draft),/USDC/)
+  await assert.rejects(fast(dca))
+  assert.equal((await buildBatch(api,wallet,{...draft,amount:'30'})).skipReview,false)
+  assert.equal(quotes.length,4)
+})
+
+test('skipping rebalance estimates preserves required valuations, allocation and confirmed sale caps',async()=>{
+  const {api,wallet,quotes}=fixture()
+  const batch=await buildBatch(api,wallet,rebalance,undefined,undefined,{skipQuotes:true})
+  assert.deepEqual(quotes,[[sol.id,'200000000',usdc.id],[stock.id,'100000000',usdc.id]])
+  assert.deepEqual(batch.legs.map(l=>l.amount),[100000000n,50000000n,25000000n,25000000n])
+  for(const leg of batch.legs.slice(0,2)){
+    leg.receipt={id:leg.asset.id}
+    leg.minimum=20000000n
+  }
+  await assert.rejects(nextOrder(api,batch,wallet))
+  capPurchases(batch)
+  assert.equal(nextLeg(batch).amount,20000000n)
+  const blocked=(service,...args)=>service==='jup'?{error:'No routes found'}:api(service,...args)
+  await assert.rejects(buildBatch(blocked,wallet,rebalance,undefined,undefined,{skipQuotes:true}),/持倉估值/)
+})
+
 test('rebalance values only spendable wallet holdings using raw token units and owner-free quotes',async()=>{
   const {api,wallet,quotes}=fixture()
   const stale=rows.map(row=>({...row,balance:777n,value:999n}))

@@ -65,7 +65,7 @@ osmosis:
     let swap,extraApproval=false,simulationError,rfq,rfqSerial=0,reviewMinimum
     const missingRoutes=new Set()
     const notices=[]
-    let retry,pauseRead,holdSignatures=false
+    let retry,pauseRead,holdSignatures=false,missingWalletOrders=0
     const spl='TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
     globalThis.isSecureContext=true // Solana Kit browser build, for the Node fixture only
     const [source]=await getProgramDerivedAddress({programAddress:'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
@@ -114,6 +114,10 @@ osmosis:
       if(route.startsWith('/swap/v2/order?')){
         const q=new URL(route,origin).searchParams
         const inputMint=q.get('inputMint'),outputMint=q.get('outputMint'),inAmount=q.get('amount')
+        if(q.has('taker')&&missingWalletOrders>0){
+          missingWalletOrders--
+          throw Error('quote-unavailable')
+        }
         if(missingRoutes.has(outputMint))return {errorCode:'NO_ROUTES_FOUND'}
         if(outputMint===nvda.id){
           assert.equal(inputMint,usdc.id)
@@ -358,6 +362,7 @@ osmosis:
       window.Luma={appearance:()=>'light',post:async(i,op,v)=>{
         try{const s=await window.native(op,v);window.receive(i,true,btoa(unescape(encodeURIComponent(s))))}
         catch(err){
+          if(err.message==='quote-unavailable')return window.receive(i,false,btoa(err.message),400)
           if(!['rejected','wallet-unavailable','changed'].includes(err.message))throw err
           window.receive(i,false,btoa(err.message))
         }finally{if(op==='salmonTrust')window.trustDone=true}
@@ -1172,8 +1177,10 @@ osmosis:
     await shot('basket-direct-ready')
     holdSignatures=true
     const refusal=waitEvent('signature')
+    const preparedCalls=calls.length
     await click('sign')
     const declined=await refusal
+    assert(!calls.slice(preparedCalls).some(r=>r.startsWith('/swap/v2/order?')))
     assert.equal(await desk('basketInterrupt').count(),0)
     declined.reject()
     await p.locator('.deskError').filter({hasText:'拒絕'}).waitFor()
@@ -1202,6 +1209,73 @@ osmosis:
     await desk('basketNext').waitFor()
     assert.equal(await toggleReview(),'false')
     console.log('PASS: skip before and during quotes, retry or simulation, stop on rejection and open each next wallet only after confirmation')
+
+    // A successful public estimate is not an executable order. Only a missing
+    // wallet GET is retried. Never open the wallet without transaction bytes.
+    const quoteReads=from=>calls.slice(from).filter(r=>r.startsWith('/swap/v2/order?'))
+    const noOrder=calls.length,noSign=signatures.length,noFill=fills.length
+    await click('basketToggleReview')
+    missingWalletOrders=2
+    await click('basketDirect')
+    await p.locator('.deskError').filter({hasText:'HTTP 400'}).waitFor()
+    assert.match(await p.innerText('.deskError'),/50 USDC → WBTC.*已重試一次.*未簽署/)
+    assert.equal(await p.locator('#status').isVisible(),false)
+    assert.equal(await toggleReview(),'true')
+    assert.equal(await desk('basketNext').count(),0)
+    assert.equal(await desk('sign').count(),0)
+    assert.equal(await desk('basketSkipLeg:'+wbtc.id).count(),1)
+    assert.equal(await desk('basketRetryStart').count(),1)
+    assert.equal(quoteReads(noOrder).length,2)
+    assert.equal(quoteReads(noOrder)[0],quoteReads(noOrder)[1])
+    assert.equal(new URL(quoteReads(noOrder)[0],origin).searchParams.get('taker'),owner)
+    assert.equal(signatures.length,noSign)
+    assert.equal(fills.length,noFill)
+    if(process.env.SCREENS)await p.screenshot({path:path.join(process.env.SCREENS,'basket-no-order.png')})
+    await click('return')
+    await shot('basket-fast-entry')
+    const fastStart=calls.length
+    await click('basketFast')
+    await desk('basketDirect').waitFor()
+    assert.equal(await toggleReview(),'true')
+    assert.match(await p.innerText('.desk'),/已略過交易試算/)
+    assert.deepEqual(quoteReads(fastStart),[])
+    await shot('basket-fast')
+    missingWalletOrders=1
+    await click('basketDirect')
+    await p.locator('.deskWait').filter({hasText:'正在重取交易'}).waitFor()
+    await click('basketInterrupt')
+    await desk('basketSaveSelection').waitFor()
+    assert.equal(quoteReads(fastStart).length,1)
+    assert.equal(signatures.length,noSign)
+    await click('return')
+    missingWalletOrders=1
+    const again=calls.length,beforeAlerts=notices.length
+    holdSignatures=true
+    const recovered=waitEvent('signature')
+    await click('basketDirect')
+    const walletPrompt=await recovered
+    assert.equal(quoteReads(again).length,2)
+    assert.equal(quoteReads(again)[0],quoteReads(again)[1])
+    assert.equal(await desk('sign').count(),0)
+    assert.equal(fills.length,noFill)
+    assert.deepEqual(notices.slice(beforeAlerts),['quote'])
+    const nextPrompt=waitEvent('signature')
+    walletPrompt.approve()
+    const lastPrompt=await nextPrompt
+    assert.equal(fills.length,noFill+1)
+    assert.equal(quoteReads(again).length,3)
+    assert(quoteReads(fastStart).every(r=>new URL(r,origin).searchParams.get('taker')===owner))
+    lastPrompt.approve()
+    await p.locator('.deskNotice').filter({hasText:'批次交易已完成'}).waitFor()
+    assert.equal(signatures.length,noSign+2)
+    assert.doesNotMatch(await p.innerText('.desk'),/尚未送單|繼續核對中/)
+    assert.equal(fills.length,noFill+2)
+    assert.equal(calls.slice(fastStart).filter(r=>r==='/swap/v2/execute').length,2)
+    holdSignatures=false
+    await click('return')
+    await click('basketMode:dca')
+    assert.equal(await desk('basketFast').count(),0)
+    console.log('PASS: wallet order 400, pause during retry, no indicative quotes, recover once and sign each swap exactly once')
 
     // A phone-signed CI build may be the only Salmon installation. Discover it
     // on refresh and verify its own certificate without opening a wallet.
