@@ -94,6 +94,9 @@ export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait
     const sig=detail&&body.params[0]
     // Prefer another approved provider for missing positions, sequentially.
     const prior=detail&&missed.get(sig)
+    // Count repeated dispatches, not errors, provider selection or sleeps.
+    // A backup's genesis probe is a separate logical request.
+    let sent=!!(policy?.retry||prior)
     let retry=0,advance=policy?.alternate||prior?.node===index
     // Keep compatibility probes local to one signature and provider. A
     // timeout or 429 must not downgrade the next provider's version ceiling.
@@ -121,7 +124,9 @@ export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait
       const issue=(kind,code)=>onIssue({kind,code,method:server.verify?'getGenesisHash':method,node:index,at:now()})
       try{
         if(server.verify){
-          const proof=await send(server.url,{jsonrpc:'2.0',id:0,method:'getGenesisHash',params:[]},minimum,server)
+          const retryProbe=!!server.probed
+          server.probed=true
+          const proof=await send(server.url,{jsonrpc:'2.0',id:0,method:'getGenesisHash',params:[]},minimum,server,retryProbe)
           if(quota(proof))throw Object.assign(Error(),{status:429})
           if(proof?.error&&uncertainRpc.has(Number(proof.error.code)))throw rpcFailure(proof)
           if(proof?.error||proof?.id!==0||proof.result!==mainnetGenesis)throw Error('主網驗證失敗')
@@ -133,7 +138,9 @@ export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait
           const patch=legacy.has(index)?{maxSupportedTransactionVersion:0}:{encoding:'json'}
           payload={...body,params:[sig,{...options,...patch}]}
         }
-        const reply=await send(backups.length?server.url:url,payload,Math.max(minimum,pace.slow),server)
+        const repeated=sent
+        sent=true
+        const reply=await send(backups.length?server.url:url,payload,Math.max(minimum,pace.slow),server,repeated)
         if(quota(reply))throw Object.assign(Error(),{status:429})
         const valid=body&&validRpcReply(reply,body.id)
         const floor=policy?.floor||body?.params?.[2]?.minContextSlot||body?.params?.[1]?.minContextSlot

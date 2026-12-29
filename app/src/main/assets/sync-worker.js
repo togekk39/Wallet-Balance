@@ -34,7 +34,7 @@ function publicJob({scope,accounts,error,review,tradeSignatures,...job},finished
 
 let stage='plan'
 async function start(){
-  const {jobs,all,skipped,automatic}=JSON.parse(await call('plan'))
+  const {jobs,all,skipped,automatic,startedAt}=JSON.parse(await call('plan'))
   stage='read'
   let state=JSON.parse(await call('read'))
   stage='config'
@@ -70,7 +70,7 @@ async function start(){
       sol.phase='done'
     }
   }
-  await runSync({config,jobs,call,current:()=>state,save,signal,report:()=>publish(false),timing:{pause}})
+  await runSync({config,jobs,startedAt,call,current:()=>state,save,signal,report:()=>publish(false),timing:{pause}})
   publish(true)
 }
 start().catch(()=>window.Luma.failed(stage))

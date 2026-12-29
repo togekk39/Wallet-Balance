@@ -70,6 +70,7 @@ final class SyncRecordTest {
         String original=plan.toString();
         jobs.getJSONObject(0).put("phase","transactions").put("balancesSaved",true)
             .put("events",new JSONArray().put(new JSONObject().put("kind","quota").put("code",429)))
+            .put("usage",new JSONObject().put("requests",12).put("retries",2).put("today",19))
             .put("activeHost","PRIVATE_HOST").put("scope","changed");
         jobs.getJSONObject(1).put("phase","done");
         JSONObject snapshot=new JSONObject().put("id","id1").put("plan",plan.toString())
@@ -88,6 +89,8 @@ final class SyncRecordTest {
         assert after.getJSONObject(0).getJSONArray("tradeSignatures").getString(0).equals("PRIVATE_TRADE");
         assert !after.getJSONObject(0).optBoolean("balancesSaved");
         assert after.getJSONObject(0).getJSONArray("events").length()==1;
+        JSONObject usage=after.getJSONObject(0).getJSONObject("usage");
+        assert usage.getInt("requests")==12 && usage.getInt("retries")==2 && usage.getInt("today")==19;
         assert after.getJSONObject(1).getString("phase").equals("done");
         assert SyncRecord.incomplete(next);
         for(String flag:new String[]{"finished","paused"}){

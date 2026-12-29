@@ -123,6 +123,7 @@ async function solanaBalances(config, rpc, owners, options) {
   const watched = watchedMints(config);
   const balances = { '@native': 0 };
   const accountsByOwner = {};
+  const emptyAccounts = {};
   const uncertain = new Set();
   const rawTotals = new Map();
   const tokenOptions = {...options,rawTotals,hints:balanceHints(options)};
@@ -135,10 +136,12 @@ async function solanaBalances(config, rpc, owners, options) {
     if (!config.include_spl) continue;
     const result = await readTokens(owner, watched, rpc, tokenOptions);
     accountsByOwner[owner] = result.accounts;
+    if (Object.keys(result.empty).length) emptyAccounts[owner] = result.empty;
     for (const [mint,qty] of Object.entries(result.balances)) balances[mint] = (balances[mint] || 0) + qty;
     for (const mint of result.uncertain) uncertain.add(mint);
   }
   const details={liquid:balances['@native']};
+  if (Object.keys(emptyAccounts).length) details.emptyAccounts=emptyAccounts;
   if (config.include_sol_stake) {
     // One stake account may match both authority filters, or several owners.
     // Its lamports include rewards and deactivating stake.
@@ -431,7 +434,7 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
     // A lagging address index can return a valid empty page. Only a manual
     // repair with an approved fallback may try another provider for it.
     if (!older && options.recent && options.hasBackup && Array.isArray(page) && !page.length) {
-      page = await read('getSignaturesForAddress', [source, params], {alternate:true});
+      page = await read('getSignaturesForAddress', [source, params], {alternate:true,retry:true});
     }
     check(Array.isArray(page) && page.length <= pageSize);
     const queue = [], rechecked = new Set();
@@ -479,7 +482,7 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
   async function detail(item) {
     let tx = memo?.get(item.signature);
     if (!tx) {
-      const value = await read('getTransaction', [item.signature, transactionOptions]);
+      const value = await read('getTransaction', [item.signature, transactionOptions], item.retry?{retry:true}:undefined);
       if (value == null) return null; // Archive may be temporarily unavailable.
       check(value.transaction?.signatures?.[0] === item.signature &&
         (value.slot == null || item.slot == null || value.slot === item.slot), '交易簽章或區塊不符');

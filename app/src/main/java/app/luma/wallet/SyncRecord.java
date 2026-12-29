@@ -91,7 +91,7 @@ final class SyncRecord {
             if (!job.getString("chain").equals(old.getString("chain"))) throw new JSONException("Changed chain");
             // An interrupted chain reopens its latest encrypted cursors. Never
             // infer "balancesSaved" without the corresponding token accounts.
-            for (String field : new String[]{"events","issueCount","added"})
+            for (String field : new String[]{"events","issueCount","added","usage"})
                 if (old.has(field)) job.put(field,old.get(field));
             if ("done".equals(old.optString("phase"))) {
                 for (String field : new String[]{"phase","warnings","progress","balancesSaved","switches","needsApproval","source"})

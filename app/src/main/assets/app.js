@@ -31,7 +31,8 @@ import {quoteTokens, getQuote, refreshHistory, backfillHistory, historyDepth, me
 import {cliBalances, cliCosts, editedEvmBalances, mergeTransactions, transactionPayment} from './chain.js'
 import {solKey,watchedMints} from './spl.js'
 import {endpoints, solanaBackups, applyReview, solSignature, solscanSignatures} from './rpc.js'
-import {owners, permissionScope, validApprovals, syncPlan, scanDue, queueTradeDetails} from './sync.js'
+import {owners, permissionScope, validApprovals, syncPlan, queueTradeDetails} from './sync.js'
+import {localDay,scanDue} from './sync-time.js'
 import {withNodes,refreshDirectory} from './solana-directory.js'
 import {demo} from './demo.js'
 import {esc, icon, mark, brand, ring, colors} from './icons.js'
@@ -183,9 +184,10 @@ function fail(e){
   if(err){err.textContent=text;err.hidden=false}
   else notify(text,5200)
 }
-let previousFocus
+let previousFocus,usageTimer
 function close(){
   if($('#modal').hidden)return
+  clearTimeout(usageTimer)
   $('#modal').hidden=true
   $('#modal').innerHTML=''
   if(visibleBadges.size)scheduleBadges()
@@ -197,6 +199,7 @@ function close(){
   if(tradeSyncs.size)queueMicrotask(flushTradeSyncs)
 }
 function sheet(name,content,ok='',action=null,style=''){
+  clearTimeout(usageTimer)
   $('#status').hidden=true
   if($('#modal').hidden)previousFocus=document.activeElement?.closest('button')
   for(const el of [$('#main'),$('nav'),$('#syncDock'),$('#quoteDock'),$('#routeDock')])el.setAttribute('inert','')
@@ -2349,6 +2352,8 @@ function wallet(){
     actionRow('chains','layers',uiText('區塊鏈詳情'),uiText('原生幣、質押獎勵、治理投票與新聞'))+
     title(uiText('同步與行情'))+launchSwitches()+
     actionRow('report','history',uiText('最近同步紀錄'),uiText('查看各鏈進度與節點事件'))+
+    actionRow('rpcUsage','layers',usageTitle(),walletText('各鏈的本次請求、重試和每日累計','各链的本次请求、重试和每日累计',
+      'Requests, retries and daily totals by chain'))+
     actionRow('refresh','sliders',uiText('更新設定'),state.rows.length+uiText(' 筆本機交易 · 管理同步提示'))+
     actionRow('prices','market',uiText('公開行情'),state.online?uiText('已開啟 · 可查詢歷史走勢'):uiText('已關閉 · 僅使用本機價格'))+
     actionRow('newsSettings','list',uiText('新聞與治理公告'),notices.chain?uiText('已開啟 · 瀏覽時更新'):uiText('已關閉'))+
@@ -2497,8 +2502,8 @@ function editQty(a){
       const nativeDetails={...state.nativeDetails}
       if(a.mint==='@native'){
         // Editing SOL invalidates the native breakdown, not the SPL snapshots.
-        const rawBalances=nativeDetails[a.chain]?.rawBalances
-        if(rawBalances)nativeDetails[a.chain]={rawBalances}
+        const {rawBalances,emptyAccounts}=nativeDetails[a.chain]||{}
+        if(rawBalances||emptyAccounts)nativeDetails[a.chain]={rawBalances,emptyAccounts}
         else if(nativeDetails[a.chain]?.discovered){
           const {discovered,lastFullScan,recovery}=nativeDetails[a.chain]
           nativeDetails[a.chain]={discovered,lastFullScan,recovery}
@@ -2841,6 +2846,48 @@ function recoveryText(snapshot){
   }
   return reason+uiText(' · 已恢復 ')+snapshot.recoveries+uiText(' 次')
 }
+const usageTitle=()=>walletText('RPC 用量','RPC 用量','RPC usage')
+const requestsLabel=()=>walletText('本次請求','本次请求','Requests')
+const retriesLabel=()=>walletText('重試','重试','Retries')
+const todayLabel=()=>walletText('今日累計','今日累计','Today')
+const usageNumber=n=>Number.isSafeInteger(n)&&n>=0?n.toLocaleString(locale):'0'
+const dailyRequests=usage=>usage?.day===localDay()?usage.today:0
+function usageSummary(usage){
+  if(!usage)return ''
+  return 'RPC · '+requestsLabel()+' '+usageNumber(usage.requests)+' · '+retriesLabel()+' '+usageNumber(usage.retries)+
+    ' · '+todayLabel()+' '+usageNumber(dailyRequests(usage))
+}
+function usageRows(){
+  const data={...state.rpcUsage}
+  for(const job of activeSync?.jobs||[])if(job.usage)data[job.chain]=job.usage
+  const nodes=endpoints(cfg)
+  return Object.keys(names).filter(k=>nodes[k]||data[k]).map(k=>{
+    const u=data[k]
+    const stamp=u?.at?'<small>'+esc(dt(u.at))+'</small>':''
+    return '<tr data-chain="'+k+'"><th scope="row">'+names[k]+stamp+'</th><td>'+usageNumber(u?.requests)+
+      '</td><td>'+usageNumber(u?.retries)+'</td><td>'+usageNumber(dailyRequests(u))+'</td></tr>'
+  }).join('')||'<tr><td colspan="4">'+uiText('尚無同步紀錄')+'</td></tr>'
+}
+function usageSheet(){
+  sheet(usageTitle(),'<table class="rpcTable"><thead><tr><th>'+walletText('區塊鏈','区块链','Chain')+
+    '</th><th>'+requestsLabel()+'</th><th>'+retriesLabel()+'</th><th>'+todayLabel()+'</th></tr></thead>'+
+    '<tbody id="rpcTotals"></tbody></table>'+
+    note(walletText('本次為各鏈最近一次同步，請求次數已包含重試。今日累計在手機當地時間午夜歸零。',
+      '本次为各链最近一次同步，请求次数已包含重试。今日累计在手机当地时间午夜归零。',
+      'Requests include retries in each chain’s latest sync. Daily totals reset at local midnight.'))+
+    note(walletText('只計同步時送出的 RPC 和 LCD 請求，每個批次算一次。不含行情、交易下單、Blockscout 和 SQS。',
+      '只计同步时发出的 RPC 和 LCD 请求，每个批次算一次。不含行情、交易下单、Blockscout 和 SQS。',
+      'Sync RPC and LCD requests only. Each batch counts once. Excludes quotes, trading, Blockscout and SQS.')))
+  function refresh(){
+    const table=$('#rpcTotals')
+    if(!table)return
+    table.innerHTML=usageRows()
+    const midnight=new Date()
+    midnight.setHours(24,0,0,0)
+    usageTimer=setTimeout(refresh,Math.max(100,midnight-Date.now()))
+  }
+  refresh()
+}
 function syncEvents(job){
   if(!job.events?.length)return ''
   function line(e){
@@ -2986,6 +3033,7 @@ function syncLine(job){
     <div class="stretch"><div class="chainHeading"><strong>${names[chain]}</strong><span>${label}</span></div>
     <progress class="chainMeter" aria-label="${names[chain]} ${uiText('同步進度')}" max="${max}" ${value==null?'':'value="'+value+'"'}></progress>
     <small class="jobDetail">${esc(jobDetail(job))}</small>${node||changed}${pages}${source}${unavailable}${syncEvents(job)}
+    <small class="rpcCounts">${usageSummary(job.usage)}</small>
     ${job.scanMode?'<small>'+(job.scanMode==='full'?walletText('完整掃描','完整扫描','Full scan'):walletText('僅更新持倉','仅更新持仓','Holdings only'))+'</small>':''}
     ${job.catalogSummary?'<small>'+esc(uiText(job.catalogSummary))+'</small>':''}
     ${job.alternateIndex?'<small>'+walletText('已改用 Blockscout 完整清單','已改用 Blockscout 完整清单','Recovered via the full Blockscout list')+'</small>':''}
@@ -3004,6 +3052,7 @@ function updateMeter(row,job){
   if(value==null)bar.removeAttribute('value')
   else bar.value=value
   row.querySelector('.jobDetail').textContent=jobDetail(job)
+  row.querySelector('.rpcCounts').textContent=usageSummary(job.usage)
 }
 
 function clearDock(){
@@ -3099,7 +3148,7 @@ async function sync(jobs,skipped,all,automatic=false){
     for(const [key,fill] of fills)if(pendingFills.get(key)===fill)pendingFills.delete(key)
   }
   const startup=automatic&&all?startupSnapshot():!automatic&&jobs.some(j=>j.discoverTokens)?startupSnapshot(true):null
-  const plan={skipped,all,automatic,jobs:jobs.map(job=>({
+  const plan={skipped,all,automatic,startedAt:Date.now(),jobs:jobs.map(job=>({
     ...job,scope:permissionScope(cfg,job.chain,job.endpoint,job.tx,job.orders,job.discoverTokens,job.blockscout)
   }))}
   const snapshot=JSON.parse(await call('syncStart',JSON.stringify(plan)))
@@ -3149,6 +3198,8 @@ async function followSync(snapshot,expand=true,startup){
     paintDock(jobs,all,count,snapshot.paused)
     if(snapshot.resumeAt)$('#dockLabel').textContent=uiText('正在恢復背景同步')
     showRecovery()
+    const totals=$('#rpcTotals')
+    if(totals)totals.innerHTML=usageRows()
     const lines=$('#syncLines')
     if(!lines)return
     if(all){
@@ -3157,7 +3208,7 @@ async function followSync(snapshot,expand=true,startup){
     }
     for(const job of jobs){
       const key=JSON.stringify([job.phase,job.wait,job.warnings,job.error,job.activeHost,job.switches,job.unavailable,job.pageRetries,job.source,job.issueCount])
-      const meter=JSON.stringify([job.progress,job.pending,job.added,job.deferred,job.repairing])
+      const meter=JSON.stringify([job.progress,job.pending,job.added,job.deferred,job.repairing,job.usage])
       const last=drawn.get(job.chain)
       if(last?.key===key&&last.meter===meter)continue
       drawn.set(job.chain,{key,meter})
@@ -3177,7 +3228,7 @@ async function followSync(snapshot,expand=true,startup){
     $('[data-action="cancel"]').disabled=snapshot.paused
   }
   clearDock()
-  activeSync={id:snapshot.id,open,paint}
+  activeSync={id:snapshot.id,open,paint,get jobs(){return jobs}}
   showDock()
   let expanded
   const tick=setInterval(()=>{
@@ -3233,6 +3284,8 @@ async function followSync(snapshot,expand=true,startup){
     clearInterval(tick)
     expanded=!!$('#syncLines')
     activeSync=null
+    const totals=$('#rpcTotals')
+    if(totals)totals.innerHTML=usageRows()
     if(snapshot.paused)tradeSyncs.clear()
     else if(tradeSyncs.size)queueMicrotask(flushTradeSyncs)
     if(expanded)close()
@@ -4282,6 +4335,7 @@ async function action(key,id){
       (cfg.solana.portfolios.length>1?uiText('<label class="check"><input type="checkbox" id="portable">將重複的 portfolio 合併為清單</label>')+note(uiText('預設保留原格式。若其他 YAML 工具不接受重複欄位，可勾選此項。')):''),
       uiText('選擇儲存位置'),async()=>{await call('export',$('#portable')?.checked?portableConfig(state.raw):state.raw);close();notify(uiText('已匯出 YML'))})
     case 'files':return localFiles()
+    case 'rpcUsage':return usageSheet()
     case 'report':return recentReport()
     case 'recheck':return approve('solana',undefined,{recheck:true})
     case 'evmFullScan':return approve(id,undefined,undefined,{forceFullScan:true})

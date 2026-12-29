@@ -51,12 +51,13 @@ export async function scanMarket(chain,owner,eligible,options,accept){
   const list=[...marketContracts(chain)].filter(eligible)
   const result={checked:0,total:list.length}
   if(!evmBatch||!list.length)return result
-  let width=size
+  let width=size,retry=false
   reserve?.(Math.ceil(list.length/width))
   for(let start=0;start<list.length;){
     const contracts=list.slice(start,start+width)
     try{
-      const reply=await evmBatch({chain,owner,contracts})
+      const reply=await evmBatch({chain,owner,contracts},retry)
+      retry=false
       if(reply?.id===1&&reply.error)throw Object.assign(Error(),{rpcCode:reply.error.code})
       const balances=decodeBalances(reply,contracts.length)
       balances.forEach((held,i)=>{
@@ -69,6 +70,7 @@ export async function scanMarket(chain,owner,eligible,options,accept){
       const remaining=list.length-start
       if(error?.status===413&&!error.retryAfterMs&&width===size&&contracts.length>32){
         width=32
+        retry=true
         reserve?.(Math.ceil(remaining/width)-Math.ceil(remaining/size))
         continue
       }

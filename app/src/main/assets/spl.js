@@ -1,5 +1,6 @@
 import {isXStock,stockMints} from './stock-identity.js'
 import {stable} from './chain.js'
+import {scanDue} from './sync-time.js'
 
 // Token accounts have the same base layout in SPL Token and Token-2022.
 // Keep the mint list local when checking both program indexes. A mint-specific
@@ -180,9 +181,23 @@ export async function readTokens(owner, watched, rpc, options) {
   }
   for (const programId of tokenPrograms) await lookup({programId},false)
   const listed = positive()
-  const missing = tracked.filter(mint=>!listed.has(mint))
+  // Always read both owner indexes. Suppress redundant deep checks only
+  // while the same accounts still show a verified zero for this owner.
+  const previous=options.previousEmpty?.[owner]||{}
+  const now=options.now||Date.now
+  const resting=new Set()
+  if(!options.forceCheck&&!options.recheck&&!discoverStocks){
+    const fresh=new Set()
+    for(const [key,{mint,qty}] of entries){
+      const prior=previous[key]
+      if(qty===0&&prior?.mint===mint&&!scanDue(prior.checkedAt,now()))resting.add(mint)
+      else fresh.add(mint)
+    }
+    for(const mint of fresh)resting.delete(mint)
+  }
+  const missing = tracked.filter(mint=>!listed.has(mint)&&!resting.has(mint))
   if (missing.length || options.recheck && tracked.length || discoverStocks ||
-      [...hints].some(mint=>isXStock(mint) && !listed.has(mint))) {
+      [...hints].some(mint=>isXStock(mint) && !listed.has(mint) && !resting.has(mint))) {
     // jsonParsed may silently omit accounts whose mint metadata the RPC
     // failed to load. Query the base account layout for both programs.
     let fallback = false
@@ -196,7 +211,7 @@ export async function readTokens(owner, watched, rpc, options) {
       }
     }
     const indexed = positive()
-    const absent = [...hints].filter(m=>isXStock(m) && !indexed.has(m))
+    const absent = [...hints].filter(m=>isXStock(m) && !indexed.has(m) && !resting.has(m))
     if (discoverStocks || cursors && absent.length) {
       for await (const batch of stockBatches(owner,discoverStocks ? null : absent,cursors)) {
         try {
@@ -219,7 +234,7 @@ export async function readTokens(owner, watched, rpc, options) {
     const confirmed = positive()
     const pending = new Set(unresolved.values())
     const verify = tracked.filter(m=>pending.has(m) ||
-      !confirmed.has(m) && (hints.has(m) || options.recheck || fallback))
+      !confirmed.has(m) && !resting.has(m) && (hints.has(m) || options.recheck || fallback))
     for (const [i,mint] of verify.entries()) {
       try {
         await lookup({mint},false,{alternate:i===0})
@@ -236,9 +251,16 @@ export async function readTokens(owner, watched, rpc, options) {
     }
   }
   for (const mint of unresolved.values()) uncertain.add(mint)
-  const accounts = [], balances = {}
+  const accounts = [], balances = {}, empty={},held=positive()
   for (const [pubkey,{mint,qty,rawQty}] of entries) {
     if (watched.has(mint) || recover(mint) || knownStock(mint) && cursors && Object.hasOwn(cursors,pubkey)) accounts.push(pubkey)
+    if(qty===0&&readRaw(mint)&&!uncertain.has(mint)){
+      // Never rely on the aggregated wallet balance here. A second owner
+      // may hold this mint, or a sibling account may have disappeared.
+      const last=previous[pubkey]?.mint===mint?previous[pubkey]:undefined
+      const checkedAt=held.has(mint)?undefined:resting.has(mint)&&last?last.checkedAt:now()
+      empty[pubkey]={mint,checkedAt,historyAt:last?.historyAt}
+    }
     if (readRaw(mint)) {
       // Keep raw quantities separate from UI balances. NaN disqualifies
       // the entire mint if even one positive account lacks base units.
@@ -249,5 +271,5 @@ export async function readTokens(owner, watched, rpc, options) {
     }
     if (qty) balances[mint] = (balances[mint] || 0) + qty
   }
-  return {accounts,balances,uncertain}
+  return {accounts,balances,uncertain,empty}
 }

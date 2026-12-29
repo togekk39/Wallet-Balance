@@ -3,7 +3,9 @@ import {checkRunning, nodeRequests, sleep} from './retry.js'
 import {sqs,feeHost} from './orders.js'
 import {indexHosts} from './evm-discovery.js'
 import {isXStock} from './stock-identity.js'
+import {localDay,scanDue} from './sync-time.js'
 
+export {scanDue}
 export const owners=(c,k)=>[...new Set((c[k]?.addresses||[]).map(x=>x.trim()))].sort()
 
 // Put only the lookup keys in the owner's encrypted history queue. Quotes
@@ -77,18 +79,12 @@ export function syncPlan(config,approvals,only){
     }))
 }
 
-const scanInterval=24*60*60*1000
-
 // A scan belongs to one chain and its approved inputs. Never copy an RPC
 // credential, address list or the digest itself into progress reports.
 async function scanScope(config,{chain,endpoint,blockscout}){
   const scope=permissionScope(config,chain,endpoint,false,false,true,blockscout)
   const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(scope))
   return btoa(String.fromCharCode(...new Uint8Array(bytes)))
-}
-
-export function scanDue(at,now=Date.now()){
-  return !Number.isSafeInteger(at)||at<=0||at>now||now-at>=scanInterval
 }
 
 // The bridge permits only ONE approved endpoint at a time. Do not interleave
@@ -159,7 +155,8 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
     let scanning=false
     const balances=await readBalances(config,chain,request,{
       audit,breakdown,orderRequest,previous:current().holdings?.solana,rows:current().rows,
-      recheck:job.recheck,minContextSlot:job.minContextSlot,
+      recheck:job.recheck,minContextSlot:job.minContextSlot,now,
+      previousEmpty:prior?.emptyAccounts,forceCheck:!!(job.recent||job.tradeAt||job.minContextSlot||job.recheck),
       heldOnly,evmPage:heldOnly?undefined:evmPage,evmBatch:heldOnly?undefined:evmBatch,
       previousTokens:prior?.discovered,previousBalances,
       discoverStocks:chain==='solana'&&job.tx&&job.recent&&!job.tradeSignatures,
@@ -188,6 +185,7 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
       // Refresh all SOL fields, including removing stale staking details.
       const rawBalances=state.nativeDetails?.solana?.rawBalances
       if(nativeOnly&&rawBalances)details.rawBalances=rawBalances
+      if(nativeOnly&&prior?.emptyAccounts)details.emptyAccounts=prior.emptyAccounts
       return {
         holdings:{...state.holdings,[chain]:nativeOnly?{...state.holdings?.solana,...balances}:balances},
         nativeDetails:{...state.nativeDetails,[chain]:details},
@@ -248,20 +246,39 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
   let processed=0,known=0
   const memo=new Map()
   const list=owners(config,'solana')
-  const unresolved=new Set()
+  const unresolved=new Set(),scannedEmpty=new Map()
   async function scan(owner,i,repairOnly){
     checkRunning(signal)
     const state=current()
     const other=state.rows.filter(r=>r.owner!==owner)
     const included=new Set(other.map(r=>r.owner+'\0'+r.signature))
     const data=JSON.parse(JSON.stringify({...state.sync[owner],rows:state.rows.filter(r=>r.owner===owner)}))
+    const empty=state.nativeDetails?.solana?.emptyAccounts?.[owner]||{}
+    // Only a current, explicit zero can skip the history head. Never skip a
+    // new account, an unfinished range, or a manual/post-trade check.
+    const sources=(accounts[owner]||[]).filter(key=>{
+      const cursor=data.cursors?.[key]
+      return job.recent||job.tradeAt||job.minContextSlot||!data.complete||data.pending?.length||
+        !cursor||cursor.ranges?.length||scanDue(empty[key]?.historyAt,now())
+    })
+    if(!repairOnly)scannedEmpty.set(owner,sources.filter(key=>empty[key]))
     let receipts=0
     const update=async({rows,...cursor})=>{
       const count=current().rows.length
       // Drop a pending comparison if newly discovered rows changed either
       // side. A future manual correction should always use the latest data.
-      await commit(latest=>({rows:[...other,...rows],sync:{...latest.sync,[owner]:cursor},
-        ...(latest.review && (receipts||other.length+rows.length!==count) ? {review:null} : {})}))
+      await commit(latest=>{
+        const patch={rows:[...other,...rows],sync:{...latest.sync,[owner]:cursor}}
+        if(latest.review&&(receipts||other.length+rows.length!==count))patch.review=null
+        const verified=scannedEmpty.get(owner)
+        if(cursor.complete&&verified?.length){
+          const updated={...empty},historyAt=now()
+          for(const key of verified)updated[key]={...empty[key],historyAt}
+          const sol=latest.nativeDetails.solana
+          patch.nativeDetails={...latest.nativeDetails,solana:{...sol,emptyAccounts:{...sol.emptyAccounts,[owner]:updated}}}
+        }
+        return patch
+      })
       if(receipts){
         job.audit.receipts=(job.audit.receipts||0)+receipts
         receipts=0
@@ -279,7 +296,7 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
       meter(progress)
     }
     const result=await syncTransactions(owner,endpoint,data,request,update,{
-      accounts:accounts[owner]||[],limit:40,memo,drain:true,onMeter,repairOnly,minContextSlot:job.minContextSlot,
+      accounts:sources,limit:40,memo,drain:true,onMeter,repairOnly,minContextSlot:job.minContextSlot,
       recent:job.recent,hasBackup:!!job.backups?.length,
       onReceipt:()=>receipts++,
       owners:list,onRelated:row=>{
@@ -320,10 +337,26 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
 
 // Jobs retain already-saved balances and token accounts for "retry unfinished"
 // in this sheet. Durable trade checkpoints survive process death separately.
-export async function runSync({config,jobs,call,current,save,signal,report=()=>{},timing={}}){
+export async function runSync({config,jobs,call,current,save,signal,report=()=>{},timing={},startedAt}){
   const network=serialized(), write=serialized()
-  const commit=patch=>write(()=>save(patch(current()),false))
   const now=timing.now??Date.now
+  // Piggyback counters on encrypted profile checkpoints. If a request
+  // finishes during the write, keep its newer snapshot for the next save.
+  const dirty=new Map()
+  const commit=patch=>write(async()=>{
+    if(!patch&&!dirty.size)return
+    const state=current(),delta=patch?patch(state):{}
+    const updates=Object.fromEntries(dirty)
+    if(dirty.size)delta.rpcUsage={...state.rpcUsage,...updates}
+    await save(delta,false)
+    for(const [chain,value] of Object.entries(updates))if(dirty.get(chain)===value)dirty.delete(chain)
+  })
+  function count(job,retry){
+    const at=now(),day=localDay(at),old=job.usage
+    job.usage={startedAt,at,day,requests:old.requests+1,retries:old.retries+Number(retry),
+      today:(old.day===day?old.today:0)+1}
+    dirty.set(job.chain,job.usage)
+  }
   const groups=new Map(),paces=new Map()
   function paceFor(origin){
     if(!paces.has(origin))paces.set(origin,{next:0,slow:0})
@@ -331,6 +364,14 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
   }
   for(const job of jobs){
     if(job.phase==='done')continue
+    const saved=current().rpcUsage?.[job.chain]
+    // Android can redeliver a session with a progress snapshot newer than
+    // the profile, or vice versa. Resume the larger count, never add both.
+    const live=startedAt&&job.usage?.startedAt===startedAt?job.usage:null
+    const prior=startedAt&&saved?.startedAt===startedAt?saved:null
+    job.usage=live&&live.requests>(prior?.requests||0)?live:
+      prior||{startedAt,day:saved?.day,today:saved?.today||0,requests:0,retries:0}
+    if(job.usage===live)dirty.set(job.chain,live)
     const origin=new URL(job.endpoint).origin
     if(!groups.has(origin))groups.set(origin,[])
     groups.get(origin).push(job)
@@ -356,12 +397,13 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
         }
         if(backups.length)job.activeHost=new URL(endpoint).host
         job.phase=job.balancesSaved&&job.tx?'transactions':'balances'
-        const sendNode=action=>(url,body,gap,server)=>network(async()=>{
+        const sendNode=action=>(url,body,gap,server,retry=false)=>network(async()=>{
           checkRunning(signal)
           try{
             await call('node',server.url)
             checkRunning(signal)
             server.pace.next=now()+gap
+            count(job,retry)
             const response=await action(url,body)
             checkRunning(signal)
             return JSON.parse(response)
@@ -400,9 +442,11 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
           if(!sources.has(host))sources.set(host,nodeRequests({
             ...callbacks,endpoint:host,pace:paceFor(host),
             onIssue:event=>callbacks.onIssue({...event,method:host===sqs?'SQS':'get_maker_fee'}),
-            send:(target,body,gap,server)=>network(async()=>{
+            send:(target,body,gap,server,retry=false)=>network(async()=>{
               checkRunning(signal)
               server.pace.next=now()+gap
+              // Osmosis fee reads use an LCD. SQS and Blockscout are indexes.
+              if(host===feeHost)count(job,retry)
               return JSON.parse(await call('orders',target))
             })
           }))
@@ -419,14 +463,19 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
         const batchRequest=job.discoverTokens&&nodeRequests({...callbacks,
           send:sendNode((_url,body)=>call('evmBalances',JSON.stringify(body.params[0])))
         })
-        const evmBatch=batchRequest?payload=>batchRequest(endpoint,
-          {id:1,method:'eth_call',params:[payload]},undefined,{optional:true}):undefined
+        const evmBatch=batchRequest?(payload,retry)=>batchRequest(endpoint,
+          {id:1,method:'eth_call',params:[payload]},undefined,{optional:true,retry}):undefined
         const complete=await updateChain(config,job,request,current,commit,signal,report,timing,orderRequest,evmPage,evmBatch)
         job.phase=complete?'done':'partial'
       }catch(error){
         job.phase=signal.aborted?'paused':'failed'
         if(!signal.aborted)job.error=error
       }finally{
+        // Failed and paused requests also consumed quota.
+        if(dirty.has(chain))try{await commit()}catch(error){
+          job.phase='failed'
+          job.error??=error
+        }
         job.wait=null
         report(job)
       }

@@ -305,6 +305,14 @@ body{--dock-height:calc(var(--sync-height,0px) + var(--quote-height,0px) + var(-
 #syncMeter::-webkit-progress-value,.chainMeter::-webkit-progress-value{background:var(--bar,var(--blue));border-radius:10px;transition:width .18s ease}
 .chainMeter:indeterminate::-webkit-progress-bar{background:linear-gradient(90deg,var(--line) 25%,var(--blue),var(--line) 75%) 100% / 250% 100%;animation:scanning 1.5s linear infinite}
 @keyframes scanning{to{background-position:-65%}}
+.rpcTable{width:100%;border-collapse:collapse;table-layout:fixed;font-size:14px;font-variant-numeric:tabular-nums}
+.rpcTable th,.rpcTable td{text-align:end;padding:14px 2px;overflow-wrap:anywhere;border-bottom:1px solid var(--line)}
+.rpcTable th:first-child{text-align:start;width:32%}
+.rpcTable th small{display:block;font-size:12px;font-weight:400;color:var(--muted);margin-top:3px}
+.rpcTable thead th{font-size:13px;color:var(--muted);font-weight:500}
+.rpcTable td:last-child{color:var(--blue);font-weight:650}
+.syncLine .rpcCounts{font-variant-numeric:tabular-nums;color:var(--secondary)}
+.rpcCounts:empty{display:none}
 .syncLine.done{--bar:var(--green)}
 .syncLine.done .chainHeading span{color:var(--green)}
 .syncLine.failed{--bar:var(--red)}

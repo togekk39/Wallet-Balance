@@ -1172,10 +1172,12 @@ arbitrum:
  const verified=JSON.parse(store.profile)
  store.profile=JSON.stringify({...verified,raw:verified.raw.replace('eth.test','new.test')})
  store.prices='{}'
- const beforeChainsOnly=count('price')
+ const beforeChainsOnly=count('price'),beforeSync=last?.id
  await launch()
+ // The dock can still be hidden while the launch request is being accepted.
+ for(let i=0;i<200&&(last?.id===beforeSync||session);i++)await p.waitForTimeout(50)
+ assert(last?.id!==beforeSync&&last.finished&&!session)
  await p.waitForSelector('#syncDock',{state:'hidden'})
- await p.waitForTimeout(300)
  assert.equal(count('price'),beforeChainsOnly)
  assert.equal(quoteStarts,offlineStarts+3)
  assert.equal(JSON.parse(store.profile).online,true)
@@ -1566,6 +1568,8 @@ arbitrum:
  assert((await p.innerText('#syncLines .syncEvents')).includes('限流 429'))
  assert(!(await p.innerText('#syncLines')).includes('do not expose'))
  await screen('sync-events')
+ // The first event is visible before the next paced detail has been sent.
+ for(let i=0;i<80&&!releaseTx;i++)await p.waitForTimeout(50)
  assert.equal(typeof releaseTx,'function')
  const runId=session.id
  await click('syncMin')
@@ -2671,6 +2675,7 @@ solana:
    const previousPrice=store.prices
    await pull()
    await click('quoteShow');await click('quoteCancel')
+   await p.waitForSelector('#quoteProgress',{state:'hidden'})
    assert(!quoteRun)
    releaseQuote()
    await p.waitForTimeout(100)
@@ -4084,6 +4089,73 @@ solana:
    evmReply=balancesReply=null
    p.setDefaultTimeout(3800)
    console.log('PASS: RPC-first scans, per-chain opt-in, access denial and revocation with no further index requests')
+ }
+ // Solana empty-account cadence and per-chain RPC counters across restarts.
+ {
+   const account='Y'.repeat(44),evm='0x'+'ab'.repeat(20)
+   const raw='fiat: [USD]\ninclude_spl: true\nsolana:\n  addresses: ['+owner+']\n  endpoint: https://sol.test/?key=private\n  tokens:\n    '+mint+': {symbol: TEST, coingecko: test-coin}\n'+
+     ['ethereum','arbitrum'].map(k=>k+':\n  addresses: ['+evm+']\n  endpoint: https://'+k+'.test/\n').join('')
+   store.profile=JSON.stringify({raw,rows:[],dates:{},holdings:{},costs:{},receipts:{},sync:{},approvals:{},online:false})
+   store.prices='{}'
+   let limited=true,amount='0'
+   const heads=[]
+   batch=(url,body)=>{
+     const {method,params}=JSON.parse(body)
+     const reply=result=>JSON.stringify({result})
+     if(method==='eth_chainId')return reply(url.includes('arbitrum')?'0xa4b1':'0x1')
+     if(method==='eth_getBalance')return reply('0x0')
+     if(method==='getBalance'){
+       if(limited){limited=false;return {status:429}}
+       return reply({value:1000000000})
+     }
+     if(method==='getTokenAccountsByOwner'){
+       const info={owner,mint,tokenAmount:{amount,decimals:6}}
+       return reply({value:params[1].programId?.startsWith('Tokenkeg')?[{pubkey:account,account:{data:{parsed:{info}}}}]:[]})
+     }
+     assert.equal(method,'getSignaturesForAddress')
+     heads.push(params[0])
+     return reply([])
+   }
+   await load()
+   await click('syncAll')
+   await p.uncheck('#discover-ethereum');await p.uncheck('#discover-arbitrum')
+   await p.check('#remember');await click('ok')
+   await p.locator('#syncLines .waiting .rpcCounts').waitFor()
+   assert.match(await p.innerText('#syncLines .waiting .rpcCounts'),/本次請求 1 · 重試 0/)
+   await p.waitForSelector('#modal',{state:'hidden',timeout:12000})
+   assert.deepEqual(heads,[owner,account])
+   const usage=JSON.parse(store.profile).rpcUsage
+   assert.equal(usage.solana.requests,8)
+   assert.equal(usage.solana.retries,1)
+   for(const secret of [account,owner,mint,evm,'private']){
+     assert(!JSON.stringify(usage).includes(secret))
+     assert(!last.plan.includes(secret))
+   }
+   await load();await click('wallet');await click('report')
+   assert.match(await p.innerText('.syncLine[data-chain=solana] .rpcCounts'),/本次請求 8 · 重試 1 · 今日累計 8/)
+   await click('close');await click('home');await syncRemembered()
+   assert.deepEqual(heads,[owner,account,owner])
+   await load();await click('wallet');await click('rpcUsage')
+   const counts=chain=>p.locator('#rpcTotals [data-chain='+chain+'] td').allTextContents()
+   assert.deepEqual(await counts('solana'),['4','0','12'])
+   for(const k of ['ethereum','arbitrum'])assert.deepEqual(await counts(k),['2','0','4'])
+   await screen('rpc-usage')
+   await p.setViewportSize({width:320,height:710})
+   assert(await p.locator('.rpcTable').evaluate(el=>el.scrollWidth<=el.parentElement.clientWidth))
+   await screen('rpc-usage-small')
+   await p.setViewportSize({width:400,height:860})
+   await click('close');await click('home')
+   amount='1200000'
+   await syncRemembered()
+   assert.deepEqual(heads.slice(-2),[owner,account])
+   assert.equal(JSON.parse(store.profile).holdings.solana[mint],1.2)
+   const stale=JSON.parse(store.profile)
+   stale.rpcUsage.solana.day=20000101
+   store.profile=JSON.stringify(stale)
+   await load();await click('wallet');await click('rpcUsage')
+   assert.deepEqual(await counts('solana'),['5','0','0'])
+   await click('close')
+   console.log('PASS: per-chain RPC usage, quota retry, local day reset, empty Solana account, restart and renewed balance')
  }
  // Independent Osmosis order consent, gated worker, list, drilldown and offline snapshots.
  const orderOwner='osmo1'+'q'.repeat(38),book='osmo1'+'p'.repeat(58)

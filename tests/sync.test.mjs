@@ -483,6 +483,81 @@ test('wrong Ethereum chain or incomplete balanceOf cannot erase a prior EURCV ba
   assert.equal(state.holdings.ethereum[eurcv],0)
 })
 
+test('per-chain usage follows actual attempts, including Multicall but excluding index lookups',async()=>{
+  const calls={ethereum:0,arbitrum:0}
+  const h=harness({ethereum,arbitrum:config.arbitrum,solana},success,{},()=>{throw failure(403)})
+  h.jobs.find(j=>j.chain==='ethereum').blockscout=true
+  const call=h.options.call
+  h.options.call=(op,value)=>{
+    if(op==='evmBalances'){
+      const {chain}=JSON.parse(value)
+      calls[chain]++
+      if(chain==='ethereum'&&calls[chain]===1)throw failure(413)
+    }
+    return call(op,value)
+  }
+  const {rpcUsage}=await h.run()
+  for(const job of h.jobs){
+    const {chain,usage}=job
+    const count=h.events.filter(e=>e.url===job.endpoint).length+(calls[chain]||0)
+    assert.deepEqual(usage,rpcUsage[chain])
+    assert.equal(usage.requests,count)
+    assert.equal(usage.today,count)
+    assert.equal(usage.retries,chain==='ethereum'?1:0)
+  }
+  assert.doesNotMatch(JSON.stringify(rpcUsage),/https|example|0xaaaa|AAAAA/)
+})
+test('a retry over local midnight keeps run counters and rolls daily totals only for the new day',async()=>{
+  const midnight=new Date(2026,6,18).getTime()
+  const prev=harness({solana},success,{},undefined,midnight-10000)
+  const saved=await prev.run()
+  assert.equal(saved.rpcUsage.solana.day,20260717)
+  assert.equal(saved.rpcUsage.solana.today,1)
+  const next=harness({solana},(e,i)=>{
+    if(i===1)throw failure(429,5000)
+    return success(e)
+  },saved,undefined,midnight-1000)
+  const after=await next.run()
+  const u=after.rpcUsage.solana
+  assert.deepEqual([u.day,u.requests,u.retries,u.today],[20260718,2,1,1])
+  const third=harness({solana},success,structuredClone(after),undefined,midnight+10000)
+  const again=(await third.run()).rpcUsage.solana
+  assert.deepEqual([again.requests,again.retries,again.today],[1,0,2])
+})
+test('failed requests and pauses count, opening a local gate or cancelling before send does not',async()=>{
+  const failed=harness({solana},()=>{throw failure(403)})
+  const old=await failed.run()
+  assert.equal(failed.jobs[0].phase,'failed')
+  assert.equal(old.rpcUsage.solana.today,1)
+  const paused=harness({solana},()=>{paused.controller.abort();return {result:{value:10}}},old)
+  const saved=await paused.run()
+  assert.equal(paused.jobs[0].phase,'paused')
+  assert.equal(saved.rpcUsage.solana.today,2)
+  assert(!saved.dates.solana)
+  const cancelled=harness({solana},success,saved)
+  const base=cancelled.options.call
+  cancelled.options.call=(op,value)=>{
+    if(op==='node'&&value)cancelled.controller.abort()
+    return base(op,value)
+  }
+  assert.deepEqual((await cancelled.run()).rpcUsage,saved.rpcUsage)
+  assert.equal(cancelled.jobs[0].usage.requests,0)
+})
+test('redelivered service uses the newer per-run total without double counting a checkpoint',async()=>{
+  const startedAt=1234
+  const first=harness({solana},success)
+  first.options.startedAt=startedAt
+  const saved=await first.run()
+  for(const requests of [0,1,3]){
+    const resume=harness({solana},success,structuredClone(saved))
+    resume.options.startedAt=startedAt
+    resume.jobs[0].usage={...saved.rpcUsage.solana,requests,today:requests}
+    const usage=(await resume.run()).rpcUsage.solana
+    assert.equal(usage.requests,Math.max(1,requests)+1)
+    assert.equal(usage.today,usage.requests)
+  }
+})
+
 test('seven chains share the native gate without losing writes and retry both GET and POST',async()=>{
   const seen=new Set()
   const h=harness(config,event=>{
@@ -499,6 +574,12 @@ test('seven chains share the native gate without losing writes and retry both GE
   assert.deepEqual(Object.keys(state.holdings).sort(),Object.keys(config).sort())
   assert.deepEqual(Object.keys(state.dates).sort(),Object.keys(config).sort())
   assert(h.jobs.every(j=>j.phase==='done'))
+  for(const job of h.jobs){
+    const count=h.events.filter(e=>e.method!=='orders'&&e.url.startsWith(job.endpoint)).length
+    const batches=job.discoverTokens?Math.ceil([...marketContracts(job.chain)].length/128):0
+    assert.equal(state.rpcUsage[job.chain].requests,count+batches)
+    assert.equal(state.rpcUsage[job.chain].retries,['solana','ethereum','osmosis'].includes(job.chain)?1:0)
+  }
   assert.deepEqual(h.waits.map(w=>w.chain).sort(),['ethereum','osmosis','solana'])
   for(const host of ['sol.test','osmo.test','eth.test']){
     const [first,second]=h.events.filter(e=>new URL(e.url).hostname===host)
@@ -934,6 +1015,8 @@ test('10 second Retry-After on default primary switches immediately and verifies
     return success(event)
   })
   const final=await h.run()
+  assert.equal(final.rpcUsage.solana.requests,h.events.length)
+  assert.equal(final.rpcUsage.solana.retries,1)
   const [first,proof,last]=h.events.slice(-3)
   assert.equal(first.url,mainnet)
   assert.equal(proof.url,backup)
@@ -1210,6 +1293,7 @@ test('a v0 compatibility probe for invalid params stays with that provider even 
   })
   const final=await h.run()
   assert.deepEqual(probes,[[solana.endpoint,1],[solana.endpoint,0],[backups[0],1]])
+  assert.equal(final.rpcUsage.solana.retries,2)
   assert.deepEqual(final.sync[owner].checked,[signature])
   assert.equal(h.jobs[0].phase,'done')
 })
@@ -1321,6 +1405,154 @@ test('a single indexed transaction keeps both configured owners and does not fet
   h.options.jobs=syncPlan(config)
   assert.deepEqual((await h.run()).rows,result.rows)
   assert.equal(h.events.filter(e=>e.method==='getTransaction').length,1)
+})
+
+const tokenAccount='Q'.repeat(44),secondAccount='R'.repeat(44),testMint='M'.repeat(44)
+// Fixed wall time tests expiry independently of simulated request pacing.
+function tokenSync(state,at,amounts,{overrides={},history=()=>[],addresses=[owner],fail,missing=false}={}){
+  const cfg={include_spl:true,solana:{...solana,addresses,tokens:{[testMint]:{}}}}
+  const h=harness(cfg,e=>{
+    const {method,params}=e
+    if(method==='getTokenAccountsByOwner'&&params[1].programId?.startsWith('Tokenz')&&!missing){
+      const value=Object.entries(amounts).map(([pubkey,amount])=>({pubkey,account:{data:{parsed:{
+        info:{mint:testMint,owner:params[0],tokenAmount:{amount:String(amount),decimals:0}}
+      }}}}))
+      return {result:{value}}
+    }
+    if(method==='getSignaturesForAddress'){
+      if(params[0]===fail)throw failure(403)
+      return {result:history(...params)}
+    }
+    if(method==='getTransaction')return {result:{slot:1,blockTime:1700000000,
+      transaction:{signatures:[params[0]]},meta:{err:null,preTokenBalances:[],postTokenBalances:[]}}}
+    return success(e)
+  },structuredClone(state))
+  h.options.timing.now=()=>at
+  Object.assign(h.jobs[0],overrides)
+  return {...h,heads:()=>h.events.filter(e=>e.method==='getSignaturesForAddress').map(e=>e.params[0])}
+}
+test('empty account history is checked on exit and every 24h without delaying a deposit',async()=>{
+  const at=100000,zero={[tokenAccount]:0},held={[tokenAccount]:7}
+  const first=await tokenSync({},at-1,held).run()
+  const signature='J'.repeat(88)
+  const exit=tokenSync(first,at,zero,{history:key=>key===tokenAccount?[{signature,slot:1}]:[]})
+  const saved=await exit.run()
+  assert.deepEqual(exit.heads(),[owner,tokenAccount])
+  assert.deepEqual(saved.sync[owner].checked,[signature])
+  const early=tokenSync(saved,at+day-1,zero)
+  const updated=await early.run()
+  assert.deepEqual(early.events.map(e=>e.method),['getBalance','getTokenAccountsByOwner','getTokenAccountsByOwner','getSignaturesForAddress'])
+  assert.deepEqual(updated.sync[owner].cursors[tokenAccount],saved.sync[owner].cursors[tokenAccount])
+  const due=tokenSync(updated,at+day,zero)
+  const fresh=await due.run()
+  assert.deepEqual(due.heads(),[owner,tokenAccount])
+  assert.equal(due.events.at(-1).params[1].until,signature)
+  const funded=tokenSync(fresh,at+day+1,held)
+  const balance=await funded.run()
+  assert.deepEqual(funded.heads(),[owner,tokenAccount])
+  assert.equal(balance.holdings.solana[testMint],7)
+  const again=tokenSync(balance,at+day+2,zero)
+  await again.run()
+  assert.deepEqual(again.heads(),[owner,tokenAccount])
+})
+test('zero history is per account even for the same mint and cannot defer queued ranges or a manual scan',async()=>{
+  const at=300000,amounts={[tokenAccount]:0,[secondAccount]:3}
+  const saved=await tokenSync({},at,amounts).run()
+  const normal=tokenSync(saved,at+1,amounts)
+  await normal.run()
+  assert.deepEqual(normal.heads(),[owner,secondAccount])
+  const postTrade=tokenSync(saved,at+2,amounts,{overrides:{minContextSlot:100}})
+  await postTrade.run()
+  assert.deepEqual(postTrade.heads(),[owner,tokenAccount,secondAccount])
+  const recheck=tokenSync(saved,at+3,amounts,{overrides:{recheck:true,tx:false}})
+  await recheck.run()
+  assert.equal(recheck.events.filter(e=>e.params?.[2]?.encoding==='base64').length,2)
+  assert.deepEqual(recheck.heads(),[])
+  const range={before:'K'.repeat(88),until:null}
+  saved.sync[owner].cursors[tokenAccount].ranges=[range]
+  const resume=tokenSync(saved,at+4,amounts)
+  const done=await resume.run()
+  assert.deepEqual(resume.heads(),[owner,tokenAccount,secondAccount,tokenAccount])
+  assert.deepEqual(done.sync[owner].cursors[tokenAccount].ranges,[])
+})
+test('two owners holding the same mint keep separate zero checks and per-account cursors',async()=>{
+  const first=100000
+  const cfg={solana:{...solana,addresses:[owner,bob],tokens:{[testMint]:{}}},include_spl:true}
+  function session(last,at,qty){
+    return harness(cfg,e=>{
+      if(e.method==='getSignaturesForAddress')return {result:[]}
+      if(e.method!=='getTokenAccountsByOwner'||!e.params[1].programId?.startsWith('Tokenz'))return success(e)
+      const key=e.params[0],pubkey=key===owner?tokenAccount:secondAccount
+      const info={mint:testMint,owner:key,tokenAmount:{amount:key===owner?'0':String(qty),decimals:0}}
+      return {result:{value:[{pubkey,account:{data:{parsed:{info}}}}]}}
+    },last,undefined,at)
+  }
+  const saved=await session({},first,3).run()
+  const next=session(saved,first+20000,5)
+  const updated=await next.run()
+  assert.equal(updated.holdings.solana[testMint],5)
+  assert.equal(next.events.filter(e=>e.method==='getTokenAccountsByOwner').length,4)
+  assert.deepEqual(next.events.filter(e=>e.method==='getSignaturesForAddress').map(e=>e.params[0]),[owner,bob,secondAccount])
+  const sold=session(updated,first+40000,0)
+  await sold.run()
+  assert.deepEqual(sold.events.filter(e=>e.method==='getSignaturesForAddress').map(e=>e.params[0]),[owner,bob,secondAccount])
+  assert(sold.events.filter(e=>e.params?.[2]?.encoding==='base64').every(e=>e.params[0]===bob))
+})
+test('an empty account with a pending detail waits for the receipt before starting its next interval',async()=>{
+  const signature='U'.repeat(88),at=100000,zero={[tokenAccount]:0}
+  const saved=await tokenSync({},at,zero).run()
+  saved.sync[owner].pending=[{signature,slot:1,receipt:true}]
+  const run=tokenSync(saved,at+5000,zero)
+  let reads=0
+  const call=run.options.call
+  run.options.call=(op,value)=>{
+    const detail=op==='query'&&JSON.parse(JSON.parse(value).body).method==='getTransaction'
+    if(detail&&++reads===1)return JSON.stringify({result:null})
+    return call(op,value)
+  }
+  const updated=await run.run()
+  assert.equal(reads,2)
+  assert.deepEqual(updated.sync[owner].pending,[])
+  assert.equal(updated.rpcUsage.solana.retries,1)
+  assert.equal(updated.nativeDetails.solana.emptyAccounts[owner][tokenAccount].historyAt,at+5000)
+})
+test('a balance-only or interrupted run never stamps unscanned history, and missing accounts are not zeros',async()=>{
+  const zero={[tokenAccount]:0},at=300000
+  const read=tokenSync({},at,zero,{overrides:{tx:false}})
+  const saved=await read.run()
+  assert.deepEqual(read.heads(),[])
+  const interrupted=tokenSync(saved,at+1,zero,{fail:tokenAccount})
+  const failed=await interrupted.run()
+  assert.equal(interrupted.jobs[0].phase,'failed')
+  assert.equal(failed.nativeDetails.solana.emptyAccounts[owner][tokenAccount].historyAt,undefined)
+  const next=tokenSync(failed,at+2,zero)
+  const verified=await next.run()
+  assert.deepEqual(next.heads(),[owner,tokenAccount])
+  const absent=tokenSync(verified,at+3,zero,{missing:true})
+  const empty=await absent.run()
+  assert.equal(empty.nativeDetails.solana.emptyAccounts,undefined)
+  assert.equal(absent.events.filter(e=>e.params?.[2]?.encoding==='base64').length,2)
+  const restored=tokenSync(empty,at+4,zero)
+  await restored.run()
+  assert.deepEqual(restored.heads(),[owner,tokenAccount])
+})
+test('manual history repair checks empty accounts immediately without waiting 24 hours',async()=>{
+  globalThis.isSecureContext=true
+  const at=200000,zero={[tokenAccount]:0}
+  const saved=await tokenSync({},at,zero).run()
+  const repair=tokenSync(saved,at+1,zero,{overrides:{recent:true}})
+  const call=repair.options.call
+  repair.options.call=(op,value)=>{
+    if(op==='query'){
+      const {method,params}=JSON.parse(JSON.parse(value).body)
+      if(method==='getMultipleAccounts')return JSON.stringify({result:{context:{slot:1},value:params[0].map(()=>null)}})
+    }
+    return call(op,value)
+  }
+  const fresh=await repair.run()
+  assert.equal(repair.jobs[0].phase,'done')
+  assert.deepEqual(repair.heads(),[owner,tokenAccount])
+  assert.equal(fresh.nativeDetails.solana.emptyAccounts[owner][tokenAccount].historyAt,at+1)
 })
 
 test('a SOL-only refresh preserves known token holdings and does not confirm missing amounts',async()=>{
@@ -1530,6 +1762,8 @@ test('SQS 429 retries only the auxiliary request, failed snapshots preserve bala
   const result=await h.run()
   assert.equal(attempts,2)
   assert.equal(h.events.length,6)
+  assert.equal(result.rpcUsage.osmosis.requests,4)
+  assert.equal(result.rpcUsage.osmosis.retries,0)
   assert.equal(h.jobs[0].phase,'failed')
   assert.deepEqual(result.nativeDetails,previous.nativeDetails)
   assert.deepEqual(result.holdings,previous.holdings)
