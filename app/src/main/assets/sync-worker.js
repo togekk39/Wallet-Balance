@@ -42,7 +42,7 @@ async function start(){
   stage='scope'
   const grants=automatic&&validApprovals(config,state.approvals)
   for(const job of jobs){
-    if(automatic&&grants[job.chain]?.scope!==job.scope)throw Error('同步範圍已變更')
+    if(automatic&&(job.forceFullScan||grants[job.chain]?.scope!==job.scope))throw Error('同步範圍已變更')
     if(job.scope!==permissionScope(config,job.chain,job.endpoint,job.tx,job.orders,job.discoverTokens,job.blockscout))throw Error('同步範圍已變更')
   }
   if(window.Luma.paused())controller.abort()

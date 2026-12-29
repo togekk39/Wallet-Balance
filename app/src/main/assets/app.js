@@ -31,7 +31,7 @@ import {quoteTokens, getQuote, refreshHistory, backfillHistory, historyDepth, me
 import {cliBalances, cliCosts, editedEvmBalances, mergeTransactions, transactionPayment} from './chain.js'
 import {solKey,watchedMints} from './spl.js'
 import {endpoints, solanaBackups, applyReview, solSignature, solscanSignatures} from './rpc.js'
-import {owners, permissionScope, validApprovals, syncPlan, queueTradeDetails} from './sync.js'
+import {owners, permissionScope, validApprovals, syncPlan, scanDue, queueTradeDetails} from './sync.js'
 import {withNodes,refreshDirectory} from './solana-directory.js'
 import {demo} from './demo.js'
 import {esc, icon, mark, brand, ring, colors} from './icons.js'
@@ -1154,8 +1154,9 @@ function holdingsRows(full){
     // Searching is local. Offer discovery for any missing ERC-20, without
     // selecting one by ticker or sending the search term to the index.
     const nodes=endpoints(cfg)
+    const approvals=validApprovals(cfg,state.approvals)
     return noMatches(uiText('持倉'))+Object.keys(indexHosts).filter(k=>nodes[k]).map(k=>
-      actionRow('evmScan','search',names[k]+' · '+discoverLabel(),evmSource(validApprovals(cfg,state.approvals)[k]),k)).join('')
+      actionRow('evmFullScan','search',names[k]+' · '+fullScanLabel(),evmSource(approvals[k]),k)).join('')
   }
   return lookup+items.map(a=>full&&a.equity?equityRow(a):row(a,full?'holdings':'home')).join('')||
     (full&&(query||route().held)?noMatches(uiText('持倉')):emptyView(uiText('尚無持倉'),link('wallet',uiText('管理錢包'))))
@@ -1970,6 +1971,16 @@ function orders(){
 }
 const discoverLabel=()=>walletText('自動偵測 ERC-20 代幣','自动检测 ERC-20 代币','Discover ERC-20 tokens')
 const evmSource=job=>job?.blockscout?'RPC + Blockscout':'RPC'
+const fullScanLabel=()=>walletText('立即完整掃描','立即完整扫描','Run full scan')
+function scanSchedule(chain,approval){
+  if(approval&&!approval.discoverTokens)return walletText(
+    '自動偵測已關閉，可單次掃描','自动检测已关闭，可单次扫描','Discovery is off. Scan once.')
+  const at=state.nativeDetails?.[chain]?.lastFullScan?.at
+  const last=at&&at<=Date.now()?walletText('上次完整掃描','上次完整扫描','Last full scan')+' '+stampFull(at)+'\n':''
+  return last+(scanDue(at)?walletText('下次同步時完整掃描','下次同步时完整扫描','Full scan at next sync'):
+    walletText('只更新持倉，滿 24 小時後同步時重掃','只更新持仓，满 24 小时后同步时重扫',
+      'Holdings only until the first sync after 24 hours.'))
+}
 function erc20Panel(chain){
   const items=model.assets.filter(a=>a.chain===chain&&a.mint!=='@native')
   const details=state.nativeDetails?.[chain]?.discovered||{}
@@ -1982,6 +1993,7 @@ function erc20Panel(chain){
   const setting=ready?actionRow('evmScan','search',discoverLabel(),
     (approval?approval.discoverTokens?walletText('已開啟','已开启','Enabled'):walletText('已關閉','已关闭','Disabled'):
       walletText('同步時確認','同步时确认','Confirm on sync'))+' · '+evmSource(approval),chain):''
+  const manual=ready?actionRow('evmFullScan','refresh',fullScanLabel(),scanSchedule(chain,approval),chain):''
   const spam=hidden.length?`<details class="nodeReview"><summary><span class="stretch">${walletText(
     '疑似垃圾代幣','疑似垃圾代币','Possible spam')} · ${hidden.length}</span>${icon('down',17)}</summary>`+
     note(walletText('可切換持倉顯示。疑似垃圾代幣不會自動查價。','可切换持仓显示。疑似垃圾代币不会自动查价。',
@@ -2000,7 +2012,7 @@ function erc20Panel(chain){
     note(walletText('節點未回覆有效餘額，無法判定是否持有。','节点未返回有效余额，无法判断是否持有。',
       'The node returned no valid balance. Ownership is unknown.'))+
     failed.map(id=>`<div class="singleReview"><strong>${esc(contractMarket(chain,id).symbol)}</strong><small dir="ltr" class="evmAddress">${esc(id)}</small></div>`).join('')+'</details>':''
-  return title('ERC-20 '+uiText('代幣'),sync)+setting+status+missing+items.map(a=>row(a)).join('')+spam
+  return title('ERC-20 '+uiText('代幣'),sync)+setting+manual+status+missing+items.map(a=>row(a)).join('')+spam
 }
 function chainSection(k){
   if(!personal()||!cfg[k])return bulletins(k)
@@ -2487,7 +2499,10 @@ function editQty(a){
         // Editing SOL invalidates the native breakdown, not the SPL snapshots.
         const rawBalances=nativeDetails[a.chain]?.rawBalances
         if(rawBalances)nativeDetails[a.chain]={rawBalances}
-        else if(nativeDetails[a.chain]?.discovered)nativeDetails[a.chain]={discovered:nativeDetails[a.chain].discovered}
+        else if(nativeDetails[a.chain]?.discovered){
+          const {discovered,lastFullScan,recovery}=nativeDetails[a.chain]
+          nativeDetails[a.chain]={discovered,lastFullScan,recovery}
+        }
         else delete nativeDetails[a.chain]
       }else if(a.chain==='solana'&&+raw!==a.qty&&nativeDetails.solana?.rawBalances){
         const rawBalances={...nativeDetails.solana.rawBalances}
@@ -2649,7 +2664,7 @@ const sourceName={live:'已更新公共清單',cache:'下載失敗，沿用上�
 
 // Fetch before every Solana run, including remembered approvals and retries.
 // Closing the sheet while the GET is pending must not start a wallet query.
-async function approve(only,retry,inspection,{includeOrders=false,trade,recent=false,configureEvm=false}={}){
+async function approve(only,retry,inspection,{includeOrders=false,trade,recent=false,configureEvm=false,forceFullScan=false}={}){
   if(activeSync)return activeSync.open()
   if(!personal())return start()
   const all=!only
@@ -2687,6 +2702,13 @@ async function approve(only,retry,inspection,{includeOrders=false,trade,recent=f
     Object.assign(jobs[0],{remembered:false,tx:true,recent:true})
   }
   if(configureEvm&&evmChain(only))jobs[0].remembered=false
+  if(forceFullScan&&evmChain(only)){
+    const job=jobs[0]
+    // Even a one-time scan must get consent if discovery was declined.
+    if(!job.discoverTokens)job.remembered=false
+    job.discoverTokens=true
+    job.forceFullScan=true
+  }
   const pending=retry?[]:jobs.filter(j=>!j.remembered)
   const evmPending=pending.filter(job=>evmChain(job.chain))
   const osmo=pending.find(j=>j.chain==='osmosis')
@@ -2717,9 +2739,9 @@ async function approve(only,retry,inspection,{includeOrders=false,trade,recent=f
     note(uiText('代幣清單缺漏時，會用原始帳戶資料核對。節點可能收到公開代幣帳戶地址及待查的 mint 識別碼。')):''
   const stakeNote=solana&&cfg.include_sol_stake?note(uiText('SOL 質押查詢包含質押帳戶公開地址及上期獎勵。')):''
   const evmNote=!evmPending.length?'':note(walletText(
-    '自動偵測會先核對持倉，再由節點掃描行情目錄，會增加 RPC 用量。關閉後只查 ETH 和自訂合約。',
-    '自动检测会先核对持仓，再由节点扫描行情目录，会增加 RPC 用量。关闭后只查 ETH 和自定义合约。',
-    'Discovery checks known holdings before scanning the market directory. It increases RPC usage. Uncheck for ETH and configured contracts only.'))+
+    '首次和滿 24 小時後的第一次同步會完整掃描行情目錄，增加 RPC 用量。平常只更新 ETH 和已持有的代幣。關閉偵測後只查 ETH 和自訂合約。',
+    '首次和满 24 小时后的第一次同步会完整扫描行情目录，增加 RPC 用量。平时只更新 ETH 和已持有的代币。关闭检测后只查 ETH 和自定义合约。',
+    'The first sync and the first sync after 24 hours scan the full market directory, increasing RPC usage. Other syncs refresh ETH and held tokens. Turn off discovery for ETH and configured contracts only.'))+
     evmPending.map(({chain,discoverTokens,blockscout})=>
       `<section class="evmConsent"><label class="check"><input id="discover-${chain}" type="checkbox" ${discoverTokens?'checked':''}>${names[chain]} · ${discoverLabel()}</label>`+
       `<label class="check"><input id="blockscout-${chain}" type="checkbox" ${blockscout?'checked':''} ${discoverTokens?'':'disabled'}>${walletText(
@@ -2734,7 +2756,7 @@ async function approve(only,retry,inspection,{includeOrders=false,trade,recent=f
       (review?note(esc(short(review.signature))+' · '+esc(new URL(solana.endpoint).host)):singleReview(solana)+stakeNote+mintNote)+fallback,
       uiText('開始核對'),()=>sync(jobs,skipped,false))
   }
-  const startLabel=recent?repairTradesLabel():all?uiText('同步 ')+jobs.length+uiText(' 條鏈'):uiText('同步 ')+names[only]
+  const startLabel=forceFullScan?fullScanLabel():recent?repairTradesLabel():all?uiText('同步 ')+jobs.length+uiText(' 條鏈'):uiText('同步 ')+names[only]
   sheet(recent?repairTradesLabel():all?uiText('同步全部鏈'):uiText('單鏈同步 · ')+names[only],
     note(uiText('各節點會收到你的 IP、該鏈的公開地址及查詢所需的代幣合約、帳戶或交易簽章。請確認你信任這些節點。'))+
     (all?jobs.map(approvalRow).join('')+skippedNote(skipped):singleReview(jobs[0]))+stakeNote+mintNote+evmNote+fallback+
@@ -2776,6 +2798,7 @@ async function approve(only,retry,inspection,{includeOrders=false,trade,recent=f
     })
   for(const {chain} of evmPending){
     const scan=$('#discover-'+chain),extra=$('#blockscout-'+chain)
+    if(forceFullScan)scan.disabled=true
     scan.onchange=()=>{
       extra.disabled=!scan.checked
       if(extra.disabled)extra.checked=false
@@ -2963,6 +2986,7 @@ function syncLine(job){
     <div class="stretch"><div class="chainHeading"><strong>${names[chain]}</strong><span>${label}</span></div>
     <progress class="chainMeter" aria-label="${names[chain]} ${uiText('同步進度')}" max="${max}" ${value==null?'':'value="'+value+'"'}></progress>
     <small class="jobDetail">${esc(jobDetail(job))}</small>${node||changed}${pages}${source}${unavailable}${syncEvents(job)}
+    ${job.scanMode?'<small>'+(job.scanMode==='full'?walletText('完整掃描','完整扫描','Full scan'):walletText('僅更新持倉','仅更新持仓','Holdings only'))+'</small>':''}
     ${job.catalogSummary?'<small>'+esc(uiText(job.catalogSummary))+'</small>':''}
     ${job.alternateIndex?'<small>'+walletText('已改用 Blockscout 完整清單','已改用 Blockscout 完整清单','Recovered via the full Blockscout list')+'</small>':''}
     ${job.detected!=null?`<small>ERC-20 · ${walletText('自動偵測','自动检测','Detected')} ${job.detected} · ${walletText('疑似垃圾代幣','疑似垃圾代币','Possible spam')} ${job.filtered}</small>`:''}
@@ -3222,6 +3246,7 @@ async function followSync(snapshot,expand=true,startup){
   const left=jobs.filter(j=>j.phase!=='done')
   if(!snapshot.failed&&!snapshot.reportFailed&&!left.length&&!skipped.length&&jobs.every(j=>j.remembered&&!j.recent&&!j.needsApproval&&!j.warnings.length)){
     if(automatic&&!expanded)return
+    if(!all&&jobs[0].scanMode==='full')return notify(name+' · '+walletText('完整掃描完成','完整扫描完成','Full scan complete'))
     const sol=jobs.find(j=>j.chain==='solana')
     const switched=sol?.switches?uiText(' · 已切換 ')+sol.switches+uiText(' 次'):''
     const source=sol?.source&&sol.source!=='live'?' · '+uiText(sourceName[sol.source]):''
@@ -4259,6 +4284,7 @@ async function action(key,id){
     case 'files':return localFiles()
     case 'report':return recentReport()
     case 'recheck':return approve('solana',undefined,{recheck:true})
+    case 'evmFullScan':return approve(id,undefined,undefined,{forceFullScan:true})
     case 'evmScan':return approve(id,undefined,undefined,{configureEvm:true})
     case 'repairTrades':return repairTrades()
     case 'movement':return tradeSheet(asset(route().id).mint,id)

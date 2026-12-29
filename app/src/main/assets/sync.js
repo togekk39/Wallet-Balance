@@ -46,7 +46,7 @@ export function permissionScope(config,chain,url,tx,orders=false,discoverTokens=
   // Never use an old LCD-only approval for the additional SQS host.
   if(chain==='osmosis')scope.push('osmosis-orders-v1',!!orders)
   // Keep existing opt-outs. An index-first grant cannot silently authorize
-  // a catalog scan on every sync or opt a user into the optional host.
+  // a catalog scan or opt a user into the optional host.
   if(indexHosts[chain]){
     if(discoverTokens===true)scope.push('erc20-rpc-v1',true,blockscout===true)
     else scope.push('erc20-index-v1',false)
@@ -75,6 +75,20 @@ export function syncPlan(config,approvals,only){
         blockscout:approved[chain]?.blockscout===true}:{}),
       accounts:{},warnings:[],added:0,phase:'queued'
     }))
+}
+
+const scanInterval=24*60*60*1000
+
+// A scan belongs to one chain and its approved inputs. Never copy an RPC
+// credential, address list or the digest itself into progress reports.
+async function scanScope(config,{chain,endpoint,blockscout}){
+  const scope=permissionScope(config,chain,endpoint,false,false,true,blockscout)
+  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(scope))
+  return btoa(String.fromCharCode(...new Uint8Array(bytes)))
+}
+
+export function scanDue(at,now=Date.now()){
+  return !Number.isSafeInteger(at)||at<=0||at>now||now-at>=scanInterval
 }
 
 // The bridge permits only ONE approved endpoint at a time. Do not interleave
@@ -131,11 +145,23 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
       checkRunning(signal)
     }
     const audit={},breakdown={}
+    const prior=current().nativeDetails?.[chain]
+    const previousBalances=current().holdings?.[chain]
+    let scope,heldOnly=false
+    if(evmBatch){
+      scope=await scanScope(config,job)
+      const last=prior?.lastFullScan
+      heldOnly=!!previousBalances&&!!prior?.discovered&&last?.scope===scope&&
+        !job.forceFullScan&&!scanDue(last.at,now())
+      job.scanMode=heldOnly?'held':'full'
+      checkRunning(signal)
+    }
     let scanning=false
     const balances=await readBalances(config,chain,request,{
       audit,breakdown,orderRequest,previous:current().holdings?.solana,rows:current().rows,
-      recheck:job.recheck,minContextSlot:job.minContextSlot,evmPage,evmBatch,
-      previousTokens:current().nativeDetails?.[chain]?.discovered,previousBalances:current().holdings?.[chain],
+      recheck:job.recheck,minContextSlot:job.minContextSlot,
+      heldOnly,evmPage:heldOnly?undefined:evmPage,evmBatch:heldOnly?undefined:evmBatch,
+      previousTokens:prior?.discovered,previousBalances,
       discoverStocks:chain==='solana'&&job.tx&&job.recent&&!job.tradeSignatures,
       history:job.tx&&!job.recent?current().sync:undefined,
       accounts,onWarning:t=>warnings.add(t),
@@ -145,9 +171,19 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
     checkRunning(signal)
     const nativeOnly=chain==='solana'&&!spl
     if(nativeOnly&&watchedMints(config).size)warnings.add('未啟用 SPL 查詢，本次只更新 SOL。請到「錢包 → Solana」開啟。')
-    const savedAt=Date.now()
+    const savedAt=now()
     await commit(state=>{
       const details={...breakdown,time:savedAt}
+      const scan=breakdown.recovery
+      if(heldOnly){
+        // Keep the last catalog report for the chain screen only.
+        details.lastFullScan=prior.lastFullScan
+        details.recovery=prior.recovery
+      }else if(evmBatch&&scan?.scans&&!scan.failure&&(!scan.total||scan.checked>0)){
+        // Individual reverts are common. A stopped or entirely unreadable
+        // catalog, however, must retry on the next sync.
+        details.lastFullScan={at:savedAt,scope}
+      }
       // The raw and display quantities belong to the same SPL snapshot.
       // Refresh all SOL fields, including removing stale staking details.
       const rawBalances=state.nativeDetails?.solana?.rawBalances
@@ -314,7 +350,8 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
         if(endpoints(config)[chain]!==endpoint || JSON.stringify(job.backups||[])!==JSON.stringify(backups) ||
            (job.tx&&(chain!=='solana'||!config.include_spl))||(job.orders&&chain!=='osmosis')||
            job.tokenCheck!==undefined||(job.discoverTokens&&(!indexHosts[chain]||job.discoverTokens!==true))||
-           (job.blockscout&&(job.blockscout!==true||job.discoverTokens!==true))){
+           (job.blockscout&&(job.blockscout!==true||job.discoverTokens!==true))||
+           (job.forceFullScan&&(job.forceFullScan!==true||job.discoverTokens!==true))){
           throw Error('請重新確認節點與同步範圍')
         }
         if(backups.length)job.activeHost=new URL(endpoint).host

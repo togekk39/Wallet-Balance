@@ -53,7 +53,7 @@ function accumulator(chain) {
 
 async function evm(chain, cfg, owners, url, request, add, options, details) {
   const {step}=options
-  const scan=options.evmBatch||options.evmPage
+  const scan=options.heldOnly||options.evmBatch||options.evmPage
   const tokens = Object.entries(cfg.tokens||{})
   const tracked = new Map()
   for (const [contract, rule] of tokens) {
@@ -83,6 +83,13 @@ async function evm(chain, cfg, owners, url, request, add, options, details) {
     step?.()
     const data = '0x70a08231' + owner.slice(2).padStart(64,'0')
     for (const [to] of tokens) {
+      // Keep configured zeroes in the snapshot without polling them again
+      // until discovery runs. New and unverified positions still need a read.
+      if(options.heldOnly&&options.previousBalances?.[to]===0){
+        add(to,'0',0)
+        step?.()
+        continue
+      }
       const units = await rpc('eth_call', [{to, data}, 'latest'])
       const token=tracked.get(to.toLowerCase())
       if(token.decimals===null)token.decimals=exponent(await rpc('eth_call',[{to,data:'0x313ce567'},'latest']))

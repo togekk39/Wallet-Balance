@@ -35,9 +35,9 @@ function success({url,method}){
   throw Error('Unexpected request')
 }
 
-function harness(cfg,respond,initial={},index=()=>({items:[],next_page_params:null})){
+function harness(cfg,respond,initial={},index=()=>({items:[],next_page_params:null}),start=100000){
   let profile={dates:{},holdings:{},costs:{},sync:{},rows:[],...initial}
-  let gate='',writing=false,clock=100000
+  let gate='',writing=false,clock=start
   const events=[],waits=[],violations=[]
   const controller=new AbortController()
   const jobs=syncPlan(cfg)
@@ -147,7 +147,7 @@ test('default RPC scans run after existing positions, with no index requests or 
       const {to,data}=e.params[0]
       calls.push(to)
       return {result:'0x'+(data==='0x313ce567'?6:1500000).toString(16).padStart(64,'0')}
-    },prior,q=>probes.push(q))
+    },prior,q=>probes.push(q),existing?prior.nativeDetails.ethereum.lastFullScan.at+86400000:100000)
     const base=h.options.call
     h.options.call=(op,value)=>{
       if(op!=='evmBalances')return base(op,value)
@@ -158,6 +158,7 @@ test('default RPC scans run after existing positions, with no index requests or 
     assert(h.jobs[0].discoverTokens&&!h.jobs[0].blockscout)
     prior=await h.run()
     assert.deepEqual(probes,[])
+    assert.equal(h.jobs[0].scanMode,'full')
     assert.equal(prior.holdings.ethereum[id],1.5)
     assert.equal(batches.length,Math.ceil(([...marketContracts('ethereum')].length-Number(existing))/128))
     assert.deepEqual(batches[0].first,existing?[id,id]:[])
@@ -167,6 +168,176 @@ test('default RPC scans run after existing positions, with no index requests or 
     assert.doesNotMatch(h.jobs[0].catalogSummary,/Blockscout/)
     assert.equal(h.jobs[0].progress.current,h.jobs[0].progress.total)
   }
+})
+
+// Restart with just the serialized wallet. Count actual bridge calls, not
+// progress labels. A nonzero directory hit must pass a direct read as well.
+const day=86400000
+const eur='0x5f7827fdeb7c20b443265fc2f40845b715385ff2'
+function evmSession(prior,at,{cfg={ethereum},balances={},batch,index,force,failRead}={}){
+  const batches=[],pages=[],reads=[]
+  const h=harness(cfg,e=>{
+    if(e.method!=='eth_call')return success(e)
+    const {to,data}=e.params[0]
+    if(data!=='0x313ce567')reads.push(to)
+    if(to===failRead)return {result:'0x'}
+    const units=data==='0x313ce567'?6:balances[to]||0
+    return {result:'0x'+units.toString(16).padStart(64,'0')}
+  },JSON.parse(JSON.stringify(prior)),q=>{
+    pages.push(q.chain)
+    return index(q)
+  },at)
+  const call=h.options.call
+  h.options.call=(op,value)=>{
+    if(op!=='evmBalances')return call(op,value)
+    const {contracts,chain}=JSON.parse(value)
+    batches.push(chain)
+    return JSON.stringify(batchReply(contracts,batch||((id)=>balances[id]||0)))
+  }
+  for(const job of h.jobs){
+    if(index)job.blockscout=true
+    if(force===job.chain)job.forceFullScan=true
+  }
+  return {...h,batches,pages,reads}
+}
+
+test('ordinary sync updates positions, drops sold tokens and does not slide the 24h deadline',async()=>{
+  const custom='0x'+'3'.repeat(40)
+  const cfg={ethereum:{...ethereum,tokens:{[custom]:{decimals:6}}}}
+  const first=evmSession({},100000,{cfg,balances:{[eur]:1000000}})
+  const saved=await first.run()
+  const last=saved.nativeDetails.ethereum.lastFullScan
+  assert.equal(last.at,saved.dates.ethereum)
+  assert(first.batches.length>0)
+  assert.deepEqual(first.reads,[custom,eur])
+  const fast=evmSession(saved,last.at+10000,{cfg,balances:{[eur]:2000000,[custom]:4000000}})
+  const updated=await fast.run()
+  assert.deepEqual(updated.holdings.ethereum,{'@native':1,[eur]:2,[custom]:0})
+  assert.deepEqual(fast.reads,[eur])
+  assert.deepEqual(fast.batches,[])
+  assert.deepEqual(updated.nativeDetails.ethereum.lastFullScan,last)
+  assert(updated.dates.ethereum>last.at)
+  const sold=evmSession(updated,last.at+day/2,{cfg})
+  const cleared=await sold.run()
+  assert.deepEqual(cleared.holdings.ethereum,{'@native':1,[custom]:0})
+  const funded={cfg,balances:{[eur]:5000000,[custom]:4000000}}
+  const early=evmSession(cleared,last.at+day-1,funded)
+  const before=await early.run()
+  assert.deepEqual(early.events.map(e=>e.method),['eth_chainId','eth_getBalance'])
+  assert.deepEqual(early.batches,[])
+  assert.equal(early.jobs[0].scanMode,'held')
+  const due=evmSession(before,last.at+day,funded)
+  const next=await due.run()
+  assert(due.batches.length>0)
+  assert.deepEqual(next.holdings.ethereum,{'@native':1,[eur]:5,[custom]:4})
+  assert(next.nativeDetails.ethereum.lastFullScan.at>=last.at+day)
+})
+
+test('full scan override is per run and chain, and starts a new 24h period even with no holdings',async()=>{
+  const cfg={ethereum,arbitrum:config.arbitrum}
+  const first=evmSession({},100000,{cfg})
+  const saved=await first.run()
+  for(const chain of Object.keys(cfg)){
+    assert.equal(first.batches.filter(k=>k===chain).length,Math.ceil([...marketContracts(chain)].length/128))
+  }
+  const arbAt=saved.nativeDetails.arbitrum.lastFullScan.at
+  const forced=evmSession(saved,arbAt+day/2,{cfg,force:'ethereum'})
+  const manual=await forced.run()
+  assert.deepEqual([...new Set(forced.batches)],['ethereum'])
+  assert.equal(manual.nativeDetails.arbitrum.lastFullScan.at,arbAt)
+  const ethAt=manual.nativeDetails.ethereum.lastFullScan.at
+  assert(ethAt>=arbAt+day/2)
+  const next=evmSession(manual,arbAt+day,{cfg})
+  const daily=await next.run()
+  assert.deepEqual([...new Set(next.batches)],['arbitrum'])
+  assert.equal(daily.nativeDetails.ethereum.lastFullScan.at,ethAt)
+  assert.deepEqual(next.pages,[])
+})
+
+test('future timestamps, new addresses, changed RPCs or contracts require a new scan without exposing secrets',async()=>{
+  const saved=await evmSession({},100000).run()
+  const last=saved.nativeDetails.ethereum.lastFullScan
+  for(const change of [{addresses:[eth,'0x'+'7'.repeat(40)]},{endpoint:'https://eth.test/?key=secret'},
+    {tokens:{[eur]:{decimals:18}}},null]){
+    const next=evmSession(saved,last.at+(change?5000:-1),{cfg:{ethereum:{...ethereum,...change}}})
+    const state=await next.run()
+    assert(next.batches.length>0)
+    assert.equal(next.jobs[0].scanMode,'full')
+    assert(!JSON.stringify(next.jobs).includes(last.scope))
+    assert.doesNotMatch(JSON.stringify(state.nativeDetails.ethereum.lastFullScan),/secret|https:|0xaaaa/)
+  }
+  const disabled=evmSession(saved,last.at+5000,{force:'ethereum'})
+  disabled.jobs[0].discoverTokens=false
+  await disabled.run()
+  assert.equal(disabled.jobs[0].phase,'failed')
+  assert.deepEqual(disabled.batches,[])
+  assert.deepEqual(disabled.events,[])
+})
+
+test('an interrupted manual sweep does not suppress the next scan, even if an older one was recent',async()=>{
+  const saved=await evmSession({},100000).run()
+  const last=saved.nativeDetails.ethereum.lastFullScan
+  const interrupted=evmSession(saved,last.at+1000,{force:'ethereum'})
+  const call=interrupted.options.call
+  interrupted.options.call=(op,value)=>{
+    if(op==='evmBalances'&&interrupted.batches.length)throw failure(403)
+    return call(op,value)
+  }
+  const partial=await interrupted.run()
+  assert.match(partial.nativeDetails.ethereum.recovery.failure,/403/)
+  assert(!partial.nativeDetails.ethereum.lastFullScan)
+  const retry=evmSession(partial,partial.dates.ethereum+1)
+  const repaired=await retry.run()
+  assert(retry.batches.length>1)
+  assert(repaired.nativeDetails.ethereum.lastFullScan)
+})
+
+test('a provider returning no valid results cannot suppress discovery for a day',async()=>{
+  const cfg={ethereum}
+  const broken=harness(cfg,e=>e.method==='eth_call'?{result:'0x'}:success(e))
+  const call=broken.options.call
+  broken.options.call=(op,value)=>op==='evmBalances'?
+    JSON.stringify(batchReply(JSON.parse(value).contracts,()=>null)):call(op,value)
+  const state=await broken.run()
+  assert.equal(state.nativeDetails.ethereum.recovery.checked,0)
+  assert(!state.nativeDetails.ethereum.lastFullScan)
+  const next=evmSession(state,state.dates.ethereum+1,{balances:{[eur]:1000000}})
+  assert.equal((await next.run()).holdings.ethereum[eur],1)
+})
+
+test('individual reverts and optional index errors stay visible without repeating a completed sweep',async()=>{
+  const opts={batch:id=>id===eur?null:0,failRead:eur,index:()=>{throw failure(403)}}
+  const first=evmSession({},100000,opts)
+  const saved=await first.run()
+  const {recovery,lastFullScan}=saved.nativeDetails.ethereum
+  assert.deepEqual(recovery.unresolved,[eur])
+  assert.match(recovery.message,/HTTP 403/)
+  const fast=evmSession(saved,lastFullScan.at+1,opts)
+  const state=await fast.run()
+  assert.deepEqual(state.nativeDetails.ethereum.recovery,recovery)
+  assert.deepEqual(fast.batches,[])
+  assert.deepEqual(fast.pages,[])
+  assert.deepEqual(fast.reads,[])
+  assert.deepEqual(fast.jobs[0].warnings,[])
+  assert(!fast.jobs[0].catalogSummary)
+})
+
+test('index-only contracts and pending discrepancies survive a holdings sync without another lookup',async()=>{
+  const unknown='0x'+'2'.repeat(40)
+  const index=()=>({items:[eur,unknown].map(address_hash=>({value:'9000000',token:{type:'ERC-20',address_hash}}))})
+  const saved=await evmSession({},100000,{index,balances:{[unknown]:2000000}}).run()
+  const at=saved.nativeDetails.ethereum.lastFullScan.at
+  const fast=evmSession(saved,at+1000,{index,balances:{[unknown]:3000000}})
+  const pending=await fast.run()
+  assert.equal(pending.holdings.ethereum[unknown],3)
+  assert.equal(pending.holdings.ethereum[eur],null)
+  assert.equal(pending.nativeDetails.ethereum.discovered[eur].indexUnits,'9000000')
+  assert.deepEqual(fast.pages,[])
+  assert.deepEqual(fast.batches,[])
+  const confirm=evmSession(pending,at+10000,{index,balances:{[eur]:1500000}})
+  const verified=await confirm.run()
+  assert.deepEqual(verified.holdings.ethereum,{'@native':1,[eur]:1.5})
+  assert.deepEqual(confirm.pages,[])
 })
 
 test('supplemental discovery stays chain scoped, runs after RPC and cannot replace a confirmed balance',async()=>{
@@ -344,8 +515,15 @@ test('one throttled origin yields to another and obeys Retry-After before retryi
   })
   const pause=h.options.timing.pause
   h.options.timing.pause=ms=>ms<1000?pause(ms):new Promise(resolve=>{release=()=>resolve(pause(ms))})
+  // The scan scope is computed asynchronously. Observe the actual chain
+  // completion rather than assuming it arrives within N event-loop turns.
+  const ethDone=Promise.withResolvers(),report=h.options.report
+  h.options.report=job=>{
+    report(job)
+    if(job.chain==='ethereum'&&job.phase!=='balances')ethDone.resolve()
+  }
   const finished=h.run()
-  for(let i=0;i<20&&h.jobs[1].phase!=='done';i++)await tick()
+  await ethDone.promise
   assert.equal(h.jobs[1].phase,'done')
   assert.deepEqual(h.events.map(e=>e.method),['getBalance','eth_chainId','eth_getBalance'])
   assert.equal(h.jobs[0].wait.status,429)

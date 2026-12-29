@@ -152,6 +152,7 @@ export async function discoverTokens(chain,owners,tracked,rpc,add,options,detail
     }
   }
   for(const [id,info] of Object.entries(previousTokens)){
+    if(options.heldOnly&&options.previousBalances?.[info.key||id]===0)continue
     if(include(id)&&!tracked.has(id))candidates.set(id,{symbol:info.symbol,spam:!!info.spam})
   }
   const recovery={alternate:0,scans:0,checked:0,total:0}
@@ -199,6 +200,12 @@ export async function discoverTokens(chain,owners,tracked,rpc,add,options,detail
   const reasons=await supplement(chain,owners,{evmPage,step,tracked,candidates,hints,include,recovery})
   await verifyNew()
   const discovered=details.discovered={}
+  // A holdings refresh has no new index or batch evidence. If the direct
+  // result is still zero, keep the discrepancy pending until a full scan.
+  function keepDispute(id){
+    const prior=previousTokens[id]
+    if(options.heldOnly&&prior?.unverified&&(prior.indexUnits||prior.batchPositive))discovered[id]=prior
+  }
   function disputed(id,info,decimals){
     const raw=hints.get(id).toString()
     const indexed=Number.isInteger(decimals)?Number(raw+'e-'+decimals):null
@@ -207,6 +214,7 @@ export async function discoverTokens(chain,owners,tracked,rpc,add,options,detail
   }
   for(const [id,{key,positive,decimals}] of tracked){
     if(!positive&&hints.has(id))disputed(id,{key},decimals)
+    else if(!positive)keepDispute(id)
   }
   for(const [to,info] of candidates){
     if(info.spam&&previousTokens[to]?.visible)info.visible=true
@@ -223,7 +231,7 @@ export async function discoverTokens(chain,owners,tracked,rpc,add,options,detail
       }else if(batchPositive.has(to)){
         discovered[to]={...info,unverified:true,batchPositive:true}
         onWarning?.('批次查到正餘額，單獨核對時回覆 0。請查看待核對的持倉。')
-      }
+      }else keepDispute(to)
     }else if(decimals!==undefined){
       add(to,units.toString(),decimals)
       discovered[to]={...info,decimals}
