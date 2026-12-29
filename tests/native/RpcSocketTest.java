@@ -1,7 +1,9 @@
 package app.luma.wallet;
 
 import java.io.*;
-import java.net.URI;
+import java.net.URL;
+import java.net.URLConnection;
+import java.net.URLStreamHandler;
 import java.util.*;
 import java.util.concurrent.*;
 import okhttp3.*;
@@ -74,7 +76,11 @@ public final class RpcSocketTest {
                     } catch (JSONException e) { throw new AssertionError(e); }
                 }
             };
-            if (mode.equals("reject")||mode.equals("throttle")) {
+            if (mode.equals("timeout")||mode.equals("tls")||mode.equals("dns")) {
+                Throwable cause=mode.equals("tls")?new javax.net.ssl.SSLException("private"):
+                    mode.equals("dns")?new java.net.UnknownHostException("private"):new java.net.SocketTimeoutException("private");
+                listener.onFailure(socket,cause,null);
+            } else if (mode.equals("reject")||mode.equals("throttle")) {
                 boolean throttle=mode.equals("throttle");
                 Response.Builder response=new Response.Builder().protocol(Protocol.HTTP_1_1)
                     .request(request).code(throttle?429:404).message("rejected");
@@ -88,14 +94,18 @@ public final class RpcSocketTest {
         Factory f=new Factory();
         try (EvmSockets client=new EvmSockets(f)) {
             for (String node:List.of(BASE,WSS)) {
-                String a=NodeReader.request(node,node,CHAIN,client);
+                RpcTrace trace=new RpcTrace();
+                String a=NodeReader.request(node,node,CHAIN,client,trace);
+                assert trace.via.equals("WSS") && trace.issue.isEmpty();
                 assert new JSONObject(a).getInt("id")==9;
                 assert f.last.url().toString().equals(BASE);
                 String b=NodeReader.request(node,node,BALANCE,client);
                 assert new JSONObject(b).getString("result").equals("0x2");
                 JSONObject batch=new JSONObject().put("chain","ethereum").put("owner",ADDRESS)
                     .put("contracts",new JSONArray().put("0x"+"a".repeat(40)));
-                String c=NodeReader.evmBalances(node,batch.toString(),Set.of("ethereum:"+ADDRESS),client);
+                RpcTrace batchTrace=new RpcTrace();
+                String c=NodeReader.evmBalances(node,batch.toString(),Set.of("ethereum:"+ADDRESS),client,batchTrace);
+                assert batchTrace.via.equals("WSS") && batchTrace.issue.isEmpty();
                 assert new JSONObject(c).getInt("id")==1;
                 JSONObject message=f.frames.get(f.frames.size()-1);
                 assert message.getInt("id")==3 && message.getString("method").equals("eth_call");
@@ -118,20 +128,40 @@ public final class RpcSocketTest {
             try (EvmSockets client=new EvmSockets(f)) {
                 NodeReader.request(BASE,BASE,CHAIN,client);
                 f.mode=mode;
-                rejects(EvmSockets.Changed.class,()->NodeReader.request(BASE,BASE,BALANCE,client));
-                assert client.read(URI.create(BASE),new JSONObject(CHAIN))==null;
+                RpcTrace sent=new RpcTrace(),probe=new RpcTrace();
+                rejects(EvmSockets.Changed.class,()->NodeReader.request(BASE,BASE,BALANCE,client,sent));
+                String reason=mode.equals("drop")?"CLOSED":mode.equals("unsupported")?"METHOD":"INVALID";
+                assert sent.via.equals("WSS") && sent.issue.equals(reason);
+                NodeReader.request(BASE,BASE,CHAIN,client,probe);
+                assert probe.via.equals("HTTPS") && probe.issue.equals(reason);
                 assert f.opens==1 && f.frames.size()==2 && f.cancels==1;
+            }
+        }
+        for (String mode:List.of("tls","dns","timeout")) {
+            Factory fail=new Factory();
+            fail.mode=mode;
+            try (EvmSockets client=new EvmSockets(fail)) {
+                RpcTrace trace=new RpcTrace();
+                NodeReader.request(BASE,BASE,CHAIN,client,trace);
+                assert trace.via.equals("HTTPS") && trace.issue.equals(mode.toUpperCase(Locale.ROOT));
             }
         }
         Factory f=new Factory();
         try (EvmSockets client=new EvmSockets(f)) {
             f.mode="throttle";
-            try { NodeReader.request(BASE,BASE,CHAIN,client); throw new AssertionError(); }
+            RpcTrace throttled=new RpcTrace();
+            try { NodeReader.request(BASE,BASE,CHAIN,client,throttled); throw new AssertionError(); }
             catch (Markets.HttpError e) { assert e.status==429 && e.retryAfterMs==8000; }
+            assert throttled.via.isEmpty() && throttled.issue.equals("HTTP_429");
             f.mode="reject";
-            assert client.read(URI.create(BASE),new JSONObject(CHAIN))==null;
-            assert client.read(URI.create(BASE),new JSONObject(CHAIN))==null && f.opens==2;
-            rejects(Markets.HttpError.class,()->NodeReader.request(WSS,WSS,CHAIN,client));
+            for (String payload:List.of(CHAIN,BALANCE)) {
+                RpcTrace fallback=new RpcTrace();
+                NodeReader.request(BASE,BASE,payload,client,fallback);
+                assert fallback.via.equals("HTTPS") && fallback.issue.equals("HTTP_404") && f.opens==2;
+            }
+            RpcTrace strict=new RpcTrace();
+            rejects(Markets.HttpError.class,()->NodeReader.request(WSS,WSS,CHAIN,client,strict));
+            assert strict.via.isEmpty() && strict.issue.equals("HTTP_404");
             assert f.frames.isEmpty();
             f.mode="ok";
             NodeReader.request(WSS,WSS,CHAIN,client);
@@ -175,18 +205,31 @@ public final class RpcSocketTest {
         f.mode="ok";
         long now=System.currentTimeMillis();
         SyncRecord.Receipt receipt=new SyncRecord.Receipt(BASE,SIG,123,now+15000);
-        f.mode="quota";
-        assert client.beforeSync(receipt).equals("limited");
+        for (String mode:List.of("quota","reject","drop","stall","stale","wrong")) {
+            f.mode=mode;
+            RpcTrace trace=new RpcTrace();
+            String result=client.beforeSync(receipt,trace);
+            assert result.equals(mode.equals("quota")?"limited":mode.equals("reject")?"":"pending");
+            assert trace.via.equals(mode.equals("reject")?"":"WSS");
+            assert trace.issue.equals(Map.of("quota","LIMITED","reject","HTTP_404","drop","CLOSED",
+                "stall","TIMEOUT","stale","PENDING","wrong","INVALID").get(mode));
+        }
         f.mode="ok";
-        assert client.beforeSync(receipt).equals("finalized");
-        assert client.beforeSync(new SyncRecord.Receipt(BASE,SIG,121,now+15000)).equals("finalized");
+        RpcTrace confirmed=new RpcTrace(),unused=new RpcTrace();
+        assert client.beforeSync(receipt,confirmed).equals("finalized");
+        assert confirmed.via.equals("WSS") && confirmed.issue.isEmpty();
+        assert client.beforeSync(new SyncRecord.Receipt(BASE,SIG,121,now+15000),new RpcTrace()).equals("finalized");
         assert f.last.url().toString().equals(BASE);
-        assert client.beforeSync(new SyncRecord.Receipt(BASE,SIG,129,now+15000)).equals("pending");
-        assert client.beforeSync(new SyncRecord.Receipt(BASE,SIG,123,now)).isEmpty();
+        assert client.beforeSync(new SyncRecord.Receipt(BASE,SIG,129,now+15000),new RpcTrace()).equals("pending");
+        assert client.beforeSync(new SyncRecord.Receipt(BASE,SIG,123,now),unused).isEmpty();
+        assert unused.via.isEmpty() && unused.issue.isEmpty();
         client.close();
         rejects(InterruptedIOException.class,()->client.finalized(SIG));
     }
     public static void main(String[] args) throws Exception {
+        URL.setURLStreamHandlerFactory(protocol->!protocol.equals("https")?null:new URLStreamHandler(){
+            protected URLConnection openConnection(URL url) { return new NodeSpec.Fake(url); }
+        });
         balances();
         failover();
         finality();

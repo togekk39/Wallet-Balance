@@ -201,20 +201,24 @@ final class NodeReader {
     // This adapter only receives validated EVM reads, including the
     // application-built Multicall. A WSS-only grant never authorizes POST.
     interface EvmTransport {
-        String read(URI node,JSONObject request) throws Exception;
+        String read(URI node,JSONObject request,RpcTrace trace) throws Exception;
     }
-    private static String readEvm(URI node,JSONObject request,EvmTransport transport) throws Exception {
+    private static String readEvm(URI node,JSONObject request,EvmTransport transport,RpcTrace trace) throws Exception {
         if (transport!=null) {
-            String result=transport.read(node,request);
+            String result=transport.read(node,request,trace);
             if (result!=null) return result;
         }
         check("https".equalsIgnoreCase(node.getScheme()));
+        trace.via="HTTPS";
         return download(node,request.toString().getBytes(UTF_8),false);
     }
     static String request(String approvedEndpoint, String url, String body) throws Exception {
         return request(approvedEndpoint,url,body,null);
     }
     static String request(String approvedEndpoint, String url, String body,EvmTransport transport) throws Exception {
+        return request(approvedEndpoint,url,body,transport,new RpcTrace());
+    }
+    static String request(String approvedEndpoint,String url,String body,EvmTransport transport,RpcTrace trace) throws Exception {
         URI approved = parse(approvedEndpoint,transport!=null), target = parse(url,transport!=null);
         check(approved.getScheme().equalsIgnoreCase(target.getScheme()));
         check(approved.getRawAuthority().equalsIgnoreCase(target.getRawAuthority()));
@@ -234,17 +238,21 @@ final class NodeReader {
             check(body.length() <= 4096);
             JSONObject message = new JSONObject(body);
             post = rpc(message);
-            if (message.getString("method").startsWith("eth_")) return readEvm(approved,message,transport);
+            if (message.getString("method").startsWith("eth_")) return readEvm(approved,message,transport,trace);
             check("https".equalsIgnoreCase(target.getScheme()));
             verify = "getGenesisHash".equals(message.getString("method"));
             if (verify) checkPublicHost(target);
         }
+        trace.via="HTTPS";
         return download(target,post,verify);
     }
 
     // Exact read-only endpoints only. No arbitrary smart queries, credentials,
     // alternate hosts or addresses outside the approved Osmosis scope.
     static String orders(String url, java.util.Set<String> owners) throws Exception {
+        return orders(url,owners,new RpcTrace());
+    }
+    static String orders(String url,java.util.Set<String> owners,RpcTrace trace) throws Exception {
         String sqs="https://sqs.osmosis.zone/passthrough/active-orders?userOsmoAddress=";
         String lcd="https://osmosis-rest.publicnode.com/cosmwasm/wasm/v1/contract/";
         check(!owners.isEmpty() && url.length()<256);
@@ -254,6 +262,7 @@ final class NodeReader {
         } else {
             check(url.startsWith(lcd) && url.substring(lcd.length()).matches(
                 "osmo1[02-9ac-hj-np-z]{58}/smart/eyJnZXRfbWFrZXJfZmVlIjp7fX0="));
+            trace.via="HTTPS";
         }
         return download(new URI(url),null,false);
     }
@@ -272,6 +281,9 @@ final class NodeReader {
         return evmBalances(node,payload,owners,null);
     }
     static String evmBalances(String node, String payload, java.util.Set<String> owners,EvmTransport transport) throws Exception {
+        return evmBalances(node,payload,owners,transport,new RpcTrace());
+    }
+    static String evmBalances(String node,String payload,java.util.Set<String> owners,EvmTransport transport,RpcTrace trace) throws Exception {
         check(payload.length()<=8192);
         JSONObject batch=new JSONObject(payload);
         String chain=batch.getString("chain"), owner=batch.getString("owner");
@@ -294,7 +306,7 @@ final class NodeReader {
         JSONObject call=new JSONObject().put("to","0xca11bde05977b3631167028862be2a173976ca11").put("data",data.toString());
         JSONObject rpc=new JSONObject().put("id",1).put("jsonrpc","2.0").put("method","eth_call")
             .put("params",new JSONArray().put(call).put("latest"));
-        return readEvm(parse(node,transport!=null),rpc,transport);
+        return readEvm(parse(node,transport!=null),rpc,transport,trace);
     }
 
     // Only Blockscout's balance endpoints. Never forward an RPC path, key,

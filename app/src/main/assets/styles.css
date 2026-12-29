@@ -310,9 +310,17 @@ body{--dock-height:calc(var(--sync-height,0px) + var(--quote-height,0px) + var(-
 .rpcTable{width:100%;border-collapse:collapse;table-layout:fixed;font-size:14px;font-variant-numeric:tabular-nums}
 .rpcTable th,.rpcTable td{text-align:end;padding:14px 2px;overflow-wrap:anywhere;border-bottom:1px solid var(--line)}
 .rpcTable th:first-child{text-align:start;width:32%}
-.rpcTable th small{display:block;font-size:12px;font-weight:400;color:var(--muted);margin-top:3px}
 .rpcTable thead th{font-size:13px;color:var(--muted);font-weight:500}
-.rpcTable td:last-child{color:var(--blue);font-weight:650}
+.rpcTable [data-chain]>*{padding-bottom:6px;border:0}
+.rpcTable [data-chain] td:last-child{color:var(--blue);font-weight:650}
+.rpcTable [data-transport] td{padding-top:0;text-align:start}
+.rpcTransport{display:flex;gap:5px 7px;flex-wrap:wrap;align-items:center;font-size:12px;line-height:1.5;font-variant-numeric:tabular-nums}
+.rpcVia{font-weight:600;padding:2px 8px;border-radius:7px;color:var(--secondary);background:var(--panel)}
+.rpcVia.ws{color:var(--green);background:var(--profit)}
+.rpcTime{margin-inline-start:auto}
+.rpcTransport .rpcReason{flex-basis:100%;text-align:start;color:var(--secondary)}
+.syncLine .rpcTransport:not(:empty){margin-top:6px}
+.syncLine .rpcTransport small{margin-top:0}
 .syncLine .rpcCounts{font-variant-numeric:tabular-nums;color:var(--secondary)}
 .rpcCounts:empty{display:none}
 .syncLine.done{--bar:var(--green)}

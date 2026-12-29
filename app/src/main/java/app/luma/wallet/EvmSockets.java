@@ -12,20 +12,25 @@ final class EvmSockets implements NodeReader.EvmTransport,AutoCloseable {
     static final class Changed extends IOException {}
     private final WebSocket.Factory factory;
     private final Map<URI,RpcSocket> connections=new HashMap<>();
-    private final Set<URI> httpsOnly=new HashSet<>();
+    // Remember the reason until the first actual HTTPS read, which may be
+    // a separate chain-ID probe scheduled after a failed WebSocket call.
+    private final Map<URI,String> httpsOnly=new HashMap<>();
     private volatile boolean closed;
 
     EvmSockets() { this(RpcSocket.CLIENT); }
     EvmSockets(WebSocket.Factory factory) { this.factory=factory; }
 
-    @Override public String read(URI node,JSONObject request) throws Exception {
+    @Override public String read(URI node,JSONObject request,RpcTrace trace) throws Exception {
         boolean strict="wss".equalsIgnoreCase(node.getScheme());
         boolean probe="eth_chainId".equals(request.getString("method"));
         RpcSocket socket;
         boolean fresh;
         synchronized (this) {
             if (closed) throw new InterruptedIOException();
-            if (httpsOnly.contains(node)) return null;
+            if (httpsOnly.containsKey(node)) {
+                trace.issue=httpsOnly.get(node);
+                return null;
+            }
             socket=connections.get(node);
             fresh=socket==null;
             if (fresh) {
@@ -34,8 +39,9 @@ final class EvmSockets implements NodeReader.EvmTransport,AutoCloseable {
                 if (!probe) throw new Changed();
                 try { socket=new RpcSocket(factory,node); }
                 catch (IOException | IllegalArgumentException e) {
+                    trace.issue="ENDPOINT";
                     if (strict) throw new IOException();
-                    httpsOnly.add(node);
+                    httpsOnly.put(node,trace.issue);
                     return null;
                 }
                 connections.put(node,socket);
@@ -46,13 +52,17 @@ final class EvmSockets implements NodeReader.EvmTransport,AutoCloseable {
             if (fresh) socket.awaitOpen(4000);
             if (closed) throw new InterruptedIOException();
             sent=true;
-            JSONObject reply=socket.call(request,15000);
+            JSONObject reply=socket.call(request,15000,trace);
             if (closed) throw new InterruptedIOException();
             JSONObject error=reply.optJSONObject("error");
-            if (!strict && error!=null && error.optInt("code")==-32601) throw new IOException();
+            if (!strict && error!=null && error.optInt("code")==-32601) {
+                trace.issue="METHOD";
+                throw new IOException();
+            }
             return reply.toString();
         } catch (Exception failure) {
             synchronized (this) { connections.remove(node); }
+            if (trace.issue.isEmpty()) trace.issue=socket.issue(failure);
             socket.close();
             if (closed || failure instanceof InterruptedException) throw new InterruptedIOException();
             if (failure instanceof Markets.HttpError) {
@@ -61,7 +71,7 @@ final class EvmSockets implements NodeReader.EvmTransport,AutoCloseable {
                 if (strict || http.status==429 || http.retryAfterMs>0) throw http;
             }
             if (!strict) {
-                synchronized (this) { httpsOnly.add(node); }
+                synchronized (this) { httpsOnly.put(node,trace.issue); }
                 if (!sent) return null;
             }
             if (strict && probe) {

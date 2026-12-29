@@ -34,7 +34,9 @@ class NodeSpec {
   static void check(boolean ok){ if (!ok) throw new AssertionError(); }
   static String body(String method, String params){ return "{\"jsonrpc\":\"2.0\",\"method\":\""+method+"\",\"params\":["+params+"],\"id\":1}"; }
   static void accept(String target, String payload) throws Exception {
-    opened=null; String answer=NodeReader.request(base,target,payload);
+    RpcTrace trace=new RpcTrace();
+    opened=null; String answer=NodeReader.request(base,target,payload,null,trace);
+    check(trace.via.equals("HTTPS") && trace.issue.isEmpty());
     check(opened!=null && opened.closed && answer.equals("{}") && !opened.getInstanceFollowRedirects() && !opened.getUseCaches());
     check(opened.getReadTimeout()>0 && opened.getConnectTimeout()>0 && opened.getRequestProperty("Cookie")==null);
     if(payload.isEmpty()) { check(opened.getRequestMethod().equals("GET") && opened.payload.size()==0); }
@@ -107,7 +109,9 @@ class NodeSpec {
       opened=null;
       try { NodeReader.orders(target,Collections.emptySet()); throw new AssertionError(); }
       catch(Exception expected) { check(opened==null);count++; }
-      check(NodeReader.orders(target,allowed).equals("{}") && opened.closed && opened.getRequestMethod().equals("GET"));
+      RpcTrace trace=new RpcTrace();
+      check(NodeReader.orders(target,allowed,trace).equals("{}") && opened.closed && opened.getRequestMethod().equals("GET"));
+      check(trace.via.equals(target.equals(fee)?"HTTPS":"") && trace.issue.isEmpty());
       check(!opened.getInstanceFollowRedirects() && !opened.getUseCaches() && opened.payload.size()==0);
       count++;
     }

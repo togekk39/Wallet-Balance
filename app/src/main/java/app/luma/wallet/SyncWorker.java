@@ -70,7 +70,10 @@ final class SyncWorker {
         main.postDelayed(timeout,120_000);
     }
     private void reply(int id, boolean ok, String value, int status, long delay) {
-        String script = LocalWeb.response(id,ok,value,status,delay);
+        reply(id,ok,value,status,delay,null);
+    }
+    private void reply(int id,boolean ok,String value,int status,long delay,RpcTrace trace) {
+        String script = LocalWeb.response(id,ok,value,status,delay,trace);
         main.post(() -> {
             if (!closed) runtime.evaluateJavascript(script,null);
         });
@@ -116,13 +119,14 @@ final class SyncWorker {
 
     private void dispatch(int id, String op, String value) {
         if (closed) return;
+        RpcTrace trace=new RpcTrace();
         try {
             String result = "";
             switch (op) {
                 case "solanaFinality":
                     if (paused || !value.isEmpty()) throw new IOException();
                     SyncRecord.Receipt receipt=SyncRecord.recentReceipt(plan,vault.read("profile"),System.currentTimeMillis());
-                    if (receipt!=null && approved.contains(receipt.endpoint)) result=confirmations.beforeSync(receipt);
+                    if (receipt!=null && approved.contains(receipt.endpoint)) result=confirmations.beforeSync(receipt,trace);
                     break;
                 case "plan": result = plan; break;
                 case "read": result = vault.read("profile"); break;
@@ -147,34 +151,34 @@ final class SyncWorker {
                     break;
                 case "evmBalances":
                     if (paused || node.isEmpty()) throw new IOException();
-                    result=NodeReader.evmBalances(node,value,SyncRecord.evmOwners(plan,node),sockets);
+                    result=NodeReader.evmBalances(node,value,SyncRecord.evmOwners(plan,node),sockets,trace);
                     break;
                 case "orders":
                     if (paused || !node.isEmpty()) throw new IOException();
                     if (orderOwners==null) orderOwners=SyncRecord.orderOwners(plan);
-                    result=NodeReader.orders(value,orderOwners);
+                    result=NodeReader.orders(value,orderOwners,trace);
                     break;
                 case "query":
                     if (paused || node.isEmpty()) throw new IOException();
                     JSONObject request = new JSONObject(value);
-                    result = NodeReader.request(node, request.getString("url"), request.optString("body",""),sockets);
+                    result = NodeReader.request(node, request.getString("url"), request.optString("body",""),sockets,trace);
                     break;
                 default: throw new IOException();
             }
-            reply(id,true,result,0,0);
+            reply(id,true,result,0,0,trace);
         } catch (EvmSockets.Changed e) {
-            reply(id,false,"節點連線已變更，正在重新核對網路",-2,0);
+            reply(id,false,"節點連線已變更，正在重新核對網路",-2,0,trace);
         } catch (Markets.HttpError e) {
-            reply(id,false,"節點回應 " + e.getMessage(),e.status,e.retryAfterMs);
+            reply(id,false,"節點回應 " + e.getMessage(),e.status,e.retryAfterMs,trace);
         } catch (java.io.InterruptedIOException | java.io.EOFException | java.net.ProtocolException |
                  java.net.SocketException | java.net.UnknownHostException e) {
-            reply(id,false,"節點連線中斷或逾時",-1,0);
+            reply(id,false,"節點連線中斷或逾時",-1,0,trace);
         } catch (Exception e) {
             reply(id,false,"evmBalances".equals(op) ? "節點批次餘額查詢未完成" :
                 "evmTokens".equals(op) ? "Blockscout 代幣查詢未完成，請稍後重試" :
                 "orders".equals(op) ? "Osmosis 掛單查詢未完成，請稍後重試" :
                 "query".equals(op) ? "節點無法連線或拒絕此查詢，請檢查節點網址與權限" :
-                "無法存取加密資料，請檢查裝置金鑰或可用空間",0,0);
+                "無法存取加密資料，請檢查裝置金鑰或可用空間",0,0,trace);
         }
     }
 }

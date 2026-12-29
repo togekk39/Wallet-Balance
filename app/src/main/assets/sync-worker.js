@@ -70,7 +70,7 @@ async function start(){
       sol.phase='done'
     }
   }
-  const finality=()=>call('solanaFinality','')
+  const finality=trace=>call('solanaFinality','',trace)
   await runSync({config,jobs,startedAt,call,current:()=>state,save,signal,report:()=>publish(false),timing:{pause,finality}})
   publish(true)
 }

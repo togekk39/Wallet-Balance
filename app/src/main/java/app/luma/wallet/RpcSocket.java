@@ -19,6 +19,8 @@ final class RpcSocket extends WebSocketListener implements AutoCloseable {
     private final WebSocket socket;
     private volatile boolean ended;
     private volatile Markets.HttpError rejection;
+    private volatile boolean opened;
+    private volatile String problem;
     private int serial;
 
     RpcSocket(WebSocket.Factory factory, URI endpoint) throws IOException {
@@ -43,15 +45,16 @@ final class RpcSocket extends WebSocketListener implements AutoCloseable {
         if (rejection!=null) throw rejection;
         if (ended) throw new EOFException();
     }
-    JSONObject call(JSONObject message,long timeout) throws Exception {
+    JSONObject call(JSONObject message,long timeout,RpcTrace trace) throws Exception {
         int id=++serial;
         Object original=message.get("id");
         String frame=new JSONObject(message.toString()).put("id",id).toString();
         if (ended || !socket.send(frame)) throw new EOFException();
+        trace.via="WSS";
         JSONObject reply=receive(timeout);
         Object returned=reply.opt("id");
         if (!(returned instanceof Integer || returned instanceof Long) || reply.getLong("id")!=id ||
-            reply.has("result")==reply.has("error") || reply.has("method")) throw new IOException();
+            reply.has("result")==reply.has("error") || reply.has("method")) throw new ProtocolException();
         return reply.put("id",original);
     }
     JSONObject receive(long timeout) throws Exception {
@@ -60,21 +63,30 @@ final class RpcSocket extends WebSocketListener implements AutoCloseable {
         if (text.isEmpty()) throw new EOFException();
         JSONTokener tokens=new JSONTokener(text);
         JSONObject reply=new JSONObject(tokens);
-        if (tokens.nextClean()!=0 || !"2.0".equals(reply.opt("jsonrpc"))) throw new IOException();
+        if (tokens.nextClean()!=0 || !"2.0".equals(reply.opt("jsonrpc"))) throw new ProtocolException();
         return reply;
     }
-    @Override public void onOpen(WebSocket ws,Response response) { ready.countDown(); }
+    String issue(Exception failure) {
+        if (failure instanceof JSONException || failure instanceof ProtocolException) return "INVALID";
+        if (failure instanceof EOFException && problem!=null) return problem;
+        return RpcTrace.failure(failure,opened);
+    }
+    @Override public void onOpen(WebSocket ws,Response response) { opened=true; ready.countDown(); }
     @Override public void onMessage(WebSocket ws,String text) {
         // Even a full 128-token Multicall response is below 64 KiB.
-        if (ended || text.isEmpty() || text.length()>262144 || !replies.offer(text)) end();
+        if (!ended && (text.isEmpty() || text.length()>262144 || !replies.offer(text))) {
+            problem="INVALID";
+            end();
+        }
     }
-    @Override public void onMessage(WebSocket ws,ByteString bytes) { end(); }
+    @Override public void onMessage(WebSocket ws,ByteString bytes) { problem="INVALID"; end(); }
     @Override public void onClosing(WebSocket ws,int code,String reason) { end(); }
     @Override public void onClosed(WebSocket ws,int code,String reason) { end(); }
     @Override public void onFailure(WebSocket ws,Throwable error,Response response) {
         if (response!=null && response.code()!=101)
             rejection=new Markets.HttpError(response.code(),
                 NodeReader.retryAfterMs(response.header("Retry-After"),System.currentTimeMillis()));
+        else problem=RpcTrace.failure(error,opened);
         end();
     }
     private void end() {

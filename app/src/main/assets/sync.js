@@ -341,6 +341,10 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
   return true
 }
 
+const socketIssues=new Set(['CONNECT','CLOSED','TIMEOUT','TLS','DNS','METHOD','ENDPOINT',
+  'INVALID','LIMITED','REJECTED','PENDING'])
+const tracedCount=u=>(u?.HTTPS||0)+(u?.WSS||0)
+
 // Jobs retain already-saved balances and token accounts for "retry unfinished"
 // in this sheet. Durable trade checkpoints survive process death separately.
 export async function runSync({config,jobs,call,current,save,signal,report=()=>{},timing={},startedAt}){
@@ -359,9 +363,33 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
   })
   function count(job,retry){
     const at=now(),day=localDay(at),old=job.usage
-    job.usage={startedAt,at,day,requests:old.requests+1,retries:old.retries+Number(retry),
+    job.usage={...old,startedAt,at,day,requests:old.requests+1,retries:old.retries+Number(retry),
       today:(old.day===day?old.today:0)+1}
     dirty.set(job.chain,job.usage)
+  }
+  function recordTransport(job,{via,issue}){
+    // Neither an HTTPS URL nor a failed upgrade tells us what carried
+    // this read. Record only native dispatches, including failed replies.
+    const known=via==='HTTPS'||via==='WSS'
+    const reason=typeof issue==='string'&&(socketIssues.has(issue)||/^HTTP_[1-5]\d\d$/.test(issue))?issue:''
+    if(!known&&!reason)return
+    const usage={...job.usage}
+    if(known)usage[via]=(usage[via]||0)+1
+    if(reason)usage.socketIssue=reason
+    else if(via==='WSS')delete usage.socketIssue
+    // A strictly WSS node may fail and never fall back. Solana normally
+    // reads snapshots over HTTPS even after a successful subscription.
+    if(via==='HTTPS'&&usage.socketIssue){
+      usage.fallback=usage.socketIssue
+      delete usage.socketIssue
+    }
+    job.usage=usage
+    if(usage.requests)dirty.set(job.chain,usage)
+  }
+  async function rpcCall(job,op,payload){
+    const trace={}
+    try{return await call(op,payload,trace)}
+    finally{recordTransport(job,trace)}
   }
   const groups=new Map(),paces=new Map()
   function paceFor(origin){
@@ -375,7 +403,8 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
     // the profile, or vice versa. Resume the larger count, never add both.
     const live=startedAt&&job.usage?.startedAt===startedAt?job.usage:null
     const prior=startedAt&&saved?.startedAt===startedAt?saved:null
-    job.usage=live&&live.requests>(prior?.requests||0)?live:
+    job.usage=live&&(live.requests>(prior?.requests||0)||
+      live.requests===prior?.requests&&tracedCount(live)>tracedCount(prior))?live:
       prior||{startedAt,day:saved?.day,today:saved?.today||0,requests:0,retries:0}
     if(job.usage===live)dirty.set(job.chain,live)
     const origin=new URL(job.endpoint).origin
@@ -420,7 +449,7 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
         // Shared by native balance, ERC-20 and Multicall reads. The transport
         // can change between any two of them, even during an optional scan.
         const evm=chain==='ethereum'||chain==='arbitrum'?{id:chain==='ethereum'?1n:42161n}:null
-        const query=(url,body)=>call('query',JSON.stringify({url,body:body?JSON.stringify(body):''}))
+        const query=(url,body)=>rpcCall(job,'query',JSON.stringify({url,body:body?JSON.stringify(body):''}))
         const callbacks={
           endpoint,signal,pace:paceFor(origin),backups,paceFor,cooldown,remember,...timing,
           evm,send:sendNode(query),
@@ -456,8 +485,9 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
               checkRunning(signal)
               server.pace.next=now()+gap
               // Osmosis fee reads use an LCD. SQS and Blockscout are indexes.
-              if(host===feeHost)count(job,retry)
-              return JSON.parse(await call('orders',target))
+              if(host!==feeHost)return JSON.parse(await call('orders',target))
+              count(job,retry)
+              return JSON.parse(await rpcCall(job,'orders',target))
             })
           }))
           return sources.get(host)(url)
@@ -472,14 +502,15 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
         // that refuses large calls. It may still support individual balanceOf.
         const batchRequest=job.discoverTokens&&nodeRequests({...callbacks,
           send:sendNode((url,body)=>body.method==='eth_chainId'?query(url,body):
-            call('evmBalances',JSON.stringify(body.params[0])))
+            rpcCall(job,'evmBalances',JSON.stringify(body.params[0])))
         })
         const evmBatch=batchRequest?(payload,retry)=>batchRequest(endpoint,
           {id:1,method:'eth_call',params:[payload]},undefined,{optional:true,retry}):undefined
         const finality=async()=>{
           if(!timing.finality||cooldown(origin)?.until>now())return false
+          const trace={}
           try{
-            const result=await timing.finality()
+            const result=await timing.finality(trace)
             if(result==='finalized'||result==='pending'||result==='limited')count(job,false)
             if(result==='limited')await remember({status:429,until:now()+2000},origin)
             return result==='finalized'
@@ -487,7 +518,7 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
             if(e.status===429||e.retryAfterMs>0)
               await remember({status:e.status,until:now()+(e.retryAfterMs||2000)},origin)
             return false
-          }
+          }finally{recordTransport(job,trace)}
         }
         const complete=await updateChain(config,job,request,current,commit,signal,report,timing,orderRequest,evmPage,evmBatch,{evm,finality})
         job.phase=complete?'done':'partial'

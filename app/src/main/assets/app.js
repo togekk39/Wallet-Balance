@@ -2367,8 +2367,8 @@ function wallet(){
     actionRow('chains','layers',uiText('區塊鏈詳情'),uiText('原生幣、質押獎勵、治理投票與新聞'))+
     title(uiText('同步與行情'))+launchSwitches()+
     actionRow('report','history',uiText('最近同步紀錄'),uiText('查看各鏈進度與節點事件'))+
-    actionRow('rpcUsage','layers',usageTitle(),walletText('各鏈的本次請求、重試和每日累計','各链的本次请求、重试和每日累计',
-      'Requests, retries and daily totals by chain'))+
+    actionRow('rpcUsage','layers',usageTitle(),walletText('各鏈的連線方式、請求、重試和每日累計','各链的连接方式、请求、重试和每日累计',
+      'Connection, requests, retries and daily totals by chain'))+
     actionRow('refresh','sliders',uiText('更新設定'),state.rows.length+uiText(' 筆本機交易 · 管理同步提示'))+
     actionRow('prices','market',uiText('公開行情'),state.online?uiText('已開啟 · 可查詢歷史走勢'):uiText('已關閉 · 僅使用本機價格'))+
     actionRow('newsSettings','list',uiText('新聞與治理公告'),notices.chain?uiText('已開啟 · 瀏覽時更新'):uiText('已關閉'))+
@@ -2874,15 +2874,53 @@ function usageSummary(usage){
   return 'RPC · '+requestsLabel()+' '+usageNumber(usage.requests)+' · '+retriesLabel()+' '+usageNumber(usage.retries)+
     ' · '+todayLabel()+' '+usageNumber(dailyRequests(usage))
 }
+function socketReason(code){
+  if(typeof code==='string'&&/^HTTP_[1-5]\d\d$/.test(code)){
+    const status=code.slice(5)
+    return (status==='429'?walletText('節點限流','节点限流','Rate limited'):
+      walletText('節點未接受 WebSocket 連線','节点未接受 WebSocket 连接','WebSocket upgrade declined'))+' (HTTP '+status+')'
+  }
+  switch(code){
+    case 'CONNECT':return walletText('無法連上節點','无法连上节点','Could not connect to the node')
+    case 'CLOSED':return walletText('WebSocket 連線中斷','WebSocket 连接中断','WebSocket disconnected')
+    case 'TIMEOUT':return walletText('WebSocket 逾時','WebSocket 超时','WebSocket timed out')
+    case 'TLS':return walletText('TLS 連線失敗','TLS 连接失败','TLS connection failed')
+    case 'DNS':return walletText('無法解析節點網域','无法解析节点域名','DNS lookup failed')
+    case 'METHOD':return walletText('節點不支援此 WebSocket 方法','节点不支持此 WebSocket 方法','RPC method unavailable over WebSocket')
+    case 'ENDPOINT':return walletText('節點網址無法用於 WebSocket','节点网址无法用于 WebSocket','Endpoint incompatible with WebSocket')
+    case 'INVALID':return walletText('WebSocket 回覆格式或編號不符','WebSocket 回复格式或编号不符','Invalid WebSocket response or ID')
+    case 'LIMITED':return walletText('節點限制訂閱頻率','节点限制订阅频率','Subscription rate limited')
+    case 'REJECTED':return walletText('節點拒絕訂閱','节点拒绝订阅','Subscription rejected')
+    case 'PENDING':return walletText('未收到有效的最終確認','未收到有效的最终确认','No matching final confirmation')
+    default:return walletText('WebSocket 無法使用','WebSocket 无法使用','WebSocket unavailable')
+  }
+}
+function transportSummary(usage,stamp=''){
+  const ws=usage?.WSS,https=usage?.HTTPS
+  const badge=(name,count,kind)=>Number.isSafeInteger(count)&&count>0?
+    '<span class="rpcVia '+kind+'">'+name+(ws&&https?' × '+usageNumber(count):'')+'</span>':''
+  let modes=badge('WebSocket',ws,'ws')+badge('HTTPS',https,'https')
+  const fallback=usage?.fallback,issue=fallback||usage?.socketIssue
+  if(!modes&&!issue){
+    if(!usage?.requests&&!stamp)return ''
+    modes='<small>'+walletText('未記錄連線方式','未记录连接方式','Connection not recorded')+'</small>'
+  }
+  const reason=issue?socketReason(issue):''
+  const detail=fallback?walletText('已退回 HTTPS','已退回 HTTPS','Fell back to HTTPS')+' · '+reason:
+    reason&&!reason.includes('WebSocket')?'WebSocket · '+reason:reason
+  return modes+stamp+(detail?'<small class="rpcReason">'+esc(detail)+'</small>':'')
+}
 function usageRows(){
   const data={...state.rpcUsage}
   for(const job of activeSync?.jobs||[])if(job.usage)data[job.chain]=job.usage
   const nodes=endpoints(cfg)
   return Object.keys(names).filter(k=>nodes[k]||data[k]).map(k=>{
     const u=data[k]
-    const stamp=u?.at?'<small>'+esc(dt(u.at))+'</small>':''
-    return '<tr data-chain="'+k+'"><th scope="row">'+names[k]+stamp+'</th><td>'+usageNumber(u?.requests)+
-      '</td><td>'+usageNumber(u?.retries)+'</td><td>'+usageNumber(dailyRequests(u))+'</td></tr>'
+    const stamp=u?.at?'<small class="rpcTime">'+esc(dt(u.at))+'</small>':''
+    const transport=transportSummary(u,stamp)||'<small>'+uiText('尚無同步紀錄')+'</small>'
+    return '<tr data-chain="'+k+'"><th scope="row" id="usage-'+k+'">'+names[k]+'</th><td>'+usageNumber(u?.requests)+
+      '</td><td>'+usageNumber(u?.retries)+'</td><td>'+usageNumber(dailyRequests(u))+'</td></tr>'+
+      '<tr data-transport="'+k+'"><td colspan="4" headers="usage-'+k+'"><div class="rpcTransport">'+transport+'</div></td></tr>'
   }).join('')||'<tr><td colspan="4">'+uiText('尚無同步紀錄')+'</td></tr>'
 }
 function usageSheet(){
@@ -3051,6 +3089,7 @@ function syncLine(job){
     <progress class="chainMeter" aria-label="${names[chain]} ${uiText('同步進度')}" max="${max}" ${value==null?'':'value="'+value+'"'}></progress>
     <small class="jobDetail">${esc(jobDetail(job))}</small>${node||changed}${pages}${source}${unavailable}${syncEvents(job)}
     <small class="rpcCounts">${usageSummary(job.usage)}</small>
+    <div class="rpcTransport">${transportSummary(job.usage)}</div>
     ${job.scanMode?'<small>'+(job.scanMode==='full'?walletText('完整掃描','完整扫描','Full scan'):walletText('僅更新持倉','仅更新持仓','Holdings only'))+'</small>':''}
     ${job.catalogSummary?'<small>'+esc(uiText(job.catalogSummary))+'</small>':''}
     ${job.alternateIndex?'<small>'+walletText('已改用 Blockscout 完整清單','已改用 Blockscout 完整清单','Recovered via the full Blockscout list')+'</small>':''}
@@ -3070,6 +3109,7 @@ function updateMeter(row,job){
   else bar.value=value
   row.querySelector('.jobDetail').textContent=jobDetail(job)
   row.querySelector('.rpcCounts').textContent=usageSummary(job.usage)
+  row.querySelector('.rpcTransport').innerHTML=transportSummary(job.usage)
 }
 
 function clearDock(){

@@ -148,8 +148,8 @@ async function run(){
    window.Luma={
      post:async(id,op,v)=>{
        const data=await window.workerCall(op,v)
-       if(data.status)window.receive(id,false,btoa('HTTP '+data.status),data.status,data.retryAfterMs)
-       else window.receive(id,true,btoa(unescape(encodeURIComponent(data))))
+       if(data.status)window.receive(id,false,btoa('HTTP '+data.status),data.status,data.retryAfterMs,data.transport)
+       else window.receive(id,true,btoa(unescape(encodeURIComponent(data.reply??data))),0,0,data.transport)
      },
      paused:()=>false,
      failed:reason=>window.workerEvent(null,0,false,true,reason),
@@ -4105,14 +4105,24 @@ solana:
    store.profile=JSON.stringify({raw,rows:[],dates:{},holdings:{},costs:{},receipts:{},sync:{},approvals:{},online:false})
    store.prices='{}'
    let limited=true,amount='0'
+   let arbMode='reject'
    const heads=[]
    batch=(url,body)=>{
-     const {method,params}=JSON.parse(body)
-     const reply=result=>JSON.stringify({result})
+     const {id,method,params}=JSON.parse(body)
+     let transport={via:method.startsWith('eth_')?'WSS':'HTTPS'}
+     if(url.includes('arbitrum')){
+       if(arbMode==='reject')transport={via:'HTTPS',issue:'HTTP_403'}
+       if(arbMode==='fallback')transport={via:'HTTPS',issue:'CLOSED'}
+       if(arbMode==='drop'&&method==='eth_getBalance'){
+         arbMode='fallback'
+         return {status:-2,transport:{via:'WSS',issue:'CLOSED'}}
+       }
+     }
+     const reply=result=>({reply:JSON.stringify({id,result}),transport})
      if(method==='eth_chainId')return reply(url.includes('arbitrum')?'0xa4b1':'0x1')
      if(method==='eth_getBalance')return reply('0x0')
      if(method==='getBalance'){
-       if(limited){limited=false;return {status:429}}
+       if(limited){limited=false;return {status:429,transport}}
        return reply({value:1000000000})
      }
      if(method==='getTokenAccountsByOwner'){
@@ -4129,23 +4139,38 @@ solana:
    await p.check('#remember');await click('ok')
    await p.locator('#syncLines .waiting .rpcCounts').waitFor()
    assert.match(await p.innerText('#syncLines .waiting .rpcCounts'),/本次請求 1 · 重試 0/)
+   assert.equal(await p.innerText('#syncLines .waiting .rpcTransport'),'HTTPS')
    await p.waitForSelector('#modal',{state:'hidden',timeout:12000})
    assert.deepEqual(heads,[owner,account])
    const usage=JSON.parse(store.profile).rpcUsage
    assert.equal(usage.solana.requests,8)
    assert.equal(usage.solana.retries,1)
+   assert.equal(usage.solana.HTTPS,8)
+   assert.equal(usage.ethereum.WSS,2)
+   assert.equal(usage.arbitrum.fallback,'HTTP_403')
    for(const secret of [account,owner,mint,evm,'private']){
      assert(!JSON.stringify(usage).includes(secret))
      assert(!last.plan.includes(secret))
    }
    await load();await click('wallet');await click('report')
    assert.match(await p.innerText('.syncLine[data-chain=solana] .rpcCounts'),/本次請求 8 · 重試 1 · 今日累計 8/)
+   assert.match(await p.innerText('.syncLine[data-chain=arbitrum] .rpcTransport'),/已退回 HTTPS.*HTTP 403/)
+   assert.equal(await p.innerText('.syncLine[data-chain=ethereum] .rpcTransport'),'WebSocket')
+   arbMode='drop'
    await click('close');await click('home');await syncRemembered()
    assert.deepEqual(heads,[owner,account,owner])
    await load();await click('wallet');await click('rpcUsage')
    const counts=chain=>p.locator('#rpcTotals [data-chain='+chain+'] td').allTextContents()
+   const route=chain=>p.innerText('#rpcTotals [data-transport='+chain+']')
    assert.deepEqual(await counts('solana'),['4','0','12'])
-   for(const k of ['ethereum','arbitrum'])assert.deepEqual(await counts(k),['2','0','4'])
+   assert.deepEqual(await counts('ethereum'),['2','0','4'])
+   assert.deepEqual(await counts('arbitrum'),['4','1','6'])
+   assert.match(await route('ethereum'),/WebSocket/)
+   assert.doesNotMatch(await route('ethereum'),/HTTPS/)
+   assert.match(await route('solana'),/HTTPS/)
+   assert.doesNotMatch(await route('solana'),/WebSocket|退回/)
+   assert.match(await route('arbitrum'),/WebSocket × 2\s+HTTPS × 2[\s\S]*已退回 HTTPS.*連線中斷/)
+   assert.doesNotMatch(await route('arbitrum'),/403/)
    await screen('rpc-usage')
    await p.setViewportSize({width:320,height:710})
    assert(await p.locator('.rpcTable').evaluate(el=>el.scrollWidth<=el.parentElement.clientWidth))
@@ -4153,14 +4178,19 @@ solana:
    await p.setViewportSize({width:400,height:860})
    await click('close');await click('home')
    amount='1200000'
+   arbMode='recovered'
    await syncRemembered()
    assert.deepEqual(heads.slice(-2),[owner,account])
    assert.equal(JSON.parse(store.profile).holdings.solana[mint],1.2)
    const stale=JSON.parse(store.profile)
    stale.rpcUsage.solana.day=20000101
+   delete stale.rpcUsage.solana.HTTPS
+   assert.equal(stale.rpcUsage.arbitrum.fallback,undefined)
    store.profile=JSON.stringify(stale)
    await load();await click('wallet');await click('rpcUsage')
    assert.deepEqual(await counts('solana'),['5','0','0'])
+   assert.match(await route('solana'),/未記錄連線方式/)
+   assert.doesNotMatch(await route('arbitrum'),/退回/)
    await click('close')
    console.log('PASS: per-chain RPC usage, quota retry, local day reset, empty Solana account, restart and renewed balance')
  }

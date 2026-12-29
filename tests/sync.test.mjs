@@ -50,7 +50,7 @@ function harness(cfg,respond,initial={},index=()=>({items:[],next_page_params:nu
       profile={...profile,...structuredClone(patch)}
       writing=false
     },
-    async call(op,value){
+    async call(op,value,trace){
       if(op==='node'){
         if(value&&gate)violations.push('node changed without close')
         gate=value
@@ -58,6 +58,7 @@ function harness(cfg,respond,initial={},index=()=>({items:[],next_page_params:nu
       }
       if(op==='evmBalances'){
         const {chain,contracts}=JSON.parse(value)
+        if(trace)trace.via='WSS'
         if(!gate||gate!==cfg[chain].endpoint)violations.push('incorrect batch endpoint')
         return JSON.stringify(batchReply(contracts))
       }
@@ -67,6 +68,7 @@ function harness(cfg,respond,initial={},index=()=>({items:[],next_page_params:nu
       }
       if(op==='orders'){
         if(gate)violations.push('order request used the wallet node')
+        if(trace)trace.via='HTTPS'
         const event={url:value,method:'orders',at:clock}
         events.push(event)
         await tick()
@@ -75,6 +77,7 @@ function harness(cfg,respond,initial={},index=()=>({items:[],next_page_params:nu
       if(op!=='query')throw Error('Invalid bridge operation')
       const {url,body}=JSON.parse(value)
       const rpc=body?JSON.parse(body):{}
+      if(trace)trace.via=rpc.method?.startsWith('eth_')?'WSS':'HTTPS'
       const event={url,body,...rpc,at:clock}
       if(events.length>1200)throw Error('unexpected request loop')
       events.push(event)
@@ -578,6 +581,9 @@ test('seven chains share the native gate without losing writes and retry both GE
     const count=h.events.filter(e=>e.method!=='orders'&&e.url.startsWith(job.endpoint)).length
     const batches=job.discoverTokens?Math.ceil([...marketContracts(job.chain)].length/128):0
     assert.equal(state.rpcUsage[job.chain].requests,count+batches)
+    const usage=state.rpcUsage[job.chain]
+    assert.equal(usage[job.discoverTokens?'WSS':'HTTPS'],usage.requests)
+    assert(!usage.fallback&&!usage.socketIssue)
     assert.equal(state.rpcUsage[job.chain].retries,['solana','ethereum','osmosis'].includes(job.chain)?1:0)
   }
   assert.deepEqual(h.waits.map(w=>w.chain).sort(),['ethereum','osmosis','solana'])
@@ -1777,6 +1783,7 @@ test('SQS 429 retries only the auxiliary request, failed snapshots preserve bala
   assert.equal(attempts,2)
   assert.equal(h.events.length,6)
   assert.equal(result.rpcUsage.osmosis.requests,4)
+  assert.equal(result.rpcUsage.osmosis.HTTPS,4)
   assert.equal(result.rpcUsage.osmosis.retries,0)
   assert.equal(h.jobs[0].phase,'failed')
   assert.deepEqual(result.nativeDetails,previous.nativeDetails)
@@ -1815,6 +1822,14 @@ test('socket disconnect revalidates chain identity before sending the address ag
       return {id:e.id,...success(e)}
     })
     h.jobs[0].discoverTokens=false
+    const original=h.options.call
+    h.options.call=(op,payload,trace)=>{
+      if(op==='query'){
+        if(h.events.length<2)Object.assign(trace,{via:'WSS',issue:h.events.length===1?'CLOSED':''})
+        else Object.assign(trace,{via:'HTTPS',issue:'CLOSED'})
+      }
+      return original(op,payload)
+    }
     const state=await h.run()
     assert.equal(h.jobs[0].phase,'done')
     assert.deepEqual(h.events.map(e=>e.method),['eth_chainId','eth_getBalance','eth_chainId','eth_getBalance'])
@@ -1822,6 +1837,9 @@ test('socket disconnect revalidates chain identity before sending the address ag
     assert.deepEqual(h.events[1].params,h.events[3].params)
     assert.equal(state.rpcUsage[chain].requests,4)
     assert.equal(state.rpcUsage[chain].retries,1)
+    assert.equal(state.rpcUsage[chain].WSS,2)
+    assert.equal(state.rpcUsage[chain].HTTPS,2)
+    assert.equal(state.rpcUsage[chain].fallback,'CLOSED')
     assert(h.events.every((e,i)=>!i||e.at>=h.events[i-1].at+100))
   }
 })
@@ -1852,6 +1870,74 @@ test('Multicall reconnects through the ordinary chain ID read, and invalid proof
   }
 })
 
+test('only native transport metadata can report an HTTPS fallback, never an endpoint or provider message',async()=>{
+  const h=harness({ethereum},e=>({...success(e),via:'WSS',issue:'from server'}))
+  h.jobs[0].discoverTokens=false
+  const original=h.options.call
+  h.options.call=(op,payload,trace)=>{
+    if(trace)Object.assign(trace,{via:'HTTPS',issue:'HTTP_403'})
+    return original(op,payload)
+  }
+  const state=await h.run()
+  const usage=state.rpcUsage.ethereum
+  assert.equal(usage.HTTPS,2)
+  assert(!usage.WSS&&!usage.socketIssue)
+  assert.equal(usage.fallback,'HTTP_403')
+  const next=harness({ethereum},success,state)
+  next.jobs[0].discoverTokens=false
+  const resumed=(await next.run()).rpcUsage.ethereum
+  assert.equal(resumed.today,4)
+  assert.equal(resumed.WSS,2)
+  assert(!resumed.fallback&&!resumed.HTTPS)
+  const bad=harness({ethereum:{...ethereum,endpoint:'wss://eth.test/?key=secret'}},success)
+  const call=bad.options.call
+  bad.options.call=(op,payload,trace)=>{
+    if(op==='query'){
+      trace.issue='HTTP_403 https://private/'
+      trace.via='__proto__'
+      throw failure(403)
+    }
+    return call(op,payload)
+  }
+  const failed=(await bad.run()).rpcUsage.ethereum
+  assert.equal(failed.requests,1)
+  assert.doesNotMatch(JSON.stringify(failed),/secret|private|proto|HTTP|WSS|issue/i)
+})
+
+test('a refused WSS-only connection or a retried upgrade is not an HTTPS fallback',async()=>{
+  for(const strict of [true,false]){
+    const h=harness({ethereum:{...ethereum,endpoint:strict?'wss://eth.test/':ethereum.endpoint}},success)
+    h.jobs[0].discoverTokens=false
+    const call=h.options.call
+    let first=true
+    h.options.call=(op,payload,trace)=>{
+      if(op==='query'&&first){
+        first=false
+        trace.issue=strict?'HTTP_403':'HTTP_429'
+        throw failure(strict?403:429)
+      }
+      return call(op,payload,trace)
+    }
+    const usage=(await h.run()).rpcUsage.ethereum
+    assert(!usage.fallback&&!usage.HTTPS)
+    assert.equal(usage.socketIssue,strict?'HTTP_403':undefined)
+    assert.equal(usage.WSS,strict?undefined:2)
+  }
+})
+
+test('resuming a sync keeps the most complete transport counts and a pending Solana fallback',async()=>{
+  const prior={startedAt:789,day:19700101,today:1,requests:1,retries:0}
+  const h=harness({solana},success,{rpcUsage:{solana:prior}})
+  h.options.startedAt=prior.startedAt
+  h.jobs[0].usage={...prior,WSS:1,socketIssue:'TIMEOUT'}
+  const usage=(await h.run()).rpcUsage.solana
+  assert.equal(usage.requests,2)
+  assert.equal(usage.WSS,1)
+  assert.equal(usage.HTTPS,1)
+  assert.equal(usage.fallback,'TIMEOUT')
+  assert(!usage.socketIssue)
+})
+
 test('Solana signature events can shorten the grace period only with a history grant and a matching block',async()=>{
   for(const result of ['finalized','pending','unavailable','limited','refused','balanceOnly','noSlot']){
     const h=harness({solana,include_spl:true},e=>e.method==='getSignaturesForAddress'?{result:[]}:
@@ -1859,8 +1945,10 @@ test('Solana signature events can shorten the grace period only with a history g
     const job=h.jobs[0],now=h.options.timing.now()
     Object.assign(job,{tradeAt:now,tx:result!=='balanceOnly',minContextSlot:result==='noSlot'?undefined:120})
     let calls=0
-    h.options.timing.finality=async()=>{
+    h.options.timing.finality=async trace=>{
       calls++
+      if(['finalized','pending','limited'].includes(result))trace.via='WSS'
+      trace.issue=({pending:'PENDING',limited:'LIMITED',refused:'HTTP_429'})[result]
       if(result==='refused')throw failure(429,20000)
       return result
     }
@@ -1871,5 +1959,8 @@ test('Solana signature events can shorten the grace period only with a history g
     assert.equal(h.events[0].params[1].commitment,'finalized')
     if(job.minContextSlot)assert.equal(h.events[0].params[1].minContextSlot,120)
     assert.equal(state.rpcUsage.solana.requests,h.events.length+(['finalized','pending','limited'].includes(result)?1:0))
+    assert.equal(state.rpcUsage.solana.HTTPS,h.events.length)
+    assert.equal(state.rpcUsage.solana.WSS,['finalized','pending','limited'].includes(result)?1:undefined)
+    assert.equal(state.rpcUsage.solana.fallback,({pending:'PENDING',limited:'LIMITED',refused:'HTTP_429'})[result])
   }
 })
