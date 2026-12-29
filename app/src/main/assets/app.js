@@ -3106,7 +3106,7 @@ function paintDock(jobs,all,count,paused){
 // Keep one fresh request per chain and recheck the profile when it can run.
 const tradeSyncs=new Map()
 const pendingFills=new Map()
-function onTradeConfirmed(chain,account,slot,finalized,signature){
+function onTradeConfirmed(chain,account,slot,finalized,signature,contextSlot){
   if(!personal()||!owners(cfg,chain).includes(account)){
     if(chain==='solana')return walletText('簽署地址尚未追蹤。請在「錢包」加入此公開地址，再同步 SPL 交易紀錄。',
       '签名地址尚未跟踪。请在“钱包”加入此公开地址，再同步 SPL 交易记录。',
@@ -3117,7 +3117,10 @@ function onTradeConfirmed(chain,account,slot,finalized,signature){
   if(chain==='solana'){
     if(!finalized)trade.tradeAt=Date.now()
     if(typeof slot==='string'&&/^\d+$/.test(slot))slot=Number(slot)
-    if(Number.isSafeInteger(slot)&&slot>(trade.minContextSlot||0))trade.minContextSlot=slot
+    // A notification is a lower bound for fresh balances, never the
+    // execution slot stored with the signature in the history queue.
+    for(const floor of [slot,contextSlot])
+      if(Number.isSafeInteger(floor)&&floor>(trade.minContextSlot||0))trade.minContextSlot=floor
     if(cfg.include_spl&&solSignature(signature)){
       pendingFills.set(account+':'+signature,{account,signature,slot})
     }

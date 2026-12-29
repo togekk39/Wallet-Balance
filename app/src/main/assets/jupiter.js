@@ -11,10 +11,13 @@ const same=(a,b)=>a.length===b.length&&a.every((b1,i)=>b1===b[i])
 const uuid=s=>typeof s==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(s)
 const expired=till=>check(Date.now()<till,t('委託已過期，請重新預覽。','Order expired. Preview again.'))
 const safeId=value=>typeof value==='string'&&value.length>0&&value.length<128
-async function rpc(api,method,params){
+async function rpcResult(api,method,params){
   const res=await api('solana','/',{jsonrpc:'2.0',id:1,method,params})
   check(!res.error&&res.result&&res.id===1,t('Solana 節點未能核對資料。','Solana RPC check failed.'))
-  return res.result.value
+  return res.result
+}
+async function rpc(api,method,params){
+  return (await rpcResult(api,method,params)).value
 }
 export async function searchTokens(api,query){
   check(/^[A-Za-z0-9 ._-]{1,48}$/.test(query))
@@ -90,11 +93,16 @@ function verifyQuote(r,x,owner){
 }
 export async function solStatus(api,id){
   check(typeof id==='string'&&id.length<=88&&base58.decode(id).length===64)
-  const [status]=await rpc(api,'getSignatureStatuses',[[id],{searchTransactionHistory:true}])
+  const {value:[status],context}=await rpcResult(api,'getSignatureStatuses',[[id],{searchTransactionHistory:true}])
   if(!['confirmed','finalized'].includes(status?.confirmationStatus)||
     !(status.err===null||typeof status.err==='string'&&status.err.length>0||
       status.err&&typeof status.err==='object'&&!Array.isArray(status.err)&&Object.keys(status.err).length))return {pending:true}
-  return {pending:false,failed:status.err!==null,slot:status.slot,finalized:status.confirmationStatus==='finalized'}
+  const finalized=status.confirmationStatus==='finalized'
+  // A subscription proves finality at a particular bank, not the exact
+  // execution slot. Only getSignatureStatuses or getTransaction supplies that.
+  if(finalized&&status.err===null&&status.slot===undefined&&Number.isSafeInteger(context?.slot)&&context.slot>0)
+    return {pending:false,failed:false,finalized,contextSlot:context.slot}
+  return {pending:false,failed:status.err!==null,slot:status.slot,finalized}
 }
 export function swapDeadline(expireAt,now=Date.now()){
   const cap=now+20000

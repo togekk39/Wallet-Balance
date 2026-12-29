@@ -671,7 +671,7 @@ export class TradingDesk {
     r.status=receiptStatus(r)
     if(!r.tradeAccount||r.pending||r.failed||r.updated||r.unverified)return
     const chain=r.chain===SOL?'solana':r.chain===OSMO?'osmosis':null
-    if(chain)r.syncHint=this.onTradeConfirmed?.(chain,r.tradeAccount,r.slot,r.finalized,r.id)
+    if(chain)r.syncHint=this.onTradeConfirmed?.(chain,r.tradeAccount,r.slot,r.finalized,r.id,r.contextSlot)
   }
   async action(id){
     if(id==='basketInterrupt'){

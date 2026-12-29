@@ -162,7 +162,8 @@ public final class RpcSocketTest {
         JSONObject response=new JSONObject(Trading.signatureResult(STATUS,client));
         JSONObject status=response.getJSONObject("result").getJSONArray("value").getJSONObject(0);
         assert f.last.url().toString().equals("https://api.mainnet-beta.solana.com/");
-        assert status.getString("confirmationStatus").equals("finalized") && status.getLong("slot")==123 && status.isNull("err");
+        assert status.getString("confirmationStatus").equals("finalized") && !status.has("slot") && status.isNull("err");
+        assert response.getJSONObject("result").getJSONObject("context").getLong("slot")==123;
         for (String mode:List.of("failed","wrong","stale","received","other","reject","drop","stall")) {
             f.mode=mode;
             assert Trading.signatureResult(STATUS,client)==null;
@@ -178,6 +179,7 @@ public final class RpcSocketTest {
         assert client.beforeSync(receipt).equals("limited");
         f.mode="ok";
         assert client.beforeSync(receipt).equals("finalized");
+        assert client.beforeSync(new SyncRecord.Receipt(BASE,SIG,121,now+15000)).equals("finalized");
         assert f.last.url().toString().equals(BASE);
         assert client.beforeSync(new SyncRecord.Receipt(BASE,SIG,129,now+15000)).equals("pending");
         assert client.beforeSync(new SyncRecord.Receipt(BASE,SIG,123,now)).isEmpty();

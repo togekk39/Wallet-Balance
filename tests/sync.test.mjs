@@ -1641,11 +1641,24 @@ test('after a trade, finalized SOL, SPL and history must reach the execution slo
   assert.deepEqual(h.events.slice(2).map(e=>e.method),['getTokenAccountsByOwner','getTokenAccountsByOwner','getSignaturesForAddress'])
 })
 
+test('a later WebSocket finality context never pins a receipt to the notification slot',async()=>{
+  const {solStatus}=await import('../app/src/main/assets/jupiter.js')
+  const {base58}=await import('../app/src/main/assets/vendor/protocol.js')
+  const signature=base58.encode(new Uint8Array(64).fill(9))
+  const status=async fields=>solStatus(async()=>({id:1,result:{context:{slot:102},
+    value:[{confirmationStatus:'finalized',err:null,...fields}]}}),signature)
+  const event=await status({})
+  assert.deepEqual(event,{pending:false,failed:false,finalized:true,contextSlot:102})
+  const queue=proof=>queueTradeDetails({solana},{rows:[],sync:{}},[{account:owner,signature,...proof}])[owner].pending
+  assert.deepEqual(queue(event),[{signature,receipt:true}])
+  assert.deepEqual(queue(await status({slot:100})),[{signature,receipt:true,slot:100}])
+})
+
 test('confirmed GEx and TDGx fills use finalized account deltas before the address index catches up',async()=>{
   const ge='XsfsBjSZoXXKJsxoSt8TyLYsjhBAKFaDPZTCQbFRirP',tdg='XsaY4eSxkNswy2kg8j7CWS7v154y5kkxYRiqX2ffpVZ'
   const cfg={solana:{...solana,tokens:{[ge]:{symbol:'GEx'},[tdg]:{symbol:'TDGx'}}},include_spl:true}
   const first='G'.repeat(88),second='T'.repeat(88),head='H'.repeat(88)
-  const receipts=[{signature:first,slot:100,account:owner},{signature:second,slot:101,account:owner}]
+  const receipts=[{signature:first,contextSlot:102,account:owner},{signature:second,slot:101,account:owner}]
   const profile={rows:[],sync:{[owner]:{checked:[head,first],pending:[{signature:second,slot:101,retry:true}],
     cursors:{[owner]:{head,ranges:[]}}}}}
   const sync=queueTradeDetails(cfg,profile,[...receipts,...receipts,{account:bob,signature:'Z'.repeat(88)},
@@ -1684,6 +1697,7 @@ test('confirmed GEx and TDGx fills use finalized account deltas before the addre
   assert.deepEqual(h.events.filter(e=>e.method==='getTransaction').map(e=>e.params[0]),[second,first,first])
   assert.equal(h.jobs[0].added,2)
   assert.equal(state.rows.length,2)
+  assert.equal(state.rows.find(row=>row.signature===first).slot,100)
   assert.deepEqual(state.rows[0].deltas,{[tdg]:.02,[stable.USDC]:-20})
   assert.deepEqual(state.rows[1].deltas,{[ge]:.05307875,[stable.USDC]:-19.2138})
   assert.equal(state.holdings.solana[ge],.053183705485)

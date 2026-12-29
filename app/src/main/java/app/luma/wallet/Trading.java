@@ -103,12 +103,15 @@ final class Trading {
             !Boolean.TRUE.equals(params.getJSONObject(1).opt("searchTransactionHistory"))) return null;
         String signature=ids.getString(0);
         if (!signature.matches("[1-9A-HJ-NP-Za-km-z]{64,88}")) throw new IOException();
-        long slot=reader.finalized(signature);
-        if (slot<=0) return null;
-        JSONObject status=new JSONObject().put("slot",slot).put("err",JSONObject.NULL)
-            .put("confirmationStatus","finalized");
+        long contextSlot=reader.finalized(signature);
+        if (contextSlot<=0) return null;
+        // PubSub provides no execution slot. Never attach the notification
+        // context to the receipt as an exact getTransaction slot constraint.
+        JSONObject status=new JSONObject().put("err",JSONObject.NULL).put("confirmationStatus","finalized");
+        JSONObject result=new JSONObject().put("context",new JSONObject().put("slot",contextSlot))
+            .put("value",new JSONArray().put(status));
         return new JSONObject().put("jsonrpc","2.0").put("id",1)
-            .put("result",new JSONObject().put("value",new JSONArray().put(status))).toString();
+            .put("result",result).toString();
     }
     static String request(String value,String key) throws Exception {
         return request(value,key,null);

@@ -49,7 +49,8 @@ async function recoverDeposit(desk,entry,rows,guard){
   if(!leg?.tx||leg.orderId||!['submitting','unverified'].includes(leg.state))return
   const status=await solStatus(desk.api,leg.tx)
   guard()
-  if(!status.finalized||!Number.isSafeInteger(status.slot)||status.slot<0)return
+  const proofSlot=status.slot??status.contextSlot
+  if(!status.finalized||!Number.isSafeInteger(proofSlot)||proofSlot<0)return
   const matches=rows.filter(r=>Array.isArray(r.events)&&r.events.some(e=>e?.type==='deposit'&&e.txSignature===leg.tx))
   if(status.failed){
     if(!matches.length){

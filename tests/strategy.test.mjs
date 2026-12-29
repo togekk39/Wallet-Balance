@@ -278,7 +278,7 @@ test('status refresh pages through history and persists only validated lifecycle
 test('manual recovery needs finality and one matching successful deposit. Missing evidence never retries',async()=>{
   const {base58}=await import('../app/src/main/assets/vendor/protocol.js')
   const tx=base58.encode(new Uint8Array(64).fill(5))
-  for(const scenario of ['ok','no-match','wrong-mint','wrong-amount','pending','duplicate','failed','missing-err']){
+  for(const scenario of ['ok','ws','no-proof','no-match','wrong-mint','wrong-amount','pending','duplicate','failed','missing-err']){
     const entry=ladderEntry()
     Object.assign(entry.legs[0],{orderId:null,tx,state:'unverified'})
     const row={...step,events:[{type:'deposit',state:'success',txSignature:tx,timestamp:now}]}
@@ -287,19 +287,20 @@ test('manual recovery needs finality and one matching successful deposit. Missin
     const rows=['no-match','failed'].includes(scenario)?[]:scenario==='duplicate'?[row,{...row,id:crypto.randomUUID()}]:[row]
     const status={confirmationStatus:scenario==='pending'?'confirmed':'finalized',slot:403,err:scenario==='failed'?'BlockhashNotFound':null}
     if(scenario==='missing-err')delete status.err
+    if(['ws','no-proof'].includes(scenario))delete status.slot
     let checks=0
     const desk={jup:{list:async(_,past)=>({orders:past?[]:rows})},api:async(service,path,b)=>{
       checks++
       assert.equal(b.method,'getSignatureStatuses')
       assert.deepEqual(b.params[0],[tx])
-      return {id:1,result:{value:[status]}}
+      return {id:1,result:{value:[status],context:scenario==='ws'?{slot:405}:undefined}}
     }}
     await syncOrders(desk,entry,()=>{})
     assert.equal(checks,0)
     assert.equal(entry.legs[0].orderId,null)
     await syncOrders(desk,entry,()=>{},true)
     assert.equal(checks,1)
-    if(scenario==='ok')assert.equal(entry.legs[0].orderId,providerId)
+    if(['ok','ws'].includes(scenario))assert.equal(entry.legs[0].orderId,providerId)
     else if(scenario==='failed')assert.equal(entry.legs.length,0)
     else assert.equal(entry.legs[0].orderId,null)
   }

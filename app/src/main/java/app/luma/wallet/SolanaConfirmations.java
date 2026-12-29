@@ -39,8 +39,10 @@ final class SolanaConfirmations implements Trading.SignatureReader {
         long remaining=receipt.until-System.currentTimeMillis();
         if (remaining<100 || remaining>15000) return "";
         try {
-            long slot=subscribe(NodeReader.signatureNode(receipt.endpoint),receipt.signature,remaining);
-            return slot==receipt.slot?"finalized":slot<0?"":"pending";
+            // A notification describes the bank that observed finality. It
+            // can be newer than the block that actually included the trade.
+            long contextSlot=subscribe(NodeReader.signatureNode(receipt.endpoint),receipt.signature,remaining);
+            return contextSlot>=receipt.slot && receipt.slot>0?"finalized":contextSlot<0?"":"pending";
         } catch (SubscriptionLimit limit) {
             return "limited";
         }
@@ -72,7 +74,7 @@ final class SolanaConfirmations implements Trading.SignatureReader {
                 int code=ack.getJSONObject("error").optInt("code");
                 if (code==429 || code==-32429) throw new SubscriptionLimit();
             }
-            result=id<0?0:slot(socket.receive(remaining(deadline)),id);
+            result=id<0?0:contextSlot(socket.receive(remaining(deadline)),id);
         } catch (Markets.HttpError e) {
             if (e.status==429 || e.retryAfterMs>0) throw e;
             result=sent?0:-1;
@@ -85,7 +87,7 @@ final class SolanaConfirmations implements Trading.SignatureReader {
         if (cancelled) throw new InterruptedIOException();
         return result;
     }
-    private static long slot(JSONObject event,long id) throws JSONException {
+    private static long contextSlot(JSONObject event,long id) throws JSONException {
         if (!"signatureNotification".equals(event.opt("method")) || event.has("id") || event.has("error")) return 0;
         JSONObject params=event.getJSONObject("params");
         if (number(params.opt("subscription"))!=id) return 0;
