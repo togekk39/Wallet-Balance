@@ -64,6 +64,24 @@ class NodeSpec {
       check(opened.getURL().toString().equals("https://"+host+".blockscout.com/api/v2/addresses/"+evm+"/token-balances"));
       check(opened.getRequestMethod().equals("GET") && !opened.getInstanceFollowRedirects());
       page.remove("all");
+      org.json.JSONObject range=new org.json.JSONObject().put("chain",chain).put("from",10).put("to",100).put("incoming",true);
+      NodeReader.evmTransfers(base,range.toString(),approved,null,new RpcTrace());
+      org.json.JSONObject history=new org.json.JSONObject(opened.payload.toString(UTF_8));
+      check(history.getString("method").equals("eth_getLogs"));
+      org.json.JSONObject filter=history.getJSONArray("params").getJSONObject(0);
+      check(filter.getString("fromBlock").equals("0xa") && filter.getString("toBlock").equals("0x64"));
+      org.json.JSONArray topics=filter.getJSONArray("topics");
+      check(topics.isNull(1)&&topics.getJSONArray(2).getString(0).equals("0x"+"0".repeat(24)+evm.substring(2)));
+      for(String bad:Arrays.asList(range.toString().replace(chain,"solana"),range.toString().replace("100","50010"),
+          range.toString().replace("100","0"),range.toString().replace("100","100.5"),
+          range.put("owner",evm).toString())){
+        opened=null;
+        try {NodeReader.evmTransfers(base,bad,approved,null,new RpcTrace());throw new AssertionError();}
+        catch(Exception rejected){check(opened==null);}
+      }
+      range.remove("owner");
+      try {NodeReader.evmTransfers(base,range.toString(),Collections.emptySet(),null,new RpcTrace());throw new AssertionError();}
+      catch(Exception rejected){check(opened==null);}
       // The reference request was encoded independently with @ethersproject/abi 5.8.0.
       org.json.JSONObject fixture=new org.json.JSONObject(java.nio.file.Files.readString(
           java.nio.file.Path.of("../fixtures/multicall-balances.json"))).getJSONObject("request");
@@ -144,6 +162,9 @@ class NodeSpec {
     reject(base,body("getTokenAccountBalance","\""+owner+"\",{\"commitment\":\"processed\"}"));
     reject(base,body("getTokenAccountBalance","\""+owner+"\",{\"commitment\":\"finalized\",\"other\":true}"));
     accept(base,body("getTransaction", "\""+owner+owner+"\""));
+    accept(base, body("eth_blockNumber",""));
+    reject(base, body("eth_getLogs","{}"));
+    reject(base, body("eth_subscribe","{}"));
     accept(base, body("eth_getBalance","\""+evm+"\",\"latest\""));
     reject(base, body("eth_getBalance","\""+evm+"\",\"pending\""));
     reject(base,body("eth_call","{\"to\":\""+evm+"\",\"data\":\"0x313ce567\",\"value\":\"0x1\"},\"latest\""));

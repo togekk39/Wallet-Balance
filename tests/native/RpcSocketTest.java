@@ -28,6 +28,7 @@ public final class RpcSocketTest {
         String mode="ok";
         int opens,cancels;
         Request last;
+        WebSocket opened;
         List<JSONObject> frames=new ArrayList<>();
         CountDownLatch sent=new CountDownLatch(1);
         public WebSocket newWebSocket(Request request,WebSocketListener listener) {
@@ -87,7 +88,7 @@ public final class RpcSocketTest {
                 if (throttle) response.header("Retry-After","8");
                 listener.onFailure(socket,new IOException(),response.build());
             } else listener.onOpen(socket,null);
-            return socket;
+            return opened=socket;
         }
     }
     static void balances() throws Exception {
@@ -236,7 +237,7 @@ public final class RpcSocketTest {
         JSONObject sol=new JSONObject().put("scope",scope);
         JSONObject profile=new JSONObject().put("approvals",new JSONObject().put("solana",sol));
         List<String> events=new ArrayList<>();
-        SolanaBalanceSocket.Events sink=(kind,slot,sent,issue,retry)->events.add(kind+"/"+slot+"/"+sent+"/"+issue+"/"+retry);
+        BalanceSocket.Events sink=(kind,slot,sent,issue,retry,contract)->events.add(kind+"/"+slot+"/"+sent+"/"+issue+"/"+retry);
         rejects(IOException.class,()->new SolanaBalanceSocket(profile,scope,sink));
         profile.put("solanaWatch",true);
         rejects(IOException.class,()->new SolanaBalanceSocket(profile,scope.replace(BASE,"https://other.test/")+" ",sink));
@@ -303,6 +304,85 @@ public final class RpcSocketTest {
             assert events.get(7).equals("error/0/0/HTTP_429/8000");
         }
     }
+    static String answer(int id,String result) throws JSONException {
+        return new JSONObject().put("jsonrpc","2.0").put("id",id).put("result",result).toString();
+    }
+    static void watchEvm(String chain,boolean discover) throws Exception {
+        String network=chain.equals("ethereum")?"0x1":"0xa4b1";
+        String a="0x"+"a".repeat(40),token="0x"+"c".repeat(40);
+        String from="0x"+"0".repeat(24)+"a".repeat(40),to="0x"+"0".repeat(24)+"b".repeat(40);
+        String peer="0x"+"0".repeat(24)+"d".repeat(40);
+        JSONArray addresses=new JSONArray().put(a).put(ADDRESS);
+        JSONArray grant=new JSONArray().put(chain).put(discover?BASE:WSS).put(addresses)
+            .put(new JSONArray().put(token)).put(false).put(false)
+            .put(discover?"erc20-rpc-v1":"erc20-index-v1").put(discover);
+        if (discover) grant.put(false);
+        String scope=grant.toString();
+        JSONObject approval=new JSONObject().put("scope",scope).put("discoverTokens",discover);
+        JSONObject profile=new JSONObject().put("approvals",new JSONObject().put(chain,approval));
+        List<String> updates=new ArrayList<>();
+        BalanceSocket.Events sink=(kind,block,sent,issue,delay,id)->updates.add(kind+"/"+block+"/"+sent+"/"+issue+id);
+        rejects(IOException.class,()->new EvmBalanceSocket(profile,chain,scope,sink));
+        profile.put(chain+"Watch",true);
+        rejects(IOException.class,()->new EvmBalanceSocket(profile,chain,scope+" ",sink));
+        Factory f=new Factory();
+        f.mode="stall";
+        try (EvmBalanceSocket wrong=new EvmBalanceSocket(profile,chain,scope,sink)) {
+            wrong.connect(f);
+            wrong.onMessage(f.opened,answer(1,"0x89"));
+            assert f.frames.size()==1 && !f.frames.get(0).toString().contains(a);
+            assert updates.equals(List.of("sent/0/1/","error/0/1/CHAIN"));
+        }
+        f.frames.clear();
+        updates.clear();
+        try (EvmBalanceSocket live=new EvmBalanceSocket(profile,chain,scope,sink)) {
+            live.connect(f);
+            assert f.last.url().toString().equals(BASE);
+            assert f.frames.size()==1 && f.frames.get(0).getString("method").equals("eth_chainId");
+            live.onMessage(f.opened,answer(1,network));
+            assert f.frames.size()==3;
+            for (int n=1;n<=2;n++) {
+                JSONObject message=f.frames.get(n);
+                assert message.getString("method").equals("eth_subscribe");
+                JSONArray params=message.getJSONArray("params");
+                assert params.getString(0).equals("logs");
+                JSONObject filter=params.getJSONObject(1);
+                if (discover) assert !filter.has("address");
+                else assert filter.getJSONArray("address").getString(0).equals(token);
+                JSONArray topics=filter.getJSONArray("topics");
+                assert topics.length()==n+1 && topics.getString(0).equals(NodeReader.TRANSFER);
+                assert n==1||topics.isNull(1);
+                assert topics.getJSONArray(n).toString().equals(new JSONArray().put(from).put(to).toString());
+            }
+            live.onMessage(f.opened,answer(3,"0xf1"));
+            assert updates.size()==2;
+            live.onMessage(f.opened,answer(2,"0xf2"));
+            assert updates.get(2).equals("ready/0/3/");
+            JSONArray topics=new JSONArray().put(NodeReader.TRANSFER).put(peer).put(to);
+            JSONObject log=new JSONObject().put("topics",topics).put("data","0x"+"f".repeat(64))
+                .put("address",token).put("blockNumber","0x7b");
+            JSONObject args=new JSONObject().put("result",log).put("subscription","0xf1");
+            JSONObject message=new JSONObject().put("jsonrpc","2.0").put("method","eth_subscription").put("params",args);
+            live.onMessage(f.opened,message.toString());
+            assert updates.get(3).equals("erc20/123/3/"+token);
+            args.put("subscription","0xf2");
+            live.onMessage(f.opened,message.toString()); // sender not approved
+            topics.put(1,from).put(peer);
+            live.onMessage(f.opened,message.toString()); // NFT
+            assert updates.size()==4;
+            topics.remove(3);
+            log.put("removed",true);
+            live.onMessage(f.opened,message.toString());
+            assert updates.get(4).equals("erc20/0/3/"+token);
+            log.put("address","0x"+"f".repeat(40));
+            live.onMessage(f.opened,message.toString());
+            assert updates.size()==(discover?6:5);
+            args.put("subscription","0xdead");
+            live.onMessage(f.opened,message.toString());
+            assert updates.get(updates.size()-1).equals("error/0/3/INVALID");
+        }
+        assert f.cancels==2;
+    }
     public static void main(String[] args) throws Exception {
         URL.setURLStreamHandlerFactory(protocol->!protocol.equals("https")?null:new URLStreamHandler(){
             protected URLConnection openConnection(URL url) { return new NodeSpec.Fake(url); }
@@ -311,6 +391,8 @@ public final class RpcSocketTest {
         failover();
         finality();
         watchBalances();
-        System.out.println("PASS: RPC WebSocket scope, pooling, batch reads, fallback, cancellation, quota, Solana finality and balances");
+        watchEvm("ethereum",true);
+        watchEvm("arbitrum",false);
+        System.out.println("PASS: RPC WebSocket scope, pooling, batch reads, fallback, cancellation, quota, Solana finality, Solana and EVM balances");
     }
 }

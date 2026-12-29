@@ -628,6 +628,7 @@ html:not(:lang(zh)) .walletStatus{flex-wrap:wrap}
 [dir=rtl] :is(.actionrow,.asset,.trade)>.uiIcon:last-child,[dir=rtl] button[data-action=back] svg{transform:scaleX(-1)}
 
 .launchSetting{text-align:start}
+.launchSetting[data-action$=Watch] small{white-space:pre-line;line-height:1.45;text-wrap:balance}
 .launchSetting .track{flex:none;width:44px;height:26px;padding:3px;background:var(--muted);border-radius:14px}
 .launchSetting .track:before{display:block;content:"";width:20px;height:20px;border-radius:50%;background:var(--bg)}
 .launchSetting[aria-checked=true] .track{background:var(--blue)}

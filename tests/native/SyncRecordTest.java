@@ -36,6 +36,10 @@ final class SyncRecordTest {
         evm.put("discoverTokens",true);
         assert SyncRecord.evmOwners(planEvm.toString()).isEmpty();
         assert SyncRecord.evmOwners(planEvm.toString(),endpoint).equals(java.util.Collections.singleton("ethereum:"+ownerEvm.toLowerCase()));
+        assert SyncRecord.evmOwners(planEvm.toString(),endpoint,true).isEmpty();
+        evm.put("watchResume",true);
+        assert SyncRecord.evmOwners(planEvm.toString(),endpoint,true).equals(SyncRecord.evmOwners(planEvm.toString(),endpoint));
+        evm.remove("watchResume");
         evm.put("blockscout",true);
         try { SyncRecord.evmOwners(planEvm.toString()); throw new AssertionError(); }
         catch(JSONException expected){}
@@ -67,6 +71,8 @@ final class SyncRecordTest {
         }
         jobs.getJSONObject(0).put("tradeAt",1680000000123L).put("minContextSlot",9001)
             .put("tradeSignatures",new JSONArray().put("PRIVATE_TRADE"));
+        jobs.getJSONObject(1).put("watchBlock",100).put("watchResume",true)
+            .put("watchContracts",new JSONArray().put("PRIVATE_CONTRACT"));
         JSONObject plan=new JSONObject().put("jobs",jobs);
         String original=plan.toString();
         jobs.getJSONObject(0).put("phase","transactions").put("balancesSaved",true)

@@ -142,7 +142,7 @@ export async function discoverTokens(chain,owners,tracked,rpc,add,options,detail
   const {evmPage,previousTokens={},onWarning,reserve,step}=options
   const candidates=new Map()
   const hints=new Map(),excluded=new Set(owners)
-  const include=id=>evmId(id)&&!excluded.has(id)&&!/^0xe{40}$/.test(id)
+  const include=id=>evmId(id)&&!excluded.has(id)&&!/^0xe{40}$/.test(id)&&(!options.incremental||options.changes.has(id))
   // Migrate already held market contracts from pre-discovery snapshots.
   for(const [key,qty] of Object.entries(options.previousBalances||{})){
     const id=key.toLowerCase()
@@ -154,6 +154,10 @@ export async function discoverTokens(chain,owners,tracked,rpc,add,options,detail
   for(const [id,info] of Object.entries(previousTokens)){
     if(options.heldOnly&&options.previousBalances?.[info.key||id]===0)continue
     if(include(id)&&!tracked.has(id))candidates.set(id,{symbol:info.symbol,spam:!!info.spam})
+  }
+  for(const id of options.changes||[]){
+    if(include(id)&&!tracked.has(id)&&!candidates.has(id))
+      candidates.set(id,{symbol:contractMarket(chain,id)?.symbol||'',spam:!!previousTokens[id]?.spam})
   }
   const recovery={alternate:0,scans:0,checked:0,total:0}
   const misses=new Map(),batchPositive=new Set()

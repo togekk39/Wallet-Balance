@@ -20,7 +20,7 @@ function pause(ms){
   })
 }
 
-function publicJob({scope,accounts,error,review,tradeSignatures,watchUsage,watchSlot,...job},finished){
+function publicJob({scope,accounts,error,review,tradeSignatures,watchUsage,watchSlot,watchContracts,watchResume,watchBlock,...job},finished){
   // Token accounts are only needed by the targeted retry button on the result screen.
   if(finished)job.accounts=accounts
   if(error){
@@ -42,7 +42,9 @@ async function start(){
   stage='scope'
   const grants=automatic&&validApprovals(config,state.approvals)
   for(const job of jobs){
-    if(job.watchOnly&&(!automatic||jobs.length!==1||job.chain!=='solana'||state.solanaWatch!==true))
+    if(job.watchOnly&&(!automatic||jobs.length!==1))throw Error('同步範圍已變更')
+    if((job.watchOnly||job.watchResume||job.watchBlock||job.watchContracts)&&
+       (state[job.chain+'Watch']!==true||state.approvals?.[job.chain]?.scope!==job.scope))
       throw Error('同步範圍已變更')
     if(automatic&&(job.forceFullScan||grants[job.chain]?.scope!==job.scope))throw Error('同步範圍已變更')
     if(job.scope!==permissionScope(config,job.chain,job.endpoint,job.tx,job.orders,job.discoverTokens,job.blockscout))throw Error('同步範圍已變更')

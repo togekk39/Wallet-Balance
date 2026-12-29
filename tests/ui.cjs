@@ -36,7 +36,7 @@ async function run(){
  }
  const native=async(op,v)=>{
    records.push([op,v])
-   if(op==='solanaListen')return v?'ok':''
+   if(['solanaListen','ethereumListen','arbitrumListen'].includes(op))return v?'ok':''
    if(op==='stockTokens'||op==='stockTokenRoute')return stockTokenReply?stockTokenReply(op,v):'[]'
    if(op==='stockRoutes'){
      if(v)store.stockRoutes=v
@@ -63,6 +63,7 @@ async function run(){
      const reply=evmReply?evmReply(JSON.parse(v)):{items:[],next_page_params:null}
      return reply.status?reply:JSON.stringify(reply)
    }
+   if(op==='evmTransfers')return {reply:JSON.stringify({id:1,result:[]}),transport:{via:'WSS'}}
    if(op==='evmBalances')return JSON.stringify(balancesReply(JSON.parse(v)))
    if(op==='orders')return JSON.stringify(ordersReply(v))
    if(op==='orderBook'){
@@ -142,7 +143,7 @@ async function run(){
      await native(op,JSON.stringify({...JSON.parse(value),...patch}))
      return JSON.stringify(patch)
    }
-   assert(['profile','node','query','orders','evmTokens','evmBalances','solanaDirectory'].includes(op))
+   assert(['profile','node','query','orders','evmTokens','evmBalances','evmTransfers','solanaDirectory'].includes(op))
    return native(op,value)
  })
  await worker.addInitScript(()=>{
@@ -260,7 +261,7 @@ async function run(){
    if(op==='display'){
      assert(session)
      display={...display,...JSON.parse(value)}
-     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','orderBooks','osmosisBooks','costExclusions','watchlist','solanaWatch'].includes(k)))
+     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','orderBooks','osmosisBooks','costExclusions','watchlist','solanaWatch','ethereumWatch','arbitrumWatch'].includes(k)))
      store.profile=JSON.stringify({...JSON.parse(store.profile),...display})
      return ''
    }
@@ -4202,7 +4203,7 @@ solana:
    store.prices='{}'
    const requests=[],listens=()=>records.filter(([op,v])=>op==='solanaListen'&&v)
    const current=()=>JSON.parse(listens().at(-1)[1]).token
-   const event=(kind,slot=0,issue='',token=current())=>p.evaluate(args=>window.onSolanaEvent(...args),[token,kind,slot,3,issue])
+   const event=(kind,slot=0,issue='',token=current())=>p.evaluate(args=>window.onBalanceEvent('solana',...args),[token,kind,slot,3,issue])
    const settle=async n=>{
      for(let i=0;i<170&&(requests.length<n||session);i++)await p.waitForTimeout(60)
      assert.equal(requests.length,n)
@@ -4236,10 +4237,10 @@ solana:
    await settle(4)
    assert.equal(requests[3].params[1].minContextSlot,91)
    const first=current()
-   await p.evaluate(()=>window.onSolanaVisibility(false))
+   await p.evaluate(()=>window.onBalanceVisibility(false))
    await event('spl',94,'',first)
    assert.equal(records.findLast(([name])=>name==='solanaListen')[1],'')
-   await p.evaluate(()=>{window.onSolanaVisibility(true);window.onSolanaVisibility(true)})
+   await p.evaluate(()=>{window.onBalanceVisibility(true);window.onBalanceVisibility(true)})
    await waitForRequests('solanaListen',3)
    assert.equal(listens().length,2)
    await event('ready');await settle(7)
@@ -4260,11 +4261,100 @@ solana:
    await p.locator('#modal .solanaWatch').click()
    await p.waitForTimeout(180)
    assert.equal(JSON.parse(store.profile).solanaWatch,false)
-   await p.evaluate(()=>{window.onSolanaVisibility(false);window.onSolanaVisibility(true)})
+   await p.evaluate(()=>{window.onBalanceVisibility(false);window.onBalanceVisibility(true)})
    await p.waitForTimeout(180)
    assert.equal(listens().length,4)
    await click('close')
    console.log('PASS: foreground Solana consent, usage, coalescing, background, return, reconnect, launch, fallback and disable')
+ }
+ // EVM sockets are independent. Foreground catch-ups share one encrypted worker.
+ {
+   const address='0x'+'a'.repeat(40),eur='0x5f7827fdeb7c20b443265fc2f40845b715385ff2'
+   const chains=['ethereum','arbitrum']
+   const raw='fiat: [USD]\n'+chains.map(chain=>chain+':\n  addresses: ['+address+']\n  endpoint: https://'+chain+'.test/\n').join('')
+   store.profile=JSON.stringify({raw,rows:[],dates:{},holdings:{},costs:{},receipts:{},sync:{},approvals:{},online:false})
+   const profile=()=>JSON.parse(store.profile)
+   const current=chain=>JSON.parse(records.findLast(([name,v])=>name===chain+'Listen'&&v)[1]).token
+   const event=(chain,kind,reason='',token=current(chain))=>p.evaluate(args=>window.onBalanceEvent(...args),
+     [chain,token,kind,kind==='erc20'?100:0,3,reason,0,eur])
+   const requests=[]
+   let head=99
+   balancesReply=({contracts})=>batchReply(contracts)
+   batch=(url,body)=>{
+     const chain=new URL(url).hostname.split('.')[0]
+     const {method,id,params}=JSON.parse(body)
+     requests.push([chain,method])
+     let result
+     if(method==='eth_chainId')result=chain==='ethereum'?'0x1':'0xa4b1'
+     else if(method==='eth_blockNumber')result='0x'+head.toString(16)
+     else if(method==='eth_getBalance')result='0x0'
+     else{
+       assert.equal(method,'eth_call')
+       assert.equal(chain,'ethereum')
+       assert.equal(params[0].to,eur)
+       result='0x'+(params[0].data==='0x313ce567'?6:1230000).toString(16).padStart(64,'0')
+     }
+     return {reply:JSON.stringify({id,result}),transport:{via:'WSS'}}
+   }
+   const settle=async n=>{
+     for(let i=0;i<300&&(session||requests.length<n);i++)await p.waitForTimeout(65)
+     assert.equal(requests.length,n)
+     assert(!session)
+     await p.waitForTimeout(160)
+   }
+   await load();await click('wallet')
+   for(const chain of chains){
+     assert.equal(await p.getAttribute('.'+chain+'Watch','aria-checked'),'false')
+     await click(chain+'Watch')
+     assert(await p.isChecked('#remember'))
+     assert(await p.isChecked('#discover-'+chain))
+     assert.equal(count(chain+'Listen'),0)
+     await click('ok');await waitForRequests(chain+'Listen',1)
+     await event(chain,'ready')
+     await settle(chain==='ethereum'?3:6)
+     assert.equal(profile()[chain+'Watch'],true)
+     assert.match(await p.innerText('.'+chain+'Watch'),/WebSocket 監聽中\s+每 5 分鐘查 ETH/)
+   }
+   const scans=count('evmBalances')
+   await p.locator('.ethereumWatch').scrollIntoViewIfNeeded()
+   if(photo)await p.waitForSelector('#status',{state:'hidden'})
+   await screen('evm-watch')
+   await p.setViewportSize({width:320,height:676})
+   await screen('evm-watch-small')
+   await p.setViewportSize({width:400,height:860})
+   head=100
+   await event('ethereum','erc20');await event('ethereum','erc20')
+   await settle(11)
+   assert.equal(profile().holdings.ethereum[eur],1.23)
+   assert.equal(profile().holdings.arbitrum[eur],undefined)
+   assert.equal(profile().nativeDetails.ethereum.discovered[eur].symbol,'EURCV')
+   const old=current('ethereum')
+   await p.evaluate(()=>window.onBalanceVisibility(false))
+   for(const chain of chains)assert.equal(records.findLast(([name])=>name===chain+'Listen')[1],'')
+   await event('ethereum','erc20','',old)
+   head=102
+   await p.evaluate(()=>window.onBalanceVisibility(true))
+   for(const chain of chains)await waitForRequests(chain+'Listen',3)
+   await event('ethereum','ready');await event('arbitrum','ready')
+   await settle(19)
+   assert.equal(count('evmTransfers'),4)
+   assert.equal(count('evmBalances'),scans)
+   await click('rpcUsage')
+   for(const chain of chains)assert.match(await p.innerText('[data-transport='+chain+']'),/WebSocket 監聽中/)
+   await screen('evm-watch-usage')
+   await click('close');await click('ethereumWatch')
+   assert.equal(profile().ethereumWatch,false)
+   assert.equal(profile().arbitrumWatch,true)
+   await event('arbitrum','error','CLOSED')
+   await waitForRequests('arbitrumListen',5)
+   await event('arbitrum','ready');await settle(22)
+   assert.equal(profile().rpcUsage.arbitrum.retries,3)
+   await event('arbitrum','error','METHOD');await settle(25)
+   assert.match(await p.innerText('.arbitrumWatch'),/不支援.*即時監聽暫停/)
+   assert.equal(profile().rpcUsage.arbitrum.fallback,undefined)
+   await click('arbitrumWatch')
+   balancesReply=batch=null
+   console.log('PASS: independent EVM subscriptions, targeted EURCV, foreground, reconnect, usage and unsupported subscription')
  }
  // Independent Osmosis order consent, gated worker, list, drilldown and offline snapshots.
  const orderOwner='osmo1'+'q'.repeat(38),book='osmo1'+'p'.repeat(58)

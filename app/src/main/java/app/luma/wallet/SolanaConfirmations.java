@@ -41,7 +41,7 @@ final class SolanaConfirmations implements Trading.SignatureReader {
         try {
             // A notification describes the bank that observed finality. It
             // can be newer than the block that actually included the trade.
-            long contextSlot=subscribe(NodeReader.signatureNode(receipt.endpoint),receipt.signature,remaining,trace);
+            long contextSlot=subscribe(NodeReader.subscriptionNode(receipt.endpoint,false),receipt.signature,remaining,trace);
             if (contextSlot<receipt.slot && trace.issue.isEmpty()) trace.issue="PENDING";
             return contextSlot>=receipt.slot && receipt.slot>0?"finalized":contextSlot<0?"":"pending";
         } catch (SubscriptionLimit limit) {

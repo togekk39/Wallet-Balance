@@ -76,11 +76,16 @@ final class SyncRecord {
     }
 
     static java.util.Set<String> evmOwners(String plan,String endpoint) throws JSONException {
+        return evmOwners(plan,endpoint,false);
+    }
+
+    static java.util.Set<String> evmOwners(String plan,String endpoint,boolean transfers) throws JSONException {
         java.util.Set<String> owners=new java.util.HashSet<>();
         JSONArray jobs=new JSONObject(plan).getJSONArray("jobs");
         for (int i=0;i<jobs.length();i++) {
             JSONObject job=jobs.getJSONObject(i);
             if (!Boolean.TRUE.equals(job.opt("discoverTokens"))) continue;
+            if (transfers&&!Boolean.TRUE.equals(job.opt("watchResume"))) continue;
             String chain=job.getString("chain");
             boolean blockscout=Boolean.TRUE.equals(job.opt("blockscout"));
             JSONArray scope=new JSONArray(job.getString("scope"));
@@ -105,7 +110,8 @@ final class SyncRecord {
         for (int i=0; i<jobs.length(); i++) {
             JSONObject job = jobs.getJSONObject(i);
             for (String key : new String[]{"scope","endpoint","accounts","backups","activeHost","review",
-                    "tradeAt","minContextSlot","tradeSignatures","watchUsage","watchSlot"})
+                    "tradeAt","minContextSlot","tradeSignatures","watchUsage","watchSlot",
+                    "watchBlock","watchResume","watchContracts"})
                 job.remove(key);
         }
         view.put("plan",plan.toString());

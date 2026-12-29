@@ -102,7 +102,7 @@ final class Vault {
         JSONObject profile = new JSONObject(read("profile"));
         JSONObject patch = new JSONObject(value);
         int accepted=0;
-        String[] settings={"online","stockView","equityLive","equityApproved","chainQuotes","orderBooks","osmosisBooks","solanaWatch"};
+        String[] settings={"online","stockView","equityLive","equityApproved","chainQuotes","orderBooks","osmosisBooks","solanaWatch","ethereumWatch","arbitrumWatch"};
         for (String key:settings) if (patch.opt(key) instanceof Boolean) {
             profile.put(key,patch.getBoolean(key));
             accepted++;

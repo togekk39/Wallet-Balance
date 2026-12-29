@@ -45,9 +45,9 @@ public final class MainActivity extends Activity {
     private final StockSocket.Channel stockChannel=StockSocket.INSTANCE.new Channel(false,sendQuote);
     private final StockSocket.Channel indexChannel=StockSocket.INSTANCE.new Channel(true,sendQuote);
     private boolean resumed;
-    private volatile boolean solanaVisible;
-    private int solanaGeneration;
-    private SolanaBalanceSocket solanaSocket;
+    private volatile boolean balancesVisible;
+    private final Map<String,Object> balanceGenerations=new HashMap<>();
+    private final Map<String,BalanceSocket> balanceSockets=new HashMap<>();
     private String retryId;
     private boolean askingNotifications;
     private String pendingTradeNotice;
@@ -55,7 +55,7 @@ public final class MainActivity extends Activity {
         @Override public void onReceive(Context context,Intent intent) {
             if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
                 leaveQuotes();
-                solanaVisibility(false);
+                balanceVisibility(false);
             }
             else checkQuoteReturn(hasWindowFocus());
         }
@@ -127,49 +127,54 @@ public final class MainActivity extends Activity {
     private void checkQuoteReturn(boolean focused) {
         boolean interactive=getSystemService(PowerManager.class).isInteractive();
         boolean locked=getSystemService(KeyguardManager.class).isKeyguardLocked();
-        solanaVisibility(resumed && interactive && !locked);
+        balanceVisibility(resumed && interactive && !locked);
         boolean ready=quoteReturn.update(resumed,focused,interactive,locked);
         if (ready && web!=null) web.evaluateJavascript("window.onQuoteReturn && window.onQuoteReturn()",null);
     }
-    private void closeSolana() {
-        solanaGeneration++;
-        if (solanaSocket!=null) solanaSocket.close();
-        solanaSocket=null;
+    private void closeBalanceSocket(String chain) {
+        balanceGenerations.remove(chain);
+        BalanceSocket socket=balanceSockets.remove(chain);
+        if (socket!=null) socket.close();
     }
-    private void solanaVisibility(boolean visible) {
-        if (visible==solanaVisible) return;
-        solanaVisible=visible;
+    private void balanceVisibility(boolean visible) {
+        if (visible==balancesVisible) return;
+        balancesVisible=visible;
         if (!visible) {
-            closeSolana();
+            for (String chain:new ArrayList<>(balanceGenerations.keySet())) closeBalanceSocket(chain);
             SyncService.pauseMonitor();
         }
-        if (web!=null) web.evaluateJavascript("window.onSolanaVisibility?.("+visible+")",null);
+        if (web!=null) web.evaluateJavascript("window.onBalanceVisibility?.("+visible+")",null);
     }
 
     // Load the grant from disk off the UI thread. A pause or a newer request
     // can invalidate the load before a socket has been created.
-    private void listenSolana(int id,String value) {
-        closeSolana();
-        if (value.isEmpty() || !solanaVisible) { reply(id,true,""); return; }
-        int generation=solanaGeneration;
+    private void listenBalances(int id,String chain,String value) {
+        closeBalanceSocket(chain);
+        if (value.isEmpty() || !balancesVisible) { reply(id,true,""); return; }
+        Object generation=new Object();
+        balanceGenerations.put(chain,generation);
         disk.execute(()->{
             try {
                 JSONObject options=new JSONObject(value);
                 int token=options.getInt("token");
-                SolanaBalanceSocket listener=new SolanaBalanceSocket(new JSONObject(vault.read("profile")),
-                    options.getString("scope"),(kind,slot,sent,issue,delay)->runOnUiThread(()->{
-                        if (generation!=solanaGeneration || web==null || !solanaVisible) return;
-                        web.evaluateJavascript("window.onSolanaEvent?.("+token+","+JSONObject.quote(kind)+","+
-                            slot+","+sent+","+JSONObject.quote(issue)+","+delay+")",null);
-                    }));
+                BalanceSocket.Events events=(kind,height,sent,issue,delay,contract)->runOnUiThread(()->{
+                        if (generation!=balanceGenerations.get(chain) || web==null || !balancesVisible) return;
+                        web.evaluateJavascript("window.onBalanceEvent?.("+JSONObject.quote(chain)+","+token+","+
+                            JSONObject.quote(kind)+","+height+","+sent+","+JSONObject.quote(issue)+","+delay+","+
+                            JSONObject.quote(contract)+")",null);
+                    });
+                JSONObject profile=new JSONObject(vault.read("profile"));
+                String scope=options.getString("scope");
+                BalanceSocket listener=chain.equals("solana")?new SolanaBalanceSocket(profile,scope,events):
+                    new EvmBalanceSocket(profile,chain,scope,events);
                 runOnUiThread(()->{
-                    if (generation!=solanaGeneration || web==null || !solanaVisible) { reply(id,true,""); return; }
-                    solanaSocket=listener;
+                    if (generation!=balanceGenerations.get(chain) || web==null || !balancesVisible) { reply(id,true,""); return; }
+                    balanceSockets.put(chain,listener);
                     try {
                         listener.connect(RpcSocket.CLIENT);
                         reply(id,true,"ok");
                     } catch (RuntimeException failure) {
-                        closeSolana();
+                        closeBalanceSocket(chain);
                         reply(id,true,"CONNECT");
                     }
                 });
@@ -267,7 +272,7 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
     private void disposeWeb() {
-        solanaVisibility(false);
+        balanceVisibility(false);
         confirmations.cancel();
         pendingTradeNotice=null;
         TradeRetryService.clearResult(this);
@@ -367,7 +372,7 @@ public final class MainActivity extends Activity {
                 case "quoteAck": QuoteService.quotes.acknowledge(value); reply(id,true,""); break;
                 case "syncStart":
                     JSONObject plan=new JSONObject(value);
-                    if (!solanaVisible && plan.getJSONArray("jobs").getJSONObject(0).has("watchOnly")) throw new IOException();
+                    if (!balancesVisible && plan.getJSONArray("jobs").getJSONObject(0).has("watchOnly")) throw new IOException();
                     String snapshot=SyncService.start(this,value);
                     reply(id,true,snapshot);
                     if (!plan.optBoolean("automatic")) askForNotifications();
@@ -532,7 +537,7 @@ public final class MainActivity extends Activity {
     }
 
     private final class Bridge implements LocalWeb.Bridge {
-        @JavascriptInterface public boolean solanaVisible() { return solanaVisible; }
+        @JavascriptInterface public boolean balancesVisible() { return balancesVisible; }
         @JavascriptInterface public boolean streamStocks(int token,String symbols) {
             return stockChannel.subscribe(token,symbols,()->pricesAllowed && stocksAllowed && !quoteReturn.pending());
         }
@@ -573,8 +578,9 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public String appVersion() { return BuildConfig.VERSION_NAME; }
 
         @JavascriptInterface public void post(int id, String op, String value) {
-            if ("solanaListen".equals(op)) {
-                runOnUiThread(()->listenSolana(id,value));
+            if ("solanaListen".equals(op) || "ethereumListen".equals(op) || "arbitrumListen".equals(op)) {
+                String chain=op.substring(0,op.length()-"Listen".length());
+                runOnUiThread(()->listenBalances(id,chain,value));
                 return;
             }
             if ("pick".equals(op) || "folder".equals(op) || "export".equals(op)) {

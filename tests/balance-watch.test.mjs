@@ -1,11 +1,11 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {solanaWatch} from '../app/src/main/assets/solana-watch.js'
+import {balanceWatch} from '../app/src/main/assets/balance-watch.js'
 
-function harness(){
+function harness(chain){
   let at=1000000,id=0
   const timers=new Map(),calls=[],updates=[]
-  const feed=solanaWatch({
+  const feed=balanceWatch({chain,
     listen:async data=>{calls.push(data?JSON.parse(data):null);return 'ok'},
     refresh:()=>{if(feed.due)updates.push({watchOnly:feed.due,...feed.take()})},
     paint(){},now:()=>at,later(fn,ms){timers.set(++id,{time:at+ms,fn});return id},cancel:key=>timers.delete(key)
@@ -101,4 +101,68 @@ test('failed upgrade falls back once, honors retry delay, then snapshots on a su
   assert.equal(updates[2].watchUsage.issue,'METHOD')
   assert.equal(feed.phase,'fallback')
   assert.equal(calls.filter(Boolean).length,4)
+})
+
+const first='0x'+'a'.repeat(40),second='0x'+'1'.repeat(40)
+for(const chain of ['ethereum','arbitrum']){
+  test(chain+' coalesces transfer logs across owners and refreshes only ETH at five minute intervals',()=>{
+    const {feed,calls,updates,tick}=harness(chain)
+    feed.configure('wallet',true)
+    feed.event(1,'sent',0,1)
+    feed.event(1,'sent',0,3)
+    feed.event(1,'erc20',98,3,'',0,first)
+    feed.event(1,'ready',0,3)
+    tick(0)
+    assert.equal(updates[0].watchUsage.requests,3)
+    assert.equal(updates[0].watchResume,true)
+    assert.deepEqual(updates[0].watchContracts,[first])
+    tick(299999)
+    assert.equal(updates.length,1)
+    tick(1)
+    assert.deepEqual(updates.at(-1),{watchOnly:'native'})
+    tick(299000)
+    feed.event(1,'erc20',100,3,'',0,first)
+    feed.event(1,'erc20',101,3,'',0,first.toUpperCase())
+    feed.event(1,'erc20',99,3,'',0,second)
+    feed.event(1,'erc20',102,3,'',0,'0x'+'0'.repeat(40))
+    feed.event(1,'erc20',103,3,'',0,'not-an-address')
+    tick(1200)
+    assert.equal(updates.length,3)
+    assert.deepEqual(updates.at(-1),{watchOnly:'tokens',watchBlock:101,watchContracts:[first,second]})
+    feed.event(1,'erc20',0,3,'',0,second)
+    tick(5000)
+    assert.deepEqual(updates.at(-1),{watchOnly:'tokens',watchContracts:[second]})
+    feed.configure('wallet',false)
+    feed.event(1,'erc20',150,3,'',0,first)
+    tick(86400000)
+    assert.equal(updates.length,4)
+    feed.configure('wallet',true)
+    feed.event(2,'ready',0,3)
+    tick(0)
+    assert.equal(updates[4].watchResume,true)
+    assert.equal(updates[4].watchContracts,undefined)
+    feed.event(2,'error',0,3,'CLOSED')
+    tick(2000)
+    feed.event(3,'ready',0,3)
+    tick(0)
+    assert.equal(updates.at(-1).watchUsage.retries,3)
+    assert.equal(updates.at(-1).watchResume,true)
+    feed.configure('',true)
+    tick(86400000)
+    assert.equal(calls.length,6)
+    assert.equal(updates.length,6)
+  })
+}
+test('without an ERC-20 grant or after subscription refusal keep ETH on schedule without repeated socket attempts',()=>{
+  for(const subscribe of [false,true]){
+    const {feed,calls,updates,tick}=harness('ethereum')
+    feed.configure('wallet',true,subscribe)
+    if(subscribe)feed.event(1,'error',0,3,'METHOD')
+    tick(600000)
+    assert.equal(feed.phase,subscribe?'fallback':'native')
+    assert.equal(calls.filter(Boolean).length,Number(subscribe))
+    assert.deepEqual(updates.map(j=>j.watchOnly),['all','native','native'])
+    assert.equal(updates[0].watchResume,true)
+    assert.equal(updates[2].watchResume,undefined)
+  }
 })

@@ -66,8 +66,8 @@ final class NodeReader {
     private static URI parse(String value) throws Exception {
         return parse(value,false);
     }
-    static URI signatureNode(String value) throws Exception {
-        URI endpoint=parse(value);
+    static URI subscriptionNode(String value,boolean evm) throws Exception {
+        URI endpoint=parse(value,evm);
         query(endpoint);
         return endpoint;
     }
@@ -128,6 +128,7 @@ final class NodeReader {
         JSONArray params = message.getJSONArray("params");
         switch (message.getString("method")) {
             case "eth_chainId":
+            case "eth_blockNumber":
             case "getGenesisHash":
                 check(params.length()==0);
                 break;
@@ -268,6 +269,39 @@ final class NodeReader {
     }
 
     private static final String ZERO_WORD="0000000000000000000000000000000000000000000000000000000000000000";
+    static final String TRANSFER="0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+
+    static JSONObject transferFilter(java.util.Set<String> owners,boolean incoming) throws org.json.JSONException,IOException {
+        if (owners.isEmpty()) throw new IOException();
+        JSONArray words=new JSONArray();
+        for (String owner:owners) {
+            if (!owner.matches("0x[0-9a-f]{40}")) throw new IOException();
+            words.put("0x"+ZERO_WORD.substring(0,24)+owner.substring(2));
+        }
+        JSONArray topics=new JSONArray().put(TRANSFER);
+        if (incoming) topics.put(JSONObject.NULL);
+        return new JSONObject().put("topics",topics.put(words));
+    }
+
+    // Only re-read the same two wallet filters. The worker supplies a bounded
+    // block interval, never arbitrary topics, wallet addresses or RPC methods.
+    static String evmTransfers(String node,String payload,java.util.Set<String> owners,EvmTransport transport,RpcTrace trace) throws Exception {
+        check(payload.length()<=256);
+        JSONObject range=new JSONObject(payload);
+        String chain=range.getString("chain");
+        check(range.length()==4 && ("ethereum".equals(chain)||"arbitrum".equals(chain)) &&
+            range.opt("incoming") instanceof Boolean);
+        for (String key:new String[]{"from","to"}) check(range.get(key) instanceof Long || range.get(key) instanceof Integer);
+        long from=range.getLong("from"),to=range.getLong("to");
+        check(from>=0 && from<=to && to-from<("arbitrum".equals(chain)?50000:10000));
+        java.util.Set<String> approved=new java.util.LinkedHashSet<>();
+        for (String key:owners) if (key.startsWith(chain+":")) approved.add(key.substring(chain.length()+1));
+        JSONObject filter=transferFilter(approved,range.getBoolean("incoming"))
+            .put("fromBlock","0x"+Long.toHexString(from)).put("toBlock","0x"+Long.toHexString(to));
+        JSONObject rpc=new JSONObject().put("jsonrpc","2.0").put("id",1)
+            .put("method","eth_getLogs").put("params",new JSONArray().put(filter));
+        return readEvm(parse(node,transport!=null),rpc,transport,trace);
+    }
 
     private static String word(int value) {
         String hex=Integer.toHexString(value);

@@ -177,9 +177,11 @@ test('default RPC scans run after existing positions, with no index requests or 
 // progress labels. A nonzero directory hit must pass a direct read as well.
 const day=86400000
 const eur='0x5f7827fdeb7c20b443265fc2f40845b715385ff2'
-function evmSession(prior,at,{cfg={ethereum},balances={},batch,index,force,failRead}={}){
+function evmSession(prior,at,{cfg={ethereum},balances={},batch,index,force,failRead,head=100,logs}={}){
   const batches=[],pages=[],reads=[]
+  const ranges=[]
   const h=harness(cfg,e=>{
+    if(e.method==='eth_blockNumber')return {id:e.id,result:'0x'+head.toString(16)}
     if(e.method!=='eth_call')return success(e)
     const {to,data}=e.params[0]
     if(data!=='0x313ce567')reads.push(to)
@@ -191,8 +193,14 @@ function evmSession(prior,at,{cfg={ethereum},balances={},batch,index,force,failR
     return index(q)
   },at)
   const call=h.options.call
-  h.options.call=(op,value)=>{
-    if(op!=='evmBalances')return call(op,value)
+  h.options.call=(op,value,trace)=>{
+    if(op==='evmTransfers'){
+      const range=JSON.parse(value)
+      ranges.push(range)
+      if(trace)trace.via='WSS'
+      return JSON.stringify({id:1,result:logs?.(range)??[]})
+    }
+    if(op!=='evmBalances')return call(op,value,trace)
     const {contracts,chain}=JSON.parse(value)
     batches.push(chain)
     return JSON.stringify(batchReply(contracts,batch||((id)=>balances[id]||0)))
@@ -201,7 +209,7 @@ function evmSession(prior,at,{cfg={ethereum},balances={},batch,index,force,failR
     if(index)job.blockscout=true
     if(force===job.chain)job.forceFullScan=true
   }
-  return {...h,batches,pages,reads}
+  return {...h,batches,pages,reads,ranges}
 }
 
 test('ordinary sync updates positions, drops sold tokens and does not slide the 24h deadline',async()=>{
@@ -2018,4 +2026,157 @@ test('a foreground WebSocket Retry-After also gates the HTTPS primary without ch
   assert.equal(result.rpcUsage.solana.HTTPS,1)
   assert.equal(result.rpcUsage.solana.WSS,undefined)
   assert.equal(result.rpcUsage.solana.fallback,'HTTP_429')
+})
+
+test('five-minute ETH checks use only the network proof and one native read per owner, even with a scan due',async()=>{
+  const custom='0x'+'b'.repeat(40)
+  const cfg={ethereum:{...ethereum,addresses:[eth,'0x'+'d'.repeat(40)],tokens:{[custom]:{decimals:6}}}}
+  const initial=evmSession({},100000,{cfg,balances:{[custom]:2000000,[eur]:3000000}})
+  Object.assign(initial.jobs[0],{watchOnly:'all',watchResume:true})
+  const saved=await initial.run()
+  const last=saved.nativeDetails.ethereum
+  assert.equal(last.watchBlock,100)
+  const next=evmSession(saved,last.lastFullScan.at+day,{cfg})
+  Object.assign(next.jobs[0],{watchOnly:'native'})
+  const state=await next.run()
+  assert.equal(next.jobs[0].phase,'done')
+  assert.deepEqual(next.events.map(e=>e.method),['eth_chainId','eth_getBalance','eth_getBalance'])
+  assert.deepEqual(next.batches,[])
+  assert.deepEqual(next.ranges,[])
+  assert.equal(state.holdings.ethereum[eur],6)
+  assert.equal(state.holdings.ethereum[custom],4)
+  assert.deepEqual(state.nativeDetails.ethereum,{...last,time:state.dates.ethereum})
+  assert.equal(state.rpcUsage.ethereum.requests,3)
+  assert.equal(state.rpcUsage.ethereum.WSS,3)
+})
+
+test('ERC-20 events refresh just the target, revive configured zeroes, discover, preserve on errors and remove verified sales',async()=>{
+  const custom='0x'+'B'.repeat(40),changed=custom.toLowerCase()
+  const cfg={ethereum:{...ethereum,tokens:{[custom]:{decimals:6}}}}
+  const saved=await evmSession({},100000,{cfg}).run()
+  const update=async(prior,id,balances,other={})=>{
+    const h=evmSession(prior,prior.dates.ethereum+3000,{cfg,balances,...other})
+    Object.assign(h.jobs[0],{watchOnly:'tokens',watchBlock:100,watchContracts:[id]})
+    const result=await h.run()
+    assert.equal(h.jobs[0].phase,'done')
+    assert.deepEqual(h.batches,[])
+    assert.deepEqual(h.pages,[])
+    assert.deepEqual(h.ranges,[])
+    assert.deepEqual(h.reads,[id===changed?custom:id])
+    assert.deepEqual(result.nativeDetails.ethereum.lastFullScan,saved.nativeDetails.ethereum.lastFullScan)
+    return result
+  }
+  const customHeld=await update(saved,changed,{[custom]:1200000})
+  assert.equal(customHeld.holdings.ethereum[custom],1.2)
+  const both=await update(customHeld,eur,{[eur]:2500000})
+  assert.equal(both.nativeDetails.ethereum.discovered[eur].symbol,'EURCV')
+  assert.equal(both.holdings.ethereum[eur],2.5)
+  const failure=await update(both,eur,{},{failRead:eur})
+  assert.deepEqual(failure.holdings,both.holdings)
+  assert.deepEqual(failure.nativeDetails.ethereum.discovered,both.nativeDetails.ethereum.discovered)
+  const sold=await update(failure,eur,{})
+  assert.equal(sold.holdings.ethereum[eur],undefined)
+  assert.equal(sold.nativeDetails.ethereum.discovered[eur],undefined)
+  assert.equal(sold.holdings.ethereum[custom],1.2)
+})
+
+test('ERC-20 catch-up covers both directions, filters foreign wallets and NFTs and verifies new holdings from the node',async()=>{
+  const cfg={arbitrum:config.arbitrum}
+  const arb='0x912ce59144191c1204e64559fe8253a0e49e6548'
+  const first=evmSession({},100000,{cfg})
+  Object.assign(first.jobs[0],{watchOnly:'all',watchResume:true,watchUsage:{requests:3,retries:3,day:19700101}})
+  const saved=await first.run()
+  assert.equal(saved.rpcUsage.arbitrum.retries,3)
+  assert.equal(saved.nativeDetails.arbitrum.watchBlock,100)
+  const word='0x'+'0'.repeat(24)+eth.slice(2)
+  const other='0x'+'0'.repeat(24)+'b'.repeat(40)
+  const topic='0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
+  const log={topics:[topic,other,word],data:'0x'+'f'.repeat(64),blockNumber:'0x68',address:arb}
+  const next=evmSession(saved,300000,{cfg,balances:{[arb]:7600000},head:106,
+    logs:({incoming})=>incoming?[log,log,{...log,address:eur,topics:[topic,other,other]},
+      {...log,address:eur,topics:[...log.topics,word]},{...log,address:eur,blockNumber:'0x1'}]:[{...log,topics:[topic,word,other]}]})
+  Object.assign(next.jobs[0],{watchOnly:'all',watchResume:true})
+  const state=await next.run()
+  assert.deepEqual(next.ranges,[true,false].map(incoming=>({chain:'arbitrum',from:98,to:106,incoming})))
+  assert.deepEqual(next.batches,[])
+  assert.deepEqual(next.reads,[arb])
+  assert.equal(state.holdings.arbitrum[arb],7.6)
+  assert.equal(state.nativeDetails.arbitrum.discovered[arb].symbol,'ARB')
+  assert.equal(state.nativeDetails.arbitrum.watchBlock,106)
+  assert.equal(state.rpcUsage.arbitrum.requests,7)
+  const refused=evmSession(state,400000,{cfg,balances:{[arb]:4100000},head:200,logs:()=>{throw failure(403)}})
+  Object.assign(refused.jobs[0],{watchOnly:'all',watchResume:true})
+  const changed=await refused.run()
+  assert.equal(changed.holdings.arbitrum[arb],4.1)
+  assert.equal(changed.nativeDetails.arbitrum.watchBlock,106)
+  assert.match(refused.jobs[0].warnings.join(' '),/補查 ERC-20/)
+})
+
+test('no discovery, no unapproved reads or log history. Stale nodes cannot replace an event balance',async()=>{
+  const prior={holdings:{ethereum:{[eur]:17,'@native':2}}}
+  const job={watchOnly:'tokens',watchBlock:150,watchContracts:[eur]}
+  const stale=evmSession(prior,100000)
+  Object.assign(stale.jobs[0],job)
+  assert.deepEqual((await stale.run()).holdings,prior.holdings)
+  assert.equal(stale.jobs[0].phase,'failed')
+  assert.deepEqual(stale.reads,[])
+  assert.equal(stale.jobs[0].usage.retries,1)
+  const optOut=evmSession(prior,100000,{head:151})
+  Object.assign(optOut.jobs[0],job,{discoverTokens:false})
+  await optOut.run()
+  assert.equal(optOut.jobs[0].phase,'failed')
+  assert.deepEqual(optOut.events,[])
+  assert.deepEqual(optOut.reads,[])
+  assert.deepEqual(optOut.ranges,[])
+  assert.deepEqual(optOut.batches,[])
+  for(const invalid of [{...job,watchOnly:'native'},{...job,watchContracts:['0x123']},
+    {...job,watchResume:true},{...job,watchContracts:Array(129).fill(eur)}]){
+    const h=evmSession(prior,100000)
+    Object.assign(h.jobs[0],invalid)
+    assert.deepEqual((await h.run()).holdings,prior.holdings)
+    assert.equal(h.jobs[0].phase,'failed')
+    assert.deepEqual(h.events,[])
+  }
+})
+
+test('long returns bound log history by chain and establish a new checkpoint for the next short absence',async()=>{
+  for(const [chain,width,windows] of [['ethereum',10000,4],['arbitrum',50000,8]]){
+    const cfg={[chain]:config[chain]}
+    const resume=async(prior,at,head)=>{
+      const h=evmSession(prior,at,{cfg,head})
+      Object.assign(h.jobs[0],{watchOnly:'all',watchResume:true})
+      const state=await h.run()
+      assert.equal(state.nativeDetails[chain].watchBlock,head)
+      return {...h,state}
+    }
+    const initial=await resume({},100000,100)
+    const long=await resume(initial.state,300000,500000)
+    assert.equal(long.ranges.length,windows*2)
+    assert(long.ranges.every(r=>r.to-r.from===width-1))
+    assert.equal(long.ranges.at(-1).to,500000)
+    assert.match(long.jobs[0].warnings.join(' '),/漏列/)
+    const short=await resume(long.state,600000,500001)
+    assert.equal(short.ranges.length,2)
+    assert.deepEqual(short.jobs[0].warnings,[])
+    assert.deepEqual(short.batches,[])
+  }
+})
+
+test('custom-only EVM consent permits a matching transfer and excludes log history and other contracts',async()=>{
+  const custom='0x'+'B'.repeat(40),other='0x'+'c'.repeat(40)
+  const cfg={ethereum:{...ethereum,tokens:{[custom]:{decimals:6},[other]:{decimals:6}}}}
+  const initial={holdings:{ethereum:{[custom]:0,[other]:2}}}
+  const h=evmSession(initial,100000,{cfg,balances:{[custom]:3000000}})
+  Object.assign(h.jobs[0],{watchOnly:'tokens',watchContracts:[custom.toLowerCase()],watchBlock:100,discoverTokens:false})
+  const saved=await h.run()
+  assert.equal(saved.holdings.ethereum[custom],3)
+  assert.equal(saved.holdings.ethereum[other],2)
+  assert.deepEqual(h.reads,[custom])
+  assert.deepEqual(h.batches,[])
+  assert.deepEqual(h.ranges,[])
+  const next=evmSession(saved,200000,{cfg})
+  Object.assign(next.jobs[0],{watchOnly:'all',watchResume:true,discoverTokens:false})
+  await next.run()
+  assert.deepEqual(next.ranges,[])
+  assert.deepEqual(next.reads,[custom,other])
 })

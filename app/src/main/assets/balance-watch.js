@@ -1,14 +1,17 @@
 import {localDay} from './sync-time.js'
+import {evmId} from './price-assets.js'
 
 const day=86400000
-const refused=/^(METHOD|ENDPOINT|INVALID|REJECTED|HTTP_(400|401|403|404|405|410|426|501))$/
+const refused=/^(METHOD|ENDPOINT|INVALID|REJECTED|CHAIN|HTTP_(400|401|403|404|405|410|426|501))$/
 
-// Only one socket per visible Activity. Each successful connection needs a
+// One socket per enabled chain. Each successful connection needs a
 // snapshot *after* all acknowledgements, including on return from background.
-export function solanaWatch({listen,refresh,paint,blockedUntil=()=>0,now=Date.now,later=setTimeout,cancel=clearTimeout}){
+export function balanceWatch({chain='solana',listen,refresh,paint,blockedUntil=()=>0,now=Date.now,later=setTimeout,cancel=clearTimeout}){
+  const evm=chain==='ethereum'||chain==='arbitrum'
+  const contracts=new Set()
   let scope='',visible=false,serial=0,token=0,attempt=0,connected=0
   let phase='off',issue='',sent=0,usage
-  let timeout,reconnect,check,daily,resolve,opening
+  let timeout,reconnect,check,daily,native,resolve,opening
   let pending='',floor=0,due=0,last=0,initial=true,cooldown=0
 
   function status(next,reason=''){
@@ -28,13 +31,20 @@ export function solanaWatch({listen,refresh,paint,blockedUntil=()=>0,now=Date.no
   }
   function queue(kind,slot=0){
     floor=Math.max(floor,slot)
-    pending=pending&&pending!==kind?'all':kind
+    // A transfer refresh also reads ETH. Never upgrade a coincident ETH
+    // timer and token event into a complete holdings scan.
+    if(!pending||kind==='all')pending=kind
+    else if(evm){if(pending==='native')pending=kind}
+    else if(pending!==kind)pending='all'
     // A fixed window prevents a busy account from perpetually delaying a read.
-    if(due&&kind!=='all')return
+    if(due&&(kind!=='all'||due<=now()))return
     cancel(check)
-    const wait=kind==='all'?0:Math.max(1200,last+5000-now())
+    const wait=kind==='all'||kind==='native'?0:Math.max(1200,last+5000-now())
     due=now()+wait
     check=later(refresh,wait)
+  }
+  function scheduleEth(){
+    native=later(()=>{queue('native');scheduleEth()},300000)
   }
   function full(){
     initial=false
@@ -56,7 +66,7 @@ export function solanaWatch({listen,refresh,paint,blockedUntil=()=>0,now=Date.no
       reconnect=later(connect,Math.max(backoff,retryAfter,quota?30000:0))
     }
   }
-  function event(id,kind,slot=0,count=0,reason='',retryAfter=0){
+  function event(id,kind,slot=0,count=0,reason='',retryAfter=0,contract){
     if(!token||id!==token)return
     if(Number.isSafeInteger(count)&&count>sent){
       const today=localDay(now())
@@ -72,7 +82,17 @@ export function solanaWatch({listen,refresh,paint,blockedUntil=()=>0,now=Date.no
       status('live')
       full()
     }
-    if((kind==='sol'||kind==='spl')&&Number.isSafeInteger(slot)&&slot>0){
+    if(evm&&kind==='erc20'&&evmId(contract)&&!/^0xe{40}$/i.test(contract)&&Number.isSafeInteger(slot)&&slot>=0){
+      const address=contract.toLowerCase()
+      if(contracts.size>=128&&!contracts.has(address)){
+        if(phase==='live'&&pending!=='all')queue('all',slot)
+        return
+      }
+      contracts.add(address)
+      if(phase==='live')queue('tokens',slot)
+      else floor=Math.max(floor,slot)
+    }
+    if(!evm&&(kind==='sol'||kind==='spl')&&Number.isSafeInteger(slot)&&slot>0){
       // Notifications can arrive between the different subscription replies.
       if(phase==='live')queue(kind,slot)
       else floor=Math.max(floor,slot)
@@ -95,7 +115,7 @@ export function solanaWatch({listen,refresh,paint,blockedUntil=()=>0,now=Date.no
       if(result!=='ok')event(id,'error',0,0,result||'CLOSED')
     },()=>event(id,'error',0,0,'CONNECT'))
   }
-  function configure(next,foreground){
+  function configure(next,foreground,subscribe=true){
     if(scope===next&&visible===foreground)return
     if(scope!==next){usage=null;cooldown=0}
     scope=next
@@ -103,11 +123,17 @@ export function solanaWatch({listen,refresh,paint,blockedUntil=()=>0,now=Date.no
     disconnect()
     cancel(check)
     cancel(daily)
+    cancel(native)
     cancel(reconnect)
+    contracts.clear()
     pending=''
     last=due=floor=attempt=0
     initial=true
-    if(scope&&visible)connect()
+    if(scope&&visible){
+      if(evm)scheduleEth()
+      if(evm&&!subscribe){status('native');full()}
+      else connect()
+    }
     else status(scope?'paused':'off')
   }
   // Consume only when a new authorized job actually starts. A notification
@@ -116,14 +142,19 @@ export function solanaWatch({listen,refresh,paint,blockedUntil=()=>0,now=Date.no
     if(!scope||!visible)return {}
     const fields={}
     if(usage||issue)fields.watchUsage={...usage,issue,...(cooldown>now()?{until:cooldown}:{})}
-    if(floor)fields.watchSlot=floor
+    if(evm){
+      if(contracts.size)fields.watchContracts=[...contracts]
+      if(floor)fields.watchBlock=floor
+      if(pending==='all')fields.watchResume=true
+    }else if(floor)fields.watchSlot=floor
     usage=null
-    if(floor)last=now()
+    if(floor||contracts.size)last=now()
+    contracts.clear()
     pending=''
     due=floor=0
     cancel(check)
     return fields
   }
   return {configure,event,take,get phase(){return phase},get issue(){return issue},
-    get opening(){return opening},get due(){return pending&&now()>=due?pending:''}}
+    get opening(){return opening},get dueAt(){return due},get due(){return pending&&now()>=due?pending:''}}
 }

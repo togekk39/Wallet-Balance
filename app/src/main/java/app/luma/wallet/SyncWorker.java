@@ -149,6 +149,10 @@ final class SyncWorker {
                     if (evmOwners==null) evmOwners=SyncRecord.evmOwners(plan);
                     result=NodeReader.evmTokens(value,evmOwners);
                     break;
+                case "evmTransfers":
+                    if (paused || node.isEmpty()) throw new IOException();
+                    result=NodeReader.evmTransfers(node,value,SyncRecord.evmOwners(plan,node,true),sockets,trace);
+                    break;
                 case "evmBalances":
                     if (paused || node.isEmpty()) throw new IOException();
                     result=NodeReader.evmBalances(node,value,SyncRecord.evmOwners(plan,node),sockets,trace);
@@ -174,7 +178,8 @@ final class SyncWorker {
                  java.net.SocketException | java.net.UnknownHostException e) {
             reply(id,false,"節點連線中斷或逾時",-1,0,trace);
         } catch (Exception e) {
-            reply(id,false,"evmBalances".equals(op) ? "節點批次餘額查詢未完成" :
+            reply(id,false,"evmTransfers".equals(op) ? "節點轉帳補查未完成" :
+                "evmBalances".equals(op) ? "節點批次餘額查詢未完成" :
                 "evmTokens".equals(op) ? "Blockscout 代幣查詢未完成，請稍後重試" :
                 "orders".equals(op) ? "Osmosis 掛單查詢未完成，請稍後重試" :
                 "query".equals(op) ? "節點無法連線或拒絕此查詢，請檢查節點網址與權限" :

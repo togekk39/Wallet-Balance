@@ -34,7 +34,7 @@ import {endpoints, solanaBackups, applyReview, solSignature, solscanSignatures} 
 import {owners, permissionScope, validApprovals, syncPlan, queueTradeDetails} from './sync.js'
 import {localDay,scanDue} from './sync-time.js'
 import {withNodes,refreshDirectory} from './solana-directory.js'
-import {solanaWatch} from './solana-watch.js'
+import {balanceWatch} from './balance-watch.js'
 import {demo} from './demo.js'
 import {esc, icon, mark, brand, ring, colors} from './icons.js'
 import {chartWindow, periodStart, plot, scrub, spark, zoomRange, panRange, resetRange, restoreRange, historyPeriod, historyGap, repaintChart} from './chart.js'
@@ -162,13 +162,16 @@ function derive(){
   watch=watchlist(model.assets,state.watchlist,!personal())
 }
 async function save(patch,repaint=true){
-  if(state.solanaWatch&&patch.approvals&&patch.approvals.solana?.scope!==state.approvals?.solana?.scope&&!patch.solanaWatch)
-    patch={...patch,solanaWatch:false}
+  if(patch.approvals)for(const chain of watchChains){
+    const key=chain+'Watch'
+    if(state[key]&&patch.approvals[chain]?.scope!==state.approvals?.[chain]?.scope&&!patch[key])
+      patch={...patch,[key]:false}
+  }
   if(['raw','currency','stockView','equityLive','equityApproved','online','chainQuotes'].some(k=>k in patch)){
     stopStockStream()
     await stopQuotes()
   }
-  const preferencesOnly=Object.keys(patch).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','orderBooks','osmosisBooks','costExclusions','watchlist','solanaWatch'].includes(k))
+  const preferencesOnly=Object.keys(patch).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','orderBooks','osmosisBooks','costExclusions','watchlist','solanaWatch','ethereumWatch','arbitrumWatch'].includes(k))
   if(activeSync&&preferencesOnly){
     // Patch the latest encrypted snapshot without writing stale wallet data.
     await call('display',JSON.stringify(patch))
@@ -180,7 +183,7 @@ async function save(patch,repaint=true){
     if('raw' in patch)await call('syncForget')
     if(!preferencesOnly)clearDock()
   }
-  if(patch.approvals||'solanaWatch' in patch)configureSolanaWatch()
+  if(patch.approvals||watchChains.some(chain=>chain+'Watch' in patch))configureWatches()
   if(repaint){derive();render()}
 }
 function notify(msg,ms=2600){
@@ -210,7 +213,7 @@ function close(){
   previousFocus=null
   sheetAction=null
   if(tradeSyncs.size)queueMicrotask(flushTradeSyncs)
-  if(balanceFeed.due)queueMicrotask(flushBalances)
+  if(watchChains.some(k=>balanceFeeds[k].due))queueMicrotask(flushBalances)
 }
 function sheet(name,content,ok='',action=null,style=''){
   clearTimeout(usageTimer)
@@ -2640,48 +2643,61 @@ function dismissLaunch(){
   showLaunchHint=false
   $('.launchHint')?.remove()
 }
-const balanceFeed=solanaWatch({
-  listen:value=>call('solanaListen',value),refresh:flushBalances,
-  blockedUntil:()=>state.cooldowns?.[new URL(endpoints(cfg).solana).origin]?.until||0,
+const watchChains=['solana','ethereum','arbitrum']
+const balanceFeeds=Object.fromEntries(watchChains.map(chain=>[chain,balanceWatch({
+  chain,listen:value=>call(chain+'Listen',value),refresh:flushBalances,
+  blockedUntil:()=>state.cooldowns?.[new URL(endpoints(cfg)[chain]).origin]?.until||0,
   paint(){
-    for(const row of document.querySelectorAll('.solanaWatch')){
-      row.setAttribute('aria-checked',String(state.solanaWatch===true))
-      row.querySelector('small').textContent=watchHint()
+    for(const row of document.querySelectorAll('.'+chain+'Watch')){
+      row.setAttribute('aria-checked',String(state[chain+'Watch']===true))
+      row.querySelector('small').textContent=watchHint(chain)
     }
     const totals=$('#rpcTotals')
     if(totals)totals.innerHTML=usageRows()
   }
-})
-let solanaVisible=false
-function configureSolanaWatch(){
-  const grant=personal()&&state.solanaWatch===true&&validApprovals(cfg,state.approvals).solana
-  balanceFeed.configure(grant?.scope||'',solanaVisible&&!document.hidden)
-}
-function watchHint(){
-  const symbols=cfg.include_spl?'SOL + SPL':'SOL'
-  switch(balanceFeed.phase){
-    case 'connecting':return walletText('正在連線至 WebSocket…','正在连接至 WebSocket…','Connecting to WebSocket…')
-    case 'live':return symbols+' · '+walletText('WebSocket 監聽中','WebSocket 监听中','Listening via WebSocket')
-    case 'paused':return walletText('已暫停，回到前景時補查','已暂停，回到前台时补查','Paused until foreground')
-    case 'retry':return socketReason(balanceFeed.issue)+' · '+walletText('將自動重連','将自动重连','Will reconnect')
-    case 'fallback':return socketReason(balanceFeed.issue)+' · '+walletText('已退回 HTTPS','已退回 HTTPS','Fell back to HTTPS')
-    default:return symbols+' · '+walletText('WebSocket 監聽，變動、重連或返回時補查餘額',
-      'WebSocket 监听，变动、重连或返回时补查余额','Listen over WebSocket. Refresh on changes, reconnect and return.')
+})]))
+let balancesVisible=false
+function configureWatches(){
+  const grants=personal()&&validApprovals(cfg,state.approvals)
+  for(const chain of watchChains){
+    const grant=state[chain+'Watch']===true&&grants?.[chain]
+    const subscribe=!evmChain(chain)||grant?.discoverTokens||Object.keys(cfg[chain]?.tokens||{}).length>0
+    balanceFeeds[chain].configure(grant?.scope||'',balancesVisible&&!document.hidden,subscribe)
   }
 }
-async function toggleSolanaWatch(){
-  const enable=state.solanaWatch!==true
-  if(enable&&!validApprovals(cfg,state.approvals).solana)return approve('solana',undefined,undefined,{enableWatch:true})
-  await save({solanaWatch:enable},false)
-  if(!enable&&activeSync?.jobs[0]?.watchOnly)await call('syncPause',activeSync.id)
+function watchHint(chain){
+  const feed=balanceFeeds[chain],evm=evmChain(chain)
+  const eth=walletText('每 5 分鐘查 ETH','每 5 分钟查 ETH','Check ETH every 5 min')
+  const symbols=evm?'ERC-20':cfg.include_spl?'SOL + SPL':'SOL'
+  switch(feed.phase){
+    case 'connecting':return walletText('正在連線至 WebSocket…','正在连接至 WebSocket…','Connecting to WebSocket…')
+    case 'live':return symbols+' · '+walletText('WebSocket 監聽中','WebSocket 监听中','Listening via WebSocket')+(evm?'\n'+eth:'')
+    case 'native':return eth+' · '+walletText('未授權 ERC-20 合約','未授权 ERC-20 合约','No ERC-20 contracts approved')
+    case 'paused':return walletText('已暫停，回到前景時補查','已暂停，回到前台时补查','Paused until foreground')
+    case 'retry':return socketReason(feed.issue)+' · '+walletText('將自動重連','将自动重连','Will reconnect')
+    case 'fallback':return socketReason(feed.issue)+' · '+(evm?
+      walletText('即時監聽暫停','实时监听暂停','Live updates paused')+' · '+eth:
+      walletText('已退回 HTTPS','已退回 HTTPS','Fell back to HTTPS'))
+    default:return evm?walletText('WebSocket 監聽 ERC-20 轉帳','WebSocket 监听 ERC-20 转账','Watch ERC-20 transfers via WebSocket')+'\n'+eth:
+      symbols+' · '+walletText('WebSocket 監聽，變動、重連或返回時補查餘額',
+        'WebSocket 监听，变动、重连或返回时补查余额','Listen over WebSocket. Refresh on changes, reconnect and return.')
+  }
+}
+async function toggleBalanceWatch(chain){
+  const key=chain+'Watch',enable=state[key]!==true
+  if(enable&&!validApprovals(cfg,state.approvals)[chain])return approve(chain,undefined,undefined,{enableWatch:true})
+  await save({[key]:enable},false)
+  const job=activeSync?.jobs[0]
+  if(!enable&&job?.chain===chain&&job.watchOnly)await call('syncPause',activeSync.id)
 }
 function flushBalances(){
-  const watchOnly=balanceFeed.due
-  if(!watchOnly||busy||activeSync||tradeSyncs.size||document.hidden||!solanaVisible)return
-  if(!$('#modal').hidden&&!$('#rpcTotals')&&!$('#modal .solanaWatch'))return
-  const [job]=syncPlan(cfg,state.approvals,'solana')
-  if(!state.solanaWatch||!job?.remembered)return
-  runAction(()=>sync([{...job,watchOnly}],[],false,true))
+  if(busy||activeSync||tradeSyncs.size||document.hidden||!balancesVisible)return
+  if(!$('#modal').hidden&&!$('#rpcTotals')&&!$('#modal .launchSetting'))return
+  // One worker owns the encrypted profile. Drain the oldest due chain first.
+  const chain=watchChains.filter(k=>balanceFeeds[k].due).sort((a,b)=>balanceFeeds[a].dueAt-balanceFeeds[b].dueAt)[0]
+  if(!chain||!state[chain+'Watch'])return
+  const [job]=syncPlan(cfg,state.approvals,chain)
+  if(job?.remembered)runAction(()=>sync([{...job,watchOnly:balanceFeeds[chain].due}],[],false,true))
 }
 function launchSwitches(){
   const row=(key,glyph,label,hint='',checked=launchSettings[key])=>
@@ -2691,8 +2707,8 @@ function launchSwitches(){
       <span class="track" aria-hidden="true"></span></button>`
   const hint=state.online?'':uiText('公開行情')+' · '+uiText('尚未開啟')
   return row('launchSync','refresh',launchLabel())+
-    (personal()&&endpoints(cfg).solana?row('solanaWatch','radio',
-      walletText('Solana 前景即時監聽','Solana 前台实时监听','Solana foreground monitoring'),watchHint(),state.solanaWatch===true):'')+
+    (personal()?watchChains.filter(k=>endpoints(cfg)[k]).map(k=>row(k+'Watch','radio',
+      names[k]+' '+walletText('前景即時監聽','前台实时监听','foreground monitoring'),watchHint(k),state[k+'Watch']===true)).join(''):'')+
     row('launchQuotes','market',launchQuotesLabel(),hint)+
     row('returnQuotes','trend',returnQuotesLabel(),hint)
 }
@@ -2837,7 +2853,11 @@ async function approve(only,retry,inspection,{includeOrders=false,trade,recent=f
       note(uiText('自動分批讀取，個別失敗的明細會稍後補查。')):'')+
     (osmo?`<label class="check"><input id="syncOrders" type="checkbox" ${osmo.orders?'checked':''}>${uiText('查詢 Osmosis 限價單')}</label>`+
       note(uiText('sqs.osmosis.zone 會收到 Osmosis 公開地址。osmosis-rest.publicnode.com 只會收到訂單簿合約地址，用於查詢費率。取消勾選時，這次同步的持倉不含掛單與待領成交。')):'')+
-    (enableWatch?note(walletText('前景監聽需記住這次授權。將透過 WebSocket 訂閱主節點，回到前景、重連或變動時以 HTTPS 補查餘額。',
+    (enableWatch?note(evmChain(only)?walletText(
+      '前景監聽需記住這次授權。節點會收到已授權地址的 ERC-20 轉帳篩選條件。轉帳時核對餘額，每 5 分鐘查 ETH，重連或回到前景時補查。',
+      '前台监听需记住本次授权。节点会收到已授权地址的 ERC-20 转账筛选条件。转账时核对余额，每 5 分钟查 ETH，重连或回到前台时补查。',
+      'Monitoring requires saved permission. The node receives ERC-20 transfer filters for approved addresses. Check balances on transfers, ETH every 5 minutes and catch up on reconnect or return.'):
+      walletText('前景監聽需記住這次授權。將透過 WebSocket 訂閱主節點，回到前景、重連或變動時以 HTTPS 補查餘額。',
       '前台监听需记住本次授权。将通过 WebSocket 订阅主节点，回到前台、重连或变动时以 HTTPS 补查余额。',
       'Monitoring requires saved permission. Subscribe to the primary node via WebSocket and refresh balances via HTTPS on return, reconnect or change.')):'')+
     `<label class="check"><input id="remember" type="checkbox" ${enableWatch?'checked disabled':''}>${recent?walletText(
@@ -2863,7 +2883,7 @@ async function approve(only,retry,inspection,{includeOrders=false,trade,recent=f
           approvals[chain]={scope:permissionScope(cfg,chain,endpoint,tx,orders,discoverTokens,blockscout),tx,
             ...(chain==='osmosis'?{orders}:{}),...(evmChain(chain)?{discoverTokens,blockscout}:{})}
         }
-        await save({approvals,...(enableWatch?{solanaWatch:true}:{})},false)
+        await save({approvals,...(enableWatch?{[only+'Watch']:true}:{})},false)
         for(const job of pending)job.remembered=true
       }else if(configureEvm){
         delete approvals[only]
@@ -2939,6 +2959,7 @@ function socketReason(code){
     case 'TIMEOUT':return walletText('WebSocket 逾時','WebSocket 超时','WebSocket timed out')
     case 'TLS':return walletText('TLS 連線失敗','TLS 连接失败','TLS connection failed')
     case 'DNS':return walletText('無法解析節點網域','无法解析节点域名','DNS lookup failed')
+    case 'CHAIN':return walletText('節點回覆的網路不符','节点回复的网络不符','Wrong network reported by node')
     case 'METHOD':return walletText('節點不支援此 WebSocket 方法','节点不支持此 WebSocket 方法','RPC method unavailable over WebSocket')
     case 'ENDPOINT':return walletText('節點網址無法用於 WebSocket','节点网址无法用于 WebSocket','Endpoint incompatible with WebSocket')
     case 'INVALID':return walletText('WebSocket 回覆格式或編號不符','WebSocket 回复格式或编号不符','Invalid WebSocket response or ID')
@@ -2971,8 +2992,8 @@ function usageRows(){
     const u=data[k]
     const stamp=u?.at?'<small class="rpcTime">'+esc(dt(u.at))+'</small>':''
     const transport=(transportSummary(u,stamp)||'<small>'+uiText('尚無同步紀錄')+'</small>')+
-      (k==='solana'&&state.solanaWatch&&(!u?.fallback||balanceFeed.phase!=='fallback')?
-        '<small class="rpcReason">'+esc(watchHint())+'</small>':'')
+      (balanceFeeds[k]&&state[k+'Watch']&&(evmChain(k)||!u?.fallback||balanceFeeds[k].phase!=='fallback')?
+        '<small class="rpcReason">'+esc(watchHint(k).replace('\n',' · '))+'</small>':'')
     return '<tr data-chain="'+k+'"><th scope="row" id="usage-'+k+'">'+names[k]+'</th><td>'+usageNumber(u?.requests)+
       '</td><td>'+usageNumber(u?.retries)+'</td><td>'+usageNumber(dailyRequests(u))+'</td></tr>'+
       '<tr data-transport="'+k+'"><td colspan="4" headers="usage-'+k+'"><div class="rpcTransport">'+transport+'</div></td></tr>'
@@ -3262,13 +3283,14 @@ async function sync(jobs,skipped,all,automatic=false){
     await save({sync:queueTradeDetails(cfg,state,[...fills.values()])},false)
     for(const [key,fill] of fills)if(pendingFills.get(key)===fill)pendingFills.delete(key)
   }
-  const sol=jobs.find(j=>j.chain==='solana'&&!j.reviewing&&!j.balancesSaved&&j.phase!=='done')
-  if(sol&&state.solanaWatch){
-    // Merge the initial snapshot into startup/manual sync. Never delay a
-    // confirmed trade while waiting for a balance subscription.
-    if(balanceFeed.opening&&!sol.tradeAt&&!sol.minContextSlot)await balanceFeed.opening
-    Object.assign(sol,balanceFeed.take())
-  }
+  // A startup/manual sync can consume the matching initial snapshot. A
+  // different one-off authorization must not inherit pending wallet filters.
+  const watched=jobs.filter(j=>balanceFeeds[j.chain]&&state[j.chain+'Watch']&&!j.reviewing&&!j.balancesSaved&&
+    j.phase!=='done'&&state.approvals?.[j.chain]?.scope===permissionScope(cfg,j.chain,j.endpoint,j.tx,j.orders,j.discoverTokens,j.blockscout))
+  if(!jobs.some(j=>j.tradeAt||j.minContextSlot||j.watchOnly))
+    await Promise.all(watched.map(j=>balanceFeeds[j.chain].opening))
+  if(jobs[0].watchOnly&&(!balancesVisible||document.hidden||!watched.length))return
+  for(const job of watched)Object.assign(job,balanceFeeds[job.chain].take())
   const startup=automatic&&all?startupSnapshot():!automatic&&jobs.some(j=>j.discoverTokens)?startupSnapshot(true):null
   const plan={skipped,all,automatic,startedAt:Date.now(),jobs:jobs.map(job=>({
     ...job,scope:permissionScope(cfg,job.chain,job.endpoint,job.tx,job.orders,job.discoverTokens,job.blockscout)
@@ -3397,7 +3419,7 @@ async function followSync(snapshot,expand=true,startup){
     try{
       state=JSON.parse(await call('read','profile'))
       derive()
-      configureSolanaWatch()
+      configureWatches()
       if(chainMode())await allowPrices()
     }catch{
       snapshot.failed=true
@@ -3412,7 +3434,7 @@ async function followSync(snapshot,expand=true,startup){
     if(totals)totals.innerHTML=usageRows()
     if(snapshot.paused&&!jobs[0].watchOnly)tradeSyncs.clear()
     else if(tradeSyncs.size)queueMicrotask(flushTradeSyncs)
-    if(balanceFeed.due)queueMicrotask(flushBalances)
+    if(watchChains.some(k=>balanceFeeds[k].due))queueMicrotask(flushBalances)
     if(expanded)close()
     clearDock()
     if(previousResult&&!expanded){syncResult=previousResult;showDock(true)}
@@ -3443,7 +3465,7 @@ async function followSync(snapshot,expand=true,startup){
       (skipped.length?actionRow('wallet','pen',uiText('檢查錢包設定')):'')+
       (jobs.some(j=>j.orders&&j.phase==='done')?actionRow('orders','list',uiText('查看 Osmosis 掛單')):'')+
       actionRow('prices','market',state.online?uiText('更新價格與圖表'):uiText('開啟公開行情'))+actionRow('home','home',uiText('查看總覽')),
-      button,()=>jobs[0].watchOnly?approve('solana'):jobs[0].recent?repairTrades():jobs[0].recheck?approve('solana',undefined,{recheck:true}):
+      button,()=>jobs[0].watchOnly?approve(jobs[0].chain):jobs[0].recent?repairTrades():jobs[0].recheck?approve('solana',undefined,{recheck:true}):
         approve(all?undefined:jobs[0].chain,snapshot.failed?undefined:{jobs,skipped}))
   }
   if(expanded)return showResult()
@@ -4390,7 +4412,7 @@ async function action(key,id){
       navigate('wallet','',true)
       return $('.launchSync')?.scrollIntoView({block:'center'})
     case 'launchSync':case 'launchQuotes':case 'returnQuotes':return toggleLaunch(key)
-    case 'solanaWatch':return toggleSolanaWatch()
+    case 'solanaWatch':case 'ethereumWatch':case 'arbitrumWatch':return toggleBalanceWatch(key.slice(0,-5))
     case 'resetPrompts':
       await save({approvals:{}})
       refreshSheet()
@@ -4502,7 +4524,7 @@ async function action(key,id){
     case 'clear':return confirmBox(uiText('清除本機資料？'),uiText('將永久刪除設定、持倉、交易紀錄和價格快取。已匯出的檔案不受影響。'),uiText('永久清除'),async()=>{
       await routeSync.stop();stockTokens.stop();stopIndexStream();stopStockStream();await stopQuotes();++refreshEpoch;await call('syncForget')
       feed=null;notices.chain=notices.stock=null;await call('clear');setCompareEnabled(false);clearDock()
-      pendingFills.clear();state=empty('');cache={};derive();configureSolanaWatch();desk?.disconnect();navigate('home','',true)
+      pendingFills.clear();state=empty('');cache={};derive();configureWatches();desk?.disconnect();navigate('home','',true)
     },'danger')
   }
 }
@@ -4560,10 +4582,10 @@ async function init(){
     if(routes)routeSync.restore(routes)
     window.onQuoteReturn=onQuoteReturn
     document.addEventListener('visibilitychange',onQuoteReturn)
-    window.onSolanaEvent=balanceFeed.event
-    window.onSolanaVisibility=visible=>{solanaVisible=visible;configureSolanaWatch()}
-    document.addEventListener('visibilitychange',configureSolanaWatch)
-    window.onSolanaVisibility(window.Luma?.solanaVisible?.()??true)
+    window.onBalanceEvent=(chain,...args)=>balanceFeeds[chain]?.event(...args)
+    window.onBalanceVisibility=visible=>{balancesVisible=visible;configureWatches()}
+    document.addEventListener('visibilitychange',configureWatches)
+    window.onBalanceVisibility(window.Luma?.balancesVisible?.()??true)
     const returning=window.Luma?.quoteReturnPending?.()
     if(returning)onQuoteReturn()
     else if(freshLaunch&&launchSettings.launchQuotes)automaticQuotes(true)

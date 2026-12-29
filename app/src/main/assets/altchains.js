@@ -3,6 +3,7 @@
 import osmosisDecimals from './vendor/osmosis.js'
 import {readOrders} from './orders.js'
 import {discoverTokens} from './evm-discovery.js'
+import {watchTransfers} from './evm-watch.js'
 
 const nativeDenom = {tia:'utia', sei:'usei', osmosis:'uosmo', ux:'uumee'}
 const evmAddress = /^0x[0-9a-fA-F]{40}$/
@@ -54,7 +55,7 @@ function accumulator(chain) {
 async function evm(chain, cfg, owners, url, request, add, options, details) {
   const {step}=options
   const scan=options.heldOnly||options.evmBatch||options.evmPage
-  const tokens = Object.entries(cfg.tokens||{})
+  const tokens = Object.entries(cfg.tokens||{}).filter(([id])=>!options.incremental||options.watchContracts?.includes(id.toLowerCase()))
   const tracked = new Map()
   for (const [contract, rule] of tokens) {
     check(evmAddress.test(contract), 'ERC-20 合約地址格式有誤。')
@@ -63,9 +64,9 @@ async function evm(chain, cfg, owners, url, request, add, options, details) {
     tracked.set(contract.toLowerCase(),{key:contract,decimals,positive:false})
   }
   let id = 0
-  async function rpc(method, params, optional=false) {
+  async function rpc(method, params, optional=false, retry=false) {
     const body = {jsonrpc:'2.0', id:++id, method, params}
-    const reply = await request(url, body, undefined, optional?{optional}:undefined)
+    const reply = await request(url, body, undefined, optional?{optional,retry}:undefined)
     check(reply && reply.error == null && (reply.id === undefined || reply.id === body.id)
       && typeof reply.result === 'string' && /^0x[0-9a-fA-F]{1,64}$/.test(reply.result),
       'EVM 節點未回傳有效餘額，請確認網路與合約地址。')
@@ -78,6 +79,7 @@ async function evm(chain, cfg, owners, url, request, add, options, details) {
   check(await rpc('eth_chainId', []) === (mainnet?'1':'42161'),
     mainnet?'請使用 Ethereum 主網節點，已保留上次餘額。':'請使用 Arbitrum One 主網節點，已保留上次餘額。')
   step?.()
+  const changes=await watchTransfers(chain,owners,rpc,options,details)
   for (const owner of owners) {
     add('@native', await rpc('eth_getBalance', [owner, 'latest']), 18)
     step?.()
@@ -85,7 +87,7 @@ async function evm(chain, cfg, owners, url, request, add, options, details) {
     for (const [to] of tokens) {
       // Keep configured zeroes in the snapshot without polling them again
       // until discovery runs. New and unverified positions still need a read.
-      if(options.heldOnly&&options.previousBalances?.[to]===0){
+      if(options.heldOnly&&options.previousBalances?.[to]===0&&!changes.has(to.toLowerCase())){
         add(to,'0',0)
         step?.()
         continue
@@ -98,7 +100,7 @@ async function evm(chain, cfg, owners, url, request, add, options, details) {
       step?.()
     }
   }
-  if(scan)await discoverTokens(chain,owners,tracked,rpc,add,options,details)
+  if(scan)await discoverTokens(chain,owners,tracked,rpc,add,{...options,changes},details)
 }
 
 function restClient(url, request) {
