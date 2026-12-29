@@ -37,6 +37,30 @@ test('GEx compares the verified Jupiter estimate per displayed share, independen
   assert.equal(quote.min,5201717n)
 })
 
+test('a stock pair uses the selected base and side for the Yahoo price and warning threshold',async()=>{
+  const api=async()=>({inputMint:nvda.id,outputMint:apple.id,inAmount:'100000000',outAmount:'51500000',
+    otherAmountThreshold:'50985000',swapMode:'ExactIn',slippageBps:100})
+  const cache=prices({NVDA:100,AAPL:200})
+  const order=async(base,quote,side)=>{
+    const x=ticket({chain:SOL,base,quote,side,mode:'market',amount:'1',bps:'100'})
+    return stockTrade((await quoteSwap(api,x)).trade)
+  }
+  const sale=await order(nvda,apple,'sell')
+  assert.equal(sale.ticker,'NVDA')
+  assert.equal(sale.buy,false)
+  const selling=compareTrade(sale,[],cache,now)
+  assert.equal(selling.price,103)
+  assert.equal(selling.percent,3)
+  assert.equal(selling.warning,true)
+  assert.equal(selling.adverse,false)
+  const purchase=await order(apple,nvda,'buy')
+  assert.equal(purchase.ticker,'AAPL')
+  assert.equal(purchase.buy,true)
+  const buying=compareTrade(purchase,[],cache,now)
+  assert.equal(buying.percent.toFixed(2),'-2.91')
+  assert.equal(buying.warning,false)
+})
+
 test('gap is signed against Yahoo and warnings include both sides of the 3% boundary',()=>{
   for(const [trade,percent,adverse] of [[buy(103000000n),3,true],[sell(97000000n),-3,true],
     [buy(97000000n),-3,false],[sell(103000000n),3,false]]){

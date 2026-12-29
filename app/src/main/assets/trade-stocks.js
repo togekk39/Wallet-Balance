@@ -32,14 +32,16 @@ export function stockTrade(trade,assets=[]){
   if(!trade)return
   const {input,output,amount,out,mode}=trade
   const sold=underlying(input,assets),bought=underlying(output,assets)
-  const stock=bought||sold
+  // With two stock mints, compare the ticket's base. The same swap can
+  // represent a sale of the input or a purchase of the output.
+  const buy=!!bought&&(!sold||trade.buy!==false)
+  const stock=buy?bought:sold
   if(!stock)return
-  const buy=!!bought
   const shares=displayUnits(buy?output:input,buy?out:amount)*stock.ratio
   const counter=buy?input:output
   const quantity=displayUnits(counter,buy?amount:out)
   const unitPrice=quantity/shares
-  return {...stock,buy,mode,counter:counter.id,other:bought&&sold,
+  return {...stock,buy,mode,counter:counter.id,other:buy?sold:bought,
     unitPrice:positive(unitPrice)?unitPrice:null}
 }
 

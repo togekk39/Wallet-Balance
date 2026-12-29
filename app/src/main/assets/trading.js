@@ -49,6 +49,7 @@ export class TradingDesk {
     window.onTradeRetry=(id,event)=>this.retry.event(id,event)
     // Android can pause the activity before the WebView reports it hidden.
     this.foreground=new ForegroundCoordinator()
+    this.reviewEpoch=0
     let resumed=true
     const visibility=()=>{
       this.foreground.setVisible(resumed&&!document.hidden)
@@ -56,11 +57,12 @@ export class TradingDesk {
         this.refreshRetry()
         this.stocks?.mount()
       })
-      else if(this.plan){
-        this.plan.renewing=null
-        this.plan.rfqAccepted=false
+      else{
+        this.stocks?.stop()
+        const accepted=this.plan?.rfqAccepted
+        this.invalidateReview()
+        if(accepted&&!document.hidden)this.paint()
       }
-      if(!this.foreground.visible)this.stocks?.stop()
     }
     window.onStrategyVisibility=visible=>{resumed=visible;visibility()}
     visibility()
@@ -286,11 +288,17 @@ export class TradingDesk {
     this.paint(true)
     return true
   }
+  invalidateReview(){
+    // sign() detaches the plan during its final RPC reads. A pause must
+    // invalidate that tap even if we return before those reads finish.
+    this.reviewEpoch++
+    if(this.plan){this.plan.rfqAccepted=false;this.plan.renewing=null}
+  }
   leave(){
     this.stocks?.stop()
+    this.invalidateReview()
     if(this.task&&this.batch?.skipReview)this.batch.skipReview=false
     if(this.retry.job||this.retry.watch||this.plan?.renewal||this.batch?.form.mode==='market'||this.baskets.routes){
-      if(this.plan){this.plan.rfqAccepted=false;this.plan.renewing=null}
       clearTimeout(this.countdown)
       return
     }
@@ -631,11 +639,16 @@ export class TradingDesk {
     const plan=this.plan
     check(plan&&this.screen==='review')
     if(plan.renewal&&(plan.renewing||Date.now()>=plan.till))return
-    const batch=this.batch
-    if(plan.leg)check(this.active()&&!document.hidden&&this.wallet===plan.wallet&&this.wallet.account===plan.tradeAccount)
+    const batch=this.batch,epoch=this.reviewEpoch
+    const solanaOrder=plan.leg||plan.wallet.chain===SOL&&plan.tradeAccount!=null
+    const current=()=>this.reviewEpoch===epoch&&this.active()&&this.foreground.visible&&!document.hidden&&
+      this.wallet===plan.wallet&&this.wallet.account===plan.tradeAccount&&this.batch===batch&&
+      (!plan.leg||batch?.wallet===plan.wallet&&batch.account===plan.tradeAccount&&
+        !batch.stopped&&nextLeg(batch)===plan.leg&&!plan.leg.receipt)
+    const checkRequest=()=>check(current(),t('已暫停，請回到交易頁再請求簽署。','Paused. Return to Trade to request a signature.'))
+    if(solanaOrder)checkRequest()
     if(plan.leg||plan.renewal)this.retry.dismiss()
-    const consent=()=>plan.rfqAccepted===true&&this.active()&&!document.hidden&&this.wallet===plan.wallet&&
-      (!plan.leg||this.batch===batch&&!batch.stopped&&nextLeg(batch)===plan.leg&&!plan.leg.receipt)
+    const consent=()=>plan.rfqAccepted===true&&current()
     if(plan.rfqReceiver)check(consent())
     this.plan=null
     this.screen=plan.leg?'batch':''
@@ -647,9 +660,11 @@ export class TradingDesk {
       if(plan.minimumChange)this.task+=' · '+plan.minimumChange
     }
     const step=plan.leg&&this.baskets.checking({batch,leg:plan.leg})
-    const request=step?()=>{
-      check(this.baskets.step===step&&!step.skip)
+    const request=solanaOrder?()=>{
+      checkRequest()
+      if(step)check(this.baskets.step===step&&!step.skip)
       beforeRequest?.()
+      if(!step)return
       this.baskets.step=null
       this.task=beforeRequest?plan.label+' · '+t('請在錢包核對並簽署。','Verify and sign in your wallet.'):waiting
       if(plan.minimumChange)this.task+=' · '+plan.minimumChange
@@ -772,7 +787,7 @@ export class TradingDesk {
     }
     if(id==='rfqAccept'){
       if(this.screen!=='review'||!this.plan?.rfqReceiver||this.plan.wallet!==this.wallet||
-        !this.active()||document.hidden||Date.now()>=this.plan.till)return
+        !this.active()||!this.foreground.visible||document.hidden||Date.now()>=this.plan.till)return
       this.plan.rfqAccepted=!this.plan.rfqAccepted
       return this.paint()
     }

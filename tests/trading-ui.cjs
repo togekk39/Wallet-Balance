@@ -665,6 +665,20 @@ osmosis:
     assert.equal(await desk('sign').isEnabled(),true)
     console.log('PASS: opt-in Yahoo fallback, foreground price updates and non-blocking gap warnings')
     await shot('trade-review')
+    // A native pause and resume can both precede a WebView visibility event.
+    // A tap from before that pause must not reach the wallet after the RPC.
+    const launchCount=launches.length
+    pauseRead=a=>a.service==='solana'&&JSON.parse(a.body||'{}').method==='simulateTransaction'
+    const checking=once(worker,'waiting',{signal:AbortSignal.timeout(14000)})
+    await click('sign')
+    const [resumeCheck]=await checking
+    await p.evaluate(()=>{window.onStrategyVisibility(false);window.onStrategyVisibility(true)})
+    resumeCheck()
+    await p.locator('.deskError').filter({hasText:'已暫停'}).waitFor()
+    assert.equal(launches.length,launchCount)
+    assert.deepEqual(signatures,[])
+    await click('preview')
+    await desk('sign').waitFor()
     // The blockhash can go stale before the local timer runs out. The same
     // tap may refresh the preview but must never sign the replacement.
     const firstOrder=swap
@@ -764,6 +778,10 @@ osmosis:
         assert.equal(swap.requestId,previous)
         assert.equal(await desk('rfqAccept').getAttribute('aria-pressed'),'true')
         assert.ok(await desk('sign').isEnabled())
+        await p.evaluate(()=>{window.onStrategyVisibility(false);window.onStrategyVisibility(true)})
+        assert.equal(await desk('rfqAccept').getAttribute('aria-pressed'),'false')
+        assert.equal(await desk('sign').isDisabled(),true)
+        await click('rfqAccept')
         await click('rfqRefresh')
         await p.locator('.desk:not([inert]) [data-desk=rfqAccept]').waitFor()
         assert.notEqual(swap.requestId,previous)

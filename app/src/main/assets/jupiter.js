@@ -97,9 +97,9 @@ function verifyQuote(r,x,owner){
 
 // Keep the actual quantities for display. A slippage floor or a rounded
 // string from the review would give a different per-share price.
-function tradeAmounts({input,output,amount,mode},out){
+function tradeAmounts({input,output,amount,mode,buy},out){
   const token=({id,d,multiplier})=>({id,d,multiplier})
-  return {input:token(input),output:token(output),amount,out,mode}
+  return {input:token(input),output:token(output),amount,out,mode,buy}
 }
 export async function solStatus(api,id){
   check(typeof id==='string'&&id.length<=88&&base58.decode(id).length===64)

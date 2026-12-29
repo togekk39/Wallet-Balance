@@ -72,6 +72,60 @@ test('a pause, tab change, stale leg or changed session in the last check invali
   }
 })
 
+test('a manual Jupiter order requires uninterrupted foreground and the same account until the wallet request',async()=>{
+  for(const single of [true,false])for(const kind of ['market','fixed','limit'])for(const interrupt of [
+    ()=>window.onStrategyVisibility(false),
+    ()=>{window.onStrategyVisibility(false);window.onStrategyVisibility(true)},
+    ({desk})=>desk.leave(),
+    ({desk,wallet})=>desk.sessions.set(SOL,{...wallet}),
+    ({wallet})=>wallet.account='changed',
+    ({desk})=>desk.active=()=>false,
+    ...(single?[]:[
+      ({batch})=>batch.legs[0].skipped=true,
+      ({batch})=>batch.account='changed',
+      ({batch})=>batch.stopped=true
+    ])
+  ]){
+    const fixture=marketBatch(),{desk,batch,wallet,requests}=fixture
+    if(single){desk.section='ticket';desk.batch=null}
+    const leg=single?undefined:batch.legs[0]
+    const fixed=kind==='fixed',renewal=kind==='limit'?undefined:{}
+    desk.review({leg,tradeAccount:wallet.account,renewal,rfqReceiver:fixed?'receiver':null,
+      rfqAccepted:fixed,walletRequested:()=>false,async send(_,consent,request){
+        interrupt(fixture)
+        await Promise.resolve()
+        request?.()
+        if(consent)assert.ok(consent())
+        requests.push('wallet')
+        return {chain:SOL,id:'trade'}
+      }},wallet,'Buy')
+    await desk.action('sign')
+    assert.deepEqual(requests,[])
+    assert.equal(desk.receipts.length,0)
+    assert.match(desk.error,/已暫停|Paused/)
+  }
+})
+
+test('opening the wallet after a valid request can pause the app without dropping the receipt',async()=>{
+  const {desk,wallet,requests}=marketBatch()
+  desk.section='ticket'
+  desk.batch=null
+  desk.review({tradeAccount:wallet.account,renewal:{},rfqReceiver:'receiver',rfqAccepted:true,
+    async send(_,consent,request){
+      request()
+      assert.equal(consent(),true)
+      requests.push('wallet')
+      window.onStrategyVisibility(false)
+      await Promise.resolve()
+      window.onStrategyVisibility(true)
+      return {chain:SOL,id:'trade'}
+    }},wallet,'Buy')
+  await desk.action('sign')
+  assert.deepEqual(requests,['wallet'])
+  assert.equal(desk.receipts.length,1)
+  assert.equal(desk.receipts[0].id,'trade')
+})
+
 test('early and late fixed-price warnings never inherit direct signing consent',async()=>{
   for(const late of [false,true]){
     const {desk,batch,requests}=marketBatch()
