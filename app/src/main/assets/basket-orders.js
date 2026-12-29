@@ -22,6 +22,7 @@ export async function buildBatch(api,wallet,draft,progress=()=>{},excluded=new S
   const {mode,bps,count,interval,start}=draft
   check(wallet&&wallet.chain===SOL&&Object.hasOwn(strategies(),mode))
   wallet.valid()
+  const account=wallet.account
   const ratios=weights(draft.rows)
   check(mode!=='dca'||!excluded.size)
   const omitted=[],remaining=[]
@@ -75,7 +76,7 @@ export async function buildBatch(api,wallet,draft,progress=()=>{},excluded=new S
     const asset={...token}
     let valuation
     try{
-      progress(t('核對資產','Checking assets'),index+1,assets.length,asset.symbol)
+      progress(t('核對資產','Checking assets'),index+1,assets.length,asset.symbol,positionKey(asset))
       const info=await mintInfo(api,asset.id)
       wallet.valid()
       check(asset.d==null||asset.d===info.d)
@@ -106,26 +107,28 @@ export async function buildBatch(api,wallet,draft,progress=()=>{},excluded=new S
   // direction and size of every swap before offering the first signature.
   if(mode!=='dca')for(const [i,leg] of batch.legs.entries()){
     if(unavailable.has(positionKey(leg.asset)))continue
-    progress(t('試算交易','Checking routes'),i+1,batch.legs.length,leg.asset.symbol)
+    progress(t('試算交易','Checking routes'),i+1,batch.legs.length,leg.asset.symbol,positionKey(leg.asset))
     const x=ticket(order(leg,form))
     try{
       const {r,out,min,scaledOut}=await quoteSwap(api,x)
       wallet.valid()
       onQuote?.(x)
-      if(r.router==='jupiterz')leg.rfqMinimum=min
+      leg.previewMinimum=min
+      leg.previewRouter=r.router
       leg.estimate=units(out,x.output.d)+' '+x.output.symbol
       if(scaledOut)leg.scaledEstimate=scaledOut
     }catch(e){quoteFailure(e,t('試算交易','Checking routes'),x)}
   }
   requireRoutes()
-  return {...batch,wallet,initial,mode,form,name:draft.name,rows,omitted,unspent,created:Date.now()}
+  check(wallet.account===account)
+  return {...batch,wallet,account,initial,mode,form,name:draft.name,rows,omitted,unspent,created:Date.now()}
 }
 export function nextLeg(batch){
   return batch.legs.find(leg=>!leg.skipped&&(!leg.receipt||leg.receipt.pending||leg.receipt.failed||leg.receipt.unverified))
 }
-function currentLeg(batch,wallet){
+export function currentLeg(batch,wallet){
   const leg=nextLeg(batch)
-  check(wallet===batch.wallet&&leg&&!leg.receipt&&!batch.stopped)
+  check(wallet===batch.wallet&&wallet.account===batch.account&&leg&&!leg.receipt&&!batch.stopped)
   wallet.valid()
   check(Date.now()-batch.created<15*60000,t('批次預覽已過期，請核對已完成的交易後重新計算。','Batch preview expired. Check completed orders before recalculating.'))
   return leg
@@ -181,7 +184,7 @@ export function capPurchases(batch){
       if(leg.amount!==amounts[i]){
         delete leg.estimate
         delete leg.scaledEstimate
-        if(leg.rfqMinimum)leg.rfqMinimum=ceil(leg.rfqMinimum*amounts[i],leg.amount)
+        if(leg.previewMinimum)leg.previewMinimum=ceil(leg.previewMinimum*amounts[i],leg.amount)
       }
       leg.amount=amounts[i]
       leg.skipped=!!leg.userSkipped||!leg.amount
@@ -201,7 +204,9 @@ export async function nextOrder(api,batch,wallet){
     check(leg.amount>0n&&available>=reserve+needed,t('USDC 尚未到帳或不足，請核對餘額與交易紀錄。','USDC missing or insufficient. Check the balance and transaction history.'))
   }
   const form=order(leg,batch.form)
-  if(leg.routeFloor)form.routeFloor=leg.routeFloor
-  if(leg.rfqMinimum)form.rfqMinimum=leg.rfqMinimum
+  if(leg.previewMinimum){
+    form.previewMinimum=leg.previewMinimum
+    form.previewRouter=leg.previewRouter
+  }
   return form
 }

@@ -65,7 +65,7 @@ osmosis:
     let swap,extraApproval=false,simulationError,rfq,rfqSerial=0,reviewMinimum
     const missingRoutes=new Set()
     const notices=[]
-    let retry
+    let retry,pauseRead,holdSignatures=false
     const spl='TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
     globalThis.isSecureContext=true // Solana Kit browser build, for the Node fixture only
     const [source]=await getProgramDerivedAddress({programAddress:'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
@@ -310,6 +310,7 @@ osmosis:
           return JSON.stringify({...grant,signature:base64.encode(ed25519.sign(bytes,secret))})
         }
         assert.equal(method,'transaction')
+        if(holdSignatures)await new Promise((resolve,reject)=>worker.emit('signature',{approve:resolve,reject:()=>reject(Error('rejected'))}))
         assert(data===swap?.transaction||data===depositTx)
         const tx=getTransactionDecoder().decode(bytes)
         const slot=Object.keys(tx.signatures).indexOf(owner)
@@ -339,7 +340,14 @@ osmosis:
         retry=stop
         return 'ok'
       }
-      if(op==='tradeRequest')return JSON.stringify(mock(JSON.parse(value)))
+      if(op==='tradeRequest'){
+        const args=JSON.parse(value)
+        if(pauseRead?.(args)){
+          pauseRead=null
+          await new Promise(resolve=>worker.emit('waiting',resolve))
+        }
+        return JSON.stringify(mock(args))
+      }
       return ''
     })
     await p.addInitScript(()=>{
@@ -545,15 +553,17 @@ osmosis:
     await p.locator('#deskOutput').filter({hasText:'1.25 NVDAx'}).waitFor()
     await click('preview')
     await desk('sign').waitFor()
-    assert.match(await p.innerText('.desk'),/原最低收款（鏈上）\s*1\.25 NVDAx/)
-    assert.match(await p.innerText('.desk'),/最低收款減少（上限 2%）\s*2%/)
+    assert.match(await p.innerText('.desk'),/鏈上最低收款減少 2%.*1\.25 NVDAx → 1\.225 NVDAx/)
     assert.match(await p.innerText('.desk'),/最低收到（鏈上）\s*1\.225 NVDAx/)
+    assert.equal(await desk('basketToggleReview').count(),0)
     await click('return')
-    reviewMinimum='122499999'
+    reviewMinimum='100000000'
     await click('preview')
-    await p.locator('.deskError').filter({hasText:'>2%'}).waitFor()
-    assert.equal(await desk('sign').count(),0)
+    await desk('sign').waitFor()
+    assert.match(await p.innerText('.desk'),/鏈上最低收款減少 20%.*1\.25 NVDAx → 1 NVDAx/)
+    assert.equal(await p.locator('.deskError').count(),0)
     assert.deepEqual(signatures,[])
+    await click('return')
     reviewMinimum=null
     await slippage.selectOption('200')
     // A verified failure keeps the original wallet order without repricing.
@@ -756,7 +766,9 @@ osmosis:
     assert.match(await desk('basketSaveSelection').innerText(),/略過 2 檔/)
     await click('basketSaveSelection')
     await p.locator('.deskNotice').filter({hasText:'略過 2 筆'}).waitFor()
-    assert.deepEqual(JSON.parse(skippedStore).entries,saved)
+    const refreshed=JSON.parse(skippedStore).entries
+    assert.deepEqual(refreshed.map(({minimum,...row})=>row),saved.map(({minimum,...row})=>row))
+    assert.equal(refreshed[1].minimum,'49750000')
     assert.deepEqual(signatures,[])
     await click('return')
     missingRoutes.clear()
@@ -894,6 +906,7 @@ osmosis:
     await type('basketCount','4')
     await click('basketPreview')
     await desk('basketNext').waitFor()
+    assert.equal(await desk('basketToggleReview').count(),0)
     await shot('basket-dca')
     await click('basketNext')
     await desk('authenticate').waitFor()
@@ -948,8 +961,12 @@ osmosis:
     await click('basketPreview')
     await desk('basketNext').waitFor()
     rfq=await rfqFixture({stock:nvda,inAmount:'150000000',outAmount:'125000000'})
-    await click('basketNext')
+    await click('basketToggleReview')
+    await click('basketDirect')
     await desk('rfqAccept').waitFor()
+    assert.equal(await desk('sign').isDisabled(),true)
+    assert.equal(await desk('basketToggleReview').count(),0)
+    assert.equal(signatures.length,7)
     assert.equal(await desk('basketRetryStart').count(),1)
     await click('return')
     assert.equal(await desk('basketSkipLeg:'+nvda.id).count(),1)
@@ -1071,6 +1088,120 @@ osmosis:
     retryingSaved=false
     assert.deepEqual(JSON.parse(skippedStore).entries,[])
     console.log('PASS: skipped orders survive reload, reprice individually, lock before dispatch and clear after confirmation')
+
+    // Market batches only. Confirm every wallet request independently, with
+    // no opportunity for a timed check or a stale response to start one.
+    await start('basket')
+    await click('basketRemove:0')
+    await click('basketEqual')
+    await click('connect');await click('wallet:salmon');await desk('accounts').waitFor()
+    await type('basketAmount','100')
+    balances.set(usdc.id,500000000n)
+    const beforeSigns=signatures.length,beforeFills=fills.length
+    const waitEvent=name=>once(worker,name,{signal:AbortSignal.timeout(14000)}).then(([value])=>value)
+    const toggleReview=()=>desk('basketToggleReview').getAttribute('aria-checked')
+    await click('basketPickRoutes')
+    await click('basketToggleSkip:'+jup.id)
+    assert.equal(await desk('basketRetryStart').count(),0)
+    await shot('basket-before-quotes')
+    await click('return')
+    pauseRead=a=>a.path.startsWith('/swap/v2/order?')
+    const quoteRead=waitEvent('waiting')
+    await click('basketPreview')
+    const resumeQuote=await quoteRead
+    await click('basketInterrupt')
+    resumeQuote()
+    await desk('basketSkipRoutes').waitFor()
+    assert.equal(await desk('basketToggleSkip:'+wbtc.id).getAttribute('aria-pressed'),'true')
+    assert.equal(signatures.length,beforeSigns)
+    await click('return')
+    await type('basketAmount','102') // a different size from the cached, interrupted quote
+    missingRoutes.add(wbtc.id)
+    await click('basketPreview')
+    await click('basketRetryStart')
+    await click('basketRetrySkip')
+    await desk('basketSkipRoutes').waitFor()
+    assert.equal(retry.ready,false)
+    assert.equal(await desk('basketToggleSkip:'+jup.id).getAttribute('aria-pressed'),'false')
+    assert.equal(await desk('basketToggleSkip:'+wbtc.id).getAttribute('aria-pressed'),'true')
+    missingRoutes.clear()
+    await click('return')
+    await type('basketAmount','100')
+    await click('basketPreview')
+    await desk('basketNext').waitFor()
+    assert.equal(await toggleReview(),'false')
+    await click('basketToggleReview')
+    assert.equal(await toggleReview(),'true')
+    assert.equal(await desk('basketNext').count(),0)
+    assert.equal(signatures.length,beforeSigns)
+    await shot('basket-direct')
+    await click('basketToggleReview')
+    assert.equal(await desk('basketDirect').count(),0)
+    await click('basketToggleReview')
+    // Interrupt the last simulation. Neither the abandoned message nor its
+    // successful response may reach the wallet, even with review bypassed.
+    pauseRead=a=>a.service==='solana'&&JSON.parse(a.body).method==='simulateTransaction'
+    const finalCheck=waitEvent('waiting')
+    await click('basketDirect')
+    const resumeSim=await finalCheck
+    await shot('basket-interrupt')
+    await click('basketInterrupt')
+    resumeSim()
+    await desk('basketSaveSelection').waitFor()
+    assert.equal(await desk('basketSelectLeg:'+wbtc.id).getAttribute('aria-pressed'),'true')
+    assert.equal(signatures.length,beforeSigns)
+    await click('return')
+    simulationError={err:{InstructionError:[0,{Custom:6001}]}}
+    await click('basketDirect')
+    await desk('basketRetryStart').waitFor()
+    assert.equal(signatures.length,beforeSigns)
+    await click('basketRetryStart')
+    await click('basketRetrySkip')
+    await desk('basketSaveSelection').waitFor()
+    await click('return')
+    await click('basketRetryStart')
+    await desk('basketRetryStop').waitFor()
+    simulationError=null
+    await p.evaluate(id=>window.onTradeRetry(id,'tick'),retry.id)
+    await desk('sign').waitFor()
+    assert.equal(await toggleReview(),'true')
+    assert.equal(signatures.length,beforeSigns)
+    assert.equal(fills.length,beforeFills)
+    assert.match(await desk('sign').innerText(),/前往錢包簽署/)
+    assert.match(await p.locator('.deskFacts').first().innerText(),/支付\s*50 USDC\s*最低收到（鏈上）\s*0\.4975 WBTC/)
+    await shot('basket-direct-ready')
+    holdSignatures=true
+    const refusal=waitEvent('signature')
+    await click('sign')
+    const declined=await refusal
+    assert.equal(await desk('basketInterrupt').count(),0)
+    declined.reject()
+    await p.locator('.deskError').filter({hasText:'拒絕'}).waitFor()
+    assert.equal(fills.length,beforeFills)
+    assert.equal(signatures.length,beforeSigns+1)
+    const firstWallet=waitEvent('signature')
+    await click('basketDirect')
+    const first=await firstWallet
+    assert.equal(fills.length,beforeFills)
+    assert.equal(swap.outputMint,wbtc.id)
+    const secondWallet=waitEvent('signature')
+    await p.evaluate(()=>{window.onStrategyVisibility(false);window.onStrategyVisibility(true)})
+    first.approve()
+    const second=await secondWallet
+    assert.equal(fills.length,beforeFills+1)
+    assert.equal(swap.outputMint,jup.id)
+    assert.equal(signatures.length,beforeSigns+3)
+    assert.equal(await desk('sign').count(),0)
+    second.approve()
+    await p.locator('.deskNotice').filter({hasText:'批次交易已完成'}).waitFor()
+    holdSignatures=false
+    assert.deepEqual(fills.slice(beforeFills),[[usdc.id,wbtc.id,'50000000'],[usdc.id,jup.id,'50000000']])
+    await click('return')
+    await type('basketAmount','100')
+    await click('basketPreview')
+    await desk('basketNext').waitFor()
+    assert.equal(await toggleReview(),'false')
+    console.log('PASS: skip before and during quotes, retry or simulation, stop on rejection and open each next wallet only after confirmation')
 
     // A phone-signed CI build may be the only Salmon installation. Discover it
     // on refresh and verify its own certificate without opening a wallet.

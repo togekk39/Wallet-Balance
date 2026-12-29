@@ -66,7 +66,7 @@ export class BasketRetry {
       this.dismiss()
       // Stopping after a partial recovery must not preselect a recovered
       // asset for skipping. The next preview still refreshes every quote.
-      if(job.routes&&job.quoted.size&&job.quoted.size<job.routes.missing.length){
+      if(job.routes&&job.quoted.size){
         const {routes}=job
         routes.missing=routes.missing.filter(({asset,key})=>{
           if(!job.quoted.has(asset.id))return true
@@ -152,8 +152,6 @@ export class BasketRetry {
     }catch(e){
       if(this.job!==job)return
       if(this.now()>=job.end)return this.stop('timeout')
-      const {leg}=job
-      if(leg&&e.routeFloor&&!leg.routeFloor)leg.routeFloor=e.routeFloor
       if(e.status===401||e.status===403||!(e.missingQuote||e.simulationFailed||e.retryAfterMs>0||e.status===429||e.status>=500||e.status===0)){
         s.error=e.message
         return this.stop('error')

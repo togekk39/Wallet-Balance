@@ -148,11 +148,11 @@ test('expiry and changes to the original order or account never request a signat
 test('background and generic Token-2022 failures never create an exception',async()=>{
   const {api,x,f,calls,j,hooks}=await setup()
   await assert.rejects(probeMarket(api,x,f.owner),e=>e.simulationFailed&&!e.rfqReview)
-  await assert.rejects(j.prepare(x,{},undefined,undefined,api),e=>e.belowMinimum&&e.simulationFailed&&!e.rfqReview)
+  await assert.rejects(j.prepare(x,{},undefined,undefined,api),e=>e.simulationFailed&&!e.rfqReview)
   assert.equal(calls.executes,0)
   assert.equal(calls.mints,0)
   hooks.sim=sim=>{sim.innerInstructions=[]}
-  await assert.rejects(j.prepare(x,{rfqOffer:true,manualRfq:true}),e=>e.belowMinimum&&!e.rfqReview)
+  await assert.rejects(j.prepare(x,{rfqOffer:true,manualRfq:true}),e=>e.simulationFailed&&!e.rfqReview)
   hooks.sim=sim=>{sim.err={InstructionError:[3,{Custom:3012}]}}
   await assert.rejects(j.prepare(x,{}),e=>e.simulationFailed&&!e.rfqReview)
   await assert.rejects(j.prepare(x,{},undefined,{}))
@@ -171,39 +171,32 @@ test('an explicit refresh is single-use and bound to this wallet session, amount
   assert.equal(calls.wallet,0)
 })
 
-test('a manual RFQ may decrease within 2% only with a matching fixed fill and fresh maker proof',async()=>{
-  for(const outAmount of ['5201718','5201717']){
+test('a lower fixed price still needs the matching fill, fresh maker proof and explicit consent',async()=>{
+  for(const outAmount of ['5201718','5201717','616595']){
     const {j,x,hooks,offer,calls}=await setup()
     const token=await offer()
     const fresh=await rfqFixture({outAmount})
     hooks.quote=r=>Object.assign(r,fresh.quote(2))
     hooks.sim=sim=>Object.assign(sim,fresh.simulation())
-    const pending=j.prepare(x,{},undefined,token)
-    if(outAmount==='5201717'){
-      await assert.rejects(pending,e=>e.belowMinimum&&e.routeFloor===floor)
-      assert.equal(calls.simulations,1)
-    }else{
-      const plan=await pending
-      assert.equal(plan.minimum,5201718n)
-      assert.equal(plan.referenceMinimum,floor)
-      assert.equal(plan.rfqReceiver,fresh.receiver)
-      assert.equal(calls.mints,2)
-      await assert.rejects(plan.send(),/確認/)
-    }
+    const plan=await j.prepare(x,{},undefined,token)
+    assert.equal(plan.minimum,BigInt(outAmount))
+    assert.match(plan.minimumChange,/0\.05307875 GEx → /)
+    assert.equal(plan.rfqReceiver,fresh.receiver)
+    assert.equal(calls.mints,2)
+    await assert.rejects(plan.send(),/確認/)
     assert.equal(calls.wallet,0)
   }
 })
 
-test('manual reprice rejects excessive losses, non-fixed, expired, replayed or unverifiable quotes',async()=>{
-  for(const [patch,form] of [
-    [{outAmount:'616595',otherAmountThreshold:'616595'},{}],[{router:'metis'},{}],[{guaranteedPrice:false},{}],
-    [{requestId:'order-1'},{}],[{quoteId:'quote-1'},{}],[{expireAt:'1000000000'},{}],[{maker:'bad'},{}],
-    [{},{rfqMinimum:floor*100n/98n+1n}],[{},{routeFloor:floor*100n/98n+1n}]
+test('manual reprice rejects mismatched fills, non-fixed, expired, replayed or unverifiable quotes',async()=>{
+  for(const patch of [
+    {outAmount:'616595',otherAmountThreshold:'616595'},{router:'metis'},{guaranteedPrice:false},
+    {requestId:'order-1'},{quoteId:'quote-1'},{expireAt:'1000000000'},{maker:'bad'}
   ]){
     const {j,x,calls,hooks,offer}=await setup()
     const token=await offer()
     hooks.quote=r=>Object.assign(r,patch)
-    await assert.rejects(j.prepare(x,form,undefined,token),e=>!e.rfqReview)
+    await assert.rejects(j.prepare(x,{},undefined,token),e=>!e.rfqReview)
     assert.deepEqual(calls.orders,[null,'metis,dflow,okx'])
     assert.equal(calls.wallet,0)
   }

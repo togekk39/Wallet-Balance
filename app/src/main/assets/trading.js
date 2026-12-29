@@ -3,7 +3,8 @@ import {hasMint} from './basket-assets.js'
 import {BasketDesk} from './basket-desk.js'
 import {BasketRetry} from './basket-retry.js'
 import {StrategyDesk} from './strategy-desk.js'
-import {nextOrder,nextLeg,strategies,capPurchases} from './basket-orders.js'
+import {ForegroundCoordinator} from './strategy-store.js'
+import {nextOrder,nextLeg,currentLeg,strategies,capPurchases} from './basket-orders.js'
 import {call} from './bridge.js'
 import {Wallets,SolanaMobileWalletAdapter,hotWallets,salmonPackages,walletRoute,walletError} from './wallet-session.js'
 import {Jupiter,quoteSwap,solBalance,mintInfo,searchTokens,triggerTerms,solStatus} from './jupiter.js'
@@ -44,9 +45,16 @@ export class TradingDesk {
     this.baskets=new BasketDesk(this)
     this.retry=new BasketRetry(this,call)
     window.onTradeRetry=(id,event)=>this.retry.event(id,event)
+    // Android can pause the activity before the WebView reports it hidden.
+    this.foreground=new ForegroundCoordinator()
+    let resumed=true
+    const visibility=()=>this.foreground.setVisible(resumed&&!document.hidden)
+    window.onStrategyVisibility=visible=>{resumed=visible;visibility()}
+    visibility()
     this.strategies=new StrategyDesk(this,call)
     this.reset(SOL)
     document.addEventListener('visibilitychange',()=>{
+      visibility()
       if(!document.hidden)this.refreshRetry()
       if(document.hidden&&this.plan?.rfqAccepted){
         this.plan.rfqAccepted=false
@@ -56,7 +64,7 @@ export class TradingDesk {
         this.action('refreshWallets')
     })
     document.addEventListener('click',event=>{
-      const button=event.target.closest('.desk button[data-desk]')
+      const button=event.target.closest('.desk button[data-desk],.deskWait button[data-desk="basketInterrupt"]')
       if(button&&active())this.action(button.dataset.desk)
     })
     document.addEventListener('input',event=>{
@@ -225,6 +233,7 @@ export class TradingDesk {
     return true
   }
   leave(){
+    if(this.task&&this.batch?.skipReview)this.batch.skipReview=false
     if(this.retry.job||this.batch?.autoReview&&this.screen==='review'){
       if(this.plan)this.plan.rfqAccepted=false
       return
@@ -363,7 +372,7 @@ export class TradingDesk {
     query('.deskWait')?.scrollIntoView({block:'nearest'})
     try{await fn()}
     catch(e){this.error=errorText(e)}
-    finally{this.task='';this.paint(true)}
+    finally{this.task='';this.baskets.finishCheck();this.paint(true)}
   }
   auth(continuation){
     check(this.config.hasKey===true,t('Trigger V2 需要 Jupiter API key。請先中斷錢包，再至進階設定加入個人金鑰。',
@@ -381,10 +390,11 @@ export class TradingDesk {
   async prepareLeg(offer,retry){
     const batch=this.batch
     const leg=nextLeg(batch)
+    const step=this.baskets.checking({batch,leg})
     const resuming=!!(retry||batch.autoReview||leg?.unavailable)
     const f=await nextOrder(retry?.read||this.api,batch,this.wallet)
     retry?.guard()
-    check(this.batch===batch)
+    check(this.batch===batch&&!step?.skip)
     if(resuming)f.recheck=true
     try{
       const review=await this.prepareOrder(f,undefined,offer,retry)
@@ -395,15 +405,17 @@ export class TradingDesk {
     }
     catch(e){
       if(retry)retry.guard()
-      if(e.routeFloor)leg.routeFloor=e.routeFloor
       if(f.mode==='market'&&(e.missingQuote||e.simulationFailed))leg.unavailable=true
       throw e
     }
+    check(!step?.skip)
     if(this.screen!=='review')return
     this.plan.leg=leg
     delete leg.unavailable
-    if(this.plan.rfqReceiver)leg.unavailable=true
-    if(resuming||this.plan.rfqReceiver||this.plan.referenceMinimum>this.plan.minimum)leg.routeFloor=this.plan.referenceMinimum
+    if(this.plan.rfqReceiver){
+      batch.skipReview=false
+      leg.unavailable=true
+    }
     this.plan.label=strategies()[batch.mode]+' · '+(batch.legs.indexOf(leg)+1)+'/'+batch.legs.length+' · '+this.plan.label
     this.plan.lines.unshift([t('投資組合','Portfolio'),batch.name])
     if(!retry&&resuming&&!this.plan.rfqReceiver){
@@ -441,8 +453,11 @@ export class TradingDesk {
       if(!this.batch)this.balance=balance
       check(balance>=x.amount+reserve,t('已連結錢包的可用餘額不足。','Insufficient connected wallet balance.'))
       const quoted=this.quote?.r
-      if(!this.batch&&x.mode==='market'&&quoted?.router==='jupiterz'&&quoted.inputMint===x.input.id&&
-        quoted.outputMint===x.output.id&&quoted.inAmount===String(x.amount))f.rfqMinimum=this.quote.min
+      if(!this.batch&&x.mode==='market'&&quoted?.inputMint===x.input.id&&
+        quoted.outputMint===x.output.id&&quoted.inAmount===String(x.amount)){
+        f.previewMinimum=this.quote.min
+        f.previewRouter=quoted.router
+      }
       plan=await this.jup.prepare(x,f,undefined,offer,retry?.read)
     }else{
       const order=await osmoOrder(this.api,x,f.price,wallet.account)
@@ -485,7 +500,45 @@ export class TradingDesk {
       await prepareCosmos(this.api,wallet,await manageBook(this.api,wallet.account,row,claim))
     this.review(plan,wallet,claim?t('領取成交款','Claim'):t('取消委託','Cancel order'),[],claim?'':'sell')
   }
-  async sign(){
+  get canSkipReview(){
+    const {batch,plan}=this
+    if(!this.sol||this.section!=='basket'||this.retry.job||batch?.form?.mode!=='market'||
+      !['invest','rebalance'].includes(batch.mode)||batch.stopped||!this.wallet||
+      batch.wallet!==this.wallet||batch.account!==this.wallet.account)return false
+    const leg=nextLeg(batch)
+    return !!leg&&!leg.receipt&&(this.screen==='batch'?!plan:
+      this.screen==='review'&&plan?.leg===leg&&!plan.rfqReceiver)
+  }
+  // Only a foreground tap on the wallet button starts this loop. Background
+  // checks, notification taps and receipt lookups can only prepare a review.
+  async signBatch(){
+    const batch=this.batch
+    check(batch?.skipReview&&this.canSkipReview)
+    while(this.batch===batch&&batch.skipReview&&this.canSkipReview){
+      const leg=currentLeg(batch,this.wallet)
+      const {signal}=this.foreground.controller
+      const guard=()=>{
+        check(this.active()&&!document.hidden&&!signal.aborted&&this.foreground.visible&&
+          this.section==='basket'&&this.batch===batch&&batch.skipReview&&!this.retry.job,
+          t('已暫停，請回到交易頁再請求簽署。','Paused. Return to Trade to request a signature.'))
+        check(currentLeg(batch,this.wallet)===leg)
+      }
+      guard()
+      if(!this.plan){
+        this.task=leg.asset.symbol+' · '+t('正在核對報價與餘額…','Checking quote and balance…')
+        this.paint()
+        await this.prepareLeg()
+      }
+      const plan=this.plan
+      if(plan?.rfqReceiver)return
+      guard()
+      check(plan?.leg===leg&&this.canSkipReview)
+      const receipt=await this.sign(guard)
+      if(!receipt||receipt!==leg.receipt||receipt.pending||receipt.failed||receipt.unverified||
+        this.error||!this.active()||!this.foreground.visible||document.hidden)return
+    }
+  }
+  async sign(beforeRequest){
     const plan=this.plan
     check(plan&&this.screen==='review')
     const batch=this.batch
@@ -496,6 +549,20 @@ export class TradingDesk {
     if(plan.rfqReceiver)check(consent())
     this.plan=null
     this.screen=plan.leg?'batch':''
+    const waiting=this.task
+    if(plan.leg&&batch.mode!=='dca'){
+      this.task=plan.leg.asset.symbol+' · '+t('正在進行簽署前模擬…','Running the final simulation…')
+      if(plan.minimumChange)this.task+=' · '+plan.minimumChange
+    }
+    const step=plan.leg&&this.baskets.checking({batch,leg:plan.leg})
+    const request=step?()=>{
+      check(this.baskets.step===step&&!step.skip)
+      beforeRequest?.()
+      this.baskets.step=null
+      this.task=beforeRequest?plan.label+' · '+t('請在錢包核對並簽署。','Verify and sign in your wallet.'):waiting
+      if(plan.minimumChange)this.task+=' · '+plan.minimumChange
+      this.paint()
+    }:beforeRequest
     this.history=this.quote=this.balance=null
     check(Date.now()<plan.till,t('報價已過期，請重新預覽。','Quote expired. Preview again.'))
     plan.wallet.valid()
@@ -506,15 +573,15 @@ export class TradingDesk {
       check(this.batch===batch&&this.wallet===plan.wallet&&saved.account===plan.wallet.account)
       await this.baskets.queue.change(saved,'lock')
     }:undefined
-    try{r=await plan.send(beforeExecute,plan.rfqReceiver?consent:undefined)}
+    try{r=await plan.send(beforeExecute,plan.rfqReceiver?consent:undefined,request)}
     catch(e){
       if(plan.leg&&e.unknown)batch.stopped=true
       if(plan.leg&&e.simulationFailed&&!plan.walletRequested()){
         plan.leg.unavailable=true
-        if(e.outputShortage)plan.leg.routeFloor=plan.referenceMinimum
       }
       if(e.rfqReview&&!plan.walletRequested()&&this.wallet===plan.wallet&&this.batch===batch&&
         (!plan.leg||nextLeg(batch)===plan.leg&&!batch.stopped&&!plan.leg.receipt)){
+        if(plan.leg)batch.skipReview=false
         this.plan={...plan,...e.rfqReview,rfqAccepted:false}
         this.screen='review'
         return
@@ -535,6 +602,7 @@ export class TradingDesk {
       if(batch.mode==='dca')this.f.kind='dca'
       capPurchases(batch)
       await this.settleSkipped(receipt)
+      if(beforeRequest)return receipt
       await this.advanceRetry(receipt)
       return
     }
@@ -574,8 +642,20 @@ export class TradingDesk {
     if(chain)r.syncHint=this.onTradeConfirmed?.(chain,r.tradeAccount,r.slot,r.finalized,r.id)
   }
   async action(id){
+    if(id==='basketInterrupt'){
+      const step=this.baskets.step
+      if(!step||!this.task||this.retry.job||step.wallet!==this.wallet)return
+      step.skip=true
+      return this.paint()
+    }
     if(this.task||this.wallets.pending&&id!=='return')return
     if(id==='basketRetryStop')return this.retry.stop()
+    if(id==='basketRetrySkip'&&this.retry.job){
+      this.retry.stop('silent')
+      this.notice=this.error=''
+      if(this.screen==='batch')return this.action('basketPickSkip')
+      return this.paint(true)
+    }
     if(this.retry.job&&id!=='return')return
     this.error=this.notice=''
     const colon=id.indexOf(':'),k=colon<0?id:id.slice(0,colon),v=colon<0?'':id.slice(colon+1)
@@ -769,7 +849,8 @@ export class TradingDesk {
         if(this.section==='strategy')return
         return this.run(working,()=>this.section==='funds'?this.prepareFunds():this.prepareOrder())
       case 'refreshRetry':return this.refreshRetry()
-      case 'sign':return this.run(this.plan?.update?working:approving,()=>this.sign())
+      case 'sign':return this.run(this.plan?.update?working:approving,()=>
+        this.plan?.leg&&this.batch?.skipReview?this.signBatch():this.sign())
     }
     this.paint(['pick','choose','accounts','cancel','edit'].includes(k))
   }

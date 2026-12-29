@@ -28,7 +28,6 @@ export function qr(data){
 }
 export const power=n=>10n**BigInt(n)
 export const ceil=(x,y)=>(x+y-1n)/y
-export const highestMinimum=(...values)=>values.reduce((a,b)=>b>a?b:a,0n)
 export function integer(s,low=0,high=Number.MAX_SAFE_INTEGER){
   check(/^\d{1,16}$/.test(String(s))&&+s>=low&&+s<=high,t('請檢查數值範圍。','Check the numeric range.'))
   return +s

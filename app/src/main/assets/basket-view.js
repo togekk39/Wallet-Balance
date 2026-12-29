@@ -99,6 +99,7 @@ export function basketForm(s){
     (dca?note(custody()):select('basketBps',f.bps,['10','30','50','100','200','300','500'].map(n=>[n,+n/100+'%']),t('滑價上限','Max slippage')))+
     (s.wallet?main('basketPreview',rebalance?t('計算再平衡','Calculate rebalance'):t('預覽整批交易','Review batch')):
       main('connect',icon('wallet',18)+t('連結錢包','Connect wallet')))+
+    (s.wallet&&!dca?button('basketPickRoutes',t('查價前選擇要略過的項目','Skip items before quoting'),'soft'):'')+
     `<div class="deskFoot">${icon('shield',15)}${t('Solana 主網 · 每筆交易分別確認','Solana mainnet · Approve each transaction')}</div>`
 }
 
@@ -152,18 +153,25 @@ function retryControls(s,simulation){
     (rows||'')+
     note(t('每 30 秒檢查一次，最晚於 '+until+' 停止。通過後自動進入簽署前核對，不會自動送單。',
       'Checks every 30 seconds until '+until+'. Continues to review automatically. No automatic orders.'))+
-    (job.detail?note(job.detail):'')+button('basketRetryStop',t('停止背景重試','Stop background checks'),'soft')
+    (job.detail?note(job.detail):'')+
+    button('basketRetrySkip',t('停止重試並選擇要略過的項目','Stop and choose items to skip'),'soft')+
+    button('basketRetryStop',t('停止背景重試','Stop background checks'),'soft')
 }
 function routeChoices(b){
   if(b.desk.retry?.job)return retryControls(b.desk,false)
   const {missing,selected,excluded}=b.routes
   const {rows,mode}=b.routes.draft
   const labels=new Map(rows.map(row=>[positionKey(row.asset),positionLabel(row)]))
+  const budget=mode==='invest'?splitBudget(b.routes.draft):null
   const all=selected.size+excluded.size===rows.length
-  const list=missing.map(({key,asset,stage,pair})=>{
+  const list=rows.filter(row=>!excluded.has(positionKey(row.asset))).map(row=>{
+    const {asset}=row,key=positionKey(asset)
+    const failed=missing.find(m=>m.key===key)
+    const detail=failed?t('缺價 · ','No quote · ')+failed.stage+' · '+failed.pair:
+      (budget?usdc(budget.legs[rows.indexOf(row)].amount)+' · ':'')+target()+' '+row.weight+'%'
     const checked=selected.has(key)
-    return button('basketToggleSkip:'+asset.id,tokenMark(asset)+
-      '<span class="stretch"><b>'+e(labels.get(key))+'</b><small>'+e(stage+' · '+pair)+'</small></span>'+
+    return button('basketToggleSkip:'+asset.id,positionMark(row)+
+      '<span class="stretch"><b>'+e(labels.get(key))+'</b><small>'+e(detail)+'</small></span>'+
       '<span class="skipMark" aria-hidden="true">'+(checked?'✓':'')+'</span>',
       'issuerPick routePick','','aria-pressed="'+checked+'"')
   }).join('')
@@ -174,8 +182,8 @@ function routeChoices(b){
       t('略過的預算保留為 USDC，其他買入金額不變。','Skipped funds remain in USDC. Other purchase amounts stay the same.'))+
     (selected.size?main('basketSkipRoutes',all?t('全部略過並返回','Skip all and return'):
       t('略過 '+selected.size+' 檔並繼續','Skip '+selected.size+' and continue')):'')+
-    button('basketRetryRoutes',t('重新查價','Retry quotes'),selected.size?'soft':'primary')+
-    retryControls(b.desk,false)+
+    (missing.length?button('basketRetryRoutes',t('重新查價','Retry quotes'),selected.size?'soft':'primary')+
+      retryControls(b.desk,false):'')+
     button('return',t('返回組合','Back to portfolio'),'soft')
 }
 
@@ -197,6 +205,16 @@ function skipReview(batch){
       t('略過的預算保留為 USDC，其他買入金額不變。','Skipped funds remain in USDC. Other purchases keep their amounts.'))+
     (selection.size?main('basketSaveSelection',t('略過 '+selection.size+' 檔並繼續','Skip '+selection.size+' and continue')):'')+
     button('return',t('返回核對','Back to review'),'soft')
+}
+
+export function reviewSwitch(s){
+  if(!s.canSkipReview)return ''
+  const enabled=!!s.batch.skipReview
+  const hint=t('僅限本批。每筆成交後自動請求下一筆，仍須在錢包逐筆簽署。',
+    'This batch only. Each fill opens the next request. Sign each swap in your wallet.')
+  return button('basketToggleReview','<span class="stretch">'+t('略過逐筆核對','Skip individual reviews')+
+    '<small>'+hint+'</small></span><span class="track" aria-hidden="true"></span>',
+    'actionrow launchSetting reviewSwitch','','role="switch" aria-checked="'+enabled+'"')
 }
 
 function batchReview(s){
@@ -227,7 +245,7 @@ function batchReview(s){
     const hint=dca?usdc(l.perRound)+' × '+form.count:l.estimate?(l.scaledEstimate?t('鏈上 ≈ ','On-chain ≈ '):'≈ ')+l.estimate:weight
     const scaled=l.scaledEstimate?'<small>'+e(t('顯示 ≈ ','Display ≈ ')+l.scaledEstimate)+'</small>':''
     return `<div class="basketRow">${tokenMark(asset)}<div class="stretch"><b class="${sell?'neg':'pos'}">${i+1}. ${direction(side)} ${e(asset.symbol)}${!rebal?' · '+e(weight):''}</b>
-      <small>${e(r?.status||(l.userSkipped?t('已略過','Skipped'):l.skipped?t('可用賣款不足，已略過','Insufficient proceeds, skipped'):l===next?t('待核對','Next to review'):t('未送出','Not submitted')))}</small></div>
+      <small>${e(r?.status||(l.userSkipped?t('已略過','Skipped'):l.skipped?t('可用賣款不足，已略過','Insufficient proceeds, skipped'):l===next?(b.skipReview?t('下一筆','Up next'):t('待核對','Next to review')):t('未送出','Not submitted')))}</small></div>
       <div class="right"><b>${e(detail)}</b><small>${e(hint)}</small>${scaled}</div></div>`+
       (r?`<details class="basketReceipt"><summary>${t('交易回報','Receipt')} · ${e(short(r.id))}</summary>`+
         idCard(t('交易識別碼','Transaction ID'),r.id)+(r.order?idCard(t('訂單編號','Order ID'),r.order):'')+'</details>':'')
@@ -241,7 +259,10 @@ function batchReview(s){
   else if(next.receipt?.unverified)action=note(t('未收到排程編號，已停止。請至「委託」核對 DCA 和金庫存款，切勿重複送出。','Missing schedule ID. Batch stopped. Check DCA orders and vault deposits before trying again.'))
   else if(s.retry?.job)action=retryControls(s,true)
   else {
-    action=main('basketNext',t('核對第 ','Review ')+(legs.indexOf(next)+1)+' / '+legs.length+t(' 筆','')+' · '+direction(next.side)+' '+e(next.asset.symbol))
+    const order=direction(next.side)+' '+e(next.asset.symbol)
+    action=reviewSwitch(s)+(b.skipReview?
+      main('basketDirect',icon('wallet',18)+t('前往錢包簽署 · ','Sign in wallet · ')+order,next.side):
+      main('basketNext',t('核對第 ','Review ')+(legs.indexOf(next)+1)+' / '+legs.length+t(' 筆','')+' · '+order))
     const pick=button('basketPickSkip',t('選擇要略過的項目','Choose orders to skip'),'soft')
     if(next.unavailable&&!dca){
       const names=legs.filter(l=>!l.receipt&&!l.skipped&&positionKey(l.asset)===positionKey(next.asset)).map(l=>l.asset.symbol)
@@ -258,7 +279,10 @@ function batchReview(s){
     (rebal&&legs.length?note(t('買入金額以已確認賣單的最低收款為上限，保留原有 USDC。成交後比重可能略有偏差。','Purchases are capped at confirmed sales’ minimum proceeds. Existing USDC is reserved. Final weights may vary.')):'')+
     (dca?note(custody()):'')+
     idCard(t('簽署帳戶','Signing account')+' · Solana',b.wallet.account)+
-    (legs.length&&next?note(t('請預留 SOL 支付費用。逐筆核對並簽署，成交可能與試算不同。中途停止不會撤銷已送出的交易。','Reserve SOL for fees. Review and sign each order. Fills may differ from estimates. Stopping leaves submitted orders in place.')):'')+
+    (legs.length&&next?note(b.skipReview?
+      t('新報價可能比預覽少很多。仍會模擬交易，請在錢包核對收款量、費用和權限。',
+        'A new quote can pay much less than the preview. Swaps are still simulated. Check proceeds, fees and permissions in your wallet.'):
+      t('請預留 SOL 支付費用。逐筆核對並簽署，成交可能與試算不同。中途停止不會撤銷已送出的交易。','Reserve SOL for fees. Review and sign each order. Fills may differ from estimates. Stopping leaves submitted orders in place.')):'')+
     (syncHint?note(syncHint):'')+action+button('return',next&&done?t('停止並返回組合','Stop and return'):t('返回組合','Back to portfolio'),'soft')
 }
 

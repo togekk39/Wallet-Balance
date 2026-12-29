@@ -3,12 +3,95 @@ import assert from 'node:assert/strict'
 import {SOL,OSMO} from '../app/src/main/assets/trade-core.js'
 import {base58,bech32} from '../app/src/main/assets/vendor/protocol.js'
 
-globalThis.window={}
+globalThis.window={scrollTo(){}}
 globalThis.document={addEventListener(){},querySelector(){return null}}
 const {TradingDesk}=await import('../app/src/main/assets/trading.js')
 const sol={chain:SOL,account:base58.encode(new Uint8Array(32).fill(7)),name:'Solana',methods:[]}
 const osmo={chain:OSMO,account:bech32.encode('osmo',bech32.toWords(new Uint8Array(20).fill(2))),name:'Osmosis'}
 const copyButtons=desk=>Array.from(desk.render().matchAll(/data-desk="(copy[^"]*)"/g),m=>m[1])
+
+function marketBatch(){
+  const desk=new TradingDesk({active:()=>true,getAssets:()=>[],repaint(){}})
+  const wallet={...sol,valid(){}}
+  desk.sessions.set(SOL,wallet)
+  const legs=['A','B'].map(symbol=>({asset:{id:symbol,symbol},side:'buy'}))
+  const batch=desk.batch={wallet,account:wallet.account,mode:'invest',form:{mode:'market'},legs,created:Date.now()}
+  desk.screen='batch'
+  const requests=[]
+  desk.prepareLeg=async()=>{
+    const leg=legs.find(l=>!l.receipt&&!l.skipped)
+    desk.review({leg,tradeAccount:wallet.account,minimum:1n,walletRequested:()=>false,
+      async send(_,consent,request){
+        assert.equal(consent,undefined)
+        await desk.preflight?.()
+        request()
+        requests.push(leg)
+        return {chain:SOL,id:leg.asset.id,...desk.outcome}
+      }},wallet,'Buy')
+  }
+  return {desk,batch,wallet,requests}
+}
+
+test('direct batch signing stops at a pending, failed or unverified receipt, including after resolving it later',async()=>{
+  for(const outcome of [{pending:true},{failed:true},{unverified:true}]){
+    const {desk,batch,requests}=marketBatch()
+    desk.outcome=outcome
+    await desk.action('basketDirect')
+    assert.equal(requests.length,0)
+    await desk.action('basketToggleReview')
+    assert.equal(requests.length,0)
+    await desk.action('basketDirect')
+    assert.deepEqual(requests,[batch.legs[0]])
+    assert.equal(desk.canSkipReview,false)
+    await desk.action('basketDirect')
+    const receipt=batch.legs[0].receipt
+    receipt.pending=receipt.failed=receipt.unverified=false
+    await desk.advanceRetry(receipt)
+    assert.deepEqual(requests,[batch.legs[0]])
+    assert.equal(batch.legs[1].receipt,undefined)
+  }
+})
+
+test('a pause, tab change, stale leg, expiry or changed session in the last check invalidates a direct request',async()=>{
+  for(const interrupt of [
+    ()=>{window.onStrategyVisibility(false);window.onStrategyVisibility(true)},
+    ({desk})=>desk.leave(),
+    ({batch})=>batch.legs[0].skipped=true,
+    ({batch})=>batch.stopped=true,
+    ({batch})=>batch.created-=900000,
+    ({wallet})=>wallet.account='other',
+    ({desk,wallet})=>desk.sessions.set(SOL,{...wallet}),
+    ({desk,batch})=>desk.batch={...batch}
+  ]){
+    const fixture=marketBatch(),{desk,requests}=fixture
+    await desk.action('basketToggleReview')
+    desk.preflight=()=>interrupt(fixture)
+    await desk.action('basketDirect')
+    assert.equal(requests.length,0)
+    assert.equal(desk.receipts.length,0)
+    assert(desk.error)
+  }
+})
+
+test('early and late fixed-price warnings never inherit direct signing consent',async()=>{
+  for(const late of [false,true]){
+    const {desk,batch,requests}=marketBatch()
+    const prepare=desk.prepareLeg
+    desk.prepareLeg=async()=>{
+      await prepare()
+      if(late)desk.plan.send=async()=>{throw Object.assign(Error('maker'),{rfqReview:{rfqReceiver:'receiver'}})}
+      else desk.plan.rfqReceiver='receiver'
+    }
+    await desk.action('basketToggleReview')
+    await desk.action('basketDirect')
+    assert.equal(desk.screen,'review')
+    assert.equal(desk.plan.rfqReceiver,'receiver')
+    assert(!desk.plan.rfqAccepted)
+    assert.equal(requests.length,0)
+    assert.equal(desk.canSkipReview,false)
+    if(late)assert.equal(batch.skipReview,false)
+  }
+})
 
 test('expired retry reviews refresh only the current unsigned leg when visible, never a risk exception',async()=>{
   let visible=false,previews=0

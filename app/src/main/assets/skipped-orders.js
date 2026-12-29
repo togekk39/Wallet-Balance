@@ -1,4 +1,4 @@
-import {check,integer,raw,solKey,t,units,highestMinimum} from './trade-core.js'
+import {check,integer,raw,solKey,t,units} from './trade-core.js'
 import {weights} from './basket.js'
 import {basketAsset,positionKey} from './basket-assets.js'
 
@@ -32,7 +32,7 @@ export function skippedIntents(wallet,draft,items){
   if(mode==='rebalance')return [intent({...base,rows,targets:items.map(l=>positionKey(l.asset))})]
   return items.map(l=>{
     check(l.side==='buy'&&l.amount>0n)
-    const minimum=highestMinimum(l.routeFloor,l.rfqMinimum)
+    const minimum=l.previewMinimum // Display only. The next quote sets its own minimum.
     return intent({...base,rows:[{asset:l.asset,weight:'100'}],amount:units(l.amount,6),minimum:minimum?String(minimum):undefined})
   })
 }
@@ -76,7 +76,7 @@ export class SkippedOrders {
         if(existing){
           check(!existing.locked,t('先前的交易狀態未明，請核對錢包。','Previous order unresolved. Check the wallet.'))
           if(row.targets)existing.targets=[...new Set([...existing.targets,...row.targets])]
-          if(row.minimum&&BigInt(row.minimum)>BigInt(existing.minimum||0))existing.minimum=row.minimum
+          if(row.minimum)existing.minimum=row.minimum
         }else entries.unshift({...row,id:revision+'-'+i,created:Date.now(),locked:false})
       })
     })

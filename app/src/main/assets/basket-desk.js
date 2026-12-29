@@ -4,7 +4,7 @@ import {weights,distribute} from './basket.js'
 import {loadBaskets,saveBaskets,encodeBasket,decodeBasket} from './basket-store.js'
 import {call} from './bridge.js'
 import {SkippedOrders,skippedIntents} from './skipped-orders.js'
-import {buildBatch,strategies,skipUnavailable,skippable,nextLeg,reviewGroups} from './basket-orders.js'
+import {buildBatch,splitBudget,strategies,skipUnavailable,skippable,nextLeg,reviewGroups} from './basket-orders.js'
 import {refreshBasket} from './basket-view.js'
 
 const defaults=()=>({mode:'invest',amount:'',count:'4',interval:'10080',start:'',bps:'50'})
@@ -82,6 +82,32 @@ export class BasketDesk {
     check(wallet===s.wallet)
     s.notice=t('已存到「待重試」，下次可重新核對。','Saved to Skipped orders for later review.')
   }
+  // A skip request is only valid during unsigned checks. Let the current
+  // read finish, then discard its result before changing the selection.
+  checking(context){
+    const s=this.desk
+    if(!s.task||s.retry.job||(context.batch||context.draft).mode==='dca')return
+    this.step={...context,wallet:s.wallet}
+    s.paint(true)
+    return this.step
+  }
+  finishCheck(){
+    const step=this.step,s=this.desk
+    this.step=null
+    if(!step?.skip||s.wallet!==step.wallet)return
+    if(step.batch){
+      if(s.batch!==step.batch||step.leg.receipt||nextLeg(s.batch)!==step.leg)return
+      s.plan=null
+      s.batch.selection=new Set([positionKey(step.leg.asset)])
+      s.screen='basketSkipReview'
+    }else{
+      const {wallet,draft,excluded,entry,key}=step
+      this.routes={wallet,draft,excluded,entry,missing:[],selected:new Set(key?[key]:[])}
+      s.screen='basketRoutes'
+    }
+    s.retry.dismiss()
+    s.notice=s.error=''
+  }
   async calculate(excluded=new Set(),f=this.draft,entry,retry){
     const s=this.desk,wallet=s.wallet
     wallet.valid()
@@ -95,11 +121,19 @@ export class BasketDesk {
       announced.add(x.base.id)
       s.retry.success('quote',x.base)
     }:undefined
+    const step=this.checking({draft:f,excluded,entry})
+    const read=step?async(...args)=>{
+      check(!step.skip)
+      const result=await s.api(...args)
+      check(!step.skip)
+      return result
+    }:retry?.read||s.api
     let batch
     try{
-      batch=await buildBatch(retry?.read||s.api,wallet,{...f,...copy(f)},(label,i,n,symbol)=>{
-        const el=document.querySelector('.deskWait')
-        if(el)el.textContent=label+' '+i+' / '+n+' · '+symbol
+      batch=await buildBatch(read,wallet,{...f,...copy(f)},(label,i,n,symbol,key)=>{
+        if(step)step.key=key
+        const el=document.querySelector('.deskWait [data-progress]')
+        if(el&&!step?.skip)el.textContent=label+' '+i+' / '+n+' · '+symbol
       },excluded,onQuote)
     }catch(e){
       if(!e.missingRoutes)throw e
@@ -116,7 +150,7 @@ export class BasketDesk {
     this.routes=null
     batch.source=f
     batch.retryEntry=entry
-    if(entry?.minimum)batch.legs[0].routeFloor=BigInt(entry.minimum)
+    if(entry?.minimum)batch.legs[0].previewMinimum=BigInt(entry.minimum)
     s.batch=batch
     s.screen='batch'
     if(retry?.manual&&nextLeg(batch)){
@@ -223,10 +257,17 @@ export class BasketDesk {
           s.screen='basketSkipped'
         })
       }
-      case 'basketPreview':
+      case 'basketPickRoutes':case 'basketPreview':
         if(s.screen||s.batch)return
         weights(rows)
         if(!s.wallet)return s.run(working,()=>s.connect(SOL))
+        if(k==='basketPickRoutes'){
+          check(f.mode!=='dca')
+          if(f.mode==='invest')splitBudget(f)
+          this.routes={wallet:s.wallet,draft:f,excluded:new Set(),missing:[],selected:new Set()}
+          s.screen='basketRoutes'
+          break
+        }
         return s.run(t('正在核對組合報價…','Checking portfolio quotes…'),()=>this.calculate())
       case 'basketToggleSkip':case 'basketSkipRoutes':case 'basketRetryRoutes':{
         if(s.screen!=='basketRoutes'||!this.routes||s.batch)return
@@ -234,14 +275,15 @@ export class BasketDesk {
         check(wallet===s.wallet)
         wallet.valid()
         if(k==='basketRetryRoutes'){
+          if(!missing.length)return
           return s.run(working,()=>this.calculate(excluded,draft,entry,{manual:true}))
         }
         if(k==='basketSkipRoutes'){
           check(selected.size>0)
           return s.run(working,async()=>{
-            const items=missing.filter(m=>selected.has(m.key)).map(m=>({
-              asset:m.asset,side:m.order.buy?'buy':'sell',amount:m.order.amount
-            }))
+            const candidates=draft.mode==='invest'?splitBudget(draft).legs:draft.rows
+            const items=candidates.filter(({asset})=>selected.has(positionKey(asset))&&!excluded.has(positionKey(asset)))
+            check(items.length===selected.size)
             if(entry?.mode!=='invest')await this.saveSkipped(wallet,draft,items)
             if(selected.size+excluded.size===draft.rows.length){
               this.routes=null
@@ -255,10 +297,12 @@ export class BasketDesk {
             return this.calculate(new Set([...excluded,...selected]),draft,updated)
           })
         }
-        const item=missing.find(m=>m.asset.id===v)
-        check(item)
-        if(selected.has(item.key))selected.delete(item.key)
-        else selected.add(item.key)
+        const row=draft.rows.find(r=>r.asset.id===v)
+        check(row)
+        const key=positionKey(row.asset)
+        check(!excluded.has(key))
+        if(selected.has(key))selected.delete(key)
+        else selected.add(key)
         return s.paint()
       }
       case 'basketPickSkip':{
@@ -269,6 +313,7 @@ export class BasketDesk {
         const key=positionKey(leg.asset)
         skippable(batch,wallet,new Set([key]))
         batch.selection=new Set(leg.unavailable||plan?[key]:[])
+        s.retry.dismiss()
         s.plan=null
         s.screen='basketSkipReview'
         return s.paint(true)
@@ -303,8 +348,15 @@ export class BasketDesk {
           s.screen='batch'
         })
       }
+      case 'basketToggleReview':
+        if(!s.canSkipReview||!s.active()||!s.foreground.visible)return
+        s.batch.skipReview=!s.batch.skipReview
+        return s.paint()
+      case 'basketDirect':
+        if(s.screen!=='batch'||!s.batch?.skipReview||!s.canSkipReview)return
+        return s.run(working,()=>s.signBatch())
       case 'basketNext':
-        if(s.screen!=='batch')return
+        if(s.screen!=='batch'||s.batch?.skipReview)return
         return s.run(working,()=>s.prepareLeg())
     }
     s.paint(!['basketRemove','basketBuy','basketExclude','basketEqual','basketPeriod','basketMode'].includes(k))

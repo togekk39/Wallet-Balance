@@ -8,7 +8,7 @@ import {positionKey} from '../app/src/main/assets/basket-assets.js'
 const [sol,usdc,,jup,wbtc,stock,ondo]=mints
 const wallet={account:sol.id}
 const draft={mode:'invest',name:'Sample',bps:'50'}
-const item={side:'buy',amount:19213800n,asset:{...stock,tokenProgram:'private'},routeFloor:5289085n,
+const item={side:'buy',amount:19213800n,asset:{...stock,tokenProgram:'private'},previewMinimum:5289085n,
   transaction:'signed',requestId:'123',receipt:{id:'not-for-storage'}}
 function fixture(){
   let data=''
@@ -38,22 +38,25 @@ test('only skipped intents survive reload, with exact USDC amounts and no signed
   await fresh.change(rows[0],'remove')
   assert.equal((await store.list(wallet.account)).length,1)
 })
-test('a skipped order retains the stronger original reference, without applying another 2% on each retry',()=>{
-  for(const [rfqMinimum,routeFloor] of [[10000n,9800n],[9800n,10000n],[10000n,undefined]]){
-    const [saved]=skippedIntents(wallet,draft,[{...item,rfqMinimum,routeFloor}])
-    assert.equal(saved.minimum,'10000')
-  }
-})
-test('a locked retry cannot be sent twice after restart, and stale changes cannot weaken the minimum',async()=>{
+test('old saved minima are read as comparisons only and the review switch is never persisted',async()=>{
   const {store,call}=fixture()
-  const save=routeFloor=>store.save(skippedIntents(wallet,draft,[{...item,routeFloor}]))
+  const [row]=skippedIntents(wallet,{...draft,skipReview:true},[{...item,skipReview:true}])
+  await call('skippedOrders',JSON.stringify({revision:1,entries:[{...row,minimum:'10000',id:'1-1',created:1,locked:false}]}))
+  const [saved]=await store.list(wallet.account)
+  assert.equal(saved.minimum,'10000')
+  assert.equal(saved.skipReview,undefined)
+  assert.equal(row.skipReview,undefined)
+})
+test('locked retries cannot be repeated and stale changes are rejected even if the new reference is lower',async()=>{
+  const {store,call}=fixture()
+  const save=previewMinimum=>store.save(skippedIntents(wallet,draft,[{...item,previewMinimum}]))
   await save(40n)
   const [first]=await store.list(wallet.account)
   await save(60n)
   await save(50n)
   await assert.rejects(store.change(first,'lock'))
   const [current]=await store.list(wallet.account)
-  assert.equal(current.minimum,'60')
+  assert.equal(current.minimum,'50')
   await store.change(current,'lock')
   const fresh=new SkippedOrders(call)
   assert.equal((await fresh.list(wallet.account))[0].locked,true)
@@ -84,9 +87,9 @@ test('invalid orders or inaccessible storage fail before discarding the skipped 
   const readonly=new SkippedOrders(async()=> '')
   await assert.rejects(readonly.save(skippedIntents(wallet,draft,[item])))
 })
-test('reduced rebalance budget scales the prior RFQ minimum without rounding down',()=>{
-  const leg={asset:wbtc,amount:50n,side:'buy',rfqMinimum:101n}
+test('reduced rebalance budget scales the comparison amount without rounding down',()=>{
+  const leg={asset:wbtc,amount:50n,side:'buy',previewMinimum:101n}
   capPurchases({mode:'rebalance',legs:[{side:'sell',minimum:25n,receipt:{id:'done'}},leg]})
   assert.equal(leg.amount,25n)
-  assert.equal(leg.rfqMinimum,51n)
+  assert.equal(leg.previewMinimum,51n)
 })

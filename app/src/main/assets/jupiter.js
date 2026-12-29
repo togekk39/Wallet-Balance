@@ -1,5 +1,5 @@
 import {base58,base64,hex,sha256,ed25519,getTransactionEncoder,getTransactionDecoder,getCompiledTransactionMessageDecoder} from './vendor/protocol.js'
-import {SOL,SOL_MINT,check,solKey,t,raw,ratePrice,units,power,integer,ceil,textBytes,params,unitPrice,highestMinimum} from './trade-core.js'
+import {SOL,SOL_MINT,check,solKey,t,raw,ratePrice,units,power,integer,ceil,textBytes,params,unitPrice} from './trade-core.js'
 import {tokenPrograms} from './spl.js'
 import {tokenSystem,associated,compute,ata,u64} from './solana-instructions.js'
 import {orderEngine,fixedStockQuote,verifyMakerShortfall} from './jupiter-rfq.js'
@@ -425,70 +425,34 @@ export function checkDcaCapacity(page){
     t('每個錢包最多 10 張進行中的 DCA 委託，請先核對現有委託。','A wallet can have up to 10 active DCA orders. Check existing orders first.'))
 }
 
-// The 2% allowance applies once between quotes, in atomic mint units.
-// Simulation, fills and rebalance proceeds must use the new quote's exact min.
-const maxMinimumDropBps=200n
-const withinMinimum=(received,reference)=>received*10000n>=reference*(10000n-maxMinimumDropBps)
-function minimumLoss(minimum,received){
-  const bps=(minimum-received)*10000n/minimum
-  if(bps===maxMinimumDropBps&&!withinMinimum(received,minimum))return '>2%'
-  return (bps?units(bps,2):'<0.01')+'%'
-}
-function belowMinimum(x,minimum,received,failedRFQ,router){
-  const asset=' '+x.output.symbol
-  const old=units(minimum,x.output.d)+asset,next=units(received,x.output.d)+asset
-  const loss=minimumLoss(minimum,received)
-  const pair=units(x.amount,x.input.d)+' '+x.input.symbol+' → '+x.output.symbol
-  let label=t('新報價','The new quote')
-  if(failedRFQ){
-    const quote=failedRFQ.scaledOut||units(failedRFQ.out,x.output.d)+asset
-    const route={metis:'Metis',dflow:'DFlow',okx:'OKX'}[router]
-    const cause=t('供應端或中間帳戶可能缺幣。','The provider or an intermediate account may lack tokens.')
-    label=t('JupiterZ 已報價約 '+quote+'，但模擬失敗。'+cause+'替代路徑 '+route,
-      'JupiterZ quoted ≈ '+quote+'. Simulation failed. '+cause+' The '+route+' alternative')
-  }
-  const message=pair+' · '+label+t(' 最低收款少 '+loss+'（鏈上門檻 '+old+' → '+next+'）。最多可少 2%，本筆未簽署。',
-    ' pays '+loss+' less ('+old+' on-chain minimum → '+next+'). Limit 2%. Nothing signed.')
-  return Object.assign(Error(message),{missingQuote:true,belowMinimum:true,routeFloor:minimum})
+// Previous quotes are informational. The actual transaction still has to
+// meet its own verified minimum and the selected slippage cap.
+function minimumChange(x,previous,minimum){
+  if(!previous||minimum>=previous)return ''
+  const bps=(previous-minimum)*10000n/previous
+  const loss=(bps?units(bps,2):'<0.01')+'%'
+  const amount=n=>units(n,x.output.d)+' '+x.output.symbol
+  return t('鏈上最低收款減少 '+loss,'On-chain minimum down '+loss)+' · '+amount(previous)+' → '+amount(minimum)
 }
 
 // Never switch transactions during signing. A wallet-bound order may already
 // have switched away from the public JupiterZ quote before the first simulation.
-async function marketReview(api,x,owner,{routeFloor,rfqMinimum},review,background=false){
+async function marketReview(api,x,owner,{previewMinimum,previewRouter},review){
   const first=await quoteSwap(api,x,owner)
-  const switched=rfqMinimum&&first.r.router!=='jupiterz'
-  const floor=highestMinimum(routeFloor,rfqMinimum)
-  if(!withinMinimum(first.min,floor))throw belowMinimum(x,floor,first.min)
+  const switched=previewRouter==='jupiterz'&&first.r.router!=='jupiterz'
   if(switched)first.lines.push([t('路由變更','Route change'),'JupiterZ → '+(first.r.router||'Jupiter')])
-  try{return await review(first,!!switched,floor)}
+  try{return await review(first,switched,previewMinimum)}
   catch(e){
     if(!e.outputShortage||first.r.router!=='jupiterz')throw e
-    const minimum=highestMinimum(floor,first.min)
     try{
       const alternate=await quoteSwap(api,x,owner,'jupiterz')
       check(['metis','dflow','okx'].includes(alternate.r.router))
-      if(withinMinimum(alternate.min,minimum)){
-        alternate.lines.push([t('替代路由','Alternate route'),'JupiterZ → '+alternate.r.router])
-        return await review(alternate,true,minimum)
-      }
-      // A fresh RFQ may now be fillable. One more competition, never a
-      // replay of the rejected order. Background checks already have a timer.
-      const blocked=belowMinimum(x,minimum,alternate.min,first,alternate.r.router)
-      if(background)throw blocked
-      const fresh=await quoteSwap(api,x,owner)
-      if(!withinMinimum(fresh.min,minimum)||fresh.r.requestId===first.r.requestId||
-        !['jupiterz','metis','dflow','okx'].includes(fresh.r.router))throw blocked
-      fresh.lines.push([t('重新取價','Requoted'),'JupiterZ → '+fresh.r.router])
-      try{return await review(fresh,true,minimum)}
-      catch(retry){
-        if(retry.outputShortage)throw blocked
-        throw retry
-      }
+      alternate.lines.push([t('替代路由','Alternate route'),'JupiterZ → '+alternate.r.router])
+      return await review(alternate,true,first.min)
     }catch(error){
-      error.routeFloor=minimum
       if(error.missingQuote||error.simulationFailed||error.retryAfterMs>0||error.status===429||error.status>=500||error.status===0){
         error.simulationFailed=true
-        if(!error.belowMinimum)error.message=e.message+' · '+error.message
+        error.message=e.message+' · '+error.message
       }
       throw error
     }
@@ -499,25 +463,23 @@ async function marketReview(api,x,owner,{routeFloor,rfqMinimum},review,backgroun
 // discard this unsigned order, even after a successful simulation.
 export async function probeMarket(api,x,owner,form={}){
   check(x.mode==='market'&&solKey(owner))
-  await marketReview(api,x,owner,form,({r,min})=>inspectOrder(api,owner,r,{x,minimum:min},[],true),true)
+  await marketReview(api,x,owner,form,({r,min})=>inspectOrder(api,owner,r,{x,minimum:min},[],true))
 }
 
 // Offers are single use, local to one wallet session and carry no transaction.
 // Neither a form field nor a persisted skipped order can opt into this review.
 const offers=new WeakMap()
-async function repriceRfq(api,wallet,x,form,offer,review){
+async function repriceRfq(api,wallet,x,offer,review){
   const prior=offers.get(offer)
   offers.delete(offer)
   check(prior&&prior.wallet===wallet&&prior.owner===wallet.account&&x.chain===SOL&&x.buy&&
     prior.input===x.input.id&&prior.output===x.output.id&&prior.amount===x.amount&&prior.bps===x.bps)
   const fresh=await quoteSwap(api,x,prior.owner,'metis,dflow,okx')
-  const {r,min}=fresh
+  const {r}=fresh
   check(fixedStockQuote(r,x)&&r.requestId!==prior.requestId&&r.quoteId!==prior.quoteId&&
     typeof r.transaction==='string'&&!same(sha256(base64.decode(r.transaction)),prior.digest),
     t('無法取得新的 JupiterZ 固定價，請重新預覽。','No fresh fixed JupiterZ price. Preview again.'))
-  const floor=highestMinimum(prior.minimum,form.routeFloor,form.rfqMinimum)
-  if(!withinMinimum(min,floor))throw belowMinimum(x,floor,min)
-  return review(fresh,false,floor)
+  return review(fresh,false,prior.minimum)
 }
 
 async function inspectOrder(api,owner,r,terms,lines,probe=false){
@@ -637,17 +599,15 @@ export class Jupiter {
       const read=(service,path,body)=>{valid();return api(service,path,body,undefined,false,valid)}
       const review=({r,min,lines},alternate,reference)=>{
         valid()
-        if(min<reference)lines.push(
-          [t('原最低收款（鏈上）','Original minimum on-chain'),units(reference,x.output.d)+' '+x.output.symbol],
-          [t('最低收款減少（上限 2%）','Minimum decrease (2% limit)'),minimumLoss(reference,min)])
+        const change=minimumChange(x,reference,min)
         const {requestId,lastValidBlockHeight}=r
-        return this.signingPlan(r,{x,minimum:min,guard,alternate,retryRead,recheck:!!form.routeFloor||!!form.recheck,
-          referenceMinimum:highestMinimum(reference,min),wallet:this.wallet},lines,
+        return this.signingPlan(r,{x,minimum:min,guard,alternate,retryRead,recheck:!!form.recheck,
+          change,wallet:this.wallet},lines,
           signedTransaction=>api('jup',swap+'/execute',{signedTransaction,requestId,
             ...(lastValidBlockHeight?{lastValidBlockHeight:String(lastValidBlockHeight)}:{})}))
       }
-      if(offer)return repriceRfq(read,this.wallet,x,form,offer,review)
-      return marketReview(retryRead||read,x,owner,form,review,!!retryRead)
+      if(offer)return repriceRfq(read,this.wallet,x,offer,review)
+      return marketReview(retryRead||read,x,owner,form,review)
     }else if(x.mode==='limit'){
       const limit=exactTerms(x,form.price,form.days)
       terms.limit=limit
@@ -710,21 +670,21 @@ export class Jupiter {
     const makePlan=rfq=>{
       let used=false,rfqRefresh
       if(rfq){
-        const {x,referenceMinimum}=terms
+        const {x,minimum}=terms
         lines.push([t('JupiterZ 固定收款（鏈上）','JupiterZ fixed amount on-chain'),
           units(terms.minimum,x.output.d)+' '+x.output.symbol])
         rfqRefresh=Object.freeze({})
         offers.set(rfqRefresh,{wallet,owner,input:x.input.id,output:x.output.id,amount:x.amount,bps:x.bps,
-          minimum:referenceMinimum,requestId,quoteId:r.quoteId,digest:sha256(base64.decode(transaction))})
+          minimum,requestId,quoteId:r.quoteId,digest:sha256(base64.decode(transaction))})
       }
-      return {lines,till,minimum:terms.minimum,referenceMinimum:terms.referenceMinimum,
-        rfqReceiver:rfq?.receiver,rfqRefresh,walletRequested:()=>requested,async send(beforeExecute,consent){
+      return {lines,till,minimum:terms.minimum,minimumChange:terms.change,
+        rfqReceiver:rfq?.receiver,rfqRefresh,walletRequested:()=>requested,async send(beforeExecute,consent,beforeRequest){
           check(!used&&(!rfqRefresh||offers.delete(rfqRefresh)))
           used=true
-          return submit(rfq,beforeExecute,consent)
+          return submit(rfq,beforeExecute,consent,beforeRequest)
         }}
     }
-    const submit=async(rfq,beforeExecute,consent)=>{
+    const submit=async(rfq,beforeExecute,consent,beforeRequest)=>{
       const confirm=()=>check(!rfq||typeof consent==='function'&&consent()===true,
         t('請在前景確認本筆模擬失敗的風險。','Confirm this failed simulation in the foreground.'))
       confirm()
@@ -763,6 +723,7 @@ export class Jupiter {
       expired(till)
       terms.guard?.()
       const signed=await signSolana(wallet,transaction,{...terms,onRequest:()=>{
+        beforeRequest?.()
         confirm()
         expired(till)
         checkOrder()
