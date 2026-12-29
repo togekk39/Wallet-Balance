@@ -1,4 +1,6 @@
 import {test} from 'node:test'
+import batchReply from './evm-batch.cjs'
+import {marketContracts} from '../app/src/main/assets/contract-market.js'
 import assert from 'node:assert/strict'
 import {runSync, syncPlan, permissionScope, queueTradeDetails} from '../app/src/main/assets/sync.js'
 import {nodeRequests} from '../app/src/main/assets/retry.js'
@@ -53,6 +55,11 @@ function harness(cfg,respond,initial={},index=()=>({items:[],next_page_params:nu
         if(value&&gate)violations.push('node changed without close')
         gate=value
         return
+      }
+      if(op==='evmBalances'){
+        const {chain,contracts}=JSON.parse(value)
+        if(!gate||gate!==cfg[chain].endpoint)violations.push('incorrect batch endpoint')
+        return JSON.stringify(batchReply(contracts))
       }
       if(op==='evmTokens'){
         if(gate)violations.push('index request used the wallet node')
@@ -109,9 +116,15 @@ test('ERC-20 discovery requires a new chain-scoped grant and can be disabled wit
   const old=JSON.stringify(['ethereum',ethereum.endpoint,[eth],[],false,false])
   assert.equal(syncPlan(cfg,{ethereum:{scope:old}})[0].remembered,false)
   const scope=permissionScope(cfg,'ethereum',ethereum.endpoint,false,false,true)
-  assert.deepEqual(JSON.parse(scope),[...JSON.parse(old),'erc20-index-v2',true])
+  assert.deepEqual(JSON.parse(scope),[...JSON.parse(old),'erc20-rpc-v1',true,false])
+  const legacy=JSON.stringify([...JSON.parse(old),'erc20-index-v2',true])
+  const [migrated]=syncPlan(cfg,{ethereum:{scope:legacy,discoverTokens:true}})
+  assert(migrated.discoverTokens&&!migrated.blockscout&&!migrated.remembered)
+  const extra=permissionScope(cfg,'ethereum',ethereum.endpoint,false,false,true,true)
+  assert.notEqual(scope,extra)
+  assert(!syncPlan(cfg,{ethereum:{scope,discoverTokens:true,blockscout:true}})[0].remembered)
+  assert(syncPlan(cfg,{ethereum:{scope:extra,discoverTokens:true,blockscout:true}})[0].blockscout)
   assert.equal(syncPlan(cfg,{ethereum:{scope,discoverTokens:true}})[0].remembered,true)
-  assert(!syncPlan(cfg,{ethereum:{scope:scope.replace('index-v2','index-v1'),discoverTokens:true}})[0].remembered)
   assert.equal(syncPlan(cfg,{ethereum:{scope,discoverTokens:false}})[0].remembered,false)
   const disabled={discoverTokens:false,scope:permissionScope(cfg,'ethereum',ethereum.endpoint,false,false,false)}
   let probes=0
@@ -123,6 +136,85 @@ test('ERC-20 discovery requires a new chain-scoped grant and can be disabled wit
   assert.deepEqual(h.events.map(e=>e.method),['eth_chainId','eth_getBalance'])
 })
 
+test('default RPC scans run after existing positions, with no index requests or warnings even on first sync',async()=>{
+  const id='0x5f7827fdeb7c20b443265fc2f40845b715385ff2'
+  const zchf='0xb58e61c3098d85632df34eecfb899a1ed80921cb'
+  let prior={}
+  for(const existing of [false,true]){
+    const calls=[],batches=[],probes=[]
+    const h=harness({ethereum},e=>{
+      if(e.method!=='eth_call')return success(e)
+      const {to,data}=e.params[0]
+      calls.push(to)
+      return {result:'0x'+(data==='0x313ce567'?6:1500000).toString(16).padStart(64,'0')}
+    },prior,q=>probes.push(q))
+    const base=h.options.call
+    h.options.call=(op,value)=>{
+      if(op!=='evmBalances')return base(op,value)
+      const {contracts}=JSON.parse(value)
+      batches.push({first:calls.slice(),contracts})
+      return JSON.stringify(batchReply(contracts,c=>c===id||existing&&c===zchf?1:0))
+    }
+    assert(h.jobs[0].discoverTokens&&!h.jobs[0].blockscout)
+    prior=await h.run()
+    assert.deepEqual(probes,[])
+    assert.equal(prior.holdings.ethereum[id],1.5)
+    assert.equal(batches.length,Math.ceil(([...marketContracts('ethereum')].length-Number(existing))/128))
+    assert.deepEqual(batches[0].first,existing?[id,id]:[])
+    assert.equal(batches.some(b=>b.contracts.includes(id)),!existing)
+    if(existing)assert.equal(prior.holdings.ethereum[zchf],1.5)
+    assert.deepEqual(h.jobs[0].warnings,[])
+    assert.doesNotMatch(h.jobs[0].catalogSummary,/Blockscout/)
+    assert.equal(h.jobs[0].progress.current,h.jobs[0].progress.total)
+  }
+})
+
+test('supplemental discovery stays chain scoped, runs after RPC and cannot replace a confirmed balance',async()=>{
+  const known='0x5f7827fdeb7c20b443265fc2f40845b715385ff2'
+  const unlisted='0x'+'7'.repeat(40)
+  const order=[]
+  const h=harness({ethereum,arbitrum:config.arbitrum},e=>{
+    if(e.method!=='eth_call')return success(e)
+    const {to,data}=e.params[0]
+    if(data==='0x313ce567')return {result:'0x'+'6'.padStart(64,'0')}
+    order.push(to)
+    return {result:'0x'+(to===known?1500000:2000000).toString(16).padStart(64,'0')}
+  },{},q=>{
+    order.push(q.chain)
+    return {items:[known,unlisted].map(address_hash=>({token:{type:'ERC-20',address_hash,symbol:'UNKNOWN'},value:'9000000'}))}
+  })
+  const scope=permissionScope(h.options.config,'ethereum',ethereum.endpoint,false,false,true,true)
+  const approvals={ethereum:{scope,discoverTokens:true,blockscout:true}}
+  h.jobs.splice(0,h.jobs.length,...syncPlan(h.options.config,approvals))
+  const base=h.options.call
+  h.options.call=(op,value)=>{
+    if(op!=='evmBalances')return base(op,value)
+    const {contracts}=JSON.parse(value)
+    return JSON.stringify(batchReply(contracts,c=>c===known?1:0))
+  }
+  const state=await h.run()
+  assert.deepEqual(order,[known,'ethereum',unlisted])
+  assert.equal(state.holdings.ethereum[known],1.5)
+  assert.equal(state.holdings.ethereum[unlisted],2)
+  assert.equal(state.holdings.arbitrum[unlisted],undefined)
+})
+
+test('disabled Blockscout stays off if all batch requests fail',async()=>{
+  const probes=[]
+  const h=harness({ethereum,arbitrum:config.arbitrum},success,{},q=>probes.push(q))
+  const base=h.options.call
+  h.options.call=(op,value)=>{
+    if(op==='evmBalances')throw failure(403)
+    return base(op,value)
+  }
+  await h.run()
+  assert.deepEqual(probes,[])
+  for(const job of h.jobs){
+    assert.match(job.warnings.join(),/批次查詢中斷（HTTP 403）/)
+    assert.doesNotMatch(job.warnings.join(),/Blockscout/)
+  }
+})
+
 test('an unavailable index retains known ERC-20 contracts, verifies their current balance and reports incomplete discovery',async()=>{
   const id='0x5f7827fdeb7c20b443265fc2f40845b715385ff2'
   const prior={holdings:{ethereum:{[id]:1}},nativeDetails:{ethereum:{discovered:{[id]:{symbol:'EURCV',decimals:18,spam:false}}}}}
@@ -130,6 +222,7 @@ test('an unavailable index retains known ERC-20 contracts, verifies their curren
     if(e.method!=='eth_call')return success(e)
     return {result:'0x'+(e.params[0].data==='0x313ce567'?18n:2000000000000000000n).toString(16).padStart(64,'0')}
   },prior,()=>{throw Error('sensitive query')})
+  h.jobs[0].blockscout=true
   const state=await h.run()
   assert.equal(state.holdings.ethereum[id],2)
   assert.equal(state.holdings.ethereum['@native'],1)
@@ -146,6 +239,7 @@ test('a failed batch cannot disable known reads, trigger per-contract retries or
   const h=harness({ethereum},event=>event.method==='eth_call'?
     {result:'0x'+(event.params[0].data==='0x313ce567'?6:1250000).toString(16).padStart(64,'0')}:success(event),
     {holdings:{ethereum:{[id]:2}}},()=>{throw failure(429)})
+  h.jobs[0].blockscout=true
   const call=h.options.call,batches=[]
   h.options.call=(op,value)=>{
     if(op!=='evmBalances')return call(op,value)
@@ -161,11 +255,11 @@ test('a failed batch cannot disable known reads, trigger per-contract retries or
   assert.equal(state.holdings.ethereum[id],1.25)
   const {recovery}=state.nativeDetails.ethereum
   assert.equal(recovery.checked,0)
-  assert.match(recovery.message,/HTTP 429.*HTTP 403/)
+  assert.match(recovery.message,/HTTP 403.*HTTP 429/)
   assert.doesNotMatch(recovery.message,/private URL|0x/)
 })
 
-test('pausing during a fallback batch preserves the last completed snapshot',async()=>{
+test('pausing during a default RPC batch preserves the last completed snapshot',async()=>{
   const prior={dates:{ethereum:42},holdings:{ethereum:{'@native':99}}}
   const h=harness({ethereum},success,prior,()=>{throw failure(429)})
   const call=h.options.call
@@ -186,6 +280,7 @@ test('pausing during a page prevents an incomplete balance commit',async()=>{
     h.controller.abort()
     return {items:[],next_page_params:null}
   })
+  h.jobs[0].blockscout=true
   const state=await h.run()
   assert.equal(h.jobs[0].phase,'paused')
   assert.deepEqual(state.holdings,prior.holdings)
@@ -267,6 +362,8 @@ test('single-node 429 keeps the previous balance, retries without a ceiling and 
     if(limited&&event.method==='getBalance')return {error:{code:429,message:'do not expose secret'}}
     return success(event)
   },{holdings:{solana:{'@native':17}},dates:{solana:8}})
+  // Keep simulated Ethereum batch delays out of the shared clock for this retry test.
+  h.jobs.find(j=>j.chain==='ethereum').discoverTokens=false
   const report=h.options.report
   h.options.report=job=>{
     report(job)
@@ -604,6 +701,7 @@ test('per-chain meters count validated balance operations, not pages or retries'
     return success(event)
   })
   h.jobs[0].tx=false
+  for(const job of h.jobs)if(job.discoverTokens)job.discoverTokens=false
   const values={}
   h.options.report=job=>{
     const {current,total}=job.progress
@@ -613,7 +711,7 @@ test('per-chain meters count validated balance operations, not pages or retries'
   await h.run()
   assert.equal(bank,3)
   assert(h.jobs.every(j=>j.phase==='done'))
-  for(const [key,total] of Object.entries({solana:5,ethereum:4,arbitrum:3,tia:4,sei:4,osmosis:5,ux:6})){
+  for(const [key,total] of Object.entries({solana:5,ethereum:3,arbitrum:2,tia:4,sei:4,osmosis:5,ux:6})){
     assert.deepEqual([...values[key]],Array.from({length:total+1},(_,i)=>i+'/'+total))
   }
 })

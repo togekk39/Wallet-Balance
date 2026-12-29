@@ -224,6 +224,10 @@ textarea{font:14px/1.5 monospace;overflow-wrap:anywhere}
 #yaml{height:52vh;tab-size:2;white-space:pre;overflow:auto}
 .check{display:flex;align-items:center;font-size:15px;gap:10px;min-height:38px}
 .check input{width:19px;height:19px;accent-color:var(--blue)}
+.evmConsent{margin:12px 0;padding:10px 14px;border-radius:16px;background:var(--panel)}
+.evmConsent .check{font-size:14px;line-height:1.45}
+.evmConsent input{flex:none;margin-inline-start:0}
+.evmConsent .note{margin:2px 0 6px;overflow-wrap:anywhere}
 .primary,.remove,.soft{width:100%;min-height:49px;border-radius:15px;font-weight:650;margin-top:12px}
 .primary{background:#1168f2;color:#fff}
 .danger .primary{background:#d73850}

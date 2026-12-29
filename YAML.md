@@ -26,7 +26,7 @@ App 使用本機的 [yaml 2.9.1](https://www.npmjs.com/package/yaml/v/2.9.1) 瀏
 
 ## Ethereum 與 Arbitrum 代幣
 
-開啟[自動偵測 ERC-20 代幣](docs/rpc.md#搜尋尚未顯示的持倉)後，App 會按錢包地址搜尋合約，不需要逐筆填寫 `ethereum.tokens` 或 `arbitrum.tokens`。結果只存入裝置上的加密快取，匯出 YML 不會新增自動偵測的合約。
+開啟[自動偵測 ERC-20 代幣](docs/rpc.md#搜尋尚未顯示的持倉)後，App 預設只透過指定的 RPC 節點核對持倉及掃描行情目錄，可另行同意使用 Blockscout 補查目錄外代幣。無需逐筆填寫 `ethereum.tokens` 或 `arbitrum.tokens`。結果只存入裝置上的加密快取，匯出 YML 不會新增自動偵測的合約。
 
 若想自訂代號、指定行情 ID 或在 CLI 追蹤，可繼續設定 `tokens`。同鏈合約地址比對不分大小寫，已設定的代號、`coingecko` 和 `decimals` 優先。自動偵測開啟時，未指定的小數位會向節點查詢。若關閉自動偵測，App 只更新 ETH 和已設定的合約，未指定 `decimals` 時沿用 18 位。
 

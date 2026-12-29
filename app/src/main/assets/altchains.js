@@ -52,7 +52,8 @@ function accumulator(chain) {
 }
 
 async function evm(chain, cfg, owners, url, request, add, options, details) {
-  const {step,evmPage:scan}=options
+  const {step}=options
+  const scan=options.evmBatch||options.evmPage
   const tokens = Object.entries(cfg.tokens||{})
   const tracked = new Map()
   for (const [contract, rule] of tokens) {

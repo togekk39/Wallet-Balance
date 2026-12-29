@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
+import batchReply from './evm-batch.cjs'
 import {decodeBalances,scanMarket} from '../app/src/main/assets/evm-fallback.js'
 import {readBalances} from '../app/src/main/assets/rpc.js'
 import {buildPortfolio} from '../app/src/main/assets/portfolio.js'
@@ -89,7 +90,7 @@ test('a positive index and a zero node result never create a confirmed value or 
   }
 })
 
-test('a full balance list recovers a bad cursor without repeating hints, valuing NFTs or scanning the directory',async()=>{
+test('a full balance list recovers a bad cursor without repeating hints, valuing NFTs or rescanning the directory',async()=>{
   const breakdown={},calls=[],warnings=[]
   const balances=await readBalances(config('ethereum'),'ethereum',rpc('ethereum',(id,data)=>{
     assert([eur,other].includes(id))
@@ -98,12 +99,12 @@ test('a full balance list recovers a bad cursor without repeating hints, valuing
     calls.push(query)
     if(!query.all)return page([entry(eur,'EURCV')],{id:7,value:'bad'})
     return [entry(eur,'EURCV'),entry(other,'OTHER'),entry(spam,'NFT',{type:'ERC-721'})]
-  },evmBatch:()=>assert.fail('unexpected batch')})
+  },evmBatch:async({contracts})=>batchReply(contracts)})
   assert.deepEqual(calls.map(q=>[q.owner,!!q.all]),[[user,false],[user,true],[second,false],[second,true]])
   assert.deepEqual(balances,{'@native':0,[eur]:null,[other]:1})
   assert.equal(breakdown.discovered[eur].indexed,2.469134)
   assert.equal(breakdown.recovery.alternate,2)
-  assert.equal(breakdown.recovery.scans,0)
+  assert.equal(breakdown.recovery.scans,2)
   assert.equal(warnings.length,1)
   assert.match(warnings[0],/節點回覆 0/)
 })
@@ -138,20 +139,6 @@ test('a payload limit shrinks remaining calls once, a node error ends the scan w
   assert.equal(result.failure,'RPC -32000')
 })
 
-function batchReply(contracts,outcome){
-  const hex=n=>word(n).result.slice(2)
-  const offsets=[],records=[]
-  let offset=32*contracts.length
-  for(const id of contracts){
-    offsets.push(hex(offset))
-    const value=outcome(id)
-    const data=value==null?'':hex(value)
-    const record=hex(1)+hex(64)+hex(data.length/2)+data
-    records.push(record)
-    offset+=record.length/2
-  }
-  return {id:1,result:'0x'+hex(32)+hex(contracts.length)+offsets.join('')+records.join('')}
-}
 const limited=async()=>{throw Object.assign(Error(),{status:429})}
 
 test('empty subcalls are checked once per distinct owner and never double count a later positive result',async()=>{

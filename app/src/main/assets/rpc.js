@@ -206,7 +206,7 @@ export async function readBalances(config, chain, request, options = {}) {
   // Count validated logical operations, not HTTP attempts or pagination.
   let total = chain === 'solana' ? owners.length *
     (1 + (config.include_spl ? tokenPrograms.length : 0) + (config.include_sol_stake ? 2 : 0)) :
-    isEvm(chain) ? owners.length * (1 + Object.keys(config[chain].tokens||{}).length + Number(!!options.evmPage))
+    isEvm(chain) ? owners.length * (1 + Object.keys(config[chain].tokens||{}).length + Number(!!options.evmBatch) + Number(!!options.evmPage))
       + 1 :
     chain === 'ux' ? 1 + 5 * owners.length : 4 * owners.length;
   let completed = 0;

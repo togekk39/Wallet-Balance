@@ -1155,7 +1155,7 @@ function holdingsRows(full){
     // selecting one by ticker or sending the search term to the index.
     const nodes=endpoints(cfg)
     return noMatches(uiText('持倉'))+Object.keys(indexHosts).filter(k=>nodes[k]).map(k=>
-      actionRow('evmScan','search',names[k]+' · '+discoverLabel(),indexHosts[k],k)).join('')
+      actionRow('evmScan','search',names[k]+' · '+discoverLabel(),evmSource(validApprovals(cfg,state.approvals)[k]),k)).join('')
   }
   return lookup+items.map(a=>full&&a.equity?equityRow(a):row(a,full?'holdings':'home')).join('')||
     (full&&(query||route().held)?noMatches(uiText('持倉')):emptyView(uiText('尚無持倉'),link('wallet',uiText('管理錢包'))))
@@ -1969,6 +1969,7 @@ function orders(){
     view.summary()+view.list(route().orderFilter,route().limit)
 }
 const discoverLabel=()=>walletText('自動偵測 ERC-20 代幣','自动检测 ERC-20 代币','Discover ERC-20 tokens')
+const evmSource=job=>job?.blockscout?'RPC + Blockscout':'RPC'
 function erc20Panel(chain){
   const items=model.assets.filter(a=>a.chain===chain&&a.mint!=='@native')
   const details=state.nativeDetails?.[chain]?.discovered||{}
@@ -1980,7 +1981,7 @@ function erc20Panel(chain){
   const approval=validApprovals(cfg,state.approvals)[chain]
   const setting=ready?actionRow('evmScan','search',discoverLabel(),
     (approval?approval.discoverTokens?walletText('已開啟','已开启','Enabled'):walletText('已關閉','已关闭','Disabled'):
-      walletText('同步時確認','同步时确认','Confirm on sync'))+' · '+indexHosts[chain],chain):''
+      walletText('同步時確認','同步时确认','Confirm on sync'))+' · '+evmSource(approval),chain):''
   const spam=hidden.length?`<details class="nodeReview"><summary><span class="stretch">${walletText(
     '疑似垃圾代幣','疑似垃圾代币','Possible spam')} · ${hidden.length}</span>${icon('down',17)}</summary>`+
     note(walletText('可切換持倉顯示。疑似垃圾代幣不會自動查價。','可切换持仓显示。疑似垃圾代币不会自动查价。',
@@ -2629,7 +2630,7 @@ function refreshSheet(){
 }
 function approvalRow(job){
   const list=owners(cfg,job.chain)
-  const mode=job.remembered?uiText('已記住 · ')+(job.orders?uiText('含掛單'):job.discoverTokens?discoverLabel():job.tx?uiText('餘額與交易'):uiText('僅餘額')):uiText('待確認')
+  const mode=job.remembered?uiText('已記住 · ')+(job.orders?uiText('含掛單'):job.discoverTokens?discoverLabel()+' · '+evmSource(job):job.tx?uiText('餘額與交易'):uiText('僅餘額')):uiText('待確認')
   return `<details class="nodeReview"><summary>
     <span class="stretch"><strong>${names[job.chain]}</strong><small>${esc(new URL(job.endpoint).host)} · ${list.length} ${uiText('個地址')}</small></span>
     <small>${mode}</small>${icon('down',17)}</summary>
@@ -2715,11 +2716,16 @@ async function approve(only,retry,inspection,{includeOrders=false,trade,recent=f
   const mintNote=solana&&cfg.include_spl&&watchedMints(cfg).size?
     note(uiText('代幣清單缺漏時，會用原始帳戶資料核對。節點可能收到公開代幣帳戶地址及待查的 mint 識別碼。')):''
   const stakeNote=solana&&cfg.include_sol_stake?note(uiText('SOL 質押查詢包含質押帳戶公開地址及上期獎勵。')):''
-  const evmNote=evmPending.map(({chain,discoverTokens})=>
-    `<label class="check"><input id="discover-${chain}" type="checkbox" ${discoverTokens?'checked':''}>${names[chain]} · ${discoverLabel()}</label>`+
-    note(indexHosts[chain]+walletText(' 會收到你的 IP 和該鏈的公開地址。索引失敗時，會改由你設定的節點分批核對行情目錄的合約，可能增加 RPC 用量。取消勾選只更新 ETH 和自行設定的合約。',
-      ' 会收到你的 IP 和该链的公开地址。索引失败时，会改由你设置的节点分批核对行情目录的合约，可能增加 RPC 用量。取消勾选只更新 ETH 和自行设置的合约。',
-      ' receives your IP and public addresses on this chain. If indexing fails, your node checks the market directory in batches. This can increase RPC usage. Uncheck to sync only ETH and configured contracts.'))).join('')
+  const evmNote=!evmPending.length?'':note(walletText(
+    '自動偵測會先核對持倉，再由節點掃描行情目錄，會增加 RPC 用量。關閉後只查 ETH 和自訂合約。',
+    '自动检测会先核对持仓，再由节点扫描行情目录，会增加 RPC 用量。关闭后只查 ETH 和自定义合约。',
+    'Discovery checks known holdings before scanning the market directory. It increases RPC usage. Uncheck for ETH and configured contracts only.'))+
+    evmPending.map(({chain,discoverTokens,blockscout})=>
+      `<section class="evmConsent"><label class="check"><input id="discover-${chain}" type="checkbox" ${discoverTokens?'checked':''}>${names[chain]} · ${discoverLabel()}</label>`+
+      `<label class="check"><input id="blockscout-${chain}" type="checkbox" ${blockscout?'checked':''} ${discoverTokens?'':'disabled'}>${walletText(
+        'Blockscout 補查（選用）','Blockscout 补查（可选）','Blockscout lookup (optional)')}</label>`+
+      note(walletText('補查目錄外代幣時，IP 和該鏈的公開地址會傳給 ','补查目录外代币时，IP 和该链的公开地址会发送给 ',
+        'If selected, your IP and public addresses on this chain go to ')+indexHosts[chain])+'</section>').join('')
   if(inspection){
     const review=inspection.review
     return sheet(review?uiText('核對這筆交易'):uiText('核對 Solana 持倉'),
@@ -2750,12 +2756,15 @@ async function approve(only,retry,inspection,{includeOrders=false,trade,recent=f
         else delete sol.tradeSignatures
       }else if(sol)sol.tx=$('#tx').checked
       if(osmo)osmo.orders=$('#syncOrders').checked
-      for(const job of evmPending)job.discoverTokens=$('#discover-'+job.chain).checked
+      for(const job of evmPending){
+        job.discoverTokens=$('#discover-'+job.chain).checked
+        job.blockscout=job.discoverTokens&&$('#blockscout-'+job.chain).checked
+      }
       const approvals={...state.approvals}
       if($('#remember').checked){
-        for(const {chain,endpoint,tx,orders,discoverTokens} of pending){
-          approvals[chain]={scope:permissionScope(cfg,chain,endpoint,tx,orders,discoverTokens),tx,
-            ...(chain==='osmosis'?{orders}:{}),...(evmChain(chain)?{discoverTokens}:{})}
+        for(const {chain,endpoint,tx,orders,discoverTokens,blockscout} of pending){
+          approvals[chain]={scope:permissionScope(cfg,chain,endpoint,tx,orders,discoverTokens,blockscout),tx,
+            ...(chain==='osmosis'?{orders}:{}),...(evmChain(chain)?{discoverTokens,blockscout}:{})}
         }
         await save({approvals},false)
         for(const job of pending)job.remembered=true
@@ -2765,6 +2774,13 @@ async function approve(only,retry,inspection,{includeOrders=false,trade,recent=f
       }
       return sync(jobs,skipped,all)
     })
+  for(const {chain} of evmPending){
+    const scan=$('#discover-'+chain),extra=$('#blockscout-'+chain)
+    scan.onchange=()=>{
+      extra.disabled=!scan.checked
+      if(extra.disabled)extra.checked=false
+    }
+  }
   $('#remember').onchange=e=>$('#modal .primary').textContent=e.target.checked?(all?uiText('記住並同步'):uiText('記住並查詢')):startLabel
   if(recent)$('#repairLinks').oninput=()=>{$('#error').hidden=true}
 }
@@ -2884,7 +2900,7 @@ function jobDetail(job){
     if(phase==='transactions'||phase==='balances')return uiText('正在核對這筆交易的代幣變化…')
   }
   switch(phase){
-    case 'balances':return job.progress?.stage==='catalog'?walletText('改由節點分批核對行情合約…','改由节点分批核对行情合约…','Checking market contracts through your node…'):
+    case 'balances':return job.progress?.stage==='catalog'?walletText('節點分批核對行情合約中…','节点正在分批核对行情合约…','Checking market contracts through your node…'):
       job.progress?.stage==='orders'?uiText('查詢掛單與成交待領金額…'):uiText('查詢餘額中…')
     case 'transactions':
       if(job.repairing)return `${uiText('自動補查交易明細')} · ${uiText('待查')} ${pending} ${uiText('筆')}`
@@ -2947,6 +2963,7 @@ function syncLine(job){
     <div class="stretch"><div class="chainHeading"><strong>${names[chain]}</strong><span>${label}</span></div>
     <progress class="chainMeter" aria-label="${names[chain]} ${uiText('同步進度')}" max="${max}" ${value==null?'':'value="'+value+'"'}></progress>
     <small class="jobDetail">${esc(jobDetail(job))}</small>${node||changed}${pages}${source}${unavailable}${syncEvents(job)}
+    ${job.catalogSummary?'<small>'+esc(uiText(job.catalogSummary))+'</small>':''}
     ${job.alternateIndex?'<small>'+walletText('已改用 Blockscout 完整清單','已改用 Blockscout 完整清单','Recovered via the full Blockscout list')+'</small>':''}
     ${job.detected!=null?`<small>ERC-20 · ${walletText('自動偵測','自动检测','Detected')} ${job.detected} · ${walletText('疑似垃圾代幣','疑似垃圾代币','Possible spam')} ${job.filtered}</small>`:''}
     ${job.audit?.recovered?`<small>${uiText('已補回')} ${job.audit.recovered} ${uiText('項代幣持倉')}</small>`:''}
@@ -3059,7 +3076,7 @@ async function sync(jobs,skipped,all,automatic=false){
   }
   const startup=automatic&&all?startupSnapshot():!automatic&&jobs.some(j=>j.discoverTokens)?startupSnapshot(true):null
   const plan={skipped,all,automatic,jobs:jobs.map(job=>({
-    ...job,scope:permissionScope(cfg,job.chain,job.endpoint,job.tx,job.orders,job.discoverTokens)
+    ...job,scope:permissionScope(cfg,job.chain,job.endpoint,job.tx,job.orders,job.discoverTokens,job.blockscout)
   }))}
   const snapshot=JSON.parse(await call('syncStart',JSON.stringify(plan)))
   // Release the click handler as soon as the service has accepted the run.

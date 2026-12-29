@@ -56,27 +56,10 @@ function evmBatchSummary({checked,total,failure,retried}){
   return count+extra+(failure?'，批次查詢中斷（'+failure+'）。':checked<total?'，仍有 '+(total-checked)+' 筆未回覆有效餘額。':'。')
 }
 
-// A missing index entry cannot erase an existing holding. Recheck previous
-// contracts as well as new candidates across every distinct watched address.
-export async function discoverTokens(chain,owners,tracked,rpc,add,options,details){
-  const {evmPage,previousTokens={},onWarning,reserve,step}=options
-  const candidates=new Map()
-  const hints=new Map(),excluded=new Set(owners)
-  const include=id=>evmId(id)&&!excluded.has(id)&&!/^0xe{40}$/.test(id)
-  // Migrate already held market contracts from pre-discovery snapshots.
-  for(const [key,qty] of Object.entries(options.previousBalances||{})){
-    const id=key.toLowerCase()
-    if(qty>0&&include(id)&&!tracked.has(id)){
-      const market=contractMarket(chain,id)
-      if(market)candidates.set(id,{symbol:market.symbol,spam:false})
-    }
-  }
-  for(const [id,info] of Object.entries(previousTokens)){
-    if(include(id)&&!tracked.has(id))candidates.set(id,{symbol:info.symbol,spam:!!info.spam})
-  }
-  const recovery={alternate:0,scans:0,checked:0,total:0}
-  const misses=new Map(),batchPositive=new Set()
+async function supplement(chain,owners,{evmPage,step,tracked,candidates,hints,include,recovery}){
   const reasons=new Set()
+  if(!evmPage)return reasons
+  const blocked=error=>[401,403,429].includes(error.status)||error.retryAfterMs>0
   for(const owner of owners){
     const reported=new Set()
     function collect(items){
@@ -105,51 +88,116 @@ export async function discoverTokens(chain,owners,tracked,rpc,add,options,detail
       await readIndex(evmPage,chain,owner,collect)
     }catch(error){
       const primary=failureReason(error)
-      let complete=false
-      // A rate limit covers both routes on the same host. Go directly to
-      // the configured node instead of retrying against an active limit.
-      if(error.status!==429&&!(error.retryAfterMs>0)&&!(error instanceof RangeError)){
-        try{
-          const all=await evmPage({chain,owner,all:true})
-          if(!Array.isArray(all))throw new SyntaxError()
-          collect(all)
-          recovery.alternate++
-          complete=true
-        }catch(second){
-          reasons.add(primary)
-          reasons.add(failureReason(second))
-        }
-      }
-      if(!complete){
+      // Both paths use the same host. Stop on access denials and rate limits.
+      if(blocked(error)){
         reasons.add(primary)
-        const eligible=id=>include(id)&&!tracked.has(id)&&!candidates.has(id)
-        options.onScan?.(true)
-        const scan=await scanMarket(chain,owner,eligible,options,(id,held)=>{
-          if(held===null){
-            if(misses.size<retryLimit||misses.has(id))misses.set(id,(misses.get(id)||0)+1)
-            return
-          }
-          if(candidates.size>=limit)throw new RangeError()
-          batchPositive.add(id)
-          candidates.set(id,{symbol:contractMarket(chain,id).symbol,spam:false})
-        })
-        options.onScan?.(false)
-        recovery.scans++
-        recovery.checked+=scan.checked
-        recovery.total+=scan.total
-        if(scan.failure)recovery.failure=scan.failure
+        break
+      }
+      if(error instanceof RangeError)reasons.add(primary)
+      else try{
+        const all=await evmPage({chain,owner,all:true})
+        if(!Array.isArray(all))throw new SyntaxError()
+        collect(all)
+        recovery.alternate++
+      }catch(second){
+        reasons.add(primary)
+        reasons.add(failureReason(second))
+        if(blocked(second))break
       }
     }
     step?.()
   }
-  // Wait until all owners have been scanned. A positive result for a second
-  // owner already schedules this contract for a single full verification.
+  return reasons
+}
+
+async function readDecimals(to,rpc){
+  try{
+    const value=Number(await rpc('eth_call',[{to,data:'0x313ce567'},'latest'],true))
+    if(value<=255)return value
+  }catch(error){
+    if(error.name==='AbortError')throw error
+  }
+}
+
+// Individual reads are the only source of wallet amounts. Finish the known
+// contracts before scanning, then check any new candidates just once, even
+// when an optional index later mentions the same contract.
+async function observe(to,owners,rpc){
+  const read=data=>rpc('eth_call',[{to,data},'latest'],true)
+  const result={}
+  try{
+    let units=0n
+    for(const owner of owners){
+      units+=BigInt(await read('0x70a08231'+owner.slice(2).padStart(64,'0')))
+    }
+    result.units=units
+    if(units>0n)result.decimals=await readDecimals(to,rpc)
+  }catch(error){
+    if(error.name==='AbortError')throw error
+  }
+  return result
+}
+
+export async function discoverTokens(chain,owners,tracked,rpc,add,options,details){
+  const {evmPage,previousTokens={},onWarning,reserve,step}=options
+  const candidates=new Map()
+  const hints=new Map(),excluded=new Set(owners)
+  const include=id=>evmId(id)&&!excluded.has(id)&&!/^0xe{40}$/.test(id)
+  // Migrate already held market contracts from pre-discovery snapshots.
+  for(const [key,qty] of Object.entries(options.previousBalances||{})){
+    const id=key.toLowerCase()
+    if(qty>0&&include(id)&&!tracked.has(id)){
+      const market=contractMarket(chain,id)
+      if(market)candidates.set(id,{symbol:market.symbol,spam:false})
+    }
+  }
+  for(const [id,info] of Object.entries(previousTokens)){
+    if(include(id)&&!tracked.has(id))candidates.set(id,{symbol:info.symbol,spam:!!info.spam})
+  }
+  const recovery={alternate:0,scans:0,checked:0,total:0}
+  const misses=new Map(),batchPositive=new Set()
+  const observed=new Map()
+  async function verifyNew(){
+    const count=candidates.size-observed.size
+    if(!count)return
+    reserve?.(count)
+    for(const id of candidates.keys()){
+      if(observed.has(id))continue
+      observed.set(id,await observe(id,owners,rpc))
+      step?.()
+    }
+  }
+  await verifyNew()
+  if(options.evmBatch)for(const owner of owners){
+    const eligible=id=>include(id)&&!tracked.has(id)&&!candidates.has(id)
+    options.onScan?.(true)
+    const scan=await scanMarket(chain,owner,eligible,options,(id,held)=>{
+      if(held===null){
+        if(misses.size<retryLimit||misses.has(id))misses.set(id,(misses.get(id)||0)+1)
+        return
+      }
+      if(candidates.size>=limit)throw new RangeError()
+      batchPositive.add(id)
+      candidates.set(id,{symbol:contractMarket(chain,id).symbol,spam:false})
+    })
+    options.onScan?.(false)
+    recovery.scans++
+    recovery.checked+=scan.checked
+    recovery.total+=scan.total
+    if(scan.failure)recovery.failure=scan.failure
+    step?.()
+  }
   const retryOnly=new Set()
   for(const id of misses.keys()){
     if(candidates.has(id)||candidates.size>=limit)continue
     candidates.set(id,{symbol:contractMarket(chain,id).symbol,spam:false})
     retryOnly.add(id)
   }
+  await verifyNew()
+  // A successful RPC scan still cannot enumerate contracts absent from the
+  // directory. Only ask for extra candidates with an explicit per-chain grant.
+  const reasons=await supplement(chain,owners,{evmPage,step,tracked,candidates,hints,include,recovery})
+  await verifyNew()
   const discovered=details.discovered={}
   function disputed(id,info,decimals){
     const raw=hints.get(id).toString()
@@ -160,57 +208,38 @@ export async function discoverTokens(chain,owners,tracked,rpc,add,options,detail
   for(const [id,{key,positive,decimals}] of tracked){
     if(!positive&&hints.has(id))disputed(id,{key},decimals)
   }
-  if(candidates.size)reserve?.(candidates.size)
   for(const [to,info] of candidates){
     if(info.spam&&previousTokens[to]?.visible)info.visible=true
-    const read=data=>rpc('eth_call',[{to,data},'latest'],true)
-    let total=0n,complete=false
-    try{
-      for(const owner of owners){
-        total+=BigInt(await read('0x70a08231'+owner.slice(2).padStart(64,'0')))
-      }
-      complete=true
-      if(misses.has(to)){
-        recovery.checked+=misses.get(to)
-        recovery.retried=(recovery.retried||0)+misses.get(to)
-      }
-      if(total>0n||hints.has(to)){
-        const decimals=Number(await read('0x313ce567'))
-        if(decimals>255)throw Error()
-        if(total===0n)disputed(to,info,decimals)
-        else{
-          add(to,total.toString(),decimals)
-          discovered[to]={...info,decimals}
-        }
+    const {units,decimals}=observed.get(to)
+    if(units!==undefined&&misses.has(to)){
+      recovery.checked+=misses.get(to)
+      recovery.retried=(recovery.retried||0)+misses.get(to)
+    }
+    if(units===0n){
+      if(hints.has(to)){
+        // The optional index may supply the first positive hint after a
+        // successful zero read. Only the node can provide its display scale.
+        disputed(to,info,await readDecimals(to,rpc))
       }else if(batchPositive.has(to)){
         discovered[to]={...info,unverified:true,batchPositive:true}
         onWarning?.('批次查到正餘額，單獨核對時回覆 0。請查看待核對的持倉。')
       }
-    }catch(error){
-      if(error.name==='AbortError')throw error
-      if(!complete&&retryOnly.has(to)){
-        // A failed read alone is no evidence of ownership. Record the
-        // contract for the chain detail screen without creating an asset.
-        recovery.unresolved??=[]
-        recovery.unresolved.push(to)
-        step?.()
-        continue
-      }
-      if(complete&&total===0n&&hints.has(to)){
-        disputed(to,info)
-        step?.()
-        continue
-      }
+    }else if(decimals!==undefined){
+      add(to,units.toString(),decimals)
+      discovered[to]={...info,decimals}
+    }else if(units===undefined&&retryOnly.has(to)&&!hints.has(to)){
+      recovery.unresolved??=[]
+      recovery.unresolved.push(to)
+    }else{
       // Never value partial balances or invent a scale for a non-standard token.
-      discovered[to]={...info,unverified:true,...(complete?{units:total.toString()}:{})}
+      discovered[to]={...info,unverified:true,...(units!==undefined?{units:units.toString()}:{})}
       onWarning?.('部分 ERC-20 餘額或小數位無法核對，未納入市值。')
     }
-    step?.()
   }
-  if(recovery.alternate||recovery.scans)details.recovery=recovery
-  if(recovery.scans){
-    const reason=[...reasons].join('、')
-    recovery.message='Blockscout 無法完整查詢（'+reason+'）。'+evmBatchSummary(recovery)+'目錄外的代幣可能漏列。'
-    onWarning?.(recovery.message)
+  if(recovery.alternate||recovery.scans||reasons.size)details.recovery=recovery
+  if(recovery.scans||reasons.size){
+    const extra=reasons.size?'Blockscout 補充查詢未完成（'+[...reasons].join('、')+'）。目錄外的代幣可能漏列。':''
+    recovery.message=evmBatchSummary(recovery)+extra
+    if(extra||recovery.failure||recovery.checked<recovery.total)onWarning?.(recovery.message)
   }
 }

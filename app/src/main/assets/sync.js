@@ -31,7 +31,7 @@ export function queueTradeDetails(config,{rows,sync},receipts){
 
 // Match the full approved URL, including path and query. Only the host is
 // displayed because a path or query can contain a node API key.
-export function permissionScope(config,chain,url,tx,orders=false,discoverTokens=false){
+export function permissionScope(config,chain,url,tx,orders=false,discoverTokens=false,blockscout=false){
   const sol=chain==='solana'
   const contracts=sol&&config.include_spl?[...watchedMints(config)].sort():
     ['ethereum','arbitrum'].includes(chain)?Object.keys(config[chain].tokens||{}).sort():[]
@@ -45,14 +45,20 @@ export function permissionScope(config,chain,url,tx,orders=false,discoverTokens=
   if(sol&&config.include_sol_stake||chain==='ux')scope.push('native-stake-v1')
   // Never use an old LCD-only approval for the additional SQS host.
   if(chain==='osmosis')scope.push('osmosis-orders-v1',!!orders)
-  if(indexHosts[chain])scope.push(discoverTokens===true?'erc20-index-v2':'erc20-index-v1',discoverTokens===true)
+  // Keep existing opt-outs. An index-first grant cannot silently authorize
+  // a catalog scan on every sync or opt a user into the optional host.
+  if(indexHosts[chain]){
+    if(discoverTokens===true)scope.push('erc20-rpc-v1',true,blockscout===true)
+    else scope.push('erc20-index-v1',false)
+  }
   return JSON.stringify(scope)
 }
 export function validApprovals(config,approvals){
   const valid={}
   for(const [chain,url] of Object.entries(endpoints(config))){
     const saved=approvals?.[chain]
-    if(saved&&saved.scope===permissionScope(config,chain,url,saved.tx,saved.orders,saved.discoverTokens))valid[chain]=saved
+    if(saved?.blockscout&&(!indexHosts[chain]||saved.discoverTokens!==true||saved.blockscout!==true))continue
+    if(saved&&saved.scope===permissionScope(config,chain,url,saved.tx,saved.orders,saved.discoverTokens,saved.blockscout))valid[chain]=saved
   }
   return valid
 }
@@ -65,7 +71,8 @@ export function syncPlan(config,approvals,only){
       backups:chain==='solana'?solanaBackups(endpoint,config.solanaNodes):[],
       tx:chain==='solana'&&!!config.include_spl&&(approved[chain]?.tx??true),
       orders:chain==='osmosis'&&(!approved[chain]||approved[chain].orders===true),
-      ...(indexHosts[chain]?{discoverTokens:!approved[chain]||approved[chain].discoverTokens===true}:{}),
+      ...(indexHosts[chain]?{discoverTokens:!approved[chain]||approved[chain].discoverTokens===true,
+        blockscout:approved[chain]?.blockscout===true}:{}),
       accounts:{},warnings:[],added:0,phase:'queued'
     }))
 }
@@ -154,8 +161,10 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
       }
     })
     if(spl)job.audit=audit
-    if(evmPage){
+    if(evmBatch){
       job.alternateIndex=breakdown.recovery?.alternate
+      const summary=breakdown.recovery?.message
+      job.catalogSummary=summary&&!warnings.has(summary)?summary:undefined
       const entries=Object.values(breakdown.discovered)
       job.detected=entries.filter(info=>!info.spam&&!info.unverified).length
       job.filtered=entries.filter(info=>info.spam).length
@@ -304,7 +313,8 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
         const backups=chain==='solana'?solanaBackups(endpoint,config.solanaNodes):[]
         if(endpoints(config)[chain]!==endpoint || JSON.stringify(job.backups||[])!==JSON.stringify(backups) ||
            (job.tx&&(chain!=='solana'||!config.include_spl))||(job.orders&&chain!=='osmosis')||
-           job.tokenCheck!==undefined||(job.discoverTokens&&(!indexHosts[chain]||job.discoverTokens!==true))){
+           job.tokenCheck!==undefined||(job.discoverTokens&&(!indexHosts[chain]||job.discoverTokens!==true))||
+           (job.blockscout&&(job.blockscout!==true||job.discoverTokens!==true))){
           throw Error('請重新確認節點與同步範圍')
         }
         if(backups.length)job.activeHost=new URL(endpoint).host
@@ -361,7 +371,7 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
           }))
           return sources.get(host)(url)
         }:undefined
-        const evmPage=job.discoverTokens?payload=>network(async()=>{
+        const evmPage=job.blockscout===true?payload=>network(async()=>{
           checkRunning(signal)
           const page=JSON.parse(await call('evmTokens',JSON.stringify(payload)))
           checkRunning(signal)

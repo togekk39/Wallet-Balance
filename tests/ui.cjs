@@ -1,5 +1,6 @@
 /* Browser smoke suite. All requests are intercepted, no real wallet data. */
 const {chromium}=require('playwright')
+const batchReply=require('./evm-batch.cjs')
 const path=require('path'),fs=require('fs'),assert=require('node:assert/strict')
 const root=path.join(__dirname,'..')
 const text=p=>fs.readFileSync(path.join(root,p),'utf-8')
@@ -1053,13 +1054,15 @@ arbitrum:
    return JSON.stringify({result:'0xde0b6b3a7640000'})
  }
  await click('syncAll')
+ // This timing test needs native-only EVM reads to finish inside the SOL cooldown.
+ await p.uncheck('#discover-ethereum');await p.uncheck('#discover-arbitrum')
  await p.uncheck('#tx');await p.check('#remember');await click('ok')
  await p.locator('[data-chain=solana].waiting').waitFor()
  await p.locator('[data-chain=ethereum].done').waitFor()
  await p.locator('[data-chain=arbitrum].failed').waitFor()
  assert((await p.innerText('#syncLines')).includes('429'))
  assert.equal(hits.sol,1)
- assert.deepEqual(await p.locator('#syncLines .chainMeter').evaluateAll(bars=>bars.map(b=>[b.value,b.max])),[[0,3],[3,3],[1,3]])
+ assert.deepEqual(await p.locator('#syncLines .chainMeter').evaluateAll(bars=>bars.map(b=>[b.value,b.max])),[[0,3],[2,2],[1,2]])
  assert.equal(await p.locator('#syncMeter').evaluate(b=>b.value),1)
  await screen('bulk-wait')
  assert.equal(await p.evaluate(()=>goBack()),true)
@@ -1372,6 +1375,7 @@ arbitrum:
  await p.fill('#yaml',config+'sei:\n  addresses: [invalid]\n');await click('ok')
  await click('home');await click('syncAll')
  assert((await p.innerText('#modal')).includes('略過 Sei'))
+ for(const input of await p.locator('input[id^=discover-]').all())await input.uncheck()
  await click('ok')
  await p.getByText('全部鏈同步結果').waitFor()
  assert.equal(await p.locator('#modal .done').count(),3)
@@ -3723,10 +3727,11 @@ solana:
  // Detect Ethereum tokens in a previously synced ETH-only account without editing YML.
  // A remembered sync can start while the modal is still hidden. Wait for
  // its actual acknowledgement before reloading or replacing the profile.
+ p.setDefaultTimeout(16000)
  const syncRemembered=async()=>{
    const previous=last?.id
    await click('syncAll')
-   for(let i=0;i<120&&(last?.id===previous||session||quoteRun);i++)await p.waitForTimeout(50)
+   for(let i=0;i<300&&(last?.id===previous||session||quoteRun);i++)await p.waitForTimeout(50)
    assert.notEqual(last?.id,previous)
    assert(last?.finished&&!last.failed&&!session&&!quoteRun)
    await p.waitForSelector('#modal',{state:'hidden'})
@@ -3744,6 +3749,7 @@ solana:
    const calls=[]
    let empty=false,disputed=false
    const pages=[]
+   balancesReply=({contracts})=>batchReply(contracts)
    evmReply=page=>{
      pages.push(page)
      const [symbol,address_hash,,qty]=tokens[page.cursor?1:0]
@@ -3769,6 +3775,9 @@ solana:
    assert.match(await p.innerText('#modal'),/eth\.blockscout\.com/)
    assert.doesNotMatch(await p.innerText('#modal'),/EURCV|ZCHF/)
    assert(await p.isChecked('#discover-ethereum'))
+   assert(!await p.isChecked('#blockscout-ethereum'))
+   await screen('erc20-rpc-consent')
+   await p.check('#blockscout-ethereum')
    assert.deepEqual(pages,[])
    assert.equal(count('query'),before)
    await p.check('#remember');await click('ok')
@@ -3856,7 +3865,10 @@ solana:
    assert.match(await p.innerText('#results'),/1\.25 EURCV/)
    await load();await click('wallet');await click('chains');await click('chain','ethereum')
    await click('evmScan','ethereum')
+   assert(await p.isChecked('#blockscout-ethereum'))
    await p.uncheck('#discover-ethereum')
+   assert(!await p.isChecked('#blockscout-ethereum'))
+   assert(await p.isDisabled('#blockscout-ethereum'))
    await p.check('#remember')
    const beforeOff=pages.length
    await click('ok')
@@ -3898,6 +3910,8 @@ solana:
    await load()
    await click('syncAll')
    assert(await p.isChecked('#discover-arbitrum'))
+   assert(!await p.isChecked('#blockscout-arbitrum'))
+   await p.check('#blockscout-arbitrum')
    assert.match(await p.innerText('#modal'),/arbitrum\.blockscout\.com/)
    await p.check('#remember');await click('ok')
    await p.waitForSelector('#modal',{state:'hidden'})
@@ -3922,7 +3936,7 @@ solana:
    evmReply=marketReply=null
    console.log('PASS: Arbitrum discovery, automatic market price, unlisted balance, filtered tokens and persistent visibility')
  }
- // A completely blocked index on both chains must still find new contracts.
+ // New installations scan both chains over their own RPCs. No index requests.
  {
    const address='0x'+'ad'.repeat(20)
    const positive={ethereum:'0x5f7827fdeb7c20b443265fc2f40845b715385ff2',arbitrum:'0x912ce59144191c1204e64559fe8253a0e49e6548'}
@@ -3967,19 +3981,27 @@ solana:
    await load()
    await click('syncAll')
    assert.match(await p.innerText('#modal'),/增加 RPC 用量/)
+   for(const chain of Object.keys(positive)){
+     assert(await p.isChecked('#discover-'+chain))
+     assert(!await p.isChecked('#blockscout-'+chain))
+   }
+   await p.locator('#blockscout-arbitrum').scrollIntoViewIfNeeded()
+   await screen('erc20-rpc-both')
+   await p.check('#remember')
    await click('ok')
    await p.getByText('全部鏈同步結果').waitFor({timeout:22000})
    for(const chain of Object.keys(positive)){
      assert(seen[chain].size>3000&&seen[chain].has(positive[chain]))
      const line=await p.innerText('#modal [data-chain='+chain+']')
-     assert(line.includes('HTTP '+(chain==='ethereum'?403:429)))
+     assert.doesNotMatch(line,/Blockscout|HTTP 403|HTTP 429/)
      assert(line.includes('節點已核對 '+(seen[chain].size-(chain==='ethereum'?1:0))+' / '+seen[chain].size))
      if(chain==='ethereum')assert.match(line,/單獨補查成功 3 筆.*仍有 1 筆/)
    }
    assert.deepEqual(retries.sort(),[...missing].sort())
    assert(!JSON.stringify(last.plan).includes(lost))
-   assert.equal(probes.filter(p=>p.chain==='arbitrum').length,1)
-   assert.equal(probes.filter(p=>p.chain==='ethereum'&&p.all).length,1)
+   assert.deepEqual(probes,[])
+   assert(!JSON.parse(store.profile).approvals.ethereum.blockscout)
+   assert(!JSON.parse(store.profile).approvals.arbitrum.blockscout)
    assert(!JSON.stringify(last.plan).includes(address))
    await screen('erc20-fallback')
    await click('close')
@@ -3995,8 +4017,29 @@ solana:
    assert((await p.innerText('#main .nodeReview[open]')).includes(lost))
    await screen('erc20-unresolved')
    assert.equal(JSON.parse(store.profile).raw,raw)
+   await click('evmScan','ethereum')
+   assert(!await p.isChecked('#blockscout-ethereum'))
+   await p.check('#blockscout-ethereum')
+   await p.check('#remember')
+   await click('ok')
+   await p.getByText('Ethereum 同步結果').waitFor()
+   assert.match(await p.innerText('#modal'),/Blockscout.*HTTP 403/)
+   assert.deepEqual(probes,[{chain:'ethereum',owner:address}])
+   assert(JSON.parse(store.profile).approvals.ethereum.blockscout)
+   assert(!JSON.parse(store.profile).approvals.arbitrum.blockscout)
+   await click('close')
+   await click('evmScan','ethereum')
+   await p.uncheck('#blockscout-ethereum')
+   await p.check('#remember')
+   await click('ok')
+   await p.getByText('Ethereum 同步結果').waitFor()
+   assert.doesNotMatch(await p.innerText('#modal'),/Blockscout|HTTP 403/)
+   assert.equal(probes.length,1)
+   assert(!JSON.parse(store.profile).approvals.ethereum.blockscout)
+   assert.equal(JSON.parse(store.profile).holdings.ethereum[positive.ethereum],1.25)
    evmReply=balancesReply=null
-   console.log('PASS: Ethereum and Arbitrum recover new holdings via RPC after Blockscout failures')
+   p.setDefaultTimeout(3800)
+   console.log('PASS: RPC-first scans, per-chain opt-in, access denial and revocation with no further index requests')
  }
  // Independent Osmosis order consent, gated worker, list, drilldown and offline snapshots.
  const orderOwner='osmo1'+'q'.repeat(38),book='osmo1'+'p'.repeat(58)
