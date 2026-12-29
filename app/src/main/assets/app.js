@@ -285,12 +285,13 @@ function header(name='',sub=false,extra=''){
   ${sub&&personal()&&route().page!=='index'?btn('currency',cur+icon('down',14),'','currency'):''}${extra||badge}</header>`
 }
 const headline=text=>`<div class="big" data-length="${text.length>15?'long':text.length>11?'medium':'short'}">${text}</div>`
-function summary(current,initial,t,kind,shortRange=false,end=current,zoomed=false){
+function summary(current,initial,t,kind,{shortRange=false,end=current,zoomed=false,count}={}){
   const index=kind==='index',price=index||kind==='price', quantity=kind==='qty'
   const format=v=>index?fmt(v):quantity?amount(v):money(v,price)
   const change=known(end)&&known(initial)?end-initial:null
   const ratio=known(change)&&initial>0?100*change/initial:null
-  const label=t?uiText('選取時間'):zoomed?uiText('區間變化'):end!==current?uiText('部分持倉'):shortRange?uiText('可用期間'):({1:uiText('近 24 小時'),7:uiText('近 1 週'),30:uiText('近 1 個月'),90:uiText('近 3 個月'),365:uiText('近 1 年'),999:uiText('全部期間')})[span]
+  const label=count?(t||zoomed?count+' '+uiText('項資產'):uiText('部分持倉')):
+    t?uiText('選取時間'):zoomed?uiText('區間變化'):shortRange?uiText('可用期間'):({1:uiText('近 24 小時'),7:uiText('近 1 週'),30:uiText('近 1 個月'),90:uiText('近 3 個月'),365:uiText('近 1 年'),999:uiText('全部期間')})[span]
   const diff=known(change)?`<b class="${dir(change)}">${change===0?'':icon(change<0?'fall':'up',16)}${change<0?'−':change>0?'+':''}${format(Math.abs(change))}${known(ratio)?'<em>'+pc(ratio,false)+'</em>':''}</b>`:''
   const text=price?format(current):privateText(format(current))
   return `${headline(text)}
@@ -383,7 +384,12 @@ function graph(item,kind='value',home=false){
     !!timeline.holdings&&item.assets.some(a=>!a.excluded&&a.valueSeries.length>1)
   const switchable=home||route().page==='group'
   const chartTitle=index?uiText('指數點位'):home?uiText('總資產'):price?(item.equity?sourceLabel(item):uiText('代幣價格')):qty?(item.equity?uiText('等值股數'):uiText('持有數量')):uiText('持倉市值')
-  const prev=`<div class="label"><span id="chartTitle">${chartTitle}</span>
+  function readingTitle(inspecting=false){
+    if(item.assets&&(inspecting||range.base)&&(range.timeline.subset||item.partial))return uiText('部分持倉')
+    if(inspecting&&item.assets)return uiText('歷史市值')
+    return range.base&&!inspecting?uiText('區間末值'):chartTitle
+  }
+  const prev=`<div class="label"><span id="chartTitle">${readingTitle()}</span>
     ${home?(personal()?btn('currency',cur+icon('down',14),'','currency'):'<span class="unit">'+cur+'</span>'):''}
     ${home&&personal()?`<button type="button" ${attr('quoteStatus')} class="quoteBadge" aria-haspopup="dialog" hidden>${icon('info',15)}<span></span></button>`:''}
     ${!price&&!(home&&personal())?privacyButton():''}
@@ -409,10 +415,12 @@ function graph(item,kind='value',home=false){
     const visible=range.points
     const initial=visible.length>1?visible[0][1]:null
     const end=visible[visible.length-1]?.[1]
-    if(point)return summary(point[1],initial,point[0],kind)
-    if(index&&!range.base)return summary(item.price,initial,0,kind,partial)
-    return range.base?summary(end,initial,0,kind,false,end,true):
-      summary(item[kind],initial,0,kind,partial,subset?end:undefined)
+    const {count}=range.timeline
+    if(point)return summary(point[1],initial,point[0],kind,{count})
+    if(range.base)return summary(end,initial,0,kind,{zoomed:true,count})
+    // Keep the headline live, but compute portfolio changes between two
+    // observations from the same curve, even when its last price is stale.
+    return summary(index?item.price:item[kind],initial,0,kind,{shortRange:partial,count,end:item.assets?end:undefined})
   }
   const mode=({current:uiText('依目前數量回推'),mixed:uiText('依交易及目前數量推估'),trades:uiText('依交易回推持倉')})[item.historyMode]
   const stamp=price?item.sourceTime||item.time:latest(data)
@@ -531,7 +539,7 @@ function graph(item,kind='value',home=false){
       $('[data-action="chartZoom"][data-id="in"]').disabled=points.length<2||
         points.length===2&&points[1][0]-points[0][0]>=range.to-range.from
       $('[data-action="showHistory"]').disabled=!points.length
-      $('#chartTitle').textContent=zoomed?uiText('區間末值'):chartTitle
+      $('#chartTitle').textContent=readingTitle()
       if(zoomed){
         $('#zoomPeriod').textContent=zoomPeriod(range.from,range.to)
         context.querySelector('[data-id="left"]').disabled=range.from<=timeline.earliest
@@ -539,21 +547,21 @@ function graph(item,kind='value',home=false){
       }
     }
     updateTools()
-    const apply=scrub(range,p=>{
-      $('#chartTitle').textContent=range.base&&!p?uiText('區間末值'):chartTitle
-      $('#reading').innerHTML=reading(p)
+    const apply=scrub(range,(p,missing)=>{
+      $('#chartTitle').textContent=readingTitle(!!p||missing)
+      $('#reading').innerHTML=missing?headline('—')+`<div class="gain">${uiText('此區間無資料')}</div>`:reading(p)
     },qty,(next,refreshed)=>{
       range=next
       if(next.base)route().zoom={key,from:next.from,to:next.to,days:historyPeriod(next)}
       else delete route().zoom
       repaintChart(next,qty)
+      subset=chartDetail.subset=next.timeline.subset
       $('#reading').innerHTML=reading()
       if(!home){
         $('#low').textContent=value(next.low)
         $('#high').textContent=value(next.high)
         $('#chartStart').innerHTML=baseline()
       }
-      subset=chartDetail.subset=next.timeline.subset
       if(!home)$('#chartCoverage').textContent=subset||''
       chartDetail.carry=next.carry
       chartDetail.data=next.points

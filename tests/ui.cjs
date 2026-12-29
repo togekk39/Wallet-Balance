@@ -2103,6 +2103,57 @@ solana:
 `
  const eqProfile={raw:eqConfig,holdings:{solana:{'@native':0,[mint]:9,[secondaryMint]:1}},
    dates:{},sync:{},costs:{},rows:[],receipts:{},currency:'USD',online:false,approvals:{},solanaAuto:false}
+ // Inspect a token swap on the actual overview, including an outage between
+ // the swap and the first quote for the new position.
+ {
+   const time=Date.now()-1000,hour=3600000
+   const series=(from,to)=>Array.from({length:to-from+1},(_,i)=>[time+(from+i)*hour,100])
+   const entries={'USD:nvidia-xstock':{series:series(-32*24,0)},
+     'USD:nvidia-ondo-tokenized-stock':{series:series(-6,0)}}
+   last=null
+   store.profile=JSON.stringify({...eqProfile,holdings:{solana:{[mint]:0,[secondaryMint]:10}},
+     rows:[{signature:sig,owner,time:time-12*hour,deltas:{[mint]:-10,[secondaryMint]:10}}]})
+   store.prices=JSON.stringify({entries})
+   await load()
+   await click('span','1')
+   const chart=await p.locator('#chart').boundingBox()
+   const inspect=(type,x)=>touch(type,chart.x+chart.width*x,chart.y+70)
+   const reading=()=>p.innerText('#reading .big')
+   assert.equal(await reading(),'$1,000.00')
+   await inspect('touchStart',.25)
+   await p.waitForTimeout(320)
+   assert.equal(await p.innerText('#chartTitle'),'歷史市值')
+   assert.equal(await reading(),'$1,000.00')
+   await inspect('touchMove',.6)
+   await p.locator('#reading').filter({hasText:'此區間無資料'}).waitFor()
+   assert.equal(await reading(),'—')
+   await inspect('touchMove',.98)
+   await p.locator('.chartStamp:visible').waitFor()
+   assert.equal(await reading(),'$1,000.00')
+   await touch('touchEnd')
+   assert.equal(await p.innerText('#chartTitle'),'總資產')
+   await click('showHistory')
+   assert((await p.locator('.observation b').allTextContents()).every(v=>v==='$1,000.00'))
+   await click('close')
+
+   // A spot-only position must never label a smaller reading as the total.
+   store.profile=JSON.stringify(eqProfile)
+   entries['USD:nvidia-ondo-tokenized-stock'].series=[[time,1000]]
+   store.prices=JSON.stringify({entries})
+   await load()
+   assert.equal(await reading(),'$1,900.00')
+   await inspect('touchStart',.35)
+   await p.waitForTimeout(320)
+   await inspect('touchMove',.98)
+   assert.equal(await p.innerText('#chartTitle'),'部分持倉')
+   assert.match(await p.innerText('#reading .gain'),/1 \/ 2 項資產/)
+   assert.equal(await reading(),'$900.00')
+   await touch('touchEnd')
+   assert.equal(await reading(),'$1,900.00')
+   assert.equal(await p.innerText('#chartTitle'),'總資產')
+   assert.deepEqual(errors,[])
+   console.log('PASS: overview holds both sides of a swap, leaves gaps blank and identifies partial history during inspection')
+ }
  const marketTime=Math.floor(Date.now()/1000)-5
  const issuers={'nvidia-xstock':100,'nvidia-ondo-tokenized-stock':110}
  const points=Array.from({length:241},(_,i)=>marketTime-(240-i)*10800)

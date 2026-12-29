@@ -237,7 +237,8 @@ function displayMovements(changes, raw, qty) {
 // Walk backwards from the actual balance to reconstruct historical quantities.
 function history(asset, changes, now, {scaled = false, since = 0} = {}) {
   const {qty, series} = asset
-  const qtySeries = [], valueSeries = []
+  const qtySeries = [], valueSeries = [], balanceChanges = []
+  const historyBreaks = new Set()
   if (qty === null) return {qtySeries, valueSeries, historyMode: 'none', historyPartial: true}
   let initial = qty
   let start = 0
@@ -252,20 +253,32 @@ function history(asset, changes, now, {scaled = false, since = 0} = {}) {
   }
   let amount = initial
   let i = start, j = 0, priceTime, lastPrice
+  let unpriced = false
   while (j < series.length && series[j][0] < since) j++
   while (i < changes.length || j < series.length) {
     const t = Math.min(changes[i]?.time ?? Infinity, series[j]?.[0] ?? Infinity)
+    const previous = amount
     while (i < changes.length && changes[i].time === t) {
       amount = cleanSum(amount, changes[i++].delta)
     }
+    // The snapshot is authoritative after the last movement. Keep balance
+    // changes even when the price is missing at the time of a trade.
+    if (i === changes.length) amount = qty
     if (series[j]?.[0] === t) [priceTime, lastPrice] = series[j++]
-    qtySeries.push([t, amount])
-    if (t - priceTime <= quoteLimit(asset) && known(lastPrice * amount)) valueSeries.push([t, lastPrice * amount])
-    else if (amount === 0 && valueSeries.length) valueSeries.push([t, 0])
+    const balance = [t, amount]
+    qtySeries.push(balance)
+    if (amount !== previous) balanceChanges.push(balance)
+    const priced = t - priceTime <= quoteLimit(asset) && known(lastPrice * amount)
+    if (priced || amount === 0 && valueSeries.length) {
+      if (unpriced && valueSeries.length) historyBreaks.add(t)
+      valueSeries.push([t, amount === 0 ? 0 : lastPrice * amount])
+      unpriced = false
+    } else unpriced = true
   }
   if (qtySeries[qtySeries.length - 1]?.[0] !== now) qtySeries.push([now, qty])
   const historyMode = start === changes.length ? 'current' : scaled ? 'mixed' : 'trades'
-  return {qtySeries, valueSeries, historyMode, historyPartial: since > 0, historyFrom: since}
+  return {qtySeries, valueSeries, historyBreaks, historyMode, historyPartial: since > 0, historyFrom: since,
+    openingQty: initial, balanceChanges}
 }
 
 function converter(assets, quote, currency) {
@@ -295,14 +308,16 @@ function converter(assets, quote, currency) {
   }
 }
 
-// Use only prior samples. A component cannot appear in yesterday's value at
-// today's price. Stop drawing a portfolio when a held asset has no recent quote.
+// A transfer changes the balance independently of the last valid valuation.
+// A confirmed zero needs no price, but ceases to be worth zero at the next buy.
 function combinedHistory(assets) {
-  if (assets.length === 0) return []
-  if (assets.length === 1) return assets[0].valueSeries
-  if (assets.some(a => a.valueSeries.length === 0)) return []
+  if (assets.length === 0) return {series:[]}
+  if (assets.length === 1) return {series:assets[0].valueSeries, breaks:assets[0].historyBreaks}
   const times = new Set()
-  for (const a of assets) for (const point of a.valueSeries) times.add(point[0])
+  for (const a of assets) {
+    for (const [t] of a.valueSeries) times.add(t)
+    for (const [t] of a.balanceChanges) times.add(t)
+  }
   let ordered = [...times].sort((a, b) => a - b)
   // Independent provider timestamps can differ by milliseconds. Bound chart
   // work for large baskets by retaining the last real observation per bucket.
@@ -318,28 +333,35 @@ function combinedHistory(assets) {
     }
     ordered = [...buckets.values()]
   }
-  const cursors = assets.map(() => -1)
+  const balanceCursors = assets.map(() => -1)
   const quoteCursors = assets.map(() => -1)
-  const series = []
+  const series = [], breaks = new Set()
+  let unpriced = false
   for (const t of ordered) {
     let sum = 0
     for (let i = 0; i < assets.length; ++i) {
-      const {valueSeries: values, series: prices} = assets[i]
-      while (values[cursors[i] + 1]?.[0] <= t) cursors[i]++
+      const {balanceChanges, openingQty, historyFrom, series: prices} = assets[i]
+      if (t < historyFrom) { sum = null; break }
+      while (balanceChanges[balanceCursors[i] + 1]?.[0] <= t) balanceCursors[i]++
+      const amount = balanceChanges[balanceCursors[i]]?.[1] ?? openingQty
+      if (amount === 0) continue
       while (prices[quoteCursors[i] + 1]?.[0] <= t) quoteCursors[i]++
-      const last = values[cursors[i]]
-      // A quantity update can reuse an earlier observation. Its transaction
-      // time must not reset the freshness of that underlying quote.
       const lastQuote = prices[quoteCursors[i]]
-      if (!last || (last[1] !== 0 && (!lastQuote || t - lastQuote[0] > quoteLimit(assets[i])))) {
+      if (!lastQuote || lastQuote[0] < historyFrom || t - lastQuote[0] > quoteLimit(assets[i])) {
         sum = null
         break
       }
-      sum += last[1]
+      sum += amount * lastQuote[1]
     }
-    if (known(sum)) series.push([t, sum])
+    // Never connect the two sides of an unpriced interval. A successful
+    // trade may precede its first usable quote by only a few minutes.
+    if (known(sum)) {
+      if (unpriced && series.length) breaks.add(t)
+      series.push([t, sum])
+      unpriced = false
+    } else unpriced = true
   }
-  return series
+  return {series, breaks}
 }
 
 // Allocation, scoring and zero-balance estimates share the same grouping.
@@ -402,6 +424,11 @@ export function unheldChange({assets, allocations, targetConflict}) {
   return total ? number(sum / total) : null
 }
 
+// A tracked token that has been traded still matters when it is currently
+// sold out or awaiting a quote. Don't draw just the other half of its trade.
+const historyMember = a => !a.excluded && (a.qty !== 0 && known(a.value) ||
+  a.balanceChanges?.length && (a.coingecko || a.quoteApproved || a.equity || a.series.length))
+
 function group(id, name, members, costs) {
   const included = members.filter(a => !a.excluded)
   const held = included.filter(a => a.qty !== 0)
@@ -434,15 +461,14 @@ function group(id, name, members, costs) {
   const dayPnl = sumOrNull(dayRows, 'dayPnl')
   const prior = sumOrNull(dayRows, 'pnlValue') - dayPnl
   const change = known(dayPnl) && positive(prior) ? number(100 * dayPnl / prior) : null
-  const historic = included.filter(a => known(a.value) && (a.qty !== 0 || a.historyMode === 'trades'))
-  const historyAssets = historic.filter(a => a.qty !== 0 || a.valueSeries.length)
+  const historyAssets = members.filter(historyMember)
   const modes = new Set(historyAssets.map(a => a.historyMode))
   const historyMode = modes.size > 1 ? 'mixed' : historyAssets[0]?.historyMode ?? 'none'
-  const valueSeries = combinedHistory(historyAssets)
+  const {series:valueSeries, breaks:historyBreaks} = combinedHistory(historyAssets)
   return {
-    id, name, assets, positions, value, partial, valueSeries, historyMode,
-    historyPartial: partial || historic.length !== historyAssets.length ||
-      historyAssets.some(a => a.historyPartial) || valueSeries.length < 2,
+    id, name, assets, positions, value, partial, valueSeries, historyBreaks, historyMode,
+    historyPartial: partial || !!historyBreaks?.size || valueSeries.length < 2 ||
+      historyAssets.some(a => a.historyPartial || !a.valueSeries.length),
     cost: sumOrNull(basis, 'cost'), costPartial: basis.some(a => a.cost === null),
     pnl: sumOrNull(pnlRows, 'pnl'), pnlPartial: pnlRows.some(a => a.pnl === null),
     change, dayPnl, dayPartial: dayRows.length !== eligible.length,
@@ -646,17 +672,32 @@ function coverage(values,from,to,tolerance,limit=AS_OF_LIMIT){
   }
   const first=carry?from:values[i][0]
   const last=values[end-1][0]
-  const through=exchange?Math.min(to,last+limit):last
+  // Match the as-of join. A different token can supply the next timestamp
+  // while this one's last quote is still usable.
+  const through=Math.min(to,last+limit)
   return {first,duration:through-first-(gaps[end-1]-gaps[i])}
 }
 // Choose a single basket over the *visible* interval. A lone old quote and
 // a fresh cluster must not hide a longer history in another holding.
 export function chartHoldings(item,from,to){
-  const full={series:item.valueSeries,subset:''}
+  const full={series:item.valueSeries,breaks:item.historyBreaks,subset:''}
   if(!item.assets)return full
-  const members=item.assets.filter(a=>!a.excluded&&known(a.value)&&(a.qty!==0||a.historyMode==='trades'))
+  // Only a position held during this window may determine its coverage.
+  // Old, closed positions can have a long but entirely flat price history.
+  const traded=new Set()
+  const members=item.assets.filter(a=>{
+    if(!historyMember(a))return false
+    const changes=a.balanceChanges
+    const next=bound(changes,from)
+    // An unreconciled trade cuts off older balances. Dropping that position
+    // instead would show just the disposal on the other side of the cutoff.
+    if(changes[next]?.[0]<=to || a.historyFrom>from&&a.historyFrom<=to)traded.add(a)
+    return traded.has(a)||a.historyFrom>from||(changes[next-1]?.[1]??a.openingQty)!==0
+  })
   if(members.length<2)return full
-  const tolerance=startTolerance(to-from),slack=Math.min(tolerance,(to-from)*.08)
+  // Price carry-in and acceptable chart coverage are different. Starting
+  // half a day late on a month chart needn't discard a whole position.
+  const tolerance=startTolerance(to-from),slack=Math.min(AS_OF_LIMIT,(to-from)*.08)
   const spans=members.map(a=>{
     const prices=coverage(a.series,from,to,tolerance,quoteLimit(a))
     const values=coverage(a.valueSeries,from,to,tolerance,quoteLimit(a))
@@ -667,13 +708,17 @@ export function chartHoldings(item,from,to){
   const candidates=spans.map(s=>s&&s.duration>=longest-slack?s.first:Infinity)
   const best=Math.min(...candidates)
   if(!known(best))return full
-  const usable=members.filter((a,i)=>candidates[i]<=best+slack)
+  // The two sides of a swap may have barely overlapping price histories.
+  const usable=members.filter((a,i)=>traded.has(a)||candidates[i]<=best+slack)
   if(!usable.length||usable.length===members.length)return full
-  const last=baskets.get(item)
-  if(last&&last.usable.length===usable.length&&usable.every((a,i)=>a===last.usable[i]))return last.result
-  const series=combinedHistory(usable)
+  // Reuse the expensive join, but assess coverage and counts in this window.
+  let last=baskets.get(item)
+  if(!last||last.usable.length!==usable.length||!usable.every((a,i)=>a===last.usable[i])){
+    last={usable,...combinedHistory(usable)}
+    baskets.set(item,last)
+  }
+  const {series,breaks}=last
   if(!coverage(series,from,to,tolerance))return full
-  const result={series,subset:`${uiText('走勢與漲跌僅含有歷史報價的')} ${usable.length} / ${members.length} ${uiText('項資產')}`}
-  baskets.set(item,{usable,result})
-  return result
+  const count=`${usable.length} / ${members.length}`
+  return {series,breaks,count,subset:`${uiText('走勢與漲跌僅含有歷史報價的')} ${count} ${uiText('項資產')}`}
 }

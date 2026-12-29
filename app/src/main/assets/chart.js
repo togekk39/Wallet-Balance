@@ -82,25 +82,26 @@ function windowData(timeline,from,to){
   // A portfolio's common history can be much shorter than its members'
   // cached histories. Resolve again on every pan, pinch, restore and reset.
   if(timeline.holdings){
-    const {series,subset}=timeline.holdings(from,to)
-    timeline={...timeline,points:series,subset}
+    const {series,subset,count,breaks}=timeline.holdings(from,to)
+    timeline={...timeline,points:series,subset,count,breaks}
   }
   const series=timeline.points
   const start=bound(series,from),end=bound(series,to,true)
   const duration=to-from
   const tolerance=startTolerance(timeline.to-from,timeline.exchange)
-  const carry=start>0&&start<end&&series[start][0]!==from&&
+  const carry=start>0&&start<end&&series[start][0]!==from&&!timeline.breaks?.has(series[start][0])&&
     from-series[start-1][0]<=tolerance
   const points=series.slice(carry?start-1:start,end)
-  let low=null,high=null
-  for(const [,v] of points){
+  let low=null,high=null,gap=false
+  for(const [t,v] of points){
+    if(t!==points[0][0]&&timeline.breaks?.has(t))gap=true
     if(low===null||v<low)low=v
     if(high===null||v>high)high=v
   }
   const lateStart=!points.length||points[0][0]-from>Math.min(duration*.08,tolerance)
   const tail=timeline.exchange?tolerance:Math.min(duration*.08,1.5*day)
   return {timeline,points,from,to,low,high,carry,lateStart,
-    partial:points.length<2||lateStart||to-points[points.length-1][0]>tail}
+    partial:points.length<2||lateStart||gap||to-points[points.length-1][0]>tail}
 }
 
 // The preset identifiers 30/90/365 also select the provider's resolution.
@@ -129,7 +130,7 @@ export function chartWindow(series,days,now=Date.now(),historyDays=0,exchange=fa
   const timeline={points,from:Math.min(earliest,from),earliest,to,now,exchange,holdings}
   const preset=windowData(timeline,from,to)
   preset.days=days
-  if(all)preset.partial=false
+  if(all&&!preset.timeline.breaks?.size)preset.partial=false
   return preset
 }
 
@@ -204,9 +205,21 @@ function coordinates(points,w,h,range){
 }
 function geometry(points,w,h,step=false,range){
   const xy=coordinates(points,w,h,range)
-  const shown=thin(points,w*.65|0).map(xy)
-  const path=shown.map(([x,y],i)=>i===0?`M${x},${y}`:step?`H${x}V${y}`:`L${x},${y}`).join('')
-  return {xy,path,start:shown[0][1],end:shown[shown.length-1][1],left:shown[0][0],right:shown[shown.length-1][0]}
+  const breaks=range?.timeline?.breaks
+  const [left,start]=xy(points[0]),[right,end]=xy(points.at(-1))
+  // Split before thinning so even a short outage in a dense series survives.
+  let path='',area='',first=0
+  for(let i=1;i<=points.length;i++){
+    if(i<points.length&&!breaks?.has(points[i][0]))continue
+    const segment=first===0&&i===points.length?points:points.slice(first,i)
+    const limit=Math.max(1,Math.floor(w*.65*segment.length/points.length))
+    const shown=thin(segment,limit).map(xy)
+    const line=shown.map(([x,y],j)=>j===0?`M${x},${y}`:step?`H${x}V${y}`:`L${x},${y}`).join('')
+    path+=shown.length===1?line+'h0':line
+    area+=line+`V${h+24}H${shown[0][0]}Z`
+    first=i
+  }
+  return {path,area,start,end,left,right}
 }
 export function spark(points,change){
   if(points.length<2) return '<span class="nospark">—</span>'
@@ -227,7 +240,7 @@ function timestamp(time){
 }
 export function plot(range,step){
   const {points,from,to}=range
-  const {path,start,end,left,right}=points.length?geometry(points,width,height,step,range):{}
+  const {path,area,start,end,left,right}=points.length?geometry(points,width,height,step,range):{}
   const dates=new Date(from).toDateString()!==new Date(to).toDateString()
   const years=new Date(from).getFullYear()!==new Date(to).getFullYear()
   const endpoints=!range.base&&to-from>=4*60_000
@@ -250,7 +263,7 @@ export function plot(range,step){
       <stop offset="1" stop-color="#4099ff" stop-opacity="0"/>
     </linearGradient></defs>
     ${points.length?`<path stroke="var(--muted)" opacity=".54" stroke-width="1" stroke-dasharray="2 4" d="M${left},${start}H${right}"/>
-    <path d="${path}V166H${left}Z" fill="url(#fade)"/>
+    <path d="${area}" fill="url(#fade)"/>
     <path d="${path}" stroke="#1570ff" fill="none" stroke-width="2.25" vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"/>
     <circle cx="${right}" cy="${end}" r="9.5" fill="#1570ff" opacity=".16"/>
     <circle cx="${right}" cy="${end}" r="4.7" stroke="var(--bg)" stroke-width="1.75" fill="#1570ff"/>`:
@@ -274,7 +287,7 @@ export function repaintChart(range,step){
 
 // The SVG reserves space after its last point for the halo. Dragging into
 // that margin should reach the latest observation, not clear the selection.
-function nearest({points,from,to,carry},fraction){
+function nearest({points,from,to,carry,timeline},fraction){
   if(!points.length)return -1
   const t=from+(to-from)*Math.max(0,Math.min(1,fraction*viewWidth/width))
   const grace=(to-from)*.025
@@ -286,6 +299,9 @@ function nearest({points,from,to,carry},fraction){
     if(points[mid][0]<t)l=mid+1
     else h=mid
   }
+  // Leave the gap blank, allowing a pixel at either end to hit the point.
+  if(l>0&&timeline.breaks?.has(points[l][0])&&
+      Math.min(t-points[l-1][0],points[l][0]-t)>(to-from)/width)return -1
   return l>0&&t-points[l-1][0]<points[l][0]-t?l-1:l
 }
 
@@ -326,11 +342,11 @@ export function scrub(range,show,step,onZoom,onSettled=()=>{}){
   function select(idx){
     if(previous===idx||!points.length)return
     previous=idx
-    const active=idx>=0
+    const missing=idx===null,active=!missing&&idx>=0
     cursor.style.display=active?'':'none'
     stamp.hidden=!active
     const point=points[active?idx:last]
-    const when=timestamp(point[0])
+    const when=missing?uiText('此區間無資料'):timestamp(point[0])
     if(active){
       const [x,y]=xy(point)
       cursor.setAttribute('transform','translate('+x+' 0)')
@@ -339,7 +355,7 @@ export function scrub(range,show,step,onZoom,onSettled=()=>{}){
       stamp.classList.toggle('below',y<height*.38)
       stamp.textContent=when
     }
-    show(active?point:null)
+    show(active?point:null,missing)
     chart.setAttribute('aria-valuenow',active?idx:last)
     // Respect the same currency, precision and privacy mask as the header.
     const text=active?document.querySelector('#reading .big')?.textContent:''
@@ -347,7 +363,10 @@ export function scrub(range,show,step,onZoom,onSettled=()=>{}){
   }
   const read=e=>{
     const box=chart.getBoundingClientRect()
-    if(box.width)select(nearest(range,(e.clientX-box.left)/box.width))
+    if(!box.width)return
+    const idx=nearest(range,(e.clientX-box.left)/box.width)
+    // During portfolio inspection the live total is not a historical sample.
+    select(idx<0&&range.timeline.holdings?null:idx)
   }
   const anchor=x=>{
     const box=chart.getBoundingClientRect()
@@ -447,7 +466,7 @@ export function scrub(range,show,step,onZoom,onSettled=()=>{}){
         return
       }
     }
-    const i=previous<0?last:previous, jump=Math.max(1,Math.round(last/10))
+    const i=previous===null||previous<0?last:previous, jump=Math.max(1,Math.round(last/10))
     const index={ArrowLeft:i-1,ArrowDown:i-1,ArrowRight:i+1,ArrowUp:i+1,
       Home:0,End:last,PageUp:i+jump,PageDown:i-jump}[e.key]
     if(e.key==='Escape'){select(-1);return}
