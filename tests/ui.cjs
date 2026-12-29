@@ -2111,7 +2111,7 @@ solana:
    const entries={'USD:nvidia-xstock':{series:series(-32*24,0)},
      'USD:nvidia-ondo-tokenized-stock':{series:series(-6,0)}}
    last=null
-   store.profile=JSON.stringify({...eqProfile,holdings:{solana:{[mint]:0,[secondaryMint]:10}},
+   store.profile=JSON.stringify({...eqProfile,holdings:{solana:{[secondaryMint]:10}},
      rows:[{signature:sig,owner,time:time-12*hour,deltas:{[mint]:-10,[secondaryMint]:10}}]})
    store.prices=JSON.stringify({entries})
    await load()
@@ -2135,6 +2135,36 @@ solana:
    await click('showHistory')
    assert((await p.locator('.observation b').allTextContents()).every(v=>v==='$1,000.00'))
    await click('close')
+
+   // Remove the old issuer's last rule. Only the journal and local chart
+   // know about it after a restart. Its mint has no built-in price mapping.
+   const beforeRemoval=records.length
+   await click('wallet');await click('raw')
+   await p.fill('#yaml',eqConfig.split('\n').filter(row=>!row.includes(mint)).join('\n'))
+   await click('ok')
+   assert(!JSON.parse(store.profile).raw.includes(mint))
+   store.prices=JSON.stringify({entries:{...entries,'USD:nvidia-xstock':{
+     series:series(-32*24,-13).map(([t])=>[t,120])}}})
+   await load()
+   await click('span','1')
+   assert.equal(await reading(),'$1,000.00')
+   assert.doesNotMatch(await p.innerText('#topHoldings'),/NVDAx/)
+   await inspect('touchStart',.25)
+   await p.waitForTimeout(320)
+   assert.equal(await reading(),'$1,200.00')
+   await inspect('touchMove',.6)
+   await p.locator('#reading').filter({hasText:'此區間無資料'}).waitFor()
+   await inspect('touchMove',.98)
+   await p.locator('#chart[aria-valuetext*="$1,000.00"]').waitFor()
+   await touch('touchEnd')
+   assert.equal(await reading(),'$1,000.00')
+   await click('showHistory')
+   const history=await p.locator('.observation b').allTextContents()
+   assert.equal(history.at(-1),'$1,200.00')
+   assert.equal(history[0],'$1,000.00')
+   await click('close')
+   assert(!records.slice(beforeRemoval).some(([op])=>['price','query'].includes(op)))
+   console.log('PASS: a removed custom mint still contributes to past values after restart, without extra requests or a current holding')
 
    // A spot-only position belongs to the current total, never to the curve.
    store.profile=JSON.stringify(eqProfile)

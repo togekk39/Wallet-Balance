@@ -1,10 +1,11 @@
 import {uiText} from './language.js'
-import {CASH,stablePayment,cleanSum} from './chain.js'
+import {CASH,stable,stablePayment,cleanSum} from './chain.js'
 import {instrument, compareIssuers} from './equities.js'
 import {stockByMint} from './stock-identity.js'
+import stockTokens from './vendor/stock-tokens.js'
 import {bound,startTolerance,exchangeTolerance} from './chart.js'
 import {symbols as osmosisSymbols} from './vendor/osmosis.js'
-import {denomGecko,evmPreset,evmBalanceTokens} from './price-assets.js'
+import {denomGecko,evmPreset,evmBalanceTokens,wrapped} from './price-assets.js'
 
 // Pure valuation of the local wallet snapshot. Monetary values are display
 // estimates in the selected currency. Null means unknown, including for cost.
@@ -19,6 +20,15 @@ const NATIVE = {
 }
 const AS_OF_LIMIT = 36 * 3600_000
 const ethereumDefaults = new Map(evmBalanceTokens('ethereum').map(([id,rule]) => [id.toLowerCase(),rule]))
+// Exact public mint pins for old journals that predate saved price mappings.
+const solanaIds = new Map([
+  [stable.USDC,'usd-coin'], [stable.USDT,'tether'], [wrapped.solana,'solana'],
+  ['JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN','jupiter-exchange-solana'],
+  ['3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh','wrapped-btc-wormhole']
+])
+for (const rows of Object.values(stockTokens)) {
+  for (const [,mint,,,id] of rows) if (mint) solanaIds.set(mint,id)
+}
 // An underlying share can close on Friday and next trade on Tuesday.
 // Tokenized shares priced by issuers still trade throughout the weekend.
 const quoteLimit = asset => asset.source==='stock' ? exchangeTolerance : AS_OF_LIMIT
@@ -204,7 +214,7 @@ function remainingCost(qty, changes, exclusions) {
 }
 
 function market(asset, quote, currency, now) {
-  const q = asset.coingecko||asset.quoteApproved||asset.chain==='osmosis' ? quote(asset, currency) || {} : {}
+  const q = asset.coingecko||asset.quoteApproved||asset.historyOnly||asset.chain==='osmosis' ? quote(asset, currency) || {} : {}
   const prices = new Map()
   const factor = asset.multiplier
   function record(time, price) {
@@ -429,7 +439,7 @@ export function unheldChange({assets, allocations, targetConflict}) {
 const historyMember = a => !a.excluded && (a.qty !== 0 && known(a.value) ||
   a.balanceChanges?.length && (a.coingecko || a.quoteApproved || a.equity || a.series.length))
 
-function group(id, name, members, costs) {
+function group(id, name, members, costs, closed = []) {
   const included = members.filter(a => !a.excluded)
   const held = included.filter(a => a.qty !== 0)
   const priced = held.filter(a => known(a.value))
@@ -461,12 +471,12 @@ function group(id, name, members, costs) {
   const dayPnl = sumOrNull(dayRows, 'dayPnl')
   const prior = sumOrNull(dayRows, 'pnlValue') - dayPnl
   const change = known(dayPnl) && positive(prior) ? number(100 * dayPnl / prior) : null
-  const historyAssets = members.filter(historyMember)
+  const historyAssets = members.filter(historyMember).concat(closed)
   const modes = new Set(historyAssets.map(a => a.historyMode))
   const historyMode = modes.size > 1 ? 'mixed' : historyAssets[0]?.historyMode ?? 'none'
   const {series:valueSeries, breaks:historyBreaks} = combinedHistory(historyAssets)
   return {
-    id, name, assets, positions, value, partial, valueSeries, historyBreaks, historyMode,
+    id, name, assets, positions, value, partial, historyAssets, valueSeries, historyBreaks, historyMode,
     historyPartial: partial || !!historyBreaks?.size || valueSeries.length < 2 ||
       historyAssets.some(a => a.historyPartial || !a.valueSeries.length),
     cost: sumOrNull(basis, 'cost'), costPartial: basis.some(a => a.cost === null),
@@ -505,7 +515,7 @@ function equityCoverage(held, price) {
 // Rebuild amounts and history from the group's own members. Reference prices
 // use the same issuer universe across groups. An excluded position can never
 // leak into the total just because another issuer tracks the same stock.
-function stockView(total, portfolios, costs, displayTx, prices, now) {
+function stockView(total, portfolios, costs, displayTx, prices, now, closed) {
   const byTicker = new Map()
   for (const a of total.assets) {
     if (!a.instrument) continue
@@ -564,7 +574,7 @@ function stockView(total, portfolios, costs, displayTx, prices, now) {
         cost:hideCost?null:cost,pnl:hideCost?null:pnl,hasMovements:members.some(a=>a.hasMovements),
         target_pct:targets.size===1?[...targets][0]:null, targetConflict:targets.size>1&&!members[0].excluded})
     }
-    const result=group(g.id,g.name,rows,basis)
+    const result=group(g.id,g.name,rows,basis,g===total?closed:[])
     if(conflict){result.targetConflict=true;result.score=null}
     return result
   }
@@ -572,7 +582,28 @@ function stockView(total, portfolios, costs, displayTx, prices, now) {
   return {assets:all.assets,total:all,portfolios:portfolios.map(reprice)}
 }
 
-export function buildPortfolio(config, holdings, rows, quote, currency, now = Date.now(), cachedCosts = {}, prices = null, rawBalances = {}, exclusions = new Map()) {
+// A complete SPL snapshot omits empty accounts. Replay the journal from a
+// zero ending balance, without adding price targets, positions or issuers.
+function closedPositions(tx, sol, ids, quote, unit, now) {
+  const closed = []
+  for (const [mint, changes] of tx) {
+    const exit = changes.at(-1)
+    if (!exit || exit.delta >= 0 || mint === '@native') continue
+    const current = sol.get(mint)
+    if (current && (current.qty !== 0 || current.excluded || current.quoteApproved || current.coingecko)) continue
+    const coingecko = ids.has(mint) ? ids.get(mint) : solanaIds.get(mint)
+    if (coingecko === null) continue // explicitly excluded before removal
+    const a = market({chain:'solana', mint, coingecko, multiplier:1, qty:0, historyOnly:true}, quote, unit, now)
+    // A spot observed only after the sale cannot establish an earlier value.
+    if (!a.series.length || a.series[0][0] >= exit.time) continue
+    a.series = a.series.slice(0,bound(a.series,exit.time))
+    const past = history(a, changes, now)
+    if (past.valueSeries.some(([,value]) => value > 0)) closed.push({...a,...past})
+  }
+  return closed
+}
+
+export function buildPortfolio(config, holdings, rows, quote, currency, now = Date.now(), cachedCosts = {}, prices = null, rawBalances = {}, exclusions = new Map(), historyIds = new Map()) {
   const unit = currency.toUpperCase()
   const tx = movements(rows, now)
   const displayTx = new Map()
@@ -643,9 +674,10 @@ export function buildPortfolio(config, holdings, rows, quote, currency, now = Da
     }))
     return group('p' + i, p.name, members, costs)
   })
-  const total = group('total', uiText('全部資產'), assets, costs)
+  const closed = holdings.solana && config.include_spl !== false ? closedPositions(tx, sol, historyIds, quote, unit, now) : []
+  const total = group('total', uiText('全部資產'), assets, costs, closed)
   const result = {assets: total.assets, portfolios, total}
-  if (prices) result.stockView = stockView(total, portfolios, costs, displayTx, prices, now)
+  if (prices) result.stockView = stockView(total, portfolios, costs, displayTx, prices, now, closed)
   return result
 }
 
@@ -684,15 +716,18 @@ export function chartHoldings(item,from,to){
   if(!item.assets)return full
   // Only a position held during this window may determine its coverage.
   // Old, closed positions can have a long but entirely flat price history.
-  const traded=new Set()
-  const members=item.assets.filter(a=>{
-    if(!historyMember(a))return false
+  const required=new Set()
+  const members=(item.historyAssets||item.assets.filter(historyMember)).filter(a=>{
     const changes=a.balanceChanges
     const next=bound(changes,from)
     // An unreconciled trade cuts off older balances. Dropping that position
     // instead would show just the disposal on the other side of the cutoff.
-    if(changes[next]?.[0]<=to || a.historyFrom>from&&a.historyFrom<=to)traded.add(a)
-    return traded.has(a)||a.historyFrom>from||(changes[next-1]?.[1]??a.openingQty)!==0
+    const traded=changes[next]?.[0]<=to || a.historyFrom>from&&a.historyFrom<=to
+    if(!traded&&a.historyFrom<=from&&(changes[next-1]?.[1]??a.openingQty)===0)return false
+    // Panning before the sale can put both trades outside the window.
+    // Even one valid price then contributes at the other assets' timestamps.
+    if(traded||a.qty===0&&a.series[bound(a.series,to,true)-1]?.[0]>=Math.max(a.historyFrom,from-quoteLimit(a)))required.add(a)
+    return true
   })
   if(members.length<2)return full
   // Price carry-in and acceptable chart coverage are different. Starting
@@ -709,7 +744,7 @@ export function chartHoldings(item,from,to){
   const best=Math.min(...candidates)
   if(!known(best))return full
   // The two sides of a swap may have barely overlapping price histories.
-  const usable=members.filter((a,i)=>traded.has(a)||candidates[i]<=best+slack)
+  const usable=members.filter((a,i)=>required.has(a)||candidates[i]<=best+slack)
   if(!usable.length||usable.length===members.length)return full
   // Reuse the expensive join, but assess coverage and counts in this window.
   let last=baskets.get(item)

@@ -137,6 +137,22 @@ function dailyChange(series, time, price) {
   return Number.isFinite(pct) ? pct : null
 }
 
+// Older profiles can still link an ID-based chart through a persisted chain
+// quote. Use the exact Solana mint, never a ticker or another chain's ID.
+export function historicalPriceIds(cache, removed = []) {
+  const ids = new Map()
+  for (const [key, spot] of Object.entries(cache.spots || {})) {
+    if (spot?.chain !== 'solana' || !spot.assetId || key !== spotKey(spot,spot.currency)) continue
+    const id = canonicalId(spot.coingecko)
+    if (!id) continue
+    const mint = spot.assetId
+    ids.set(mint,ids.has(mint) && ids.get(mint) !== id ? null : id)
+  }
+  // The last explicit wallet rule takes precedence over a provider cache.
+  for (const [mint,id] of removed) ids.set(mint,id)
+  return ids
+}
+
 export function getQuote(asset, currency, cache = {}, useChain=true) {
   const code=fiat(currency)
   const id=canonicalId(asset?.coingecko)

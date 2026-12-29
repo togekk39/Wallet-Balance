@@ -26,7 +26,7 @@ import {buildPortfolio, unheldChange, chartHoldings, tokenMovements, receiptExcl
 import {stockQuote,stockIssues,refreshStocks,spreadLimit,quoteAgeDays} from './equities.js'
 import {parseConfig, upsertPortfolio, portableConfig, setHoldingCost} from './config.js'
 import {addAddress,editAddresses,editWalletToken,tokenList,editPortfolio,editCurrencies,walletText} from './wallet-forms.js'
-import {quoteTokens, getQuote, refreshHistory, backfillHistory, historyDepth, mergePriceFile, canonicalId, compareEnabled, setCompareEnabled} from './quotes.js'
+import {quoteTokens, getQuote, historicalPriceIds, refreshHistory, backfillHistory, historyDepth, mergePriceFile, canonicalId, compareEnabled, setCompareEnabled} from './quotes.js'
 import {cliBalances, cliCosts, editedEvmBalances, mergeTransactions, transactionPayment} from './chain.js'
 import {solKey,watchedMints} from './spl.js'
 import {endpoints, solanaBackups, applyReview} from './rpc.js'
@@ -142,7 +142,9 @@ function derive(){
     cfg=withNodes(parseConfig(state.raw),state)
     cur=state.currency||cfg.fiat[0]?.toUpperCase()||'USD'
     if(!/^[A-Z]{3,5}$/.test(cur)) cur='USD'
-    model=buildPortfolio(cfg,state.holdings,state.rows,(a,c)=>getQuote(a,c,cache,state.online?chainMode():'offline'),cur,now,state.costs,choice,state.nativeDetails?.solana?.rawBalances,excludedReceipts)
+    const historyIds=state.rows.length?historicalPriceIds(cache,state.removedPrices):undefined
+    model=buildPortfolio(cfg,state.holdings,state.rows,(a,c)=>getQuote(a,c,cache,state.online?chainMode():'offline'),
+      cur,now,state.costs,choice,state.nativeDetails?.solana?.rawBalances,excludedReceipts,historyIds)
   }
   watch=watchlist(model.assets,state.watchlist,!personal())
 }
@@ -363,7 +365,7 @@ function graph(item,kind='value',home=false){
     (!item.publicQuote||!item.equity||liveStocks()||item.members.length>0)
   const online=canLoad&&(index||state.online)
   const exchange=index||item.source==='stock'
-  const deep=exchange||(item.assets||item.members||[item]).some(a=>a.source==='stock'||historyDepth(a)>365)
+  const deep=exchange||(item.historyAssets||item.assets||item.members||[item]).some(a=>a.source==='stock'||historyDepth(a)>365)
   const horizon=online?(deep?730:365):0
   function makeWindow(source){
     if(!source.assets||price||qty){
@@ -372,7 +374,7 @@ function graph(item,kind='value',home=false){
     }
     const holdings=(from,to)=>chartHoldings(source,from,to)
     const {series}=holdings(presetStart,now)
-    const oldest=source.assets.reduce((t,a)=>a.excluded||a.valueSeries.length<2?t:
+    const oldest=source.historyAssets.reduce((t,a)=>a.valueSeries.length<2?t:
       Math.min(t,a.valueSeries[0][0]),now)
     return chartWindow(series,span,now,Math.max(horizon,(now-oldest)/day),exchange,holdings)
   }
@@ -381,7 +383,7 @@ function graph(item,kind='value',home=false){
   let range=saved?.key===key?restoreRange(full,saved.from,saved.to):full
   let subset=range.timeline.subset
   const interactive=timeline.points.length>1||
-    !!timeline.holdings&&item.assets.some(a=>!a.excluded&&a.valueSeries.length>1)
+    !!timeline.holdings&&item.historyAssets.some(a=>a.valueSeries.length>1)
   const switchable=home||route().page==='group'
   const chartTitle=index?uiText('指數點位'):home?uiText('總資產'):price?(item.equity?sourceLabel(item):uiText('代幣價格')):qty?(item.equity?uiText('等值股數'):uiText('持有數量')):uiText('持倉市值')
   function readingTitle(inspecting=false){
@@ -2279,6 +2281,19 @@ function render(enter=false){
   }
 }
 
+// Keep the removed mint's price ID (or its exclusion) inside this profile.
+// Never carry a token rule, a cost or a price permission into a new wallet.
+function removedPrices(next){
+  const removed=new Map(state.removedPrices)
+  const previous=watchedMints(cfg),active=watchedMints(next)
+  for(const mint of active)removed.delete(mint)
+  for(const a of model.assets){
+    if(a.chain!=='solana'||!previous.has(a.mint)||active.has(a.mint))continue
+    const id=canonicalId(a.coingecko)
+    if(id||a.excluded)removed.set(a.mint,a.excluded?null:id)
+  }
+  return [...removed]
+}
 async function setRaw(raw,replacing=false,{backups=state.solanaNodes,solanaAuto=state.solanaAuto??null,currency,toPie=false}={}){
   if(activeSync)throw Error(uiText('正在同步，請先暫停再修改錢包資料'))
   const next=parseConfig(raw)
@@ -2287,6 +2302,7 @@ async function setRaw(raw,replacing=false,{backups=state.solanaNodes,solanaAuto=
     JSON.stringify(patch.solanaNodes)===JSON.stringify(state.solanaNodes||[]))return close()
   if(!replacing)patch.approvals=validApprovals(withNodes(next,{...state,...patch}),state.approvals)
   const changed=Object.keys(names).filter(k=>JSON.stringify(owners(cfg,k))!==JSON.stringify(owners(next,k)))
+  patch.removedPrices=replacing||changed.includes('solana')?[]:removedPrices(next)
   const affected=changed.filter(k=>state.holdings[k]||state.supplement?.[k]||(k==='solana'&&(state.rows.length||Object.keys(state.sync).length)))
   if(!replacing&&affected.length){
     patch.holdings={...state.holdings}
