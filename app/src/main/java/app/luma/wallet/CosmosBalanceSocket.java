@@ -8,6 +8,15 @@ import org.json.*;
 /** CometBFT uses the subscription request id for both the initial reply
  * and subsequent events. Only the exact filters we sent can trigger reads. */
 final class CosmosBalanceSocket extends BalanceSocket {
+    // WebView has no network access. Expose these exact native targets for
+    // consent and for the worker to invalidate grants after a node change.
+    static String defaultEndpoint(String chain) {
+        if ("tia".equals(chain)) return "wss://celestia-rpc.polkachu.com/websocket";
+        if ("sei".equals(chain)) return "wss://rpc.sei-apis.com/websocket";
+        if ("osmosis".equals(chain)) return "wss://rpc.osmosis.zone/websocket";
+        return "";
+    }
+
     private final String network;
     private final List<String> queries=new ArrayList<>();
     private final Set<Long> replies=new HashSet<>();

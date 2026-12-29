@@ -146,8 +146,10 @@ async function run(){
    assert(['profile','node','query','orders','evmTokens','evmBalances','evmTransfers','solanaDirectory'].includes(op))
    return native(op,value)
  })
- await worker.addInitScript(()=>{
+ const cosmosDefaults={tia:'wss://celestia-rpc.polkachu.com/websocket',sei:'wss://rpc.sei-apis.com/websocket',osmosis:'wss://rpc.osmosis.zone/websocket'}
+ await worker.addInitScript(defaults=>{
    window.Luma={
+     cosmosEndpoint:chain=>defaults[chain]||'',
      post:async(id,op,v)=>{
        const data=await window.workerCall(op,v)
        if(data.status)window.receive(id,false,btoa('HTTP '+data.status),data.status,data.retryAfterMs,data.transport)
@@ -157,7 +159,7 @@ async function run(){
      failed:reason=>window.workerEvent(null,0,false,true,reason),
      progress:(...args)=>window.workerEvent(...args)
    }
- })
+ },cosmosDefaults)
  // The quote service owns its own WebView and price cache even when the
  // screen and chain worker are busy. Key availability is read-only here.
  const quotesPage=await browser.newPage()
@@ -272,7 +274,7 @@ async function run(){
    return native(op,value)
  })
  const betaVersion=text('build.gradle').match(/versionName = '([^']+)'/)[1]+'-beta.1234'
- await p.addInitScript(version=>{window.Luma={appVersion:()=>version,appearance:()=>localStorage.theme||'light',
+ await p.addInitScript(({version,defaults})=>{window.Luma={cosmosEndpoint:chain=>defaults[chain]||'',appVersion:()=>version,appearance:()=>localStorage.theme||'light',
     ...(location.protocol==='https:'&&sessionStorage.mockSocket==='yes'?{
       streamStocks:(token,symbols)=>{(window.stockRequests??=[]).push({token,symbols});return true},
       streamIndices:(token,symbols)=>{(window.indexRequests??=[]).push({token,symbols});return true}
@@ -304,7 +306,7 @@ async function run(){
     const data=await window.native(op,v)
     if(data.status)window.receive(id,false,btoa('HTTP '+data.status),data.status,data.retryAfterMs)
     else window.receive(id,true,btoa(unescape(encodeURIComponent(data))))
- }}},betaVersion)
+ }}},{version:betaVersion,defaults:cosmosDefaults})
  const click=async(action,id)=>{const selector='[data-action="'+action+'"]'+(id===undefined?'':'[data-id="'+id+'"]')
     await p.locator(selector).filter({visible:true}).first().click()
     await p.waitForTimeout(60)
@@ -4385,7 +4387,7 @@ solana:
    await click('edit','tia')
    await p.fill('#watchEndpoint','https://invalid.test/')
    await click('ok')
-   assert.match(await p.innerText('#error'),/wss:/)
+   assert.match(await p.innerText('#error'),/WSS/)
    await p.fill('#watchEndpoint','wss://events.test/websocket?api=wskey')
    await click('ok')
    for(const chain of chains){

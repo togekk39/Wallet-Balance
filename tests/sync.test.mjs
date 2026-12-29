@@ -2182,7 +2182,7 @@ test('custom-only EVM consent permits a matching transfer and excludes log histo
 
 test('CometBFT requires separate WSS permission. Changing its query drops only the subscription',()=>{
   for(const chain of ['tia','sei','osmosis']){
-    const cfg={[chain]:{...config[chain],endpoint:'https://rest.test/?key=private'}}
+    const cfg={[chain]:{...config[chain],endpoint:'https://rest.test/?key=private',wss_endpoint:'wss://rpc.test/websocket'}}
     const scope=permissionScope(cfg,chain,cfg[chain].endpoint,false,false)
     const endpoint=watchEndpoint(cfg,chain)
     assert.match(endpoint,/^wss:\/\/[^/?]+\/websocket$/)

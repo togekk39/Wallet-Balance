@@ -4,7 +4,7 @@ import {editConfig, editToken} from './config.js'
 import {trackedInstrument} from './portfolio.js'
 import {isXStock} from './stock-identity.js'
 import {mintListings} from './market-directory.js'
-import {addressChains, secureEndpoint, cosmosSockets, watchEndpoint} from './rpc.js'
+import {addressChains, secureEndpoint, isCosmos, watchEndpoint} from './rpc.js'
 import {automaticSolana} from './solana-directory.js'
 import {solanaPresets,basketCatalog} from './basket-tokens.js'
 import {canonicalId, tokenSymbols} from './quotes.js'
@@ -104,8 +104,8 @@ export function editAddresses({sheet,chain,cfg,names,raw,nodes,save}){
     hint(uiText('從 GitHub 下載 Solana 主網節點清單，不附帶錢包資料。新節點會先請你確認。'))+
     `<label>${uiText('手動備援（選填）')}<textarea id="backups" rows="2" ${off} placeholder="${uiText('每行一個')} HTTPS RPC ${uiText('網址')}">${esc(nodes.join('\n'))}</textarea></label>`+
     hint(uiText('遇到限流、連線失敗或缺少交易資料時，依序切到手動備援、公共備援，再輪回主節點。備援清單只存本機。')):''
-  const socket=cosmosSockets[chain]?
-    `<label>${t('前景監聽節點','前台监听节点','Foreground monitoring')} (WSS)<input id="watchEndpoint" type="url" ${off} value="${esc(item.wss_endpoint||'')}" placeholder="${cosmosSockets[chain]}"></label>`+
+  const socket=isCosmos(chain)?
+    `<label>${t('前景監聽節點','前台监听节点','Foreground monitoring')} (WSS)<input id="watchEndpoint" type="url" ${off} value="${esc(item.wss_endpoint||'')}" placeholder="${esc(watchEndpoint({},chain))}"></label>`+
     hint(t('留空使用預設節點。開啟監聽並授權後才會連線。','留空使用默认节点。开启监听并授权后才会连接。','Leave blank for the default. Connects only after you enable and approve monitoring.')):''
   sheet(names[chain],
     `<div class="between"><b>${uiText('公開地址')}</b>${button('appendAddress',icon('plus',16)+uiText('新增地址'))}</div>
@@ -128,7 +128,7 @@ export function editAddresses({sheet,chain,cfg,names,raw,nodes,save}){
       if(socket){
         const field=$('#watchEndpoint'),value=field.value.trim()
         if(value&&!watchEndpoint({[chain]:{wss_endpoint:value}},chain))
-          invalid(field,t('請輸入有效的 wss:// 網址。','请输入有效的 wss:// 网址。','Enter a valid wss:// URL.'))
+          invalid(field,t('請輸入有效的 WSS 網址。','请输入有效的 WSS 网址。','Enter a valid WSS URL.'))
         if(value!==(item.wss_endpoint||''))ops.push({path:[chain,'wss_endpoint'],value,remove:!value})
       }
       if(JSON.stringify(entries)!==JSON.stringify(list))ops.push({path:[chain,'addresses'],value:entries})

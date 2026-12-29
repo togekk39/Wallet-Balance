@@ -72,14 +72,11 @@ export function secureEndpoint(value, chain, subscription=false) {
 }
 // LCD and CometBFT RPC hosts are independent. Never copy an LCD key or
 // assume an HTTPS grant also authorizes an address filter on another host.
-export const cosmosSockets={
-  tia:'wss://celestia-rpc.polkachu.com/websocket',
-  sei:'wss://rpc.sei-apis.com/websocket',
-  osmosis:'wss://rpc.osmosis.zone/websocket'
-}
+export const isCosmos=chain=>own(prefixes,chain)
 export function watchEndpoint(config,chain){
-  const address=config[chain]?.wss_endpoint||cosmosSockets[chain]
-  if(!own(cosmosSockets,chain)||typeof address!=='string'||!/^wss:\/\//i.test(address))return ''
+  if(!isCosmos(chain))return ''
+  const address=config[chain]?.wss_endpoint||globalThis.Luma?.cosmosEndpoint?.(chain)
+  if(typeof address!=='string'||!/^wss:\/\//i.test(address))return ''
   try{return secureEndpoint(address,chain,true)}
   catch{return ''}
 }

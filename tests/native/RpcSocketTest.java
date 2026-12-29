@@ -450,6 +450,10 @@ public final class RpcSocketTest {
         failover();
         finality();
         watchBalances();
+        assert CosmosBalanceSocket.defaultEndpoint("tia").equals("wss://celestia-rpc.polkachu.com/websocket");
+        assert CosmosBalanceSocket.defaultEndpoint("sei").equals("wss://rpc.sei-apis.com/websocket");
+        assert CosmosBalanceSocket.defaultEndpoint("osmosis").equals("wss://rpc.osmosis.zone/websocket");
+        assert CosmosBalanceSocket.defaultEndpoint("ux").isEmpty();
         watchCosmos("tia","celestia","celestia");
         watchCosmos("sei","sei","pacific-1");
         watchCosmos("osmosis","osmo","osmosis-1");

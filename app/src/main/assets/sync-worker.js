@@ -1,4 +1,4 @@
-import {cosmosSockets} from './rpc.js'
+import {isCosmos} from './rpc.js'
 import {call} from './bridge.js'
 import {parseConfig} from './config.js'
 import {withNodes,refreshDirectory} from './solana-directory.js'
@@ -44,7 +44,7 @@ async function start(){
   const grants=automatic&&validApprovals(config,state.approvals)
   for(const job of jobs){
     if(job.watchOnly&&(!automatic||jobs.length!==1))throw Error('同步範圍已變更')
-    if(job.watchOnly&&cosmosSockets[job.chain]&&!grants[job.chain]?.watchEndpoint)throw Error('同步範圍已變更')
+    if(job.watchOnly&&isCosmos(job.chain)&&!grants[job.chain]?.watchEndpoint)throw Error('同步範圍已變更')
     if((job.watchOnly||job.watchResume||job.watchBlock||job.watchContracts)&&
        (state[job.chain+'Watch']!==true||state.approvals?.[job.chain]?.scope!==job.scope))
       throw Error('同步範圍已變更')

@@ -80,6 +80,7 @@ final class SyncWorker {
     }
 
     private final class Bridge implements LocalWeb.Bridge {
+        @JavascriptInterface public String cosmosEndpoint(String chain) { return CosmosBalanceSocket.defaultEndpoint(chain); }
         @JavascriptInterface public boolean paused() { return paused; }
         @JavascriptInterface public void failed(String stage) {
             main.post(() -> {

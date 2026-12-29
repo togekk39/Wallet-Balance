@@ -1,4 +1,4 @@
-import {endpoints, cosmosSockets, watchEndpoint, readBalances, syncTransactions, watchedMints, solanaBackups, reviewTransaction, solSignature, missingTrade} from './rpc.js'
+import {endpoints, isCosmos, watchEndpoint, readBalances, syncTransactions, watchedMints, solanaBackups, reviewTransaction, solSignature, missingTrade} from './rpc.js'
 import {checkRunning, nodeRequests, sleep} from './retry.js'
 import {sqs,feeHost} from './orders.js'
 import {indexHosts} from './evm-discovery.js'
@@ -170,7 +170,7 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
     const previousBlock=scope&&scope===prior?.watchScope?prior.watchBlock:undefined
     const transfers=evmBatch&&job.watchResume?range=>request(job.endpoint,
       {jsonrpc:'2.0',id:1,method:'eth_getLogs',params:[range]},undefined,{optional:true}):undefined
-    const cosmosWatch=cosmosSockets[chain]&&(job.watchOnly||current()[chain+'Watch'])?
+    const cosmosWatch=isCosmos(chain)&&(job.watchOnly||current()[chain+'Watch'])?
       await scopeDigest(JSON.stringify([chain,config[chain],!!job.orders])):undefined
     let scanning=false,readingOrders=false
     const balances=await readBalances(solOnly?{...config,include_spl:false}:config,chain,request,{
@@ -401,7 +401,7 @@ function validWatch(config,job){
   if(watchSlot!==undefined&&(chain!=='solana'||!Number.isSafeInteger(watchSlot)||watchSlot<=0))return false
   if(!indexHosts[chain]){
     if(watchBlock!==undefined||watchResume!==undefined||ids!==undefined)return false
-    if(cosmosSockets[chain]&&mode!==undefined){
+    if(isCosmos(chain)&&mode!==undefined){
       if(mode==='all')return true
       if(typeof mode!=='string'||!mode)return false
       return cosmosChecks(mode)===mode&&(!mode.includes('orders')||chain==='osmosis'&&job.orders===true)
@@ -485,7 +485,7 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
     if(job.usage===live)dirty.set(job.chain,live)
     // Subscriptions were dispatched by the Activity, before the worker
     // started. Fold them into this checkpoint only once across redelivery.
-    const listen=(job.chain==='solana'||indexHosts[job.chain]||cosmosSockets[job.chain])&&job.watchUsage
+    const listen=(job.chain==='solana'||indexHosts[job.chain]||isCosmos(job.chain))&&job.watchUsage
     if(listen&&!live&&!prior){
       const {requests,retries,day,issue}=listen
       if(Number.isSafeInteger(requests)&&requests>0&&Number.isSafeInteger(retries)&&retries>=0&&retries<=requests){

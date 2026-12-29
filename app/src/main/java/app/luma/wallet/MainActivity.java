@@ -538,6 +538,7 @@ public final class MainActivity extends Activity {
     }
 
     private final class Bridge implements LocalWeb.Bridge {
+        @JavascriptInterface public String cosmosEndpoint(String chain) { return CosmosBalanceSocket.defaultEndpoint(chain); }
         @JavascriptInterface public boolean balancesVisible() { return balancesVisible; }
         @JavascriptInterface public boolean streamStocks(int token,String symbols) {
             return stockChannel.subscribe(token,symbols,()->pricesAllowed && stocksAllowed && !quoteReturn.pending());

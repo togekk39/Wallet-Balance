@@ -30,7 +30,7 @@ import {addAddress,editAddresses,editWalletToken,tokenList,editPortfolio,editCur
 import {quoteTokens, getQuote, refreshHistory, backfillHistory, historyDepth, mergePriceFile, canonicalId, compareEnabled, setCompareEnabled} from './quotes.js'
 import {cliBalances, cliCosts, editedEvmBalances, mergeTransactions, transactionPayment} from './chain.js'
 import {solKey,watchedMints} from './spl.js'
-import {endpoints, cosmosSockets, watchEndpoint, solanaBackups, applyReview, solSignature, solscanSignatures} from './rpc.js'
+import {endpoints, isCosmos, watchEndpoint, solanaBackups, applyReview, solSignature, solscanSignatures} from './rpc.js'
 import {owners, permissionScope, validApprovals, syncPlan, queueTradeDetails} from './sync.js'
 import {localDay,scanDue} from './sync-time.js'
 import {withNodes,refreshDirectory} from './solana-directory.js'
@@ -2647,7 +2647,7 @@ function dismissLaunch(){
 const watchChains=Object.keys(names)
 const balanceFeeds=Object.fromEntries(watchChains.map(chain=>[chain,balanceWatch({
   chain,listen:value=>call(chain+'Listen',value),refresh:flushBalances,
-  blockedUntil:()=>cosmosSockets[chain]?0:state.cooldowns?.[new URL(endpoints(cfg)[chain]).origin]?.until||0,
+  blockedUntil:()=>isCosmos(chain)?0:state.cooldowns?.[new URL(endpoints(cfg)[chain]).origin]?.until||0,
   paint(){
     for(const row of document.querySelectorAll('.'+chain+'Watch')){
       row.setAttribute('aria-checked',String(state[chain+'Watch']===true))
@@ -2665,11 +2665,11 @@ function configureWatches(){
     const subscribe=!evmChain(chain)||grant?.discoverTokens||Object.keys(cfg[chain]?.tokens||{}).length>0
     const lastScan=grant?.discoverTokens?state.nativeDetails?.[chain]?.lastFullScan?.at:undefined
     const details=state.nativeDetails?.[chain]
-    const options=cosmosSockets[chain]&&grant?.watchEndpoint?{
+    const options=isCosmos(chain)&&grant?.watchEndpoint?{
       endpoint:grant.watchEndpoint,unlockAt:details?.unlockAt,
       orders:chain==='osmosis'&&grant.orders&&details?.orders?.rows?.some(row=>row.locked>0)
     }:undefined
-    const scope=cosmosSockets[chain]&&!options?'':grant?.scope||''
+    const scope=isCosmos(chain)&&!options?'':grant?.scope||''
     balanceFeeds[chain].configure(scope,balancesVisible&&!document.hidden,subscribe,lastScan,options)
   }
 }
@@ -2683,24 +2683,24 @@ function cosmosSchedule(chain,live=false){
 function watchHint(chain){
   const feed=balanceFeeds[chain],evm=evmChain(chain)
   const eth=walletText('每 5 分鐘查 ETH','每 5 分钟查 ETH','Check ETH every 5 min')
-  const assets=cosmosSockets[chain]?symbols[chain]:evm?'ERC-20':cfg.include_spl?'SOL + SPL':'SOL'
+  const assets=isCosmos(chain)?symbols[chain]:evm?'ERC-20':cfg.include_spl?'SOL + SPL':'SOL'
   switch(feed.phase){
     case 'connecting':return walletText('正在連線至 WebSocket…','正在连接至 WebSocket…','Connecting to WebSocket…')
-    case 'live':return assets+' · '+walletText('WebSocket 監聽中','WebSocket 监听中','Listening via WebSocket')+(evm?'\n'+eth:cosmosSockets[chain]?'\n'+cosmosSchedule(chain,true):'')
+    case 'live':return assets+' · '+walletText('WebSocket 監聽中','WebSocket 监听中','Listening via WebSocket')+(evm?'\n'+eth:isCosmos(chain)?'\n'+cosmosSchedule(chain,true):'')
     case 'native':return eth+' · '+walletText('未授權 ERC-20 合約','未授权 ERC-20 合约','No ERC-20 contracts approved')
     case 'paused':return walletText('已暫停，回到前景時補查','已暂停，回到前台时补查','Paused until foreground')
     case 'retry':return socketReason(feed.issue)+' · '+walletText('將自動重連','将自动重连','Will reconnect')
     case 'fallback':return socketReason(feed.issue)+' · '+(evm?
       walletText('即時監聽暫停','实时监听暂停','Live updates paused')+' · '+eth:
       walletText('已退回 HTTPS','已退回 HTTPS','Fell back to HTTPS'))
-    default:return cosmosSockets[chain]?'WebSocket · '+cosmosSchedule(chain):evm?walletText('WebSocket 監聽 ERC-20 轉帳','WebSocket 监听 ERC-20 转账','Watch ERC-20 transfers via WebSocket')+'\n'+eth:
+    default:return isCosmos(chain)?'WebSocket · '+cosmosSchedule(chain):evm?walletText('WebSocket 監聽 ERC-20 轉帳','WebSocket 监听 ERC-20 转账','Watch ERC-20 transfers via WebSocket')+'\n'+eth:
       assets+' · '+walletText('WebSocket 監聽，變動、重連或返回時補查餘額',
         'WebSocket 监听，变动、重连或返回时补查余额','Listen over WebSocket. Refresh on changes, reconnect and return.')
   }
 }
 async function toggleBalanceWatch(chain){
   const key=chain+'Watch',enable=state[key]!==true
-  if(enable&&(cosmosSockets[chain]||!validApprovals(cfg,state.approvals)[chain]))return approve(chain,undefined,undefined,{enableWatch:true})
+  if(enable&&(isCosmos(chain)||!validApprovals(cfg,state.approvals)[chain]))return approve(chain,undefined,undefined,{enableWatch:true})
   await save({[key]:enable},false)
   const job=activeSync?.jobs[0]
   if(!enable&&job?.chain===chain&&job.watchOnly)await call('syncPause',activeSync.id)
@@ -2804,8 +2804,8 @@ async function approve(only,retry,inspection,{includeOrders=false,trade,recent=f
     if(only!=='solana'||!cfg.include_spl)throw Error(uiText('請確認 Solana 地址並啟用 SPL 查詢'))
     Object.assign(jobs[0],{remembered:false,tx:true,recent:true})
   }
-  const socket=enableWatch&&cosmosSockets[only]&&watchEndpoint(cfg,only)
-  if(socket==='')throw Error(walletText('請在錢包設定有效的 wss:// 監聽節點。','请在钱包设置有效的 wss:// 监听节点。','Enter a valid wss:// monitoring endpoint in Wallet.'))
+  const socket=enableWatch&&isCosmos(only)&&watchEndpoint(cfg,only)
+  if(socket==='')throw Error(walletText('請在錢包設定有效的 WSS 監聽節點。','请在钱包设置有效的 WSS 监听节点。','Enter a valid WSS monitoring endpoint in Wallet.'))
   if(socket||configureEvm&&evmChain(only))jobs[0].remembered=false
   if(forceFullScan&&evmChain(only)){
     const job=jobs[0]
