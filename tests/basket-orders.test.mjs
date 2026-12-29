@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {SOL,OSMO,mints,ticket} from '../app/src/main/assets/trade-core.js'
 import {triggerTerms} from '../app/src/main/assets/jupiter.js'
-import {buildBatch,nextLeg,nextOrder,capPurchases,skipUnavailable,reviewGroups} from '../app/src/main/assets/basket-orders.js'
+import {buildBatch,nextLeg,nextOrder,capPurchases,skipUnavailable,reviewGroups,restoreDeferred,fundDeferredBuys} from '../app/src/main/assets/basket-orders.js'
 import {positionKey} from '../app/src/main/assets/basket-assets.js'
 
 const [sol,usdc,usdt,jup,,stock,ondo]=mints
@@ -399,6 +399,40 @@ test('skipped sales never fund purchases or consume existing cash',async()=>{
       assert.equal((await nextOrder(api,batch,wallet)).amount,'6')
     }
   }
+})
+
+test('a recovered sale only restores unfunded buys after confirmation, within the original cash reserve',async()=>{
+  const {api,wallet,balances}=fixture()
+  const batch=await buildBatch(api,wallet,rebalance)
+  const [a,b,c,d]=batch.legs
+  skipUnavailable(batch,wallet,new Set([positionKey(a.asset),positionKey(b.asset),positionKey(c.asset)]))
+  assert.equal(nextLeg(batch),undefined)
+  assert.equal(c.amount+d.amount,0n)
+  const saved={mode:'rebalance',account:wallet.account}
+  restoreDeferred(batch,b,saved)
+  assert.equal(nextLeg(batch),b)
+  assert.throws(()=>restoreDeferred(batch,a,saved))
+  b.minimum=4000000n
+  for(const state of ['pending','failed','unverified']){
+    b.receipt={[state]:true}
+    fundDeferredBuys(batch,b)
+    assert.equal(d.amount,0n)
+  }
+  b.receipt={id:'confirmed'}
+  fundDeferredBuys(batch,b)
+  assert.equal(c.amount,0n)
+  assert.equal(nextLeg(batch),d)
+  assert.equal(d.amount,b.minimum)
+  await assert.rejects(nextOrder(api,batch,wallet),/USDC/)
+  balances.set(usdc.id,batch.initial+b.minimum)
+  assert.equal((await nextOrder(api,batch,wallet)).amount,'4')
+  d.receipt={id:'confirmed'}
+  restoreDeferred(batch,a,saved)
+  a.receipt={id:'confirmed'}
+  a.minimum=8000000n
+  fundDeferredBuys(batch,a)
+  assert.equal(nextLeg(batch),undefined)
+  assert.equal(d.amount,4000000n)
 })
 
 test('top-ups and DCA use only the chosen stock issuer and never duplicate its budget',async()=>{

@@ -38,6 +38,12 @@ export function skippedIntents(wallet,draft,items){
 }
 
 const key=({account,name,mode,bps,rows,amount})=>JSON.stringify([account,name,mode,bps,rows,amount])
+// Refreshing a previously unquoted order can append its first minimum after
+// the storage metadata. Compare the fields in a stable order across reloads.
+export function sameSkippedOrder(a,b){
+  return a.id===b.id&&a.created===b.created&&key(a)===key(b)&&a.minimum===b.minimum&&
+    JSON.stringify(a.targets)===JSON.stringify(b.targets)
+}
 const storageError=()=>Error(t('無法讀寫待重試清單，請重新開啟清單並檢查裝置空間。',
   'Could not access skipped orders. Reopen the list and check device storage.'))
 export class SkippedOrders {
@@ -63,21 +69,26 @@ export class SkippedOrders {
   async update(edit){
     const data=await this.read()
     data.revision++
-    edit(data.entries,data.revision)
+    const result=edit(data.entries,data.revision)
     check(data.entries.length<=40,t('待重試清單已滿，請先移除不用的項目。','Skipped orders full. Remove unused entries first.'))
     try{check(await this.call('skippedOrders',JSON.stringify(data))==='ok')}
     catch{throw storageError()}
+    return result
   }
   save(items){
     return this.update((entries,revision)=>{
-      items.forEach((item,i)=>{
+      return items.map((item,i)=>{
         const row=intent(item)
         const existing=entries.find(e=>key(e)===key(row))
         if(existing){
           check(!existing.locked,t('先前的交易狀態未明，請核對錢包。','Previous order unresolved. Check the wallet.'))
           if(row.targets)existing.targets=[...new Set([...existing.targets,...row.targets])]
           if(row.minimum)existing.minimum=row.minimum
-        }else entries.unshift({...row,id:revision+'-'+i,created:Date.now(),locked:false})
+          return existing
+        }
+        const saved={...row,id:revision+'-'+i,created:Date.now(),locked:false}
+        entries.unshift(saved)
+        return saved
       })
     })
   }
@@ -87,8 +98,7 @@ export class SkippedOrders {
     return this.update(entries=>{
       const index=entries.findIndex(e=>e.id===entry.id&&e.account===entry.account)
       const row=entries[index]
-      check(row&&key(row)===key(entry)&&row.minimum===entry.minimum&&
-        JSON.stringify(row.targets)===JSON.stringify(entry.targets),
+      check(row&&sameSkippedOrder(row,entry),
         t('清單已變更，請重新核對。','List changed. Review again.'))
       if(action==='remove'){
         check(row.locked===entry.locked)

@@ -225,3 +225,151 @@ test('only an unsigned, unavailable market leg may retry, within its remaining b
   assert.equal(native.length,1)
   assert(Math.abs(native[0][1].duration-60000)<1000)
 })
+
+async function deferred(count=1,bridge){
+  const env=fixture(),{retry,desk}=env,{wallet}=desk
+  if(bridge)retry.bridge=bridge
+  const legs=[mints[3],mints[5]].slice(0,count).map(asset=>({
+    asset,side:'buy',amount:50000000n,skipped:true,userSkipped:true
+  }))
+  const entries=legs.map((leg,i)=>({id:String(i),account:wallet.account,mode:'invest',locked:false,bps:50}))
+  desk.baskets={routes:null,queue:{list:async()=>entries}}
+  desk.screen='batch'
+  desk.active=()=>true
+  desk.foreground={visible:true}
+  const batch=desk.batch={wallet,account:wallet.account,created:retry.now(),mode:'invest',form:{mode:'market',bps:'50'},
+    legs,skipReview:true,total:0n,perRound:0n,unspent:50000000n*BigInt(count)}
+  desk.api=async(service,path,body)=>{
+    assert.equal(service,'solana')
+    assert.equal(body.method,'getTokenAccountsByOwner')
+    const info={state:'initialized',owner:wallet.account,mint:mints[1].id,tokenAmount:{amount:'150000000',decimals:6}}
+    return {id:1,result:{value:[{account:{data:{parsed:{info}}}}]}}
+  }
+  desk.prepareOrder=async(form,guard,offer,{read})=>{
+    assert.equal(form.amount,'50')
+    assert.notEqual(form.quote,mints[1])
+    assert.equal(guard,undefined)
+    assert.equal(offer,undefined)
+    await assert.rejects(read('jup','/swap/v2/execute',{}))
+    await assert.rejects(read('solana','/',{method:'sendTransaction'}))
+    return [{tradeAccount:wallet.account,till:retry.now()+20000,send:()=>assert.fail('no wallet')},wallet]
+  }
+  for(const [i,leg] of legs.entries())await retry.defer(batch,[leg],entries[i])
+  const id=retry.watch?.id
+  return {...env,legs,entries,batch,tick:()=>retry.event(id,'tick')}
+}
+
+test('a rejected Android start keeps saved swaps skipped and clearly reports that retries are inactive',async()=>{
+  const {retry,batch,legs,desk}=await deferred(1,async()=>{throw Error('service unavailable')})
+  assert.equal(retry.watch,null)
+  assert.match(batch.retryNote,/待重試/)
+  assert.equal(legs[0].skipped,true)
+  assert.equal(desk.messages.length,0)
+})
+
+test('independent recoveries share a timer, respect backoff and never replace a foreground review',async()=>{
+  const {desk,retry,advance,tick,native,legs}=await deferred(2)
+  assert.equal(native.length,1)
+  const current=desk.plan={leg:{}}
+  desk.screen='review'
+  const prepare=desk.prepareOrder
+  let calls=0
+  desk.prepareOrder=async(...args)=>{
+    if(++calls===1)throw Object.assign(Error('busy'),{status:429,retryAfterMs:60000})
+    return prepare(...args)
+  }
+  await tick()
+  advance(30000)
+  await tick()
+  assert.equal(calls,2)
+  assert.equal(desk.plan,current)
+  assert.equal(desk.screen,'review')
+  assert.equal(retry.results[0].symbol,legs[1].asset.symbol)
+  await tick()
+  assert.equal(calls,2)
+  advance(30000)
+  await tick()
+  assert.equal(calls,3)
+  assert.equal(desk.messages.length,2)
+  assert.deepEqual(native.slice(1),Array(2).fill(['tradeRetrySuccess',{id:retry.watch.id,stage:'review'}]))
+  await assert.rejects(retry.take(0))
+  assert(legs.every(l=>l.skipped))
+})
+
+test('only a live, matching, unlocked order may be restored and the original budget is preserved',async()=>{
+  const {retry,tick,batch,legs,entries,desk}=await deferred(2)
+  await tick()
+  const original=entries[1]
+  entries[1]={...original,locked:true}
+  await assert.rejects(retry.take(1))
+  entries[1]={...original,amount:'99'}
+  await assert.rejects(retry.take(1))
+  entries[1]=original
+  desk.foreground.visible=false
+  await assert.rejects(retry.take(1))
+  desk.foreground.visible=true
+  assert.equal((await retry.take(1)).leg,legs[1])
+  assert.equal(batch.skipReview,false)
+  assert.equal(batch.unspent,50000000n)
+  assert.equal(batch.total,50000000n)
+  assert.equal(legs[1].retryEntry,original)
+  assert.equal(legs[0].skipped,true)
+  await assert.rejects(retry.take(0))
+  legs[1].receipt={id:'confirmed'}
+  await retry.take(0)
+  assert.equal(batch.unspent,0n)
+  assert.equal(batch.total,100000000n)
+  assert.equal(retry.watch,null)
+})
+
+test('late deferred results are discarded on cancellation, expiry, account, order or session change',async()=>{
+  for(const end of ['cancel','expired','wallet','amount','session','stopped']){
+    const {retry,tick,desk,batch,legs,advance}=await deferred()
+    let release,calls=0
+    const prepare=desk.prepareOrder
+    desk.prepareOrder=async(...args)=>{
+      calls++
+      const review=await prepare(...args)
+      await new Promise(done=>{release=done})
+      return review
+    }
+    const active=tick()
+    await new Promise(done=>setImmediate(done))
+    await tick()
+    assert.equal(calls,1)
+    if(end==='cancel')retry.stopDeferred()
+    if(end==='expired')advance(900000)
+    if(end==='wallet')desk.wallet.account='different'
+    if(end==='amount')legs[0].amount++
+    if(end==='session')desk.batch={...batch}
+    if(end==='stopped')batch.stopped=true
+    release()
+    await active
+    await tick()
+    assert.equal(retry.watch,null,end)
+    assert.equal(desk.messages.length,0)
+    assert.equal(legs[0].skipped,true)
+    assert.equal(calls,1)
+  }
+})
+
+test('no readiness alert for failed simulations, expired quotes, RFQ warnings or mismatched accounts',async()=>{
+  const {retry,tick,desk}=await deferred()
+  const prepare=desk.prepareOrder
+  for(const invalid of [null,{till:0},{rfqReceiver:true},{tradeAccount:'other'}]){
+    desk.prepareOrder=async(...args)=>{
+      if(!invalid)throw Object.assign(Error('failed'),{simulationFailed:true})
+      const review=await prepare(...args)
+      Object.assign(review[0],invalid)
+      return review
+    }
+    await tick()
+    assert.equal(desk.messages.length,0)
+    assert.equal(retry.watch.items[0].review,undefined)
+  }
+  retry.bridge=async()=>{throw Error('notifications disabled')}
+  desk.prepareOrder=prepare
+  await tick()
+  assert.equal(desk.messages.length,1)
+  assert.equal(desk.plan,undefined)
+})

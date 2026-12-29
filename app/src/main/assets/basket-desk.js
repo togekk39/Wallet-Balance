@@ -77,10 +77,38 @@ export class BasketDesk {
   async saveSkipped(wallet,draft,items){
     const s=this.desk
     wallet.valid()
-    await this.queue.save(skippedIntents(wallet,draft,items))
+    const saved=await this.queue.save(skippedIntents(wallet,draft,items))
     wallet.valid()
     check(wallet===s.wallet)
     s.notice=t('已存到「待重試」，下次可重新核對。','Saved to Skipped orders for later review.')
+    return saved
+  }
+  async defer(batch,leg,error,guard,job){
+    const s=this.desk,wallet=s.wallet
+    guard()
+    const items=skippable(batch,wallet,leg.asset.id)
+    // The selection is final once the encrypted write starts.
+    this.step=null
+    s.paint()
+    // Keep the original allocation in encrypted storage even if Android
+    // cannot run the clock. Never discard a leg on a failed write.
+    const [entry]=await this.saveSkipped(wallet,batch.source,items)
+    if(job)guard()
+    check(s.batch===batch&&s.screen==='batch'&&!s.plan&&nextLeg(batch)===leg)
+    if(batch.retryEntry)batch.retryEntry=entry
+    skipUnavailable(batch,wallet,leg.asset.id)
+    s.notice=''
+    await s.retry.defer(batch,items,entry,error.retryAfterMs)
+  }
+  async openDeferred(index){
+    const s=this.desk,{batch,wallet}=s
+    check(s.screen==='batch'&&!s.plan&&s.active()&&s.foreground.visible&&!nextLeg(batch))
+    const {leg,review}=await s.retry.take(index)
+    check(batch===s.batch&&wallet===s.wallet)
+    if(review&&review[0].till>Date.now()){
+      s.review(...review)
+      s.attachLeg(batch,leg)
+    }else await s.prepareLeg({refresh:true})
   }
   // A skip request is only valid during unsigned checks. Let the current
   // read finish, then discard its result before changing the selection.
@@ -164,6 +192,10 @@ export class BasketDesk {
     if(!s.sol||s.section!=='basket')return
     const working=t('正在核對資料…','Verifying details…')
     switch(k){
+      case 'basketOpenDeferred':
+        return s.run(working,()=>this.openDeferred(Number(v)))
+      case 'basketStopDeferred':
+        return s.retry.stopDeferred('cancel')
       case 'basketMode':
         if(!Object.hasOwn(strategies(),v)||f.mode===v)return
         f.mode=v
@@ -342,6 +374,7 @@ export class BasketDesk {
           const {batch,wallet}=s
           const items=skippable(batch,wallet,selection)
           await this.saveSkipped(wallet,batch.source,items)
+          if(batch.mode==='rebalance')await s.retry.refreshEntry(batch)
           if(batch.retryEntry){
             const latest=await this.queue.list(wallet.account)
             const entry=latest.find(row=>row.id===batch.retryEntry.id)

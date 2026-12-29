@@ -220,6 +220,34 @@ export function reviewSwitch(s){
     'actionrow launchSetting reviewSwitch','','role="switch" aria-checked="'+enabled+'"')
 }
 
+export function deferredPanel(s){
+  const watch=s.retry?.watch
+  if(!watch)return s.batch?.retryNote?note(s.batch.retryNote):''
+  const {batch,items,end}=watch
+  const open=s.screen==='batch'&&!nextLeg(batch)&&!s.retry.job&&!batch.stopped
+  const ready=items.filter(item=>item.review)
+  const waiting=items.filter(item=>!item.review)
+  const names=group=>e(group.map(i=>i.leg.asset.symbol).join('、'))
+  const heading=t('已自動略過 ','Auto-skipped ')+items.length+t(' 筆',' swaps')
+  if(s.screen!=='batch')return '<p class="deferredSummary">'+heading+
+    (waiting.length?t(' · 背景重試中 ',' · Retrying ')+names(waiting):'')+
+    (ready.length?t(' · 已通過模擬 ',' · Simulation passed ')+names(ready):'')+'</p>'
+  const until=new Date(end).toLocaleTimeString()
+  const buttons=ready.map(({leg,slot})=>{
+    const order=direction(leg.side)+' '+e(leg.asset.symbol)
+    return open?main('basketOpenDeferred:'+slot,t('查看簽署明細 · ','Review and sign · ')+order,leg.side):
+      '<p class="pos">'+order+' · '+t('已通過模擬','Simulation passed')+'</p>'
+  }).join('')
+  return '<section class="deferredPanel" aria-live="polite">'+
+    '<div class="deskInline"><b>'+heading+'</b>'+
+    button('basketStopDeferred',t('停止重試','Stop retrying'),'textbtn')+'</div>'+
+    (waiting.length?'<b>'+names(waiting)+'</b>'+note(t('約每 30 秒重試一次，直到 '+until+'。通過模擬後會通知你簽署。',
+      'Checking about every 30 seconds until '+until+'. You’ll be notified when simulation passes.')):'')+
+    (ready.length?note(open?t('已通過模擬，尚未送單。報價過期會重新取單。','Simulation passed. Nothing sent. Expired quotes will be refreshed.'):
+      t('請先處理目前的交易，再查看下列明細。','Finish the current swaps before reviewing these.')):'')+
+    buttons+note(t('可切到其他分頁。停止重試後仍保留在「待重試」。','You can switch tabs. Stopping keeps these orders saved.'))+'</section>'
+}
+
 function batchReview(s){
   const b=s.batch,{form,legs,mode}=b,dca=mode==='dca',rebal=mode==='rebalance'
   const next=nextLeg(b),done=legs.filter(l=>l.receipt&&!l.receipt.pending&&!l.receipt.failed&&!l.receipt.unverified).length
@@ -245,7 +273,9 @@ function batchReview(s){
     const {asset,side,amount,receipt:r}=l,sell=side==='sell'
     const detail=sell?units(amount,asset.d)+' '+asset.symbol:usdc(amount)
     const weight=b.rows.find(row=>positionAssets(row).some(a=>a.id===asset.id)).weight+'%'
-    const hint=dca?usdc(l.perRound)+' × '+form.count:l.noQuote?t('暫無報價','No quote'):
+    const pending=s.retry?.watch?.items.find(item=>item.leg===l)
+    const hint=dca?usdc(l.perRound)+' × '+form.count:pending?.review?t('待簽署','Awaiting signature'):
+      pending?t('背景重試中','Retrying'):l.noQuote?t('暫無報價','No quote'):
       l.estimate?(l.scaledEstimate?t('鏈上 ≈ ','On-chain ≈ '):'≈ ')+l.estimate:
       b.skipQuotes&&!r&&!l.skipped?t('尚未取價','Not quoted yet'):weight
     const scaled=l.scaledEstimate?'<small>'+e(t('顯示 ≈ ','Display ≈ ')+l.scaledEstimate)+'</small>':''
@@ -257,7 +287,7 @@ function batchReview(s){
   }).join('')
   let action='',skip=''
   if(!legs.length)action=note(b.total?t('沒有可執行的差額。','No actionable difference.'):t('這些資產沒有可用持倉。','No available holdings in these assets.'))
-  else if(!next)action=`<div class="deskNotice" role="status">${skipped?t('本批結束，已確認 '+done+' 筆，略過 '+skipped+' 筆。','Batch ended. Confirmed '+done+', skipped '+skipped+'.'):dca?t('已完成排程設定，請至委託查詢各期成交。','Schedules submitted. Check Orders for fills.'):t('批次交易已完成。','Batch complete.')}</div>`
+  else if(!next)action=`<div class="deskNotice" role="status">${skipped?t('已確認 '+done+' 筆，略過 '+skipped+' 筆。','Confirmed '+done+', skipped '+skipped+'.'):dca?t('已完成排程設定，請至委託查詢各期成交。','Schedules submitted. Check Orders for fills.'):t('批次交易已完成。','Batch complete.')}</div>`
   else if(b.stopped||next.receipt?.failed)action=note(t('已停止，請核對委託與鏈上紀錄，切勿重複送單。','Stopped. Verify orders and chain activity before trying again.'))
   else if(next.receipt?.pending)action=note(t('等待確認期間暫停後續交易。','Remaining orders are paused until confirmation.'))+
     button('receipt:'+s.receipts.indexOf(next.receipt),t('查詢鏈上狀態','Check on-chain status'),'soft')
@@ -280,7 +310,7 @@ function batchReview(s){
     }else if(!dca)action+=pick
   }
   const syncHint=legs.reduce((hint,leg)=>leg.receipt?.syncHint||hint,'')
-  return skip+`<div class="deskReview">${e(b.name)} · ${strategies()[mode]}</div>`+
+  return skip+deferredPanel(s)+`<div class="deskReview">${e(b.name)} · ${strategies()[mode]}</div>`+
     facts(summary)+(b.omitted?.length?note(t('本次已略過 ','Skipped this time ')+b.omitted.map(positionLabel).join(' / ')):'')+
     positions+(legs.length?section(t('交易明細','Orders'),skipped===legs.length?'':`<small>${t('已確認 ','Confirmed ')}${done} / ${legs.length-skipped}</small>`)+orders:'')+
     (rebal&&legs.length?note(t('買入金額以已確認賣單的最低收款為上限，保留原有 USDC。成交後比重可能略有偏差。','Purchases are capped at confirmed sales’ minimum proceeds. Existing USDC is reserved. Final weights may vary.')):'')+
@@ -293,7 +323,8 @@ function batchReview(s){
       t('試算只是估價。仍須向 Jupiter 取單並模擬，新報價可能少很多。請在錢包確認收款量、費用和權限。',
         'Estimates can change substantially. Each swap needs a Jupiter order and simulation. Check proceeds, fees and permissions in your wallet.'):
       t('請預留 SOL 支付費用。逐筆核對並簽署，成交可能與試算不同。中途停止不會撤銷已送出的交易。','Reserve SOL for fees. Review and sign each order. Fills may differ from estimates. Stopping leaves submitted orders in place.')):'')+
-    (syncHint?note(syncHint):'')+action+button('return',next&&done?t('停止並返回組合','Stop and return'):t('返回組合','Back to portfolio'),'soft')
+    (syncHint?note(syncHint):'')+action+button('return',s.retry?.watch?t('停止重試並返回組合','Stop retrying and return'):
+      next&&done?t('停止並返回組合','Stop and return'):t('返回組合','Back to portfolio'),'soft')
 }
 
 export function basketPanel(s){

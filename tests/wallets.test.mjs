@@ -214,32 +214,33 @@ test('401, 403, 429 and abandoned queued work never trigger transparent retries'
   await assert.rejects(waiting)
 })
 const x=ticket({chain:SOL,base:mints[6],quote:mints[1],side:'buy',amount:'100',mode:'market',bps:'50'})
-test('only a foreground direct GET retries a known no-quote 400 once, with the exact same wallet and terms',async()=>{
-  for(const scenario of ['direct','review','cancel','paused','rate','other','invalid','throttled','network']){
-    let time=0,retries=0,active=true
+test('only recoverable initial wallet GET failures are deferred, without a second foreground request',async()=>{
+  for(const scenario of ['direct','review','auth','rate','other','invalid','throttled','network','server','empty','missing']){
+    let time=0
     const calls=[]
     const api=jupiterLimits(apiBridge(async(op,value)=>{
       const {path,body}=JSON.parse(value)
       calls.push([time,path])
       assert.equal(body,undefined)
       if(scenario==='invalid')return JSON.stringify({swapMode:'ExactIn',inAmount:'0'})
+      if(scenario==='empty'||scenario==='missing')return JSON.stringify({swapMode:'ExactIn',taker:owner,
+        inputMint:x.input.id,outputMint:x.output.id,inAmount:String(x.amount),outAmount:'1000',
+        otherAmountThreshold:'995',slippageBps:50,transaction:scenario==='empty'?'':undefined})
       throw Object.assign(Error(scenario==='other'?'private':'quote-unavailable'),{
-        status:scenario==='throttled'?429:scenario==='network'?0:400,retryAfterMs:scenario==='rate'?4000:0})
+        status:scenario==='throttled'?429:scenario==='network'?0:scenario==='auth'?403:scenario==='server'?503:400,
+        retryAfterMs:scenario==='rate'?4000:0})
     }),()=>time,async ms=>{
       time+=ms
-      if(scenario==='cancel')api.invalidate()
-      if(scenario==='paused')active=false
     })
     const j=new Jupiter(api,{chain:SOL,account:owner,valid:noop,signTransaction:deny})
-    const direct={guard(){if(!active)throw Error('paused')},retryMissing(){retries++}}
-    await assert.rejects(j.prepare(x,scenario==='review'?{}:{direct}))
-    assert.equal(retries,['direct','cancel','paused'].includes(scenario)?1:0,scenario)
-    assert.equal(calls.length,scenario==='direct'?2:1,scenario)
+    const direct={guard:noop}
+    await assert.rejects(j.prepare(x,scenario==='review'?{}:{direct}),e=>
+      !!e.orderUnavailable===!['other','invalid','auth'].includes(scenario))
+    assert.equal(calls.length,1,scenario)
     const q=new URLSearchParams(calls[0][1].split('?')[1])
     assert.equal(q.get('taker'),owner)
     assert.equal(q.get('amount'),String(x.amount))
     assert.equal(q.get('slippageBps'),String(x.bps))
-    if(scenario==='direct')assert.deepEqual(calls[1],[2010,calls[0][1]])
   }
 })
 const balance=(mint,amount)=>({mint,owner,uiTokenAmount:{amount}})

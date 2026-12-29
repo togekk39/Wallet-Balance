@@ -185,6 +185,7 @@ export function capPurchases(batch){
     const amounts=distribute(minimum,buys.map(l=>l.amount))
     buys.forEach((leg,i)=>{
       if(leg.amount!==amounts[i]){
+        if(!amounts[i]&&!leg.userSkipped)leg.unfunded=leg.amount
         delete leg.estimate
         delete leg.scaledEstimate
         if(leg.previewMinimum)leg.previewMinimum=ceil(leg.previewMinimum*amounts[i],leg.amount)
@@ -194,6 +195,42 @@ export function capPurchases(batch){
     })
   }
   batch.capped=true
+}
+
+// Restore only the exact deferred swap selected by the user. A previously
+// skipped sale must settle before any otherwise unfunded buys become eligible.
+export function restoreDeferred(batch,leg,entry){
+  check(!nextLeg(batch)&&batch.legs.includes(leg)&&leg.skipped&&!leg.receipt&&
+    !batch.stopped&&batch.mode===entry.mode&&batch.account===entry.account&&!entry.locked)
+  leg.skipped=leg.userSkipped=false
+  delete leg.noQuote
+  delete leg.unavailable
+  if(batch.mode==='invest'){
+    batch.unspent-=leg.amount
+    batch.total+=leg.amount
+    batch.perRound=batch.total
+    leg.retryEntry=entry
+  }else{
+    batch.retryEntry=entry
+    if(leg.side==='sell')leg.deferredSale=true
+  }
+  batch.skipReview=false
+  batch.autoReview=true
+}
+
+export function fundDeferredBuys(batch,leg){
+  if(batch.mode!=='rebalance'||leg.side!=='sell'||!leg.deferredSale||!leg.receipt||
+    leg.receipt.pending||leg.receipt.failed||leg.receipt.unverified)return
+  delete leg.deferredSale
+  const buys=batch.legs.filter(l=>l.unfunded&&l.skipped&&!l.userSkipped&&!l.receipt)
+  if(!buys.length)return
+  const amounts=distribute(leg.minimum,buys.map(l=>l.unfunded))
+  buys.forEach((l,i)=>{
+    if(!amounts[i])return
+    l.amount=amounts[i]<l.unfunded?amounts[i]:l.unfunded
+    delete l.unfunded
+    l.skipped=false
+  })
 }
 
 export async function nextOrder(api,batch,wallet){

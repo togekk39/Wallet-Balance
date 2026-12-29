@@ -2,7 +2,7 @@ import {eventLines,orderEvents,providerState} from './order-history.js'
 import {stockByMint} from './stock-identity.js'
 import {esc as e,icon,mark} from './icons.js'
 import {button,note,section,bar,field,select,facts,idCard,main,tokenMark} from './trade-controls.js'
-import {basketForm,basketPanel,basketTitles,reviewSwitch} from './basket-view.js'
+import {basketForm,basketPanel,basketTitles,reviewSwitch,deferredPanel} from './basket-view.js'
 import {strategyView,strategyTitles} from './strategy-view.js'
 import {hotWallets,salmonPackages,salmonEditions,walletRoute} from './wallet-session.js'
 import {SOL,OSMO,t,qr,short,units,coins,mints,osmoAssets} from './trade-core.js'
@@ -274,7 +274,7 @@ function panel(s){
     const skip=plan.leg&&s.batch?.mode!=='dca'?button('basketPickSkip',t('略過這檔或選擇多檔','Skip this or select several'),'soft'):''
     const label=direct?(s.batch.legs.indexOf(plan.leg)+1)+' / '+s.batch.legs.length+' · '+
       directions()[plan.side]+' '+plan.leg.asset.symbol:plan.label
-    const heading=`<div class="deskReview">${e(label)}</div><div id="deskExpiry"></div>`+
+    const heading=deferredPanel(s)+`<div class="deskReview">${e(label)}</div><div id="deskExpiry"></div>`+
       (plan.leg&&s.batch?.autoReview&&!plan.rfqReceiver?
         button('refreshRetry',t('重新取價並核對','Refresh and review'),'soft','','hidden'):'')+
       (plan.minimumChange?'<p class="minimumChange" role="status">'+e(plan.minimumChange)+'</p>':'')+reviewSwitch(s)

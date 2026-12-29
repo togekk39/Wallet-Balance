@@ -110,7 +110,7 @@ public final class TradeRetryService extends Service {
     }
     private String title() { return packs.traditionalChinese()?"組合交易重試":"Portfolio retry"; }
     private Notification notification() {
-        String text=packs.traditionalChinese()?"正在背景定期檢查，尚未送單。":"Checking in the background. No order submitted.";
+        String text=packs.traditionalChinese()?"正在背景檢查待重試項目，不會自動簽署。":"Checking pending swaps. No automatic signing.";
         Notification.Builder b=new Notification.Builder(this,CHANNEL)
             .setSmallIcon(R.drawable.ic_sync).setContentTitle(title()).setContentText(text)
             .setContentIntent(open(this))

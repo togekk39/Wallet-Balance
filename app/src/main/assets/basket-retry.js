@@ -1,9 +1,21 @@
 import {check,SOL,t} from './trade-core.js'
 import {quoteSwap} from './jupiter.js'
-import {nextLeg} from './basket-orders.js'
+import {nextLeg,nextOrder,restoreDeferred} from './basket-orders.js'
+import {sameSkippedOrder} from './skipped-orders.js'
 
 const lifetime=15*60000
 let serial=0
+
+function readOnly(s,guard){
+  return async(service,path,body)=>{
+    guard()
+    check(service==='jup'&&path.startsWith('/swap/v2/order?')&&body===undefined||
+      service==='solana'&&path==='/'&&['getBalance','getAccountInfo','getTokenAccountsByOwner','getFeeForMessage','simulateTransaction'].includes(body?.method))
+    const result=await s.api(service,path,body,undefined,false,guard)
+    guard()
+    return result
+  }
+}
 
 // Android drives the clock even when the trade tab is hidden. Preparation
 // ends at the unsigned review. No timer or notification invokes a wallet.
@@ -13,31 +25,144 @@ export class BasketRetry {
     this.bridge=bridge
     this.now=now
     this.job=null
+    this.watch=null
     this.results=[]
     this.unread=0
   }
-  success(stage,asset,job){
+  success(stage,asset,job,slot){
     const s=this.desk
     const label=asset?.symbol?asset.symbol+' · ':''
-    this.notice=s.notice=label+(stage==='quote'?
+    this.notice=label+(slot!=null?t('已重新取單並通過模擬，請回到交易頁簽署。','Swap ready. Return to Trade to review and sign.'):stage==='quote'?
       t('已取得報價，繼續核對中。','Quote available. Continuing checks.'):
       t('模擬已通過，請確認並簽署。尚未送單。','Simulation passed. Review and sign. No order submitted.'))
+    if(slot==null)s.notice=this.notice
     const symbol=asset?.symbol
-    this.results=this.results.filter(row=>row.stage!==stage||row.symbol!==symbol)
-    this.results.unshift({stage,symbol,at:this.now()})
+    this.results=this.results.filter(row=>row.stage!==stage||row.symbol!==symbol||row.slot!==slot)
+    this.results.unshift({stage,symbol,at:this.now(),slot})
     this.unread=s.active?.()?0:Math.min(this.unread+1,this.results.length)
-    s.notifyRetry?.(s.notice)
+    s.notifyRetry?.(this.notice)
     // No amounts, assets, account or transaction data cross this bridge.
-    this.bridge('tradeRetrySuccess',JSON.stringify({id:job?.id,stage})).catch(()=>{})
+    this.bridge('tradeRetrySuccess',JSON.stringify({id:job?.id||this.watch?.id,stage})).catch(()=>{})
   }
   dismiss(){
     if(!this.results.length)return
-    this.results=[]
-    this.unread=0
+    this.results=this.results.filter(result=>result.slot!=null&&this.watch?.items.some(i=>i.slot===result.slot))
+    this.unread=Math.min(this.unread,this.results.length)
     if(this.desk.notice===this.notice)this.desk.notice=''
     this.desk.notifyRetry?.('',this.notice)
     this.notice=''
-    this.bridge('tradeRetryClear','{}').catch(()=>{})
+    if(!this.results.length)this.bridge('tradeRetryClear','{}').catch(()=>{})
+  }
+  // Skipped orders share one native timer with the optional manual check,
+  // but never occupy its blocking UI or replace the currently reviewed leg.
+  async defer(batch,legs,entry,retryAfterMs=0){
+    const now=this.now()
+    const existing=this.watch,job=this.job
+    const watch=this.watch=existing||{id:job?.id||now+'-'+(++serial),batch,wallet:batch.wallet,account:batch.account,
+      end:job?.end||batch.created+lifetime,items:[],busy:false}
+    check(watch.batch===batch)
+    for(const item of watch.items)if(item.entry.id===entry.id)item.entry=entry
+    for(const leg of legs){
+      if(!watch.items.some(i=>i.leg===leg))watch.items.push({leg,entry,slot:batch.legs.indexOf(leg),
+        mint:leg.asset.id,amount:leg.amount,side:leg.side,waitUntil:now+retryAfterMs})
+    }
+    if(existing)return
+    delete batch.retryNote
+    if(job)return
+    try{
+      check(watch.end>now&&await this.bridge('tradeRetryStart',JSON.stringify({id:watch.id,duration:watch.end-now}))==='ok')
+    }catch{
+      if(this.watch===watch)this.stopDeferred('startup',true)
+    }
+  }
+  async refreshEntry(batch){
+    const watch=this.watch
+    if(!watch||watch.batch!==batch)return
+    const entries=await this.desk.baskets.queue.list(watch.account)
+    for(const item of watch.items){
+      const entry=entries.find(e=>e.id===item.entry.id)
+      check(entry&&!entry.locked)
+      item.entry=entry
+    }
+  }
+  stopDeferred(reason='silent',native=false){
+    const watch=this.watch
+    if(!watch)return
+    this.watch=null
+    if(!native&&!this.job)this.bridge('tradeRetryStop',JSON.stringify({id:watch.id,ready:false})).catch(()=>{})
+    this.dismiss()
+    if(reason==='silent')return
+    watch.batch.retryNote=reason==='startup'?t('無法啟動背景重試，已保留在「待重試」。','Could not start. Orders saved for later.'):
+      reason==='timeout'?t('背景重試已到期，未完成項目已保留在「待重試」。','Background checks expired. Unfinished orders are saved.'):
+      t('已停止背景重試，未完成項目已保留在「待重試」。','Background checks stopped. Unfinished orders are saved.')
+    this.desk.paint()
+  }
+  guardDeferred(watch,item){
+    const s=this.desk,{batch,wallet,account}=watch
+    check(this.watch===watch&&this.now()<watch.end&&s.batch===batch&&!batch.stopped&&
+      s.section==='basket'&&s.wallet===wallet&&wallet.account===account&&batch.account===account&&
+      batch.wallet===wallet&&batch.form.mode==='market')
+    wallet.valid()
+    if(!item)return
+    const {leg,entry}=item
+    check(watch.items.includes(item)&&batch.legs[item.slot]===leg&&leg.skipped&&!leg.receipt&&
+      leg.asset.id===item.mint&&leg.amount===item.amount&&leg.side===item.side&&
+      !entry.locked&&entry.account===account&&entry.mode===batch.mode&&entry.bps===Number(batch.form.bps))
+  }
+  async take(slot){
+    const s=this.desk,watch=this.watch
+    const item=watch?.items.find(i=>i.slot===slot)
+    check(item?.review)
+    this.guardDeferred(watch,item)
+    const {batch,account}=watch
+    const current=(await s.baskets.queue.list(account)).find(row=>row.id===item.entry.id)
+    this.guardDeferred(watch,item)
+    check(s.active()&&s.foreground.visible&&s.screen==='batch'&&!s.plan&&
+      current&&!current.locked&&sameSkippedOrder(current,item.entry),
+      t('清單或帳戶已變更，請重新預覽。','Orders or account changed. Review again.'))
+    restoreDeferred(batch,item.leg,current)
+    watch.items.splice(watch.items.indexOf(item),1)
+    if(!watch.items.length)this.stopDeferred()
+    else this.dismiss()
+    return item
+  }
+  async checkDeferred(watch){
+    const s=this.desk,{batch,wallet}=watch
+    if(watch.busy||s.task||this.watch!==watch)return
+    try{this.guardDeferred(watch)}
+    catch{return this.stopDeferred('cancel')}
+    watch.busy=true
+    try{
+      for(const item of [...watch.items]){
+        if(this.watch!==watch||s.task)return
+        if(item.review||this.now()<item.waitUntil)continue
+        const guard=()=>this.guardDeferred(watch,item)
+        const read=readOnly(s,guard)
+        try{
+          guard()
+          // Use a private leg so checking one delayed order cannot mutate
+          // another leg's mint details, selection, display or signing plan.
+          const leg={...item.leg,asset:{...item.leg.asset},skipped:false}
+          const f=await nextOrder(read,{...batch,legs:[leg]},wallet)
+          guard()
+          f.quote={...f.quote}
+          const review=await s.prepareOrder(f,undefined,undefined,{read,guard})
+          guard()
+          check(review[1]===wallet&&review[0].tradeAccount===watch.account&&!review[0].rfqReceiver&&
+            review[0].till>this.now())
+          item.review=review
+          this.success('review',leg.asset,watch,item.slot)
+          s.paint()
+        }catch(e){
+          if(this.watch!==watch)return
+          if(!watch.items.includes(item))continue
+          try{guard()}catch{return this.stopDeferred(this.now()>=watch.end?'timeout':'cancel')}
+          if(e.status===401||e.status===403)return this.stopDeferred('cancel')
+          item.waitUntil=this.now()+(e.retryAfterMs||0)
+          if(e.status===429||e.retryAfterMs>0)return
+        }
+      }
+    }finally{watch.busy=false}
   }
   async start(){
     const s=this.desk,{wallet,batch}=s,routes=s.baskets.routes
@@ -48,11 +173,12 @@ export class BasketRetry {
     else check(s.screen==='batch'&&batch?.wallet===wallet&&!batch.stopped&&batch.mode!=='dca'&&leg?.unavailable&&!leg.receipt)
     const now=this.now(),duration=Math.min(lifetime,(batch?.created??now)+lifetime-now)
     check(duration>0,t('批次預覽已過期，請重新計算。','Batch preview expired. Recalculate.'))
-    const id=now+'-'+(++serial)
+    const id=this.watch?.id||now+'-'+(++serial)
     this.dismiss()
     const job=this.job={id,wallet,account:wallet.account,batch,leg,routes,end:now+duration,attempts:0,waitUntil:0,quoted:new Set()}
     s.error=s.notice=''
     s.paint()
+    if(this.watch)return
     try{
       check(await this.bridge('tradeRetryStart',JSON.stringify({id,duration}))==='ok')
     }catch{
@@ -63,7 +189,7 @@ export class BasketRetry {
     const job=this.job
     if(!job)return
     this.job=null
-    if(!native)this.bridge('tradeRetryStop',JSON.stringify({id:job.id,ready:reason==='ready'})).catch(()=>{})
+    if(!native&&!this.watch)this.bridge('tradeRetryStop',JSON.stringify({id:job.id,ready:reason==='ready'})).catch(()=>{})
     if(reason!=='ready'&&reason!=='complete'){
       this.dismiss()
       // Stopping after a partial recovery must not preselect a recovered
@@ -86,6 +212,13 @@ export class BasketRetry {
     s.paint(reason==='ready')
   }
   async event(id,event){
+    const watch=this.watch
+    if(watch&&watch.id===id){
+      if(event!=='tick'||this.now()>=watch.end){
+        this.stopDeferred(event==='tick'?'timeout':event,event!=='tick')
+      }else if(watch.busy||this.job?.busy)return
+      else await this.checkDeferred(watch)
+    }
     const job=this.job,s=this.desk
     if(!job||id!==job.id)return
     if(event!=='tick')return this.stop(event,true)
@@ -100,14 +233,7 @@ export class BasketRetry {
       if(routes)check(s.screen==='basketRoutes')
       else check(s.screen==='batch'&&nextLeg(batch)===leg&&!leg.receipt&&!batch.stopped)
     }
-    const read=async(service,path,body)=>{
-      guard()
-      check(service==='jup'&&path.startsWith('/swap/v2/order?')&&body===undefined||
-        service==='solana'&&path==='/'&&['getBalance','getAccountInfo','getTokenAccountsByOwner','getFeeForMessage','simulateTransaction'].includes(body?.method))
-      const result=await s.api(service,path,body,undefined,false,guard)
-      guard()
-      return result
-    }
+    const read=readOnly(s,guard)
     job.busy=true
     job.attempts++
     job.detail=''
@@ -144,8 +270,22 @@ export class BasketRetry {
         job.leg.unavailable=true
         s.paint()
       }
-      guard()
-      await s.prepareLeg(undefined,{read,guard})
+      // A public quote may come back before a wallet-bound order exists.
+      // Keep the same native clock and advance to the next unsigned review.
+      while(this.job===job){
+        guard()
+        try{await s.prepareLeg(undefined,{read,guard});break}
+        catch(e){
+          if(!e.orderUnavailable)throw e
+          await s.baskets.defer(job.batch,job.leg,e,guard,job)
+          if(this.job!==job)return
+          job.leg=nextLeg(job.batch)
+          if(!job.leg){
+            this.stop('silent')
+            return s.paint()
+          }
+        }
+      }
       if(this.job!==job)return
       check(s.screen==='review'&&s.plan?.leg===job.leg&&!s.plan.rfqReceiver)
       job.batch.autoReview=true

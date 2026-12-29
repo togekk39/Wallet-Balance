@@ -173,6 +173,12 @@ body:has(.deskShade){overflow:hidden}
 .desk .reviewSwitch{background:var(--panel);border-radius:13px;margin-top:12px;padding:13px;font-size:15px}
 .desk .reviewSwitch small{white-space:normal;line-height:1.5;color:var(--secondary)}
 .desk .reviewSwitch[aria-checked=true]{background:var(--wash);color:var(--blue)}
+.deferredPanel,.deferredSummary{background:var(--wash);padding:12px 14px;border-radius:14px;margin:10px 0 16px;overflow-wrap:anywhere}
+.deferredPanel .deskInline{justify-content:space-between;margin-bottom:6px}
+.deferredPanel .deskInline b,.deferredSummary{color:var(--blue);font-size:14px}
+.deferredPanel .note{margin:6px 0 0}
+.deferredPanel .textbtn{flex:none}
+.deferredPanel .pos{margin:8px 0;font-size:14px}
 
 .deskSections:has([data-desk="section:strategy"]){gap:5px;justify-content:space-between}
 .deskSections:has([data-desk="section:strategy"]) button{min-width:0;flex:0 1 auto;font-size:clamp(13px,3.65vw,16px)}

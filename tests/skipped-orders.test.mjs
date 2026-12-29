@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {SkippedOrders,skippedIntents} from '../app/src/main/assets/skipped-orders.js'
+import {SkippedOrders,skippedIntents,sameSkippedOrder} from '../app/src/main/assets/skipped-orders.js'
 import {mints} from '../app/src/main/assets/trade-core.js'
 import {capPurchases} from '../app/src/main/assets/basket-orders.js'
 import {positionKey} from '../app/src/main/assets/basket-assets.js'
@@ -46,6 +46,17 @@ test('old saved minima are read as comparisons only and the review switch is nev
   assert.equal(saved.minimum,'10000')
   assert.equal(saved.skipReview,undefined)
   assert.equal(row.skipReview,undefined)
+})
+test('a saved fast order gaining a minimum can be recovered after reloading without accepting stale amounts',async()=>{
+  const {store}=fixture()
+  const [first]=await store.save(skippedIntents(wallet,draft,[{...item,previewMinimum:undefined}]))
+  const [quoted]=await store.save(skippedIntents(wallet,draft,[item]))
+  const [reloaded]=await store.list(wallet.account)
+  assert.equal(quoted.id,first.id)
+  assert.equal(sameSkippedOrder(first,reloaded),false)
+  assert.equal(sameSkippedOrder(quoted,reloaded),true)
+  assert.equal(sameSkippedOrder(quoted,{...reloaded,amount:'20'}),false)
+  await store.change(quoted,'lock')
 })
 test('locked retries cannot be repeated and stale changes are rejected even if the new reference is lower',async()=>{
   const {store,call}=fixture()

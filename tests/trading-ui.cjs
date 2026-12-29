@@ -65,7 +65,7 @@ osmosis:
     let swap,extraApproval=false,simulationError,rfq,rfqSerial=0,reviewMinimum
     const missingRoutes=new Set()
     const notices=[]
-    let retry,pauseRead,holdSignatures=false,missingWalletOrders=0
+    let retry,pauseRead,holdSignatures=false,missingWalletOrders=0,failSkippedWrite=false
     const spl='TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
     globalThis.isSecureContext=true // Solana Kit browser build, for the Node fixture only
     const [source]=await getProgramDerivedAddress({programAddress:'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
@@ -223,6 +223,7 @@ osmosis:
     await p.exposeFunction('native',async(op,value)=>{
       if(op==='skippedOrders'){
         if(!value)return skippedStore
+        if(failSkippedWrite)return 'failed'
         assert(!/accessToken|refreshToken|transaction|signature|requestId|routePlan|example-jupiter/.test(value))
         assert.equal(JSON.parse(value).revision,(skippedStore?JSON.parse(skippedStore).revision:0)+1)
         skippedStore=value
@@ -745,8 +746,9 @@ osmosis:
     assert.match(await p.innerText('.desk'),/略過保留\s*50 USDC/)
     missingRoutes.add(jup.id)
     await click('basketNext')
-    await desk('basketSkipLeg:'+jup.id).waitFor()
-    await click('basketSkipLeg:'+jup.id)
+    await desk('basketStopDeferred').waitFor()
+    await click('basketStopDeferred')
+    assert.equal(retry.ready,false)
     await p.locator('.deskNotice').filter({hasText:'已確認 0 筆，略過 1 筆'}).waitFor()
     assert.match(await p.innerText('.desk'),/已確認 0 筆，略過 1 筆/)
     assert.equal(await desk('basketNext').count(),0)
@@ -759,16 +761,18 @@ osmosis:
     const saved=JSON.parse(skippedStore).entries
     assert.deepEqual(saved.map(row=>[row.rows[0].asset.symbol,row.amount]),[['JUP','50'],['WBTC','50']])
     // A completed preview can still fail during wallet-bound review.
-    // Select both unsent stocks at that point, without duplicating saved orders.
+    // The failed buy is saved. The other review opens without signing it.
     await click('basketPreview')
     await desk('basketNext').waitFor()
     missingRoutes.add(wbtc.id)
     await click('basketNext')
-    await desk('basketSkipLeg:'+wbtc.id).waitFor()
+    await desk('sign').waitFor()
+    assert.match(await p.innerText('.deskReview'),/2\/2.*JUP/)
+    assert.match(await p.innerText('.deferredSummary'),/WBTC/)
     await click('basketPickSkip')
-    assert.equal(await desk('basketSelectLeg:'+wbtc.id).getAttribute('aria-pressed'),'true')
-    await click('basketSelectLeg:'+jup.id)
-    assert.match(await desk('basketSaveSelection').innerText(),/略過 2 檔/)
+    assert.equal(await desk('basketSelectLeg:'+wbtc.id).count(),0)
+    assert.equal(await desk('basketSelectLeg:'+jup.id).getAttribute('aria-pressed'),'true')
+    assert.match(await desk('basketSaveSelection').innerText(),/略過 1 檔/)
     await click('basketSaveSelection')
     await p.locator('.deskNotice').filter({hasText:'略過 2 筆'}).waitFor()
     const refreshed=JSON.parse(skippedStore).entries
@@ -822,10 +826,11 @@ osmosis:
     }
     // Retry the first unavailable leg manually. After its one signature,
     // the second review must open on its own without a second signature.
-    missingRoutes.add(wbtc.id)
+    simulationError={err:{InstructionError:[0,{Custom:6001}]}}
     await click('basketNext')
+    await click('sign')
     await desk('basketSkipLeg:'+wbtc.id).waitFor()
-    missingRoutes.clear()
+    simulationError=null
     const priorAlerts=notices.length
     await approveSwap(usdc,wbtc,'50000000')
     await desk('sign').waitFor()
@@ -1210,72 +1215,143 @@ osmosis:
     assert.equal(await toggleReview(),'false')
     console.log('PASS: skip before and during quotes, retry or simulation, stop on rejection and open each next wallet only after confirmation')
 
-    // A successful public estimate is not an executable order. Only a missing
-    // wallet GET is retried. Never open the wallet without transaction bytes.
+    // The first wallet GET fails. Save it and go straight to the second wallet
+    // prompt. Only the user can bring back and sign the deferred swap.
     const quoteReads=from=>calls.slice(from).filter(r=>r.startsWith('/swap/v2/order?'))
-    const noOrder=calls.length,noSign=signatures.length,noFill=fills.length
+    const noOrder=calls.length,noSign=signatures.length,noFill=fills.length,beforeAlerts=notices.length
+    const pulse=()=>p.evaluate(id=>window.onTradeRetry(id,'tick'),retry.id)
     await click('basketToggleReview')
-    missingWalletOrders=2
+    missingWalletOrders=1
+    holdSignatures=true
+    const nextPrompt=waitEvent('signature')
     await click('basketDirect')
-    await p.locator('.deskError').filter({hasText:'HTTP 400'}).waitFor()
-    assert.match(await p.innerText('.deskError'),/50 USDC → WBTC.*已重試一次.*未簽署/)
-    assert.equal(await p.locator('#status').isVisible(),false)
-    assert.equal(await toggleReview(),'true')
-    assert.equal(await desk('basketNext').count(),0)
+    const walletPrompt=await nextPrompt
+    assert.equal(swap.outputMint,jup.id)
+    assert.deepEqual(quoteReads(noOrder).map(r=>new URL(r,origin).searchParams.get('outputMint')),[wbtc.id,jup.id])
     assert.equal(await desk('sign').count(),0)
-    assert.equal(await desk('basketSkipLeg:'+wbtc.id).count(),1)
-    assert.equal(await desk('basketRetryStart').count(),1)
-    assert.equal(quoteReads(noOrder).length,2)
-    assert.equal(quoteReads(noOrder)[0],quoteReads(noOrder)[1])
-    assert.equal(new URL(quoteReads(noOrder)[0],origin).searchParams.get('taker'),owner)
-    assert.equal(signatures.length,noSign)
     assert.equal(fills.length,noFill)
-    if(process.env.SCREENS)await p.screenshot({path:path.join(process.env.SCREENS,'basket-no-order.png')})
+    const [deferred]=JSON.parse(skippedStore).entries
+    assert.equal(deferred.rows[0].asset.id,wbtc.id)
+    assert.equal(deferred.amount,'50')
+    assert.equal(deferred.locked,false)
+    walletPrompt.approve()
+    await p.locator('.desk:not([inert]) .deferredPanel').waitFor()
+    holdSignatures=false
+    assert.deepEqual(fills.slice(noFill),[[usdc.id,jup.id,'50000000']])
+    assert.equal(signatures.length,noSign+1)
+    assert.match(await p.innerText('.deferredPanel'),/WBTC.*|背景重試/)
+    await shot('basket-deferred')
+    await p.locator('nav [data-action=home]').click()
+    missingWalletOrders=1
+    await pulse()
+    simulationError={err:{InstructionError:[0,{Custom:6001}]}}
+    await pulse()
+    assert.equal(notices.length,beforeAlerts)
+    simulationError=null
+    await pulse()
+    assert.deepEqual(notices.slice(beforeAlerts),['review'])
+    assert.match(await p.innerText('#status'),/WBTC.*模擬/)
+    assert.equal(await p.locator('nav.retryReady').count(),1)
+    const prepared=calls.length
+    await pulse()
+    assert.equal(calls.length,prepared)
+    await p.evaluate(()=>window.showTradeRetry())
+    await desk('basketOpenDeferred:0').waitFor()
+    await shot('basket-deferred-ready')
+    await click('basketOpenDeferred:0')
+    await desk('sign').waitFor()
+    assert.equal(await toggleReview(),'false')
+    assert.equal(signatures.length,noSign+1)
+    assert.equal(fills.length,noFill+1)
+    assert.equal(quoteReads(prepared).length,0)
+    assert.match(await p.innerText('.deskReview'),/WBTC/)
+    retryingSaved=true
+    await click('sign')
+    await p.locator('.deskNotice').filter({hasText:'批次交易已完成'}).waitFor()
+    retryingSaved=false
+    assert.equal(signatures.length,noSign+2)
+    assert.deepEqual(fills.slice(noFill),[[usdc.id,jup.id,'50000000'],[usdc.id,wbtc.id,'50000000']])
+    assert.deepEqual(JSON.parse(skippedStore).entries,[])
+    assert.equal(calls.slice(noOrder).filter(r=>r==='/swap/v2/execute').length,2)
     await click('return')
-    await shot('basket-fast-entry')
+    await type('basketAmount','100')
     const fastStart=calls.length
     await click('basketFast')
     await desk('basketDirect').waitFor()
     assert.equal(await toggleReview(),'true')
-    assert.match(await p.innerText('.desk'),/已略過交易試算/)
     assert.deepEqual(quoteReads(fastStart),[])
-    await shot('basket-fast')
-    missingWalletOrders=1
+    missingWalletOrders=2
     await click('basketDirect')
-    await p.locator('.deskWait').filter({hasText:'正在重取交易'}).waitFor()
-    await click('basketInterrupt')
-    await desk('basketSaveSelection').waitFor()
-    assert.equal(quoteReads(fastStart).length,1)
-    assert.equal(signatures.length,noSign)
-    await click('return')
-    missingWalletOrders=1
-    const again=calls.length,beforeAlerts=notices.length
-    holdSignatures=true
-    const recovered=waitEvent('signature')
-    await click('basketDirect')
-    const walletPrompt=await recovered
-    assert.equal(quoteReads(again).length,2)
-    assert.equal(quoteReads(again)[0],quoteReads(again)[1])
-    assert.equal(await desk('sign').count(),0)
-    assert.equal(fills.length,noFill)
-    assert.deepEqual(notices.slice(beforeAlerts),['quote'])
-    const nextPrompt=waitEvent('signature')
-    walletPrompt.approve()
-    const lastPrompt=await nextPrompt
-    assert.equal(fills.length,noFill+1)
-    assert.equal(quoteReads(again).length,3)
-    assert(quoteReads(fastStart).every(r=>new URL(r,origin).searchParams.get('taker')===owner))
-    lastPrompt.approve()
-    await p.locator('.deskNotice').filter({hasText:'批次交易已完成'}).waitFor()
+    await p.locator('.desk:not([inert]) .deferredPanel').waitFor()
+    assert.equal(JSON.parse(skippedStore).entries.length,2)
     assert.equal(signatures.length,noSign+2)
-    assert.doesNotMatch(await p.innerText('.desk'),/尚未送單|繼續核對中/)
-    assert.equal(fills.length,noFill+2)
-    assert.equal(calls.slice(fastStart).filter(r=>r==='/swap/v2/execute').length,2)
-    holdSignatures=false
+    missingRoutes.add(wbtc.id)
+    await pulse()
+    await desk('basketOpenDeferred:1').waitFor()
+    assert.equal(await desk('basketOpenDeferred:0').count(),0)
+    assert.deepEqual(notices.slice(beforeAlerts),['review','review'])
+    missingRoutes.clear()
+    await pulse()
+    assert.deepEqual(notices.slice(beforeAlerts),['review','review','review'])
+    await desk('basketOpenDeferred:0').waitFor()
+    await shot('basket-deferred-both')
+    assert.equal(signatures.length,noSign+2)
+    assert(quoteReads(fastStart).every(r=>new URL(r,origin).searchParams.get('taker')===owner))
+    const lastId=retry.id
+    // A late tap must replace the expired transaction without signing or
+    // emitting a second alert for the same recovery.
+    const expiredAt=calls.length
+    await p.evaluate(()=>{window.realNow=Date.now;Date.now=()=>window.realNow()+21000})
+    await click('basketOpenDeferred:1')
+    await desk('sign').waitFor()
+    assert.equal(quoteReads(expiredAt).length,1)
+    assert.match(await p.innerText('.deskReview'),/JUP/)
+    assert.equal(signatures.length,noSign+2)
+    assert.equal(notices.length,beforeAlerts+3)
+    await p.evaluate(()=>{Date.now=window.realNow;delete window.realNow})
+    await click('return')
+    await click('basketStopDeferred')
+    await p.evaluate(id=>window.onTradeRetry(id,'tick'),lastId)
+    assert.equal(await desk('basketOpenDeferred:0').count(),0)
+    assert.equal(JSON.parse(skippedStore).entries.length,2)
+    await click('return')
+    // The same clock can hand off a recovered public quote to the deferred
+    // queue when its first wallet GET fails. The next review stays in focus.
+    await type('basketAmount','104')
+    missingRoutes.add(wbtc.id)
+    await click('basketPreview')
+    await click('basketRetryStart')
+    await desk('basketRetryStop').waitFor()
+    const sharedId=retry.id
+    missingRoutes.clear()
+    missingWalletOrders=1
+    await pulse()
+    await desk('sign').waitFor()
+    assert.equal(retry.id,sharedId)
+    assert.match(await p.innerText('.deferredSummary'),/WBTC/)
+    assert.match(await p.innerText('.deskReview'),/JUP/)
+    await pulse()
+    assert.match(await p.innerText('.deferredSummary'),/已通過模擬/)
+    assert.match(await p.innerText('.deskReview'),/JUP/)
+    assert.equal(signatures.length,noSign+2)
+    await click('return')
+    await click('return')
+    // Never advance silently if the skipped order could not be saved.
+    const savedBeforeFailure=skippedStore
+    await type('basketAmount','106')
+    await click('basketFast')
+    missingWalletOrders=1
+    failSkippedWrite=true
+    await click('basketDirect')
+    await p.locator('.deskError').filter({hasText:'無法讀寫待重試清單'}).waitFor()
+    failSkippedWrite=false
+    assert.equal(skippedStore,savedBeforeFailure)
+    assert.equal(await desk('basketStopDeferred').count(),0)
+    assert.equal(signatures.length,noSign+2)
     await click('return')
     await click('basketMode:dca')
     assert.equal(await desk('basketFast').count(),0)
-    console.log('PASS: wallet order 400, pause during retry, no indicative quotes, recover once and sign each swap exactly once')
+    console.log('PASS: defer failed wallet GETs, progress remaining swaps, alert once per validated recovery and require a fresh tap')
 
     // A phone-signed CI build may be the only Salmon installation. Discover it
     // on refresh and verify its own certificate without opening a wallet.

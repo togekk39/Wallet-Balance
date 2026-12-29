@@ -437,16 +437,17 @@ function minimumChange(x,previous,minimum){
 
 // Never switch transactions during signing. A wallet-bound order may already
 // have switched away from the public JupiterZ quote before the first simulation.
-async function marketReview(api,x,owner,{previewMinimum,previewRouter},review,retryMissing){
+async function marketReview(api,x,owner,{previewMinimum,previewRouter},review){
   let first
   try{first=await quoteSwap(api,x,owner)}
   catch(e){
-    // Only the first, unsigned GET can be repeated. A precise no-quote 400
-    // means there is no order to reuse. Never retry inspection or submission.
-    if(!retryMissing||e.status!==400||!e.missingQuote||e.retryAfterMs>0)throw e
-    retryMissing()
-    first=await quoteSwap(api,x,owner)
+    // Only a failed initial GET is eligible to move to the back of a batch.
+    // Keep validation, simulation, RFQ exceptions and execution out of it.
+    if(e.missingQuote||e.status===0||e.status===408||e.status===429||e.status>=500)e.orderUnavailable=true
+    throw e
   }
+  if(first.r.transaction===''||first.r.transaction==null)
+    throw Object.assign(Error(t('Jupiter 未提供可簽署的交易。','Jupiter returned no transaction.')),{orderUnavailable:true})
   const switched=previewRouter==='jupiterz'&&first.r.router!=='jupiterz'
   if(switched)first.lines.push([t('路由變更','Route change'),'JupiterZ → '+(first.r.router||'Jupiter')])
   try{return await review(first,switched,previewMinimum)}
@@ -619,7 +620,7 @@ export class Jupiter {
             ...(lastValidBlockHeight?{lastValidBlockHeight:String(lastValidBlockHeight)}:{})}))
       }
       if(offer)return repriceRfq(read,this.wallet,x,offer,review)
-      return marketReview(retryRead||read,x,owner,form,review,direct?.retryMissing)
+      return marketReview(retryRead||read,x,owner,form,review)
     }else if(x.mode==='limit'){
       const limit=exactTerms(x,form.price,form.days)
       terms.limit=limit
