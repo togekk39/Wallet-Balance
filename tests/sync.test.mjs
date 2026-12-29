@@ -1964,3 +1964,58 @@ test('Solana signature events can shorten the grace period only with a history g
     assert.equal(state.rpcUsage.solana.fallback,({pending:'PENDING',limited:'LIMITED',refused:'HTTP_429'})[result])
   }
 })
+
+test('foreground Solana wakeups keep the unmodified asset class, do not fetch history, and account for actual subscriptions',async()=>{
+  const cfg={solana,include_spl:true}
+  const account='C'.repeat(44),mint='D'.repeat(44),old='E'.repeat(44)
+  const original={holdings:{solana:{'@native':4,[old]:7}},splChecked:999,
+    nativeDetails:{solana:{time:999,liquid:1,staked:3,rewards:0.1,emptyAccounts:{[owner]:{}},rawBalances:{[old]:70}}},
+    sync:{[owner]:{complete:true}},costs:{[old]:5}}
+  const respond=({method,params})=>{
+    const value=method==='getBalance'?2e9:params[1].programId.startsWith('Tokenz')?
+      [{pubkey:account,account:{owner:params[1].programId,data:{parsed:{info:{
+        owner,mint,tokenAmount:{amount:'1230000',decimals:6}}}}}}]:[]
+    return {result:{context:{slot:123},value}}
+  }
+  const changed=harness({...cfg,include_sol_stake:true},respond,structuredClone(original))
+  Object.assign(changed.jobs[0],{watchOnly:'spl',watchSlot:120})
+  const snapshot=await changed.run()
+  assert.deepEqual(changed.events.map(e=>e.method),['getTokenAccountsByOwner','getTokenAccountsByOwner'])
+  assert.equal(changed.events[0].params[2].minContextSlot,120)
+  assert.equal(changed.events[1].params[2].minContextSlot,123)
+  assert.deepEqual(snapshot.holdings.solana,{'@native':4,[mint]:1.23})
+  assert.deepEqual(snapshot.sync,original.sync)
+  assert.deepEqual(snapshot.nativeDetails.solana,{liquid:1,staked:3,rewards:0.1,time:snapshot.dates.solana})
+  const liquid=harness(cfg,respond,structuredClone(original))
+  Object.assign(liquid.jobs[0],{watchOnly:'sol',watchSlot:121})
+  const native=await liquid.run()
+  assert.deepEqual(liquid.events.map(e=>e.method),['getBalance'])
+  assert.equal(liquid.events[0].params[1].minContextSlot,121)
+  assert.deepEqual(native.holdings.solana,{'@native':2,[old]:7})
+  assert.deepEqual(native.costs,original.costs)
+  assert.equal(native.splChecked,999)
+  assert.deepEqual(native.nativeDetails.solana.rawBalances,original.nativeDetails.solana.rawBalances)
+  assert.deepEqual(native.nativeDetails.solana.emptyAccounts,original.nativeDetails.solana.emptyAccounts)
+  const full=harness(cfg,respond,native)
+  Object.assign(full.jobs[0],{watchOnly:'all',watchUsage:{requests:3,retries:3,day:native.rpcUsage.solana.day}})
+  const result=await full.run(),usage=result.rpcUsage.solana
+  assert.deepEqual(full.events.map(e=>e.method),['getBalance','getTokenAccountsByOwner','getTokenAccountsByOwner'])
+  assert.deepEqual([usage.requests,usage.retries,usage.WSS,usage.HTTPS,usage.today],[6,3,3,3,7])
+  assert.deepEqual(result.holdings.solana,{'@native':2,[mint]:1.23})
+  const stale=harness(cfg,success,structuredClone(result))
+  Object.assign(stale.jobs[0],{watchOnly:'spl',watchSlot:124})
+  assert.deepEqual((await stale.run()).holdings,result.holdings)
+  assert.equal(stale.jobs[0].phase,'failed')
+})
+
+test('a foreground WebSocket Retry-After also gates the HTTPS primary without charging a handshake',async()=>{
+  const h=harness({solana},success)
+  const until=h.options.timing.now()+8000
+  Object.assign(h.jobs[0],{watchOnly:'all',watchUsage:{issue:'HTTP_429',until}})
+  const result=await h.run()
+  assert.equal(h.events[0].at,until)
+  assert.equal(result.rpcUsage.solana.requests,1)
+  assert.equal(result.rpcUsage.solana.HTTPS,1)
+  assert.equal(result.rpcUsage.solana.WSS,undefined)
+  assert.equal(result.rpcUsage.solana.fallback,'HTTP_429')
+})

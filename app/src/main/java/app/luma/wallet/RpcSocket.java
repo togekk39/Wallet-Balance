@@ -24,6 +24,10 @@ final class RpcSocket extends WebSocketListener implements AutoCloseable {
     private int serial;
 
     RpcSocket(WebSocket.Factory factory, URI endpoint) throws IOException {
+        socket=factory.newWebSocket(request(endpoint),this);
+    }
+
+    static Request request(URI endpoint) throws IOException {
         String scheme=endpoint.getScheme();
         if (!("https".equalsIgnoreCase(scheme)||"wss".equalsIgnoreCase(scheme)) ||
             endpoint.getHost()==null || endpoint.getRawUserInfo()!=null || endpoint.getRawFragment()!=null)
@@ -37,7 +41,7 @@ final class RpcSocket extends WebSocketListener implements AutoCloseable {
             !Objects.equals(url.encodedQuery(),endpoint.getRawQuery()) ||
             !url.host().equalsIgnoreCase(endpoint.getHost().replace("[","").replace("]","")) ||
             url.port()!=(endpoint.getPort()<0?443:endpoint.getPort())) throw new IOException();
-        socket=factory.newWebSocket(request,this);
+        return request;
     }
 
     void awaitOpen(long millis) throws Exception {

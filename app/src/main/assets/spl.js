@@ -111,7 +111,7 @@ export async function readTokens(owner, watched, rpc, options) {
   let floor = options.minContextSlot || 0
   const slotOf = response => {
     const slot = response?.context?.slot
-    if (slot == null) return 0
+    if (slot == null && !options.watchSlot) return 0
     check(Number.isSafeInteger(slot) && slot >= floor, '節點回傳較舊的代幣帳戶資料，保留上次餘額')
     return slot
   }

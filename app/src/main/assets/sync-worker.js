@@ -20,7 +20,7 @@ function pause(ms){
   })
 }
 
-function publicJob({scope,accounts,error,review,tradeSignatures,...job},finished){
+function publicJob({scope,accounts,error,review,tradeSignatures,watchUsage,watchSlot,...job},finished){
   // Token accounts are only needed by the targeted retry button on the result screen.
   if(finished)job.accounts=accounts
   if(error){
@@ -42,6 +42,8 @@ async function start(){
   stage='scope'
   const grants=automatic&&validApprovals(config,state.approvals)
   for(const job of jobs){
+    if(job.watchOnly&&(!automatic||jobs.length!==1||job.chain!=='solana'||state.solanaWatch!==true))
+      throw Error('同步範圍已變更')
     if(automatic&&(job.forceFullScan||grants[job.chain]?.scope!==job.scope))throw Error('同步範圍已變更')
     if(job.scope!==permissionScope(config,job.chain,job.endpoint,job.tx,job.orders,job.discoverTokens,job.blockscout))throw Error('同步範圍已變更')
   }
@@ -61,13 +63,17 @@ async function start(){
   // Refresh in the service so leaving the screen cannot interrupt startup.
   // Never extend a saved grant to a newly discovered provider.
   const sol=jobs.find(j=>j.chain==='solana'&&j.phase!=='done')
-  if(automatic&&sol&&config.solanaAuto&&!signal.aborted){
+  // Incremental reads reuse the exact approved set. Refresh the public
+  // directory on full catch-up, not on every message from the primary.
+  if(automatic&&sol&&(!sol.watchOnly||sol.watchOnly==='all'&&!sol.watchSlot)&&config.solanaAuto&&!signal.aborted){
     const fresh=await refreshDirectory(call,state.solanaDirectory,sol.endpoint)
     sol.source=fresh.source
     const next=withNodes(parseConfig(state.raw),{...state,solanaDirectory:fresh.urls})
     if(!validApprovals(next,state.approvals).solana){
       sol.needsApproval=true
       sol.phase='done'
+      // Stop incremental reads as well until the user approves the new set.
+      if(state.solanaWatch)await save({solanaWatch:false,approvals:validApprovals(next,state.approvals)})
     }
   }
   const finality=trace=>call('solanaFinality','',trace)

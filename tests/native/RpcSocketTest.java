@@ -226,6 +226,83 @@ public final class RpcSocketTest {
         client.close();
         rejects(InterruptedIOException.class,()->client.finalized(SIG));
     }
+    static void watchBalances() throws Exception {
+        Factory f=new Factory();
+        f.mode="stall"; // Feed interleaved acknowledgements and notifications below.
+        String a="A".repeat(44),b="B".repeat(44);
+        JSONArray grant=new JSONArray().put("solana").put(BASE).put(new JSONArray().put(a).put(b))
+            .put(new JSONArray()).put(true).put(false);
+        String scope=grant.toString();
+        JSONObject sol=new JSONObject().put("scope",scope);
+        JSONObject profile=new JSONObject().put("approvals",new JSONObject().put("solana",sol));
+        List<String> events=new ArrayList<>();
+        SolanaBalanceSocket.Events sink=(kind,slot,sent,issue,retry)->events.add(kind+"/"+slot+"/"+sent+"/"+issue+"/"+retry);
+        rejects(IOException.class,()->new SolanaBalanceSocket(profile,scope,sink));
+        profile.put("solanaWatch",true);
+        rejects(IOException.class,()->new SolanaBalanceSocket(profile,scope.replace(BASE,"https://other.test/")+" ",sink));
+        SolanaBalanceSocket socket=new SolanaBalanceSocket(profile,scope,sink);
+        socket.connect(f);
+        assert f.last.url().toString().equals(BASE);
+        assert f.frames.size()==6 && events.equals(List.of("sent/0/6//0"));
+        for (int n=0;n<6;n++) {
+            JSONObject message=f.frames.get(n);
+            assert message.getInt("id")==n+1;
+            JSONArray params=message.getJSONArray("params");
+            JSONObject opts=params.getJSONObject(1);
+            assert opts.getString("commitment").equals("finalized") && opts.getString("encoding").equals("base64");
+            String owner=n<3?a:b;
+            if (n%3==0) {
+                assert message.getString("method").equals("accountSubscribe") && params.getString(0).equals(owner);
+                assert !opts.has("filters");
+            } else {
+                assert message.getString("method").equals("programSubscribe");
+                assert params.getString(0).startsWith(n%3==1?"Tokenkeg":"Tokenz");
+                JSONArray filters=opts.getJSONArray("filters");
+                assert filters.length()==(n%3==1?2:1);
+                if (n%3==1) assert filters.getJSONObject(0).getInt("dataSize")==165;
+                JSONObject filter=filters.getJSONObject(filters.length()-1).getJSONObject("memcmp");
+                assert filter.getInt("offset")==32 && filter.getString("bytes").equals(owner);
+            }
+        }
+        for (int i=6;i>=1;i--) {
+            assert events.size()==1;
+            socket.onMessage(null,new JSONObject().put("jsonrpc","2.0").put("id",i).put("result",i+100).toString());
+        }
+        assert events.get(1).equals("ready/0/6//0");
+        JSONObject result=new JSONObject().put("context",new JSONObject().put("slot",201))
+            .put("value",new JSONObject().put("lamports",20));
+        JSONObject params=new JSONObject().put("subscription",101).put("result",result);
+        JSONObject change=new JSONObject().put("jsonrpc","2.0").put("method","accountNotification").put("params",params);
+        socket.onMessage(null,change.toString());
+        socket.onMessage(null,change.toString());
+        assert events.size()==3 && events.get(2).equals("sol/201/6//0");
+        change.put("method","programNotification");
+        params.put("subscription",103);
+        String token22=f.frames.get(2).getJSONArray("params").getString(0);
+        result.put("value",new JSONObject().put("pubkey",b).put("account",new JSONObject().put("owner",token22)));
+        socket.onMessage(null,change.toString());
+        assert events.get(3).equals("spl/201/6//0");
+        params.put("subscription",999);
+        socket.onMessage(null,change.toString());
+        socket.onFailure(null,new IOException("private"),null);
+        assert f.cancels==1 && events.size()==5 && events.get(4).equals("error/0/6/INVALID/0");
+        grant.put(4,false);
+        sol.put("scope",grant.toString());
+        f.frames.clear();
+        try (SolanaBalanceSocket only=new SolanaBalanceSocket(profile,grant.toString(),sink)) {
+            only.connect(f);
+            assert f.frames.size()==2;
+            for (JSONObject msg:f.frames) assert msg.getString("method").equals("accountSubscribe");
+            only.onMessage(null,new JSONObject().put("jsonrpc","2.0").put("id",1)
+                .put("error",new JSONObject().put("code",-32601).put("message",BASE)).toString());
+            assert events.get(6).equals("error/0/2/METHOD/0");
+        }
+        f.mode="throttle";
+        try (SolanaBalanceSocket limited=new SolanaBalanceSocket(profile,grant.toString(),sink)) {
+            limited.connect(f);
+            assert events.get(7).equals("error/0/0/HTTP_429/8000");
+        }
+    }
     public static void main(String[] args) throws Exception {
         URL.setURLStreamHandlerFactory(protocol->!protocol.equals("https")?null:new URLStreamHandler(){
             protected URLConnection openConnection(URL url) { return new NodeSpec.Fake(url); }
@@ -233,6 +310,7 @@ public final class RpcSocketTest {
         balances();
         failover();
         finality();
-        System.out.println("PASS: RPC WebSocket scope, pooling, batch reads, fallback, cancellation, quota and Solana finality");
+        watchBalances();
+        System.out.println("PASS: RPC WebSocket scope, pooling, batch reads, fallback, cancellation, quota, Solana finality and balances");
     }
 }

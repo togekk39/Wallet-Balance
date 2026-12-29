@@ -121,7 +121,7 @@ function rpcAt(endpoint, request) {
 }
 async function solanaBalances(config, rpc, owners, options) {
   const watched = watchedMints(config);
-  const balances = { '@native': 0 };
+  const balances = options.tokensOnly ? {} : { '@native': 0 };
   const accountsByOwner = {};
   const emptyAccounts = {};
   const uncertain = new Set();
@@ -130,9 +130,12 @@ async function solanaBalances(config, rpc, owners, options) {
   const commitment = options.minContextSlot ? {...finalized,minContextSlot:options.minContextSlot} : finalized;
   if (options.audit) Object.assign(options.audit,{recovered:0,lookups:0});
   for (const owner of owners) {
-    const native = await rpc('getBalance', [owner, commitment]);
-    balances['@native'] += quantity(native?.value) / 1e9;
-    options.step();
+    if (!options.tokensOnly) {
+      const native = await rpc('getBalance', [owner, commitment]);
+      if (options.watchSlot) check(Number.isSafeInteger(native?.context?.slot) && native.context.slot>=options.watchSlot);
+      balances['@native'] += quantity(native?.value) / 1e9;
+      options.step();
+    }
     if (!config.include_spl) continue;
     const result = await readTokens(owner, watched, rpc, tokenOptions);
     accountsByOwner[owner] = result.accounts;
@@ -140,9 +143,9 @@ async function solanaBalances(config, rpc, owners, options) {
     for (const [mint,qty] of Object.entries(result.balances)) balances[mint] = (balances[mint] || 0) + qty;
     for (const mint of result.uncertain) uncertain.add(mint);
   }
-  const details={liquid:balances['@native']};
+  const details=options.tokensOnly?{}:{liquid:balances['@native']};
   if (Object.keys(emptyAccounts).length) details.emptyAccounts=emptyAccounts;
-  if (config.include_sol_stake) {
+  if (config.include_sol_stake && !options.tokensOnly) {
     // One stake account may match both authority filters, or several owners.
     // Its lamports include rewards and deactivating stake.
     const stakes = new Map();
@@ -208,7 +211,7 @@ export async function readBalances(config, chain, request, options = {}) {
   const owners = addresses(config, chain);
   // Count validated logical operations, not HTTP attempts or pagination.
   let total = chain === 'solana' ? owners.length *
-    (1 + (config.include_spl ? tokenPrograms.length : 0) + (config.include_sol_stake ? 2 : 0)) :
+    ((options.tokensOnly ? 0 : config.include_sol_stake ? 3 : 1) + (config.include_spl ? tokenPrograms.length : 0)) :
     isEvm(chain) ? owners.length * (1 + Object.keys(config[chain].tokens||{}).length + Number(!!options.evmBatch) + Number(!!options.evmPage))
       + 1 :
     chain === 'ux' ? 1 + 5 * owners.length : 4 * owners.length;

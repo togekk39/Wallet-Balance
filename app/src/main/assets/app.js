@@ -34,6 +34,7 @@ import {endpoints, solanaBackups, applyReview, solSignature, solscanSignatures} 
 import {owners, permissionScope, validApprovals, syncPlan, queueTradeDetails} from './sync.js'
 import {localDay,scanDue} from './sync-time.js'
 import {withNodes,refreshDirectory} from './solana-directory.js'
+import {solanaWatch} from './solana-watch.js'
 import {demo} from './demo.js'
 import {esc, icon, mark, brand, ring, colors} from './icons.js'
 import {chartWindow, periodStart, plot, scrub, spark, zoomRange, panRange, resetRange, restoreRange, historyPeriod, historyGap, repaintChart} from './chart.js'
@@ -161,11 +162,13 @@ function derive(){
   watch=watchlist(model.assets,state.watchlist,!personal())
 }
 async function save(patch,repaint=true){
+  if(state.solanaWatch&&patch.approvals&&patch.approvals.solana?.scope!==state.approvals?.solana?.scope&&!patch.solanaWatch)
+    patch={...patch,solanaWatch:false}
   if(['raw','currency','stockView','equityLive','equityApproved','online','chainQuotes'].some(k=>k in patch)){
     stopStockStream()
     await stopQuotes()
   }
-  const preferencesOnly=Object.keys(patch).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','orderBooks','osmosisBooks','costExclusions','watchlist'].includes(k))
+  const preferencesOnly=Object.keys(patch).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','orderBooks','osmosisBooks','costExclusions','watchlist','solanaWatch'].includes(k))
   if(activeSync&&preferencesOnly){
     // Patch the latest encrypted snapshot without writing stale wallet data.
     await call('display',JSON.stringify(patch))
@@ -177,6 +180,7 @@ async function save(patch,repaint=true){
     if('raw' in patch)await call('syncForget')
     if(!preferencesOnly)clearDock()
   }
+  if(patch.approvals||'solanaWatch' in patch)configureSolanaWatch()
   if(repaint){derive();render()}
 }
 function notify(msg,ms=2600){
@@ -206,6 +210,7 @@ function close(){
   previousFocus=null
   sheetAction=null
   if(tradeSyncs.size)queueMicrotask(flushTradeSyncs)
+  if(balanceFeed.due)queueMicrotask(flushBalances)
 }
 function sheet(name,content,ok='',action=null,style=''){
   clearTimeout(usageTimer)
@@ -2635,14 +2640,59 @@ function dismissLaunch(){
   showLaunchHint=false
   $('.launchHint')?.remove()
 }
+const balanceFeed=solanaWatch({
+  listen:value=>call('solanaListen',value),refresh:flushBalances,
+  blockedUntil:()=>state.cooldowns?.[new URL(endpoints(cfg).solana).origin]?.until||0,
+  paint(){
+    for(const row of document.querySelectorAll('.solanaWatch')){
+      row.setAttribute('aria-checked',String(state.solanaWatch===true))
+      row.querySelector('small').textContent=watchHint()
+    }
+    const totals=$('#rpcTotals')
+    if(totals)totals.innerHTML=usageRows()
+  }
+})
+let solanaVisible=false
+function configureSolanaWatch(){
+  const grant=personal()&&state.solanaWatch===true&&validApprovals(cfg,state.approvals).solana
+  balanceFeed.configure(grant?.scope||'',solanaVisible&&!document.hidden)
+}
+function watchHint(){
+  const symbols=cfg.include_spl?'SOL + SPL':'SOL'
+  switch(balanceFeed.phase){
+    case 'connecting':return walletText('正在連線至 WebSocket…','正在连接至 WebSocket…','Connecting to WebSocket…')
+    case 'live':return symbols+' · '+walletText('WebSocket 監聽中','WebSocket 监听中','Listening via WebSocket')
+    case 'paused':return walletText('已暫停，回到前景時補查','已暂停，回到前台时补查','Paused until foreground')
+    case 'retry':return socketReason(balanceFeed.issue)+' · '+walletText('將自動重連','将自动重连','Will reconnect')
+    case 'fallback':return socketReason(balanceFeed.issue)+' · '+walletText('已退回 HTTPS','已退回 HTTPS','Fell back to HTTPS')
+    default:return symbols+' · '+walletText('WebSocket 監聽，變動、重連或返回時補查餘額',
+      'WebSocket 监听，变动、重连或返回时补查余额','Listen over WebSocket. Refresh on changes, reconnect and return.')
+  }
+}
+async function toggleSolanaWatch(){
+  const enable=state.solanaWatch!==true
+  if(enable&&!validApprovals(cfg,state.approvals).solana)return approve('solana',undefined,undefined,{enableWatch:true})
+  await save({solanaWatch:enable},false)
+  if(!enable&&activeSync?.jobs[0]?.watchOnly)await call('syncPause',activeSync.id)
+}
+function flushBalances(){
+  const watchOnly=balanceFeed.due
+  if(!watchOnly||busy||activeSync||tradeSyncs.size||document.hidden||!solanaVisible)return
+  if(!$('#modal').hidden&&!$('#rpcTotals')&&!$('#modal .solanaWatch'))return
+  const [job]=syncPlan(cfg,state.approvals,'solana')
+  if(!state.solanaWatch||!job?.remembered)return
+  runAction(()=>sync([{...job,watchOnly}],[],false,true))
+}
 function launchSwitches(){
-  const row=(key,glyph,label,hint='')=>
-    `<button class="actionrow launchSetting ${key}" data-action="${key}" role="switch" aria-checked="${launchSettings[key]}">
+  const row=(key,glyph,label,hint='',checked=launchSettings[key])=>
+    `<button class="actionrow launchSetting ${key}" data-action="${key}" role="switch" aria-checked="${checked}">
       <span class="tile">${icon(glyph,20)}</span>
       <span class="stretch">${esc(label)}${hint?'<small>'+esc(hint)+'</small>':''}</span>
       <span class="track" aria-hidden="true"></span></button>`
   const hint=state.online?'':uiText('公開行情')+' · '+uiText('尚未開啟')
   return row('launchSync','refresh',launchLabel())+
+    (personal()&&endpoints(cfg).solana?row('solanaWatch','radio',
+      walletText('Solana 前景即時監聽','Solana 前台实时监听','Solana foreground monitoring'),watchHint(),state.solanaWatch===true):'')+
     row('launchQuotes','market',launchQuotesLabel(),hint)+
     row('returnQuotes','trend',returnQuotesLabel(),hint)
 }
@@ -2686,7 +2736,7 @@ const sourceName={live:'已更新公共清單',cache:'下載失敗，沿用上�
 
 // Fetch before every Solana run, including remembered approvals and retries.
 // Closing the sheet while the GET is pending must not start a wallet query.
-async function approve(only,retry,inspection,{includeOrders=false,trade,recent=false,configureEvm=false,forceFullScan=false}={}){
+async function approve(only,retry,inspection,{includeOrders=false,trade,recent=false,configureEvm=false,forceFullScan=false,enableWatch=false}={}){
   if(activeSync)return activeSync.open()
   if(!personal())return start()
   const all=!only
@@ -2787,7 +2837,10 @@ async function approve(only,retry,inspection,{includeOrders=false,trade,recent=f
       note(uiText('自動分批讀取，個別失敗的明細會稍後補查。')):'')+
     (osmo?`<label class="check"><input id="syncOrders" type="checkbox" ${osmo.orders?'checked':''}>${uiText('查詢 Osmosis 限價單')}</label>`+
       note(uiText('sqs.osmosis.zone 會收到 Osmosis 公開地址。osmosis-rest.publicnode.com 只會收到訂單簿合約地址，用於查詢費率。取消勾選時，這次同步的持倉不含掛單與待領成交。')):'')+
-    `<label class="check"><input id="remember" type="checkbox">${recent?walletText(
+    (enableWatch?note(walletText('前景監聽需記住這次授權。將透過 WebSocket 訂閱主節點，回到前景、重連或變動時以 HTTPS 補查餘額。',
+      '前台监听需记住本次授权。将通过 WebSocket 订阅主节点，回到前台、重连或变动时以 HTTPS 补查余额。',
+      'Monitoring requires saved permission. Subscribe to the primary node via WebSocket and refresh balances via HTTPS on return, reconnect or change.')):'')+
+    `<label class="check"><input id="remember" type="checkbox" ${enableWatch?'checked disabled':''}>${recent?walletText(
       '記住節點，允許自動同步餘額和全部 SPL 交易紀錄','记住节点，允许自动同步余额和全部 SPL 交易记录',
       'Remember these nodes and allow automatic balance and full SPL history sync'):
       uiText('下次同步')+(all?uiText('這些鏈'):uiText('此鏈'))+uiText('時不再提示')}</label>`+
@@ -2810,7 +2863,7 @@ async function approve(only,retry,inspection,{includeOrders=false,trade,recent=f
           approvals[chain]={scope:permissionScope(cfg,chain,endpoint,tx,orders,discoverTokens,blockscout),tx,
             ...(chain==='osmosis'?{orders}:{}),...(evmChain(chain)?{discoverTokens,blockscout}:{})}
         }
-        await save({approvals},false)
+        await save({approvals,...(enableWatch?{solanaWatch:true}:{})},false)
         for(const job of pending)job.remembered=true
       }else if(configureEvm){
         delete approvals[only]
@@ -2917,7 +2970,9 @@ function usageRows(){
   return Object.keys(names).filter(k=>nodes[k]||data[k]).map(k=>{
     const u=data[k]
     const stamp=u?.at?'<small class="rpcTime">'+esc(dt(u.at))+'</small>':''
-    const transport=transportSummary(u,stamp)||'<small>'+uiText('尚無同步紀錄')+'</small>'
+    const transport=(transportSummary(u,stamp)||'<small>'+uiText('尚無同步紀錄')+'</small>')+
+      (k==='solana'&&state.solanaWatch&&(!u?.fallback||balanceFeed.phase!=='fallback')?
+        '<small class="rpcReason">'+esc(watchHint())+'</small>':'')
     return '<tr data-chain="'+k+'"><th scope="row" id="usage-'+k+'">'+names[k]+'</th><td>'+usageNumber(u?.requests)+
       '</td><td>'+usageNumber(u?.retries)+'</td><td>'+usageNumber(dailyRequests(u))+'</td></tr>'+
       '<tr data-transport="'+k+'"><td colspan="4" headers="usage-'+k+'"><div class="rpcTransport">'+transport+'</div></td></tr>'
@@ -3202,10 +3257,17 @@ async function sync(jobs,skipped,all,automatic=false){
   if(activeSync)return activeSync.open()
   // Keep signatures out of job snapshots, status reports and balance-only
   // requests. Save before handing profile ownership to the Android worker.
-  if(pendingFills.size&&jobs.some(j=>j.chain==='solana'&&j.tx&&!j.reviewing&&!j.tradeSignatures&&j.phase!=='done')){
+  if(pendingFills.size&&jobs.some(j=>j.chain==='solana'&&j.tx&&!j.watchOnly&&!j.reviewing&&!j.tradeSignatures&&j.phase!=='done')){
     const fills=new Map(pendingFills)
     await save({sync:queueTradeDetails(cfg,state,[...fills.values()])},false)
     for(const [key,fill] of fills)if(pendingFills.get(key)===fill)pendingFills.delete(key)
+  }
+  const sol=jobs.find(j=>j.chain==='solana'&&!j.reviewing&&!j.balancesSaved&&j.phase!=='done')
+  if(sol&&state.solanaWatch){
+    // Merge the initial snapshot into startup/manual sync. Never delay a
+    // confirmed trade while waiting for a balance subscription.
+    if(balanceFeed.opening&&!sol.tradeAt&&!sol.minContextSlot)await balanceFeed.opening
+    Object.assign(sol,balanceFeed.take())
   }
   const startup=automatic&&all?startupSnapshot():!automatic&&jobs.some(j=>j.discoverTokens)?startupSnapshot(true):null
   const plan={skipped,all,automatic,startedAt:Date.now(),jobs:jobs.map(job=>({
@@ -3230,6 +3292,7 @@ function showSavedResult(){
 }
 async function followSync(snapshot,expand=true,startup){
   let {jobs,all,skipped,automatic}=JSON.parse(snapshot.plan)
+  const previousResult=jobs[0].watchOnly&&syncResult
   // Reattaching to an active service can also precede its first balance save.
   if(automatic&&all&&startup===undefined)startup=startupSnapshot()
   const name=names[jobs[0].chain]
@@ -3334,6 +3397,7 @@ async function followSync(snapshot,expand=true,startup){
     try{
       state=JSON.parse(await call('read','profile'))
       derive()
+      configureSolanaWatch()
       if(chainMode())await allowPrices()
     }catch{
       snapshot.failed=true
@@ -3346,13 +3410,16 @@ async function followSync(snapshot,expand=true,startup){
     activeSync=null
     const totals=$('#rpcTotals')
     if(totals)totals.innerHTML=usageRows()
-    if(snapshot.paused)tradeSyncs.clear()
+    if(snapshot.paused&&!jobs[0].watchOnly)tradeSyncs.clear()
     else if(tradeSyncs.size)queueMicrotask(flushTradeSyncs)
+    if(balanceFeed.due)queueMicrotask(flushBalances)
     if(expanded)close()
     clearDock()
+    if(previousResult&&!expanded){syncResult=previousResult;showDock(true)}
     if(route().page!=='trade')render()
   }
   if(!automatic)lazyHistory()
+  if(jobs[0].watchOnly&&snapshot.paused&&!expanded)return
   if(startup)reconcileStartup(startup).catch(fail)
   if(automatic&&!all&&jobs[0].needsApproval&&!snapshot.failed&&!snapshot.paused)
     return offerTradeSync(jobs[0].chain,jobs[0])
@@ -3365,7 +3432,7 @@ async function followSync(snapshot,expand=true,startup){
     const source=sol?.source&&sol.source!=='live'?' · '+uiText(sourceName[sol.source]):''
     const events=jobs.reduce((n,j)=>n+(j.issueCount||0),0)
     return notify((all?uiText('已同步 ')+jobs.length+uiText(' 條鏈'):uiText('已更新 ')+name+uiText(' 餘額'))+
-      (sol?.tx?uiText('，新增 ')+sol.added+uiText(' 筆交易'):'')+switched+source+(events?' · '+events+uiText(' 次節點事件，詳見錢包'):''))
+      (sol?.tx&&!sol.watchOnly?uiText('，新增 ')+sol.added+uiText(' 筆交易'):'')+switched+source+(events?' · '+events+uiText(' 次節點事件，詳見錢包'):''))
   }
   function showResult(){
     const button=jobs[0].reviewing?'':snapshot.failed?uiText('重新確認並接續'):!left.length?'':left.every(j=>j.phase==='partial')?uiText('繼續同步交易'):
@@ -3376,7 +3443,7 @@ async function followSync(snapshot,expand=true,startup){
       (skipped.length?actionRow('wallet','pen',uiText('檢查錢包設定')):'')+
       (jobs.some(j=>j.orders&&j.phase==='done')?actionRow('orders','list',uiText('查看 Osmosis 掛單')):'')+
       actionRow('prices','market',state.online?uiText('更新價格與圖表'):uiText('開啟公開行情'))+actionRow('home','home',uiText('查看總覽')),
-      button,()=>jobs[0].recent?repairTrades():jobs[0].recheck?approve('solana',undefined,{recheck:true}):
+      button,()=>jobs[0].watchOnly?approve('solana'):jobs[0].recent?repairTrades():jobs[0].recheck?approve('solana',undefined,{recheck:true}):
         approve(all?undefined:jobs[0].chain,snapshot.failed?undefined:{jobs,skipped}))
   }
   if(expanded)return showResult()
@@ -3840,6 +3907,7 @@ function finishAction(){
   busy=false
   if(deferredReturn){deferredReturn=false;onQuoteReturn()}
   flushTradeSyncs()
+  flushBalances()
 }
 const watchRows=bindWatchRows($('#main'),()=>!busy&&$('#modal').hidden)
 pullToRefresh($('#main'),$('#pull'),
@@ -4322,6 +4390,7 @@ async function action(key,id){
       navigate('wallet','',true)
       return $('.launchSync')?.scrollIntoView({block:'center'})
     case 'launchSync':case 'launchQuotes':case 'returnQuotes':return toggleLaunch(key)
+    case 'solanaWatch':return toggleSolanaWatch()
     case 'resetPrompts':
       await save({approvals:{}})
       refreshSheet()
@@ -4433,7 +4502,7 @@ async function action(key,id){
     case 'clear':return confirmBox(uiText('清除本機資料？'),uiText('將永久刪除設定、持倉、交易紀錄和價格快取。已匯出的檔案不受影響。'),uiText('永久清除'),async()=>{
       await routeSync.stop();stockTokens.stop();stopIndexStream();stopStockStream();await stopQuotes();++refreshEpoch;await call('syncForget')
       feed=null;notices.chain=notices.stock=null;await call('clear');setCompareEnabled(false);clearDock()
-      pendingFills.clear();state=empty('');cache={};derive();desk?.disconnect();navigate('home','',true)
+      pendingFills.clear();state=empty('');cache={};derive();configureSolanaWatch();desk?.disconnect();navigate('home','',true)
     },'danger')
   }
 }
@@ -4491,6 +4560,10 @@ async function init(){
     if(routes)routeSync.restore(routes)
     window.onQuoteReturn=onQuoteReturn
     document.addEventListener('visibilitychange',onQuoteReturn)
+    window.onSolanaEvent=balanceFeed.event
+    window.onSolanaVisibility=visible=>{solanaVisible=visible;configureSolanaWatch()}
+    document.addEventListener('visibilitychange',configureSolanaWatch)
+    window.onSolanaVisibility(window.Luma?.solanaVisible?.()??true)
     const returning=window.Luma?.quoteReturnPending?.()
     if(returning)onQuoteReturn()
     else if(freshLaunch&&launchSettings.launchQuotes)automaticQuotes(true)

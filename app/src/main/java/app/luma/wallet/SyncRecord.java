@@ -105,7 +105,7 @@ final class SyncRecord {
         for (int i=0; i<jobs.length(); i++) {
             JSONObject job = jobs.getJSONObject(i);
             for (String key : new String[]{"scope","endpoint","accounts","backups","activeHost","review",
-                    "tradeAt","minContextSlot","tradeSignatures"})
+                    "tradeAt","minContextSlot","tradeSignatures","watchUsage","watchSlot"})
                 job.remove(key);
         }
         view.put("plan",plan.toString());

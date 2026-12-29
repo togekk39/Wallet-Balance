@@ -36,6 +36,7 @@ async function run(){
  }
  const native=async(op,v)=>{
    records.push([op,v])
+   if(op==='solanaListen')return v?'ok':''
    if(op==='stockTokens'||op==='stockTokenRoute')return stockTokenReply?stockTokenReply(op,v):'[]'
    if(op==='stockRoutes'){
      if(v)store.stockRoutes=v
@@ -259,7 +260,7 @@ async function run(){
    if(op==='display'){
      assert(session)
      display={...display,...JSON.parse(value)}
-     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','orderBooks','osmosisBooks','costExclusions','watchlist'].includes(k)))
+     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','orderBooks','osmosisBooks','costExclusions','watchlist','solanaWatch'].includes(k)))
      store.profile=JSON.stringify({...JSON.parse(store.profile),...display})
      return ''
    }
@@ -4193,6 +4194,77 @@ solana:
    assert.doesNotMatch(await route('arbitrum'),/退回/)
    await click('close')
    console.log('PASS: per-chain RPC usage, quota retry, local day reset, empty Solana account, restart and renewed balance')
+ }
+ // Solana foreground subscriptions share startup sync and wake a balance-only worker.
+ {
+   const raw='fiat: [USD]\ninclude_spl: true\nsolana:\n  addresses: ['+owner+']\n  endpoint: https://sol.test/\n'
+   store.profile=JSON.stringify({raw,rows:[],dates:{},holdings:{},costs:{},receipts:{},sync:{},approvals:{},online:false})
+   store.prices='{}'
+   const requests=[],listens=()=>records.filter(([op,v])=>op==='solanaListen'&&v)
+   const current=()=>JSON.parse(listens().at(-1)[1]).token
+   const event=(kind,slot=0,issue='',token=current())=>p.evaluate(args=>window.onSolanaEvent(...args),[token,kind,slot,3,issue])
+   const settle=async n=>{
+     for(let i=0;i<170&&(requests.length<n||session);i++)await p.waitForTimeout(60)
+     assert.equal(requests.length,n)
+     assert(!session)
+     await p.waitForTimeout(150)
+   }
+   batch=(url,body)=>{
+     const {id,method,params}=JSON.parse(body)
+     assert(['getBalance','getTokenAccountsByOwner'].includes(method))
+     requests.push({method,params})
+     return {reply:JSON.stringify({id,result:{context:{slot:99},value:method==='getBalance'?2e9:[]}}),transport:{via:'HTTPS'}}
+   }
+   await load();await click('wallet')
+   assert.equal(await p.getAttribute('.solanaWatch','aria-checked'),'false')
+   assert.equal(listens().length,0)
+   await click('solanaWatch')
+   assert(await p.isChecked('#remember'))
+   assert.equal(listens().length,0)
+   await p.uncheck('#tx');await click('ok')
+   await waitForRequests('solanaListen',1)
+   assert.equal(requests.length,0)
+   await event('ready');await settle(3)
+   await p.waitForSelector('#modal',{state:'hidden'})
+   assert.equal(JSON.parse(store.profile).solanaWatch,true)
+   assert.match(await p.innerText('.solanaWatch'),/WebSocket 監聽中/)
+   await screen('solana-watch')
+   await click('rpcUsage')
+   assert.match(await p.innerText('[data-transport=solana]'),/WebSocket × 3\s+HTTPS × 3/)
+   await screen('solana-watch-usage')
+   await event('sol',90);await event('sol',91)
+   await settle(4)
+   assert.equal(requests[3].params[1].minContextSlot,91)
+   const first=current()
+   await p.evaluate(()=>window.onSolanaVisibility(false))
+   await event('spl',94,'',first)
+   assert.equal(records.findLast(([name])=>name==='solanaListen')[1],'')
+   await p.evaluate(()=>{window.onSolanaVisibility(true);window.onSolanaVisibility(true)})
+   await waitForRequests('solanaListen',3)
+   assert.equal(listens().length,2)
+   await event('ready');await settle(7)
+   assert.equal(requests[4].params[1].minContextSlot,undefined)
+   await event('error',0,'CLOSED')
+   await waitForRequests('solanaListen',5)
+   await event('ready');await settle(10)
+   assert.equal(JSON.parse(store.profile).rpcUsage.solana.retries,3)
+   await click('close')
+   await p.evaluate(()=>{sessionStorage.fresh='yes';localStorage.launchSync='on'})
+   await load()
+   await event('ready');await settle(13)
+   await click('wallet');await click('refresh')
+   await event('error',0,'METHOD')
+   await settle(16)
+   assert.match(await p.innerText('#modal .solanaWatch'),/已退回 HTTPS/)
+   assert.equal(JSON.parse(store.profile).rpcUsage.solana.fallback,'METHOD')
+   await p.locator('#modal .solanaWatch').click()
+   await p.waitForTimeout(180)
+   assert.equal(JSON.parse(store.profile).solanaWatch,false)
+   await p.evaluate(()=>{window.onSolanaVisibility(false);window.onSolanaVisibility(true)})
+   await p.waitForTimeout(180)
+   assert.equal(listens().length,4)
+   await click('close')
+   console.log('PASS: foreground Solana consent, usage, coalescing, background, return, reconnect, launch, fallback and disable')
  }
  // Independent Osmosis order consent, gated worker, list, drilldown and offline snapshots.
  const orderOwner='osmo1'+'q'.repeat(38),book='osmo1'+'p'.repeat(58)

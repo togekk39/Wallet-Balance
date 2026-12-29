@@ -131,7 +131,13 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
   }
   if(!job.balancesSaved){
     const warnings=new Set()
-    const spl=chain==='solana'&&config.include_spl
+    // A foreground event reads only the affected asset class. Without a
+    // complete baseline (e.g. the first read failed), restore both together.
+    const partial=job.watchOnly && current().nativeDetails?.solana &&
+      Number.isFinite(current().holdings?.solana?.['@native']) && (!config.include_spl||current().splChecked)
+    const solOnly=partial&&job.watchOnly==='sol'
+    const tokensOnly=partial&&job.watchOnly==='spl'
+    const spl=chain==='solana'&&config.include_spl&&!solOnly
     // Finalized reads typically lag confirmation by about 32 Solana slots.
     // Wait in the pausable worker, then enforce the execution slot when known.
     if(chain==='solana'&&job.tradeAt){
@@ -158,9 +164,10 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
       checkRunning(signal)
     }
     let scanning=false
-    const balances=await readBalances(config,chain,request,{
+    const balances=await readBalances(solOnly?{...config,include_spl:false}:config,chain,request,{
       audit,breakdown,orderRequest,previous:current().holdings?.solana,rows:current().rows,
-      recheck:job.recheck,minContextSlot:job.minContextSlot,now,
+      recheck:job.recheck,minContextSlot:Math.max(job.minContextSlot||0,job.watchSlot||0),now,
+      tokensOnly,watchSlot:job.watchSlot,
       previousEmpty:prior?.emptyAccounts,forceCheck:!!(job.recent||job.tradeAt||job.minContextSlot||job.recheck),
       heldOnly,evmPage:heldOnly?undefined:evmPage,evmBatch:heldOnly?undefined:evmBatch,
       previousTokens:prior?.discovered,previousBalances,
@@ -173,10 +180,17 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
     checkRunning(signal)
     if(transport?.evm?.invalid)throw transport.evm.invalid
     const nativeOnly=chain==='solana'&&!spl
-    if(nativeOnly&&watchedMints(config).size)warnings.add('未啟用 SPL 查詢，本次只更新 SOL。請到「錢包 → Solana」開啟。')
+    if(nativeOnly&&!config.include_spl&&watchedMints(config).size)warnings.add('未啟用 SPL 查詢，本次只更新 SOL。請到「錢包 → Solana」開啟。')
     const savedAt=now()
     await commit(state=>{
       const details={...breakdown,time:savedAt}
+      if(tokensOnly){
+        // Retain stake and liquid SOL, but replace the entire SPL snapshot,
+        // including removal of obsolete raw quantities and empty accounts.
+        const {rawBalances,emptyAccounts,time,...native}=prior
+        Object.assign(details,native)
+        balances['@native']=previousBalances['@native']
+      }
       const scan=breakdown.recovery
       if(heldOnly){
         // Keep the last catalog report for the chain screen only.
@@ -213,7 +227,7 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
     job.balancesSaved=true
     job.progress.current=job.progress.total
   }
-  if(!job.tx)return true
+  if(!job.tx||job.watchOnly)return true
   job.phase='transactions'
   if(job.tradeSignatures){
     const keys=job.tradeSignatures
@@ -407,6 +421,19 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
       live.requests===prior?.requests&&tracedCount(live)>tracedCount(prior))?live:
       prior||{startedAt,day:saved?.day,today:saved?.today||0,requests:0,retries:0}
     if(job.usage===live)dirty.set(job.chain,live)
+    // Subscriptions were dispatched by the Activity, before the worker
+    // started. Fold them into this checkpoint only once across redelivery.
+    const listen=job.chain==='solana'&&job.watchUsage
+    if(listen&&!live&&!prior){
+      const {requests,retries,day,issue}=listen
+      if(Number.isSafeInteger(requests)&&requests>0&&Number.isSafeInteger(retries)&&retries>=0&&retries<=requests){
+        const today=localDay(now())
+        job.usage={startedAt,at:now(),requests,retries,day:today,WSS:requests,
+          today:(saved?.day===today?saved.today:0)+(today===day?requests:0)}
+        dirty.set(job.chain,job.usage)
+      }
+      if(issue)recordTransport(job,{issue})
+    }
     const origin=new URL(job.endpoint).origin
     if(!groups.has(origin))groups.set(origin,[])
     groups.get(origin).push(job)
@@ -424,12 +451,19 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
         checkRunning(signal)
         const backups=chain==='solana'?solanaBackups(endpoint,config.solanaNodes):[]
         if(endpoints(config)[chain]!==endpoint || JSON.stringify(job.backups||[])!==JSON.stringify(backups) ||
+           (job.watchOnly!==undefined&&(chain!=='solana'||!['sol','spl','all'].includes(job.watchOnly)||
+             job.watchOnly==='spl'&&!config.include_spl))||
+           (job.watchSlot!==undefined&&(chain!=='solana'||!Number.isSafeInteger(job.watchSlot)||job.watchSlot<=0))||
            (job.tx&&(chain!=='solana'||!config.include_spl))||(job.orders&&chain!=='osmosis')||
            job.tokenCheck!==undefined||(job.discoverTokens&&(!indexHosts[chain]||job.discoverTokens!==true))||
            (job.blockscout&&(job.blockscout!==true||job.discoverTokens!==true))||
            (job.forceFullScan&&(job.forceFullScan!==true||job.discoverTokens!==true))){
           throw Error('請重新確認節點與同步範圍')
         }
+        const until=job.watchUsage?.until
+        delete job.watchUsage
+        if(chain==='solana'&&Number.isSafeInteger(until)&&until>now()&&until-now()<=86400000&&
+          until>(cooldown(origin)?.until||0))await remember({status:429,until},origin)
         if(backups.length)job.activeHost=new URL(endpoint).host
         job.phase=job.balancesSaved&&job.tx?'transactions':'balances'
         const sendNode=action=>(url,body,gap,server,retry=false)=>network(async()=>{

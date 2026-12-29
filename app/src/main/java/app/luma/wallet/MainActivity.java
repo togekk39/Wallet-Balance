@@ -45,12 +45,18 @@ public final class MainActivity extends Activity {
     private final StockSocket.Channel stockChannel=StockSocket.INSTANCE.new Channel(false,sendQuote);
     private final StockSocket.Channel indexChannel=StockSocket.INSTANCE.new Channel(true,sendQuote);
     private boolean resumed;
+    private volatile boolean solanaVisible;
+    private int solanaGeneration;
+    private SolanaBalanceSocket solanaSocket;
     private String retryId;
     private boolean askingNotifications;
     private String pendingTradeNotice;
     private final BroadcastReceiver screen=new BroadcastReceiver() {
         @Override public void onReceive(Context context,Intent intent) {
-            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) leaveQuotes();
+            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                leaveQuotes();
+                solanaVisibility(false);
+            }
             else checkQuoteReturn(hasWindowFocus());
         }
     };
@@ -119,9 +125,56 @@ public final class MainActivity extends Activity {
     }
 
     private void checkQuoteReturn(boolean focused) {
-        boolean ready=quoteReturn.update(resumed,focused,getSystemService(PowerManager.class).isInteractive(),
-            getSystemService(KeyguardManager.class).isKeyguardLocked());
+        boolean interactive=getSystemService(PowerManager.class).isInteractive();
+        boolean locked=getSystemService(KeyguardManager.class).isKeyguardLocked();
+        solanaVisibility(resumed && interactive && !locked);
+        boolean ready=quoteReturn.update(resumed,focused,interactive,locked);
         if (ready && web!=null) web.evaluateJavascript("window.onQuoteReturn && window.onQuoteReturn()",null);
+    }
+    private void closeSolana() {
+        solanaGeneration++;
+        if (solanaSocket!=null) solanaSocket.close();
+        solanaSocket=null;
+    }
+    private void solanaVisibility(boolean visible) {
+        if (visible==solanaVisible) return;
+        solanaVisible=visible;
+        if (!visible) {
+            closeSolana();
+            SyncService.pauseMonitor();
+        }
+        if (web!=null) web.evaluateJavascript("window.onSolanaVisibility?.("+visible+")",null);
+    }
+
+    // Load the grant from disk off the UI thread. A pause or a newer request
+    // can invalidate the load before a socket has been created.
+    private void listenSolana(int id,String value) {
+        closeSolana();
+        if (value.isEmpty() || !solanaVisible) { reply(id,true,""); return; }
+        int generation=solanaGeneration;
+        disk.execute(()->{
+            try {
+                JSONObject options=new JSONObject(value);
+                int token=options.getInt("token");
+                SolanaBalanceSocket listener=new SolanaBalanceSocket(new JSONObject(vault.read("profile")),
+                    options.getString("scope"),(kind,slot,sent,issue,delay)->runOnUiThread(()->{
+                        if (generation!=solanaGeneration || web==null || !solanaVisible) return;
+                        web.evaluateJavascript("window.onSolanaEvent?.("+token+","+JSONObject.quote(kind)+","+
+                            slot+","+sent+","+JSONObject.quote(issue)+","+delay+")",null);
+                    }));
+                runOnUiThread(()->{
+                    if (generation!=solanaGeneration || web==null || !solanaVisible) { reply(id,true,""); return; }
+                    solanaSocket=listener;
+                    try {
+                        listener.connect(RpcSocket.CLIENT);
+                        reply(id,true,"ok");
+                    } catch (RuntimeException failure) {
+                        closeSolana();
+                        reply(id,true,"CONNECT");
+                    }
+                });
+            } catch (Exception invalid) { reply(id,true,"ENDPOINT"); }
+        });
     }
     @Override protected void onResume() {
         super.onResume();
@@ -214,6 +267,7 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
     private void disposeWeb() {
+        solanaVisibility(false);
         confirmations.cancel();
         pendingTradeNotice=null;
         TradeRetryService.clearResult(this);
@@ -312,9 +366,11 @@ public final class MainActivity extends Activity {
                 case "quoteCancel": QuoteService.quotes.cancel(value); reply(id,true,""); break;
                 case "quoteAck": QuoteService.quotes.acknowledge(value); reply(id,true,""); break;
                 case "syncStart":
+                    JSONObject plan=new JSONObject(value);
+                    if (!solanaVisible && plan.getJSONArray("jobs").getJSONObject(0).has("watchOnly")) throw new IOException();
                     String snapshot=SyncService.start(this,value);
                     reply(id,true,snapshot);
-                    if (!new JSONObject(value).optBoolean("automatic")) askForNotifications();
+                    if (!plan.optBoolean("automatic")) askForNotifications();
                     break;
                 case "syncLast":
                     SyncService.last(this,data -> reply(id,data!=null,data==null?"無法讀取本機同步紀錄":data));
@@ -476,6 +532,7 @@ public final class MainActivity extends Activity {
     }
 
     private final class Bridge implements LocalWeb.Bridge {
+        @JavascriptInterface public boolean solanaVisible() { return solanaVisible; }
         @JavascriptInterface public boolean streamStocks(int token,String symbols) {
             return stockChannel.subscribe(token,symbols,()->pricesAllowed && stocksAllowed && !quoteReturn.pending());
         }
@@ -516,6 +573,10 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public String appVersion() { return BuildConfig.VERSION_NAME; }
 
         @JavascriptInterface public void post(int id, String op, String value) {
+            if ("solanaListen".equals(op)) {
+                runOnUiThread(()->listenSolana(id,value));
+                return;
+            }
             if ("pick".equals(op) || "folder".equals(op) || "export".equals(op)) {
                 runOnUiThread(() -> picker(id,op,value));
                 return;
