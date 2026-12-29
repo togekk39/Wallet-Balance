@@ -121,6 +121,7 @@ final class YahooTick {
         }
         if (!subscribed.contains(code)) return null;
         JSONObject result=new JSONObject().put("code",code).put("price",Double.parseDouble(Float.toString(price))).put("time",time);
+        if ((type==8 || type==20) && US.matcher(exchange).matches()) result.put("exchangeName",exchange);
         float prior=previous>0?previous:price-change;
         if (Float.isFinite(prior) && prior>0) result.put("previous",Double.parseDouble(Float.toString(prior)));
         return result;

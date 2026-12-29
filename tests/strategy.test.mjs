@@ -180,8 +180,8 @@ test('encrypted store contract is strict and stale pages cannot overwrite an app
   assert.deepEqual((await store.read()).entries[0],entry)
   assert.throws(()=>decodeStore('{"version":99}'))
 })
-test('review rechecks route, refuses concurrent writes, handles rejection, and persists timeout before restart',async()=>{
-  for(const outcome of ['reject','fee','timeout','route','offline','conflict','success']){
+test('review rechecks route and wallet request, refuses concurrent writes, handles rejection, and persists timeout before restart',async()=>{
+  for(const outcome of ['reject','fee','timeout','route','offline','conflict','pause','success']){
     const store=simulatedStore(),at=Date.now()
     const s=createStrategy(draft,at,'strategy',walletId)
     await store.change(await store.read(),rows=>rows.push(newEntry(s,at)))
@@ -203,8 +203,9 @@ test('review rechecks route, refuses concurrent writes, handles rejection, and p
     const wallet={account:walletId,chain:SOL,valid(){}}
     const desk={api,wallet,sol:true,section:'strategy',active:()=>true,f:{},jup:{list:async()=>({orders:[]})},
       review(plan){this.plan=plan},
-      prepareOrder:async()=>[{lines:[],walletRequested:()=>outcome!=='fee',send:async()=>{
+      prepareOrder:async()=>[{lines:[],walletRequested:()=>sends>0,send:async(beforeExecute,consent,beforeRequest)=>{
         if(outcome==='fee')throw Object.assign(Error('fee'),{feeChanged:true})
+        beforeRequest?.()
         sends++
         assert.equal((await store.read()).entries[0].legs[0].state,'submitting')
         if(outcome==='reject')throw Object.assign(Error(),{rejected:true})
@@ -216,10 +217,11 @@ test('review rechecks route, refuses concurrent writes, handles rejection, and p
     assert.equal(sends,0)
     if(outcome==='conflict')await store.change(await store.read(),rows=>rows[0].paused=true)
     if(outcome==='success')await desk.plan.send()
+    else if(outcome==='pause')await assert.rejects(desk.plan.send(undefined,undefined,()=>{throw Error('paused')}),/paused/)
     else await assert.rejects(desk.plan.send())
     assert.equal(quotes,2)
     const [saved]=(await store.read()).entries
-    assert.equal(sends,['route','offline','conflict','fee'].includes(outcome)?0:1)
+    assert.equal(sends,['route','offline','conflict','fee','pause'].includes(outcome)?0:1)
     if(outcome==='fee'){
       assert.equal(saved.audit.at(-1).event,'fee_changed')
       assert.equal(saved.audit.at(-2).quote.minimum,'499000')

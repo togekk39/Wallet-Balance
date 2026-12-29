@@ -52,10 +52,12 @@ export class TradingDesk {
     this.reviewEpoch=0
     let resumed=true
     const visibility=()=>{
+      const wasVisible=this.foreground.visible
       this.foreground.setVisible(resumed&&!document.hidden)
       if(this.foreground.visible)queueMicrotask(()=>{
         this.refreshRetry()
         this.stocks?.mount()
+        if(!wasVisible)this.strategies.refreshActive()
       })
       else{
         this.stocks?.stop()
@@ -280,7 +282,8 @@ export class TradingDesk {
     }
     if(this.screen==='batch')this.endBatch()
     if(this.screen==='basketRoutes')this.baskets.routes=null
-    const previous={basketDeleteSaved:'basketSkipped',strategyPreview:'strategyEdit',basketImport:'basketPaste',basketReplace:'basketSave',basketDelete:'basketLibrary',basketPaste:'basketLibrary'}
+    const previous={basketDeleteSaved:'basketSkipped',strategyPreview:this.strategies.preview?.capture?'strategyCapture':'strategyEdit',
+      basketImport:'basketPaste',basketReplace:'basketSave',basketDelete:'basketLibrary',basketPaste:'basketLibrary'}
     this.screen=this.batch?'batch':previous[this.screen]||''
     this.error=this.notice=''
     this.cancelRow=this.editRow=this.edit=null

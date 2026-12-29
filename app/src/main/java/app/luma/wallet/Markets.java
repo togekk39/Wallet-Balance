@@ -314,6 +314,18 @@ final class Markets {
         if (!valid.getAsBoolean()) throw new IOException();
         return fetch(uri,"");
     }
+    // Foreground valuation only. No caller URL, identifiers other than a
+    // public stock symbol, credentials, redirects or worker access.
+    static String fundamental(String request,BooleanSupplier valid) throws Exception {
+        if (request==null || !request.matches("(summary|dividends):[A-Z]{1,6}(-[A-Z])?") ||
+                !valid.getAsBoolean()) throw new IOException();
+        String[] parts=request.split(":");
+        URI uri=new URI("https://api.nasdaq.com/api/quote/"+parts[1].replace('-','.')+
+                "/"+parts[0]+"?assetclass=stocks");
+        pace(uri.getRawAuthority(),valid);
+        if (!valid.getAsBoolean()) throw new IOException();
+        return fetch(uri,"");
+    }
     // Share the Jupiter quota, but keep the optional Price V3 key and the
     // background worker's asset grant out of the stock directory.
     static String stockMarket(String path,BooleanSupplier valid) throws Exception {

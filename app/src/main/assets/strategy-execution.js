@@ -1,14 +1,23 @@
 import {SOL,t,check,ticket,mints,units} from './trade-core.js'
 import {checkDcaCapacity,mintInfo,quoteSwap,solBalance,solStatus,swapDeadline} from './jupiter.js'
-import {compile,modes,timestamp} from './strategy.js'
+import {compile,evaluate,modes,timestamp} from './strategy.js'
+import {strategyPrice,latestStrategyPrice} from './strategy-reference.js'
 import {signature} from './order-history.js'
 import {log,reconcile} from './strategy-store.js'
+import {pendingEdit,updateGuard,updateCandidate} from './strategy-update.js'
 
 const stale=()=>t('請重新整理並核對委託、帳戶與餘額。','Refresh and check orders, account and balance.')
 const unknown=()=>t('結果待核對，請查詢委託和鏈上紀錄，勿重送。','Outcome unknown. Check orders and chain before retrying.')
 const match=(rows,id)=>rows.find(e=>e.strategy.id===id)
 
-export function riskGuard(entry,{now,walletId,foreground,index,balance,quote,consent}){
+function checkCapture(s,price,now){
+  check(s.expiresAt>now+60000&&evaluate(s.capture.rule,{now,assetId:s.assetId,basis:s.capture.snapshot,
+    price}).result==='not_matched',t('固定目標已達、即將到期或缺少現價，請重新核對。','Fixed target crossed, expiring or price unknown. Review again.'))
+}
+
+export function riskGuard(entry,context){
+  if(context.intent==='update')return updateGuard(entry,context)
+  const {now,walletId,foreground,index,balance,quote,consent}=context
   const {strategy:s,legs}=entry
   const plan=compile(s),order=plan.orders[index]
   check([modes.N,modes.C].includes(plan.mode)&&order&&order.body.inputAmount&&consent===true)
@@ -17,6 +26,7 @@ export function riskGuard(entry,{now,walletId,foreground,index,balance,quote,con
     timestamp(entry.syncedAt)&&entry.syncedAt<=now&&now-entry.syncedAt<=60000,stale())
   check(index===legs.length&&legs.every((l,i)=>l.orderId&&l.detail?.initial===plan.orders[i].body.inputAmount&&
     ['open','partial','filled'].includes(l.state)),unknown())
+  if(s.capture)checkCapture(s,context.price,now)
   const used=legs.reduce((n,l)=>n+BigInt(l.detail.initial),0n)
   check(used+BigInt(order.body.inputAmount)<=BigInt(s.budget.total)&&
     typeof balance==='bigint'&&balance>=BigInt(plan.total)-used,
@@ -37,9 +47,10 @@ async function preflight(desk,entry,index,guard){
   const amount=x.amount/BigInt(body.orderCount||1)
   // Never renew a quote by waiting for another RPC in the same Promise.all.
   const asOf=Date.now()
-  const [balance,q]=await Promise.all([solBalance(api,account,x.input),quoteSwap(api,{...x,amount})])
+  const [balance,q,price]=await Promise.all([solBalance(api,account,x.input),quoteSwap(api,{...x,amount}),
+    entry.strategy.capture?strategyPrice(desk.getStrategyMarket(),entry.strategy.assetId,()=>{guard();return true}):null])
   guard()
-  return {balance,quote:{asOf,expiresAt:swapDeadline(q.r.expireAt,asOf),input:x.input.id,output:x.output.id,amount,min:q.min,bps:q.r.slippageBps},lines:q.lines}
+  return {balance,price,quote:{asOf,expiresAt:swapDeadline(q.r.expireAt,asOf),input:x.input.id,output:x.output.id,amount,min:q.min,bps:q.r.slippageBps},lines:q.lines}
 }
 
 // Only a user-requested status check can recover an interrupted submission.
@@ -68,7 +79,7 @@ async function recoverDeposit(desk,entry,rows,guard){
   log(entry,'recovered',Date.now(),index)
 }
 
-export async function syncOrders(desk,entry,guard,recover=false){
+export async function syncOrders(desk,entry,guard,recover=false,observe){
   guard()
   const mode=compile(entry.strategy).orders[0].form.mode
   const missingId=recover&&entry.legs.some(l=>!l.orderId&&l.tx)
@@ -84,6 +95,7 @@ export async function syncOrders(desk,entry,guard,recover=false){
       guard()
       const result=await desk.jup.list(mode,past,page,guard)
       guard()
+      observe?.(result.orders,past,page)
       if(!past&&page===1)active=result
       rows.push(...result.orders)
       if(!result.more||!missingId&&!missing())break
@@ -101,15 +113,20 @@ export async function prepareStrategy(controller,id,guard){
   const {desk,store}=controller,{wallet}=desk
   const data=await store.read()
   const entry=match(data.entries,id)
-  check(entry&&!entry.paused&&desk.sol&&wallet?.chain===SOL,stale())
+  check(entry&&!entry.paused&&compile(entry.strategy).orders.length&&desk.sol&&wallet?.chain===SOL,stale())
   const {strategy:s,legs}=entry,index=legs.length
+  if(s.capture){
+    const origin=match(data.entries,s.capture.monitorId)
+    check(origin?.monitor&&!origin.paused&&!origin.monitor.invalidated&&!origin.monitor.reason&&
+      origin.strategy.assetId===s.assetId&&desk.getStrategyMarket()?.online,stale())
+  }
   const account=wallet.account
   check(s.walletId===null||s.walletId===account,stale())
   s.walletId=account
   // Two pages cannot both reserve a revision. After a crash, block even a
   // new draft for this asset until the prior deposit has a known order ID.
   check(!data.entries.some(e=>e!==entry&&e.strategy.walletId===account&&e.strategy.assetId===s.assetId&&
-    e.legs.some(l=>!l.orderId&&l.state!=='failed')),unknown())
+    (pendingEdit(e)||e.legs.some(l=>!l.orderId&&l.state!=='failed'))),unknown())
   const {orders}=compile(s)
   check(orders[index]&&s.expiresAt>Date.now()&&(!s.conditions.start||s.conditions.start>Date.now()),stale())
   const ready=()=>{
@@ -145,6 +162,10 @@ export async function prepareStrategy(controller,id,guard){
     wallet.valid()
     check(controller.foreground.visible&&desk.active()&&desk.wallet===wallet&&wallet.account===account&&
       desk.section==='strategy'&&Date.now()<Math.min(deadline,quoteDeadline),stale())
+    if(s.capture){
+      const now=Date.now()
+      checkCapture(s,latestStrategyPrice(desk.getStrategyMarket(),s.assetId,now),now)
+    }
   }
   beforeWrite.deadline=deadline
   const [plan,signer,label,ids,side]=await desk.prepareOrder(form,beforeWrite)
@@ -156,7 +177,7 @@ export async function prepareStrategy(controller,id,guard){
       units(market.quote.min,ticket(form).output.d)+' '+ticket(form).output.symbol],
     ...market.lines.slice(4),[t('費用說明','Fees'),t('路由費僅供試算，實際執行費用可能變動。','Indicative route fees. Actual execution fees may vary.')])
   const send=plan.send
-  plan.send=async()=>{
+  plan.send=async(beforeExecute,consent,beforeRequest)=>{
     ready()
     if(index>0){
       await syncOrders(desk,entry,ready)
@@ -186,7 +207,8 @@ export async function prepareStrategy(controller,id,guard){
     try{
       ready()
       signing=true
-      result=await send()
+      // Keep the desk's final foreground and account check at the wallet boundary.
+      result=await send(beforeExecute,consent,beforeRequest)
     }catch(e){
       // Only release a provably unsigned reservation. Adapters without a
       // wallet boundary must be treated as ambiguous on timeout.
@@ -214,4 +236,111 @@ export async function prepareStrategy(controller,id,guard){
     return result
   }
   desk.review(plan,wallet,title,ids,side)
+}
+
+// Only the invocation that reserved this exact record and has never handed it
+// to the transport can undo it. Merge into the latest revision after a revoke.
+async function releaseUnsent(store,id,record,observation){
+  for(let attempt=0;attempt<2;attempt++){
+    const data=await store.read()
+    const last=match(data.entries,id)?.update?.history.at(-1)
+    if(last?.status!=='pending'||last.key!==record.key||last.version!==record.version||last.at!==record.at)return
+    try{
+      return await store.change(data,rows=>{
+        const entry=match(rows,id)
+        entry.update.history.pop()
+        // A late fill or a moved row must also be reflected locally. Never
+        // overwrite a concurrent edit, or keep a lock for a malformed read.
+        if(!attempt&&observation?.revision===data.revision)reconcile(entry,observation.orders,observation.at)
+      })
+    }catch(e){if(attempt)throw e}
+  }
+}
+
+// Runs only with an existing authenticated session. No auth prompt, signing,
+// deposit or cancellation fallback. An ambiguous PATCH is a persistent lock.
+export async function updatePrice(controller,id,guard){
+  const {desk,store,foreground}=controller,{wallet,jup}=desk
+  let data=await store.read()
+  const entry=match(data.entries,id),a=entry?.update?.grant,auth=jup?.auth
+  if(!entry||!a&&!pendingEdit(entry))return data
+  const account=entry.strategy.walletId
+  const live=()=>{
+    guard()
+    check(foreground.visible&&desk.wallet===wallet&&wallet?.chain===SOL&&wallet.account===account&&
+      desk.jup===jup&&auth&&jup.auth===auth&&Date.parse(auth.expiresAt)>Date.now()+60000,stale())
+    wallet.valid()
+  }
+  live()
+  let activePage
+  const query=async()=>{
+    let found
+    activePage=null
+    await syncOrders(desk,entry,live,false,(rows,past,page)=>{
+      const row=rows.find(r=>r.id===entry.legs[0].orderId)
+      if(row&&!past){found=row;activePage=page}
+    })
+    live()
+    return found
+  }
+  if(pendingEdit(entry)){
+    await query()
+    return store.change(data,()=>{})
+  }
+  const signal=match(data.entries,a.signalId)
+  check(updateCandidate(entry,signal)&&!entry.paused&&!signal.paused&&
+    !data.entries.some(e=>e!==entry&&e.strategy.assetId===entry.strategy.assetId&&
+      e.strategy.walletId===account&&(pendingEdit(e)||e.legs.some(l=>!l.orderId))),unknown())
+  const initial=await query()
+  if(!initial||entry.legs[0].state!=='open')return store.change(data,()=>{})
+  // A user grant or a working swap quote cannot substitute for an explicit
+  // provider/asset authorization. No public adapter currently attests this.
+  const permission=await jup.pricePermission?.(initial,signal.monitor.current?.snapshot,live)
+  live()
+  check(permission?.eligible===true,t('未核實更新資格，僅供提醒。','Update eligibility unverified. Alerts only.'))
+  const market=await preflight(desk,entry,0,live)
+  let row=await query()
+  check(row&&row.updatedAt===initial.updatedAt&&row.triggerPriceUsd===initial.triggerPriceUsd,stale())
+  const verify=latest=>riskGuard(entry,{intent:'update',now:Date.now(),walletId:account,foreground:foreground.visible,
+    signal,row,version:a.version,accessUntil:Date.parse(auth.expiresAt),permission,...market,latest})
+  const record=verify()
+  const beforeSend=()=>{
+    live()
+    const price=latestStrategyPrice(desk.getStrategyMarket?.(),entry.strategy.assetId,Date.now())
+    check(price&&verify(price).key===record.key,stale())
+  }
+  const plan=jup.updatePlan(row,{price:record.target},beforeSend)
+  live()
+  data=await store.change(data,rows=>match(rows,id).update.history.push(record))
+  let dispatched=false,observation
+  beforeSend.onDispatch=()=>{dispatched=true}
+  const reserved=async()=>{
+    const saved=await store.read(),current=match(saved.entries,id)
+    check(saved.revision===data.revision&&current?.update?.grant?.version===a.version&&
+      !current.paused&&pendingEdit(current)?.key===record.key,stale())
+    beforeSend()
+  }
+  beforeSend.beforeDispatch=async readActive=>{
+    await reserved()
+    // The previous page may have changed while queued. Never follow a moved
+    // order or reuse a partial, missing, duplicate or revised observation.
+    const at=Date.now()
+    const result=await jup.list('trigger',false,activePage,live,readActive)
+    live()
+    observation={orders:result.orders,at,revision:data.revision}
+    const matches=result.orders.filter(r=>r.id===a.orderId)
+    check(matches.length===1&&matches[0].updatedAt===row.updatedAt,stale())
+    row=matches[0]
+    await reserved()
+  }
+  try{
+    const result=await plan.send()
+    live()
+    check(result?.updated===true&&result.id===a.orderId,unknown())
+    return await store.change(data,rows=>{pendingEdit(match(rows,id)).status='acknowledged'})
+  }catch(e){
+    if(dispatched)throw Error(unknown())
+    await releaseUnsent(store,id,record,observation)
+    throw e
+  }
 }

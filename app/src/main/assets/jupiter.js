@@ -619,7 +619,15 @@ export class Jupiter {
     try{
       const due=Date.parse(this.auth.expiresAt)<Date.now()+60000
       if(due)await refresh()
-      const read=()=>this.api('jup',v2+path,body,this.auth.accessToken,patch,guard)
+      const read=async()=>{
+        // A direct transport has no quota queue to run the dispatch checks.
+        if(patch&&guard?.beforeDispatch&&!this.api.guardedPatch){
+          await guard.beforeDispatch()
+          guard()
+          guard.onDispatch()
+        }
+        return this.api('jup',v2+path,body,this.auth.accessToken,patch,guard)
+      }
       try{return await read()}
       catch(e){
         // Only history reads may be repeated. Even vault/register has a side effect.
@@ -828,12 +836,14 @@ export class Jupiter {
     }
     return makePlan(initialProof)
   }
-  async list(kind,past,page=1,guard){
+  async list(kind,past,page=1,guard,readActive){
     const user=this.wallet.account
     this.wallet.valid()
     const dcaV1=kind==='recurring',legacy=kind==='limit'||dcaV1
+    const history='/orders/history'+(kind==='dca'?'/dca':'')+'?'+params({state:past?'past':'active',limit:20,offset:(page-1)*20})
+    if(readActive)check(kind==='trigger'&&!past)
     const r=dcaV1?await this.api('jup',recurring+'/getRecurringOrders?'+params({user,orderStatus:past?'history':'active',page,recurringType:'time',includeFailedTx:false})):legacy?await this.api('jup',v1+'/getTriggerOrders?'+params({user,orderStatus:past?'history':'active',page})):
-      await this.authorized('/orders/history'+(kind==='dca'?'/dca':'')+'?'+params({state:past?'past':'active',limit:20,offset:(page-1)*20}),undefined,false,guard)
+      readActive?await readActive(v2+history):await this.authorized(history,undefined,false,guard)
     if(dcaV1)r.orders=r.time
     check(Array.isArray(r.orders)&&(!legacy||r.user===user))
     const orders=r.orders.map(o=>{
@@ -852,7 +862,7 @@ export class Jupiter {
     if(total!==undefined)check(Number.isSafeInteger(total)&&total>=orders.length)
     return {orders,total,more:legacy?r.totalPages>page:total>page*20}
   }
-  updatePlan(order,fields){
+  updatePlan(order,fields,guard){
     const {id,orderType}=order
     check(order.kind==='trigger'&&order.state==='open'&&order.userPubkey===this.wallet.account&&uuid(id))
     check(['single','oco','otoco'].includes(orderType))
@@ -877,7 +887,8 @@ export class Jupiter {
       lines.push(['TP / SL',body.tpPriceUsd+' / '+body.slPriceUsd+' USD'])
     }
     return {lines,update:true,send:async()=>{
-      const result=await this.authorized('/orders/price/'+id,body,true)
+      guard?.()
+      const result=await this.authorized('/orders/price/'+id,body,true,guard)
       check(result.id===id)
       return {id,updated:true,chain:SOL}
     }}

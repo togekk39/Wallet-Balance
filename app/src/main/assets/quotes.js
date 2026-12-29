@@ -198,11 +198,16 @@ export function getQuote(asset, currency, cache = {}, useChain=true) {
 
 // A provider's rate limit applies to the whole batch, not just a single asset.
 // Remember only a numeric status and deadline, never a response or URL.
-async function request(provider, path, cache, get) {
+async function request(provider, path, cache, get, reportLimits=false) {
   if(provider===CC&&!compareEnabled)return null
   const source=provider===CG?'gecko':'compare'
   const blocked=source+'Retry'
-  if (cache[blocked] > Date.now()) return null
+  const unavailable=()=>{
+    if(reportLimits&&cache[source+'Status']===429&&cache[blocked]>Date.now())
+      throw Object.assign(Error('rate_limit'),{status:429,retryAt:cache[blocked]})
+    return null
+  }
+  if (cache[blocked] > Date.now()) return unavailable()
   try {
     const data=await get(provider+path)
     if(provider===CC&&data?.Err){
@@ -212,17 +217,18 @@ async function request(provider, path, cache, get) {
     if(Number(data?.status?.error_code)===429)throw Object.assign(Error('429'),{status:429})
     return data
   } catch (error) {
+    if(reportLimits&&error?.message==='rate_limit'&&!error.status)throw error
     const status=Number(String(error?.status||error?.message||'').match(/\b(429|401|403)\b/)?.[0])
     if(status){
       const delay=status===429?(error?.retryAfterMs>0?Math.max(1000,error.retryAfterMs):MIN):
         Math.max(HOUR,positive(error?.retryAfterMs)?error.retryAfterMs:0)
-      const until=Date.now()+delay
+      const until=reportLimits&&Number.isSafeInteger(error?.retryAt)&&error.retryAt>Date.now()?error.retryAt:Date.now()+delay
       if(!(cache[blocked]>until)){
         cache[blocked]=until
         cache[source+'Status']=status
       }
     }
-    return null
+    return unavailable()
   }
 }
 
@@ -238,6 +244,15 @@ export function saveSpot(cache, id, currency, price, change, stamp, source) {
     change:Number.isFinite(change) ? change : null
   })
   return true
+}
+
+// Strategy windows require raw dated observations, before any chart resampling.
+export function strategyHistory(id,at,cache,get){
+  const from=Math.floor(at/HOUR)*3600-3600,to=Math.floor(at/MIN)*60
+  return request(CG,'/coins/'+id+'/market_chart/range?vs_currency=usd&from='+from+'&to='+to,cache,get,true)
+}
+export function strategyDays(cache,get){
+  return request(CC,'/v2/histoday?fsym=SOL&tsym=USD&limit=100&aggregate=1',cache,get,true)
 }
 
 function simplePrices(ids,unit,cache,get){

@@ -1,6 +1,9 @@
 import {check,solKey,t} from './trade-core.js'
 import {compile,shape,timestamp} from './strategy.js'
 import {emptyAnalysis,validateCache} from './strategy-alerts.js'
+import {checkMonitor,checkQuote,monitorKind} from './strategy-monitor.js'
+import {equityId,quoteId} from './strategy-valuation.js'
+import {checkUpdate,pendingEdit,reconcileUpdate} from './strategy-update.js'
 import {legStates,orderDetail,providerState,validDetail,matchesStep,signature} from './order-history.js'
 
 export {providerState}
@@ -14,16 +17,31 @@ export function log(entry,event,at,index=entry.legs.length,quote){
   if(quote)record.quote={at:quote.asOf,expires:quote.expiresAt,minimum:String(quote.min),bps:quote.bps}
   entry.audit=[...entry.audit.slice(-31),record]
 }
-export function newEntry(strategy,now){
+export function newEntry(strategy,now,monitor){
   const entry={strategy,paused:false,legs:[],audit:[],syncedAt:null}
+  if(monitor)entry.monitor=monitor
   log(entry,'saved',now)
   return entry
 }
 function validateEntry(entry){
-  shape(entry,['strategy','paused','legs','audit','syncedAt'])
   const {strategy,legs,audit,paused,syncedAt}=entry
+  const monitor=monitorKind(strategy.conditions.kind)
+  const update=Object.hasOwn(entry,'update')
+  shape(entry,['strategy','paused','legs','audit','syncedAt',...(monitor?['monitor']:[]),...(update?['update']:[])])
   const plan=compile(strategy)
-  check(plan.orders.length&&typeof paused==='boolean'&&(syncedAt===null||timestamp(syncedAt)))
+  if(monitor){
+    check(plan.reason==='analysis_alert_only'&&syncedAt===null)
+    // Early v3 records kept only a ticker for the comparison quote. Keep the
+    // valuation, but never assign a venue to an old price by inference.
+    if(equityId(strategy.assetId)&&entry.monitor?.price?.assetId===quoteId(strategy.assetId)){
+      checkQuote(entry.monitor.price)
+      check(entry.monitor.price.source==='Yahoo Finance')
+      entry.monitor.price=null
+      entry.monitor.reason??='identity'
+    }
+    checkMonitor(strategy,entry.monitor)
+  }else check(plan.orders.length)
+  check(typeof paused==='boolean'&&(syncedAt===null||timestamp(syncedAt)))
   check(Array.isArray(legs)&&legs.length<=plan.orders.length&&(!legs.length||solKey(strategy.walletId)))
   const ids=new Set()
   for(const [i,leg] of legs.entries()){
@@ -37,8 +55,10 @@ function validateEntry(entry){
     ids.add(leg.orderId)
   }
   check(Array.isArray(audit)&&audit.length<=32)
+  if(update)checkUpdate(entry)
   for(const row of audit){
     const snapshot=Object.hasOwn(row,'quote')
+    if(monitor)check(!snapshot&&['saved','checked','paused','resumed'].includes(row.event))
     shape(row,['at','event','index',...(snapshot?['quote']:[])])
     if(snapshot){
       const q=row.quote
@@ -54,13 +74,13 @@ function validateEntry(entry){
 // or a filled OTOCO parent whose exit orders could still be live.
 export function canArchive(entry){
   const {legs,strategy}=entry
-  return legs.length>0&&legs.length===compile(strategy).orders.length&&legs.every(l=>l.orderId&&l.detail&&(
+  return !pendingEdit(entry)&&!entry.update?.grant&&legs.length>0&&legs.length===compile(strategy).orders.length&&legs.every(l=>l.orderId&&l.detail&&(
     l.state==='filled'&&strategy.conditions.kind!=='otoco'||l.state==='expired'||
     l.state==='cancelled'&&l.detail.events.some(e=>e.type==='withdrawal'&&e.state==='success')))
 }
 
 export function decodeStore(text){
-  if(!text)return {version:2,revision:0,entries:[],analysis:emptyAnalysis()}
+  if(!text)return {version:3,revision:0,entries:[],analysis:emptyAnalysis()}
   check(typeof text==='string'&&text.length<=262144)
   const data=JSON.parse(text)
   if(data.version===1){
@@ -77,10 +97,20 @@ export function decodeStore(text){
   const archived=Object.hasOwn(data,'archived')
   shape(data,['version','revision','entries','analysis',...(archived?['archived']:[])])
   if(archived)check(Array.isArray(data.archived)&&data.archived.length<=40)
-  check(data.version===2&&Number.isSafeInteger(data.revision)&&data.revision>=0&&Array.isArray(data.entries)&&data.entries.length<=40)
+  check([2,3].includes(data.version)&&Number.isSafeInteger(data.revision)&&data.revision>=0&&Array.isArray(data.entries)&&data.entries.length<=40)
   validateCache(data.analysis)
   const all=data.entries.concat(data.archived||[])
+  if(data.version===2){
+    check(all.every(e=>!Object.hasOwn(e,'update')&&!Object.hasOwn(e,'monitor')&&!e.strategy.capture))
+    data.version=3
+  }
   all.forEach(validateEntry)
+  const locked=all.filter(pendingEdit).map(e=>e.strategy.walletId+':'+e.strategy.assetId)
+  check(new Set(locked).size===locked.length)
+  const bound=all.filter(e=>e.update).map(e=>e.legs[0].orderId)
+  check(new Set(bound).size===bound.length)
+  const runs=all.filter(e=>e.strategy.capture).map(e=>e.strategy.capture.runId)
+  check(new Set(runs).size===runs.length)
   check((data.archived||[]).every(canArchive))
   check(new Set(all.map(e=>e.strategy.id)).size===all.length)
   return data
@@ -120,6 +150,7 @@ export function reconcile(entry,rows,now){
       row.inputMint!==body.inputMint||row.outputMint!==body.outputMint)continue
     leg.detail=orderDetail(row)
     leg.state=providerState(row)
+    if(entry.update)reconcileUpdate(entry,row)
     if(orders.length>1&&['open','partial','filled','active'].includes(leg.state)&&!matchesStep(row,body)){
       leg.state='mismatch'
       if(prior!=='mismatch')log(entry,'changed',now,i)

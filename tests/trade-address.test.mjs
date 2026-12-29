@@ -32,6 +32,27 @@ function marketBatch(){
   return {desk,batch,wallet,requests}
 }
 
+test('a foreground transition resumes trading and refreshes strategy monitors only once',async t=>{
+  const desk=new TradingDesk({active:()=>true,getAssets:()=>[],repaint(){}})
+  await Promise.resolve()
+  assert.equal(desk.strategies.foreground,desk.foreground)
+  const signal=desk.foreground.controller.signal
+  const refresh=t.mock.method(desk.strategies,'refreshActive',()=>{})
+  const retry=t.mock.method(desk,'refreshRetry',()=>{})
+  window.onStrategyVisibility(false)
+  await Promise.resolve()
+  assert.ok(signal.aborted)
+  assert.equal(refresh.mock.callCount(),0)
+  assert.equal(retry.mock.callCount(),0)
+  window.onStrategyVisibility(true)
+  await Promise.resolve()
+  assert.equal(retry.mock.callCount(),1)
+  assert.equal(refresh.mock.callCount(),1)
+  window.onStrategyVisibility(true)
+  await Promise.resolve()
+  assert.equal(refresh.mock.callCount(),1)
+})
+
 test('direct batch signing stops at a pending, failed or unverified receipt, including after resolving it later',async()=>{
   for(const outcome of [{pending:true},{failed:true},{unverified:true}]){
     const {desk,batch,requests}=marketBatch()

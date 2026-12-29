@@ -70,6 +70,8 @@ public final class YahooTickTest {
         JSONObject q=quote("SPCX",8,1,"USD",125.5f,NOW);
         assert q.getString("code").equals("SPCX") && q.getDouble("price")==125.5 && q.getLong("time")==NOW;
         assert q.getDouble("previous")==124 && !q.toString().contains("script");
+        assert q.getString("exchangeName").equals("NMS");
+        assert !quote("^GSPC",9,1,"USD",6200,NOW).has("exchangeName");
         assert quote("SPCX",8,1,"",125f,NOW)!=null;
         assert quote("SPY",20,1,"USD",550,NOW)!=null;
         assert quote("TWD=X",14,1,"TWD",32,NOW).getString("code").equals("USDTWD=X");
