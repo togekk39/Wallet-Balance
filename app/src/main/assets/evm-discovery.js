@@ -7,6 +7,8 @@ import {failureReason,scanMarket} from './evm-fallback.js'
 // are evidence of a possible discrepancy only, never a source of wallet value.
 export const indexHosts={ethereum:'eth.blockscout.com',arbitrum:'arbitrum.blockscout.com'}
 const limit=2048
+// Bound extra work when a provider returns empty data for an entire batch.
+const retryLimit=16
 const decimal=/^\d{1,100}(?:\.\d{1,100})?(?:[Ee][+-]?\d{1,3})?$/
 function cursorError(){
   return Object.assign(Error(),{name:'CursorError'})
@@ -47,10 +49,11 @@ function metadata(chain,id,token){
   return {symbol:market?.symbol||(/^[\p{L}\p{N}._$+-]{1,24}$/u.test(symbol)?symbol:''),spam}
 }
 
-function evmBatchSummary({checked,total,failure}){
+function evmBatchSummary({checked,total,failure,retried}){
   if(!total)return '已核對已知合約。'
   const count='節點已核對 '+checked+' / '+total+' 筆行情合約'
-  return count+(failure?'，批次查詢中斷（'+failure+'）。':checked<total?'，部分合約未回覆有效餘額。':'。')
+  const extra=retried?'，含單獨補查成功 '+retried+' 筆':''
+  return count+extra+(failure?'，批次查詢中斷（'+failure+'）。':checked<total?'，仍有 '+(total-checked)+' 筆未回覆有效餘額。':'。')
 }
 
 // A missing index entry cannot erase an existing holding. Recheck previous
@@ -72,6 +75,7 @@ export async function discoverTokens(chain,owners,tracked,rpc,add,options,detail
     if(include(id)&&!tracked.has(id))candidates.set(id,{symbol:info.symbol,spam:!!info.spam})
   }
   const recovery={alternate:0,scans:0,checked:0,total:0}
+  const misses=new Map(),batchPositive=new Set()
   const reasons=new Set()
   for(const owner of owners){
     const reported=new Set()
@@ -120,8 +124,13 @@ export async function discoverTokens(chain,owners,tracked,rpc,add,options,detail
         reasons.add(primary)
         const eligible=id=>include(id)&&!tracked.has(id)&&!candidates.has(id)
         options.onScan?.(true)
-        const scan=await scanMarket(chain,owner,eligible,options,id=>{
+        const scan=await scanMarket(chain,owner,eligible,options,(id,held)=>{
+          if(held===null){
+            if(misses.size<retryLimit||misses.has(id))misses.set(id,(misses.get(id)||0)+1)
+            return
+          }
           if(candidates.size>=limit)throw new RangeError()
+          batchPositive.add(id)
           candidates.set(id,{symbol:contractMarket(chain,id).symbol,spam:false})
         })
         options.onScan?.(false)
@@ -133,12 +142,13 @@ export async function discoverTokens(chain,owners,tracked,rpc,add,options,detail
     }
     step?.()
   }
-  if(recovery.alternate||recovery.scans)details.recovery=recovery
-  if(recovery.scans){
-    const reason=[...reasons].join('、')
-    const result=evmBatchSummary(recovery)
-    recovery.message='Blockscout 無法完整查詢（'+reason+'）。'+result+'目錄外的代幣可能漏列。'
-    onWarning?.(recovery.message)
+  // Wait until all owners have been scanned. A positive result for a second
+  // owner already schedules this contract for a single full verification.
+  const retryOnly=new Set()
+  for(const id of misses.keys()){
+    if(candidates.has(id)||candidates.size>=limit)continue
+    candidates.set(id,{symbol:contractMarket(chain,id).symbol,spam:false})
+    retryOnly.add(id)
   }
   const discovered=details.discovered={}
   function disputed(id,info,decimals){
@@ -160,6 +170,10 @@ export async function discoverTokens(chain,owners,tracked,rpc,add,options,detail
         total+=BigInt(await read('0x70a08231'+owner.slice(2).padStart(64,'0')))
       }
       complete=true
+      if(misses.has(to)){
+        recovery.checked+=misses.get(to)
+        recovery.retried=(recovery.retried||0)+misses.get(to)
+      }
       if(total>0n||hints.has(to)){
         const decimals=Number(await read('0x313ce567'))
         if(decimals>255)throw Error()
@@ -168,9 +182,20 @@ export async function discoverTokens(chain,owners,tracked,rpc,add,options,detail
           add(to,total.toString(),decimals)
           discovered[to]={...info,decimals}
         }
+      }else if(batchPositive.has(to)){
+        discovered[to]={...info,unverified:true,batchPositive:true}
+        onWarning?.('批次查到正餘額，單獨核對時回覆 0。請查看待核對的持倉。')
       }
     }catch(error){
       if(error.name==='AbortError')throw error
+      if(!complete&&retryOnly.has(to)){
+        // A failed read alone is no evidence of ownership. Record the
+        // contract for the chain detail screen without creating an asset.
+        recovery.unresolved??=[]
+        recovery.unresolved.push(to)
+        step?.()
+        continue
+      }
       if(complete&&total===0n&&hints.has(to)){
         disputed(to,info)
         step?.()
@@ -181,5 +206,11 @@ export async function discoverTokens(chain,owners,tracked,rpc,add,options,detail
       onWarning?.('部分 ERC-20 餘額或小數位無法核對，未納入市值。')
     }
     step?.()
+  }
+  if(recovery.alternate||recovery.scans)details.recovery=recovery
+  if(recovery.scans){
+    const reason=[...reasons].join('、')
+    recovery.message='Blockscout 無法完整查詢（'+reason+'）。'+evmBatchSummary(recovery)+'目錄外的代幣可能漏列。'
+    onWarning?.(recovery.message)
   }
 }

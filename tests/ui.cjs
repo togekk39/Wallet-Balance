@@ -3926,6 +3926,11 @@ solana:
  {
    const address='0x'+'ad'.repeat(20)
    const positive={ethereum:'0x5f7827fdeb7c20b443265fc2f40845b715385ff2',arbitrum:'0x912ce59144191c1204e64559fe8253a0e49e6548'}
+   // Simulate four failed subcalls on Ethereum. The direct reads recover
+   // one holding and two zeros. Only the last contract remains unknown.
+   const lost='0x0000000000085d4780b73119b644ae5ecd22b376'
+   const missing=new Set([positive.ethereum,lost,'0x000000000000012def132e61759048be5b5c6033','0x00000000000050806673b532d7486ac114c1de3f'])
+   const retries=[]
    const raw='fiat: [USD]\n'+Object.keys(positive).map(chain=>
      chain+':\n  addresses: ['+address+']\n  endpoint: https://'+chain+'.test/\n').join('')
    store.profile=JSON.stringify({raw,rows:[],dates:{},holdings:{},costs:{},receipts:{},sync:{},approvals:{},online:false})
@@ -3941,7 +3946,7 @@ solana:
      const word=n=>n.toString(16).padStart(64,'0')
      for(const id of contracts)seen[chain].add(id)
      const offsets=contracts.map((_,i)=>word(32*contracts.length+128*i))
-     const records=contracts.map(id=>word(1)+word(64)+word(32)+word(id===positive[chain]?123:0))
+     const records=contracts.map(id=>word(chain==='ethereum'&&missing.has(id)?0:1)+word(64)+word(32)+word(id===positive[chain]?123:0))
      return {id:1,result:'0x'+word(32)+word(contracts.length)+offsets.join('')+records.join('')}
    }
    batch=(url,body)=>{
@@ -3950,6 +3955,11 @@ solana:
      if(method==='eth_chainId')return JSON.stringify({result:chain==='ethereum'?'0x1':'0xa4b1'})
      if(method==='eth_getBalance')return JSON.stringify({result:'0x0'})
      assert.equal(method,'eth_call')
+     if(chain==='ethereum'&&arg.data.startsWith('0x70a08231')){
+       retries.push(arg.to)
+       if(arg.to===lost)return JSON.stringify({result:'0x'})
+       if(arg.to!==positive.ethereum)return JSON.stringify({result:'0x'+'0'.repeat(64)})
+     }
      assert.equal(arg.to,positive[chain])
      const units=arg.data==='0x313ce567'?18n:chain==='ethereum'?1250000000000000000n:3500000000000000000n
      return JSON.stringify({result:'0x'+units.toString(16).padStart(64,'0')})
@@ -3963,8 +3973,11 @@ solana:
      assert(seen[chain].size>3000&&seen[chain].has(positive[chain]))
      const line=await p.innerText('#modal [data-chain='+chain+']')
      assert(line.includes('HTTP '+(chain==='ethereum'?403:429)))
-     assert(line.includes('節點已核對 '+seen[chain].size+' / '+seen[chain].size))
+     assert(line.includes('節點已核對 '+(seen[chain].size-(chain==='ethereum'?1:0))+' / '+seen[chain].size))
+     if(chain==='ethereum')assert.match(line,/單獨補查成功 3 筆.*仍有 1 筆/)
    }
+   assert.deepEqual(retries.sort(),[...missing].sort())
+   assert(!JSON.stringify(last.plan).includes(lost))
    assert.equal(probes.filter(p=>p.chain==='arbitrum').length,1)
    assert.equal(probes.filter(p=>p.chain==='ethereum'&&p.all).length,1)
    assert(!JSON.stringify(last.plan).includes(address))
@@ -3973,6 +3986,14 @@ solana:
    await click('holdings')
    assert.match(await p.innerText('#results'),/1\.25 EURCV/)
    assert.match(await p.innerText('#results'),/3\.5 ARB/)
+   assert.doesNotMatch(await p.innerText('#results'),/TUSD/)
+   await p.fill('#search','EURCV')
+   assert.match(await p.innerText('#results'),/1\.25 EURCV/)
+   await load();await click('wallet');await click('chains');await click('chain','ethereum')
+   await p.getByText('單獨補查未完成 · 1').click()
+   assert.match(await p.innerText('#main .nodeReview[open]'),/TUSD/)
+   assert((await p.innerText('#main .nodeReview[open]')).includes(lost))
+   await screen('erc20-unresolved')
    assert.equal(JSON.parse(store.profile).raw,raw)
    evmReply=balancesReply=null
    console.log('PASS: Ethereum and Arbitrum recover new holdings via RPC after Blockscout failures')

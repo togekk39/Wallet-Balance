@@ -2,7 +2,7 @@ import {marketContracts} from './contract-market.js'
 
 // The native bridge constructs Multicall3.tryAggregate(false, balanceOf[]).
 // Decode the ABI Result[] strictly so a bad offset cannot shift a balance to
-// another contract. Only positive candidates go to the regular balance reader.
+// another contract. A failed subcall is unknown, never a zero balance.
 const size=128
 function check(ok){
   if(!ok)throw new SyntaxError('批次餘額回覆格式不符')
@@ -60,7 +60,7 @@ export async function scanMarket(chain,owner,eligible,options,accept){
       if(reply?.id===1&&reply.error)throw Object.assign(Error(),{rpcCode:reply.error.code})
       const balances=decodeBalances(reply,contracts.length)
       balances.forEach((held,i)=>{
-        if(held)accept(contracts[i])
+        if(held!==false)accept(contracts[i],held)
         if(held!==null)result.checked++
       })
     }catch(error){

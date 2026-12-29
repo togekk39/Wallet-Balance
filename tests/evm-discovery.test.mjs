@@ -138,6 +138,57 @@ test('a payload limit shrinks remaining calls once, a node error ends the scan w
   assert.equal(result.failure,'RPC -32000')
 })
 
+function batchReply(contracts,outcome){
+  const hex=n=>word(n).result.slice(2)
+  const offsets=[],records=[]
+  let offset=32*contracts.length
+  for(const id of contracts){
+    offsets.push(hex(offset))
+    const value=outcome(id)
+    const data=value==null?'':hex(value)
+    const record=hex(1)+hex(64)+hex(data.length/2)+data
+    records.push(record)
+    offset+=record.length/2
+  }
+  return {id:1,result:'0x'+hex(32)+hex(contracts.length)+offsets.join('')+records.join('')}
+}
+const limited=async()=>{throw Object.assign(Error(),{status:429})}
+
+test('empty subcalls are checked once per distinct owner and never double count a later positive result',async()=>{
+  const breakdown={},calls=[]
+  const balances=await readBalances(config('arbitrum'),'arbitrum',rpc('arbitrum',(id,data)=>{
+    calls.push([id,data])
+    return word(data==='0x313ce567'?6:data.endsWith(user.slice(2))?1000000:2000000)
+  }),{breakdown,evmPage:limited,evmBatch:async({contracts,owner})=>
+    batchReply(contracts,id=>id!==arb?0:owner===user?null:1)})
+  assert.deepEqual(balances,{'@native':0,[arb]:3})
+  assert.deepEqual(calls.map(([id])=>id),[arb,arb,arb])
+  assert.equal(breakdown.recovery.retried,1)
+  assert.equal(breakdown.recovery.checked,breakdown.recovery.total)
+})
+
+test('a broken batch cannot cause thousands of individual calls or create unowned tokens',async()=>{
+  const breakdown={},seen=new Set()
+  const balances=await readBalances(config('ethereum'),'ethereum',rpc('ethereum',(id,data)=>{
+    seen.add(id+data)
+    return data.endsWith(user.slice(2))?word(0):{result:'0x'}
+  }),{breakdown,evmPage:limited,evmBatch:async({contracts})=>batchReply(contracts,()=>null)})
+  assert.equal(seen.size,16*2)
+  assert.equal(breakdown.recovery.checked,0)
+  assert.equal(breakdown.recovery.unresolved.length,16)
+  assert.deepEqual(breakdown.discovered,{})
+  assert.deepEqual(balances,{'@native':0})
+})
+
+test('a batch hint followed by a direct zero stays unconfirmed without an invented indexed amount',async()=>{
+  const breakdown={}
+  const balances=await readBalances(config('ethereum'),'ethereum',rpc('ethereum',()=>word(0)),{
+    breakdown,evmPage:limited,evmBatch:async({contracts})=>batchReply(contracts,id=>id===eur?1:0)})
+  assert.equal(balances[eur],null)
+  assert.equal(breakdown.discovered[eur].batchPositive,true)
+  assert.equal(breakdown.discovered[eur].indexUnits,undefined)
+})
+
 test('broken cursor, per-owner failures and missing decimals leave other holdings intact',async()=>{
   let n=0
   const breakdown={},warnings=[]

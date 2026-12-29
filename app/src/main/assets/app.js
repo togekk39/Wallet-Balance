@@ -1139,8 +1139,14 @@ function holdingsRows(full){
   const term=full?query.normalize('NFKC').replace(/\p{Cf}/gu,'').trim():''
   const searching=term&&!route().held
   const lookup=searching?holdingLookup(term):''
-  const rows=view().assets.filter(a=>
-    (a.qty!==0||a.hasMovements||searching)&&(!full||matches(a,term)&&(!route().held||a.qty>0||evmPending(a)?.indexUnits)))
+  const rows=view().assets.filter(a=>{
+    if(a.qty===0&&!a.hasMovements&&!searching)return false
+    if(!full)return true
+    if(!matches(a,term))return false
+    if(!route().held||a.qty>0)return true
+    const pending=evmPending(a)
+    return pending?.indexUnits||pending?.batchPositive
+  })
   if(full&&sort==='change')rows.sort((a,b)=>(b.change??-Infinity)-(a.change??-Infinity))
   if(full&&sort==='name')rows.sort((a,b)=>a.symbol.localeCompare(b.symbol))
   const items=full?rows:rows.slice(0,5)
@@ -1987,7 +1993,13 @@ function erc20Panel(chain){
     }).join('')+'</details>':''
   const recovery=state.nativeDetails?.[chain]?.recovery
   const status=recovery?.message?note(esc(uiText(recovery.message))):''
-  return title('ERC-20 '+uiText('代幣'),sync)+setting+status+items.map(a=>row(a)).join('')+spam
+  const failed=(recovery?.unresolved||[]).filter(id=>contractMarket(chain,id))
+  const missing=failed.length?`<details class="nodeReview"><summary><span class="stretch">${walletText(
+    '單獨補查未完成','单独补查未完成','Unresolved after individual checks')} · ${failed.length}</span>${icon('down',17)}</summary>`+
+    note(walletText('節點未回覆有效餘額，無法判定是否持有。','节点未返回有效余额，无法判断是否持有。',
+      'The node returned no valid balance. Ownership is unknown.'))+
+    failed.map(id=>`<div class="singleReview"><strong>${esc(contractMarket(chain,id).symbol)}</strong><small dir="ltr" class="evmAddress">${esc(id)}</small></div>`).join('')+'</details>':''
+  return title('ERC-20 '+uiText('代幣'),sync)+setting+status+missing+items.map(a=>row(a)).join('')+spam
 }
 function chainSection(k){
   if(!personal()||!cfg[k])return bulletins(k)
@@ -2147,6 +2159,9 @@ function evmBalanceDetail(a,pending){
     '索引和節點的餘額不同，可能有更新時間差。這筆暫不計入總資產。',
     '索引和节点的余额不同，可能有更新时间差。这笔暂不计入总资产。',
     'The index and node disagree. They may update at different times. This balance is excluded from totals.'):
+    pending?.batchPositive?walletText('節點批次查到正餘額，單獨核對時回覆 0。請重新同步，這筆暫不計入總資產。',
+      '节点批量查到正余额，单独核对时返回 0。请重新同步，这笔暂不计入总资产。',
+      'The batch reported a positive balance, but the individual check returned zero. Sync again. This balance is excluded from totals.'):
     pending?walletText('餘額或小數位尚未核實，未計入總資產。','余额或小数位尚未核实，未计入总资产。',
       'The balance or decimals could not be verified. Excluded from totals.'):
       walletText('此合約尚未配對行情，僅顯示持有數量。','此合约尚未匹配行情，仅显示持有数量。',
