@@ -59,6 +59,7 @@ public final class MainActivity extends Activity {
     private String exportText;
     private volatile boolean pricesAllowed;
     private volatile Markets.Grant marketGrant=Markets.Grant.NONE;
+    private volatile Markets.History historyGrant=Markets.History.NONE;
     private volatile boolean stocksAllowed;
     private volatile boolean booksAllowed;
     private volatile boolean osmosisBooksAllowed;
@@ -573,8 +574,9 @@ public final class MainActivity extends Activity {
                 });
                 return;
             }
-            if ("price".equals(op) || "indexPrice".equals(op) || "orderBook".equals(op)) {
+            if ("price".equals(op) || "closedPrice".equals(op) || "indexPrice".equals(op) || "orderBook".equals(op)) {
                 final Markets.Grant grant=marketGrant;
+                final Markets.History history=historyGrant;
                 downloads.execute(() -> {
                     try {
                         if ("indexPrice".equals(op)) {
@@ -588,6 +590,11 @@ public final class MainActivity extends Activity {
                             return;
                         }
                         if (!pricesAllowed) throw new IOException();
+                        if ("closedPrice".equals(op)) {
+                            reply(id,true,history.download(value,
+                                ()->pricesAllowed && history==historyGrant && !QuoteService.quotes.hasSession()));
+                            return;
+                        }
                         reply(id,true,Markets.download(value,stocksAllowed,grant,
                             ()->pricesAllowed && grant==marketGrant && !QuoteService.quotes.hasSession(),vault::read));
                     } catch (Markets.HttpError e) {
@@ -624,7 +631,9 @@ public final class MainActivity extends Activity {
                             try {
                                 JSONObject options=value.startsWith("{")?new JSONObject(value):null;
                                 boolean books=options!=null && Boolean.TRUE.equals(options.opt("orderBooks"));
-                                marketGrant=options==null || (books && !options.has("assets")) ?
+                                boolean closed=options!=null && options.has("historyMints");
+                                historyGrant=closed?Markets.History.from(options.getJSONArray("historyMints")):Markets.History.NONE;
+                                marketGrant=options==null || ((books || closed) && !options.has("assets")) ?
                                     Markets.Grant.NONE:Markets.Grant.from(options.getJSONArray("assets"));
                                 stocksAllowed=options==null?"stocks".equals(value):options.getBoolean("stocks");
                                 booksAllowed=books;
@@ -636,6 +645,7 @@ public final class MainActivity extends Activity {
                                 booksAllowed=false;
                                 osmosisBooksAllowed=false;
                                 marketGrant=Markets.Grant.NONE;
+                                historyGrant=Markets.History.NONE;
                                 throw invalid;
                             } finally {
                                 if (!stocksAllowed) stockChannel.close();
@@ -708,6 +718,7 @@ public final class MainActivity extends Activity {
                         case "clear":
                             if (QuoteService.routes.hasSession()) throw new IOException();
                             pricesAllowed=false; stocksAllowed=false; booksAllowed=false; osmosisBooksAllowed=false; indicesAllowed=false; marketGrant=Markets.Grant.NONE;
+                            historyGrant=Markets.History.NONE;
                             stockChannel.close();
                             indexChannel.close();
                             bulletinsAllowed=false; stockNewsAllowed=false;

@@ -74,6 +74,12 @@ async function run(){
    if(op==='folder')return 'local'
    if(op==='list')return JSON.stringify([{key:'sample',stamp:'20251009',name:'sample.csv'}])
    if(op==='file')return text('examples/trades/01-buy.csv')
+   if(op==='closedPrice'){
+     const scope=JSON.parse(records.findLast(([name])=>name==='allow')[1])
+     assert(scope.historyMints.length&&!v.includes(owner)&&!v.includes(sig))
+     assert(!scope.assets)
+     return JSON.stringify(await marketReply(v))
+   }
    if(op==='price'){
      assert(!v.includes(owner)&&!v.includes(mint))
      if(marketReply){
@@ -253,7 +259,7 @@ async function run(){
    if(op==='display'){
      assert(session)
      display={...display,...JSON.parse(value)}
-     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','orderBooks','osmosisBooks','costExclusions','watchlist'].includes(k)))
+     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','closedQuotes','orderBooks','osmosisBooks','costExclusions','watchlist'].includes(k)))
      store.profile=JSON.stringify({...JSON.parse(store.profile),...display})
      return ''
    }
@@ -2103,6 +2109,180 @@ solana:
 `
  const eqProfile={raw:eqConfig,holdings:{solana:{'@native':0,[mint]:9,[secondaryMint]:1}},
    dates:{},sync:{},costs:{},rows:[],receipts:{},currency:'USD',online:false,approvals:{},solanaAuto:false}
+ // Inspect a token swap on the actual overview, including an outage between
+ // the swap and the first quote for the new position.
+ {
+   const time=Date.now()-1000,hour=3600000
+   const series=(from,to)=>Array.from({length:to-from+1},(_,i)=>[time+(from+i)*hour,100])
+   const entries={'USD:nvidia-xstock':{series:series(-32*24,0)},
+     'USD:nvidia-ondo-tokenized-stock':{series:series(-6,0)}}
+   last=null
+   store.profile=JSON.stringify({...eqProfile,holdings:{solana:{[secondaryMint]:10}},
+     rows:[{signature:sig,owner,time:time-12*hour,deltas:{[mint]:-10,[secondaryMint]:10}}]})
+   store.prices=JSON.stringify({entries})
+   await load()
+   await click('span','1')
+   const chart=await p.locator('#chart').boundingBox()
+   const inspect=(type,x)=>touch(type,chart.x+chart.width*x,chart.y+70)
+   const reading=()=>p.innerText('#reading .big')
+   assert.equal(await reading(),'$1,000.00')
+   await inspect('touchStart',.25)
+   await p.waitForTimeout(320)
+   assert.equal(await p.innerText('#chartTitle'),'歷史市值')
+   assert.equal(await reading(),'$1,000.00')
+   await inspect('touchMove',.6)
+   await p.locator('#reading').filter({hasText:'此區間無資料'}).waitFor()
+   assert.equal(await reading(),'—')
+   await inspect('touchMove',.98)
+   await p.locator('.chartStamp:visible').waitFor()
+   assert.equal(await reading(),'$1,000.00')
+   await touch('touchEnd')
+   assert.equal(await p.innerText('#chartTitle'),'總資產')
+   await click('showHistory')
+   assert((await p.locator('.observation b').allTextContents()).every(v=>v==='$1,000.00'))
+   await click('close')
+
+   // Remove the old issuer's last rule. Only the journal and local chart
+   // know about it after a restart. Its mint has no built-in price mapping.
+   const beforeRemoval=records.length
+   await click('wallet');await click('raw')
+   await p.fill('#yaml',eqConfig.split('\n').filter(row=>!row.includes(mint)).join('\n'))
+   await click('ok')
+   assert(!JSON.parse(store.profile).raw.includes(mint))
+   store.prices=JSON.stringify({entries:{...entries,'USD:nvidia-xstock':{
+     series:series(-32*24,-13).map(([t])=>[t,120])}}})
+   await load()
+   await click('span','1')
+   assert.equal(await reading(),'$1,000.00')
+   assert.doesNotMatch(await p.innerText('#topHoldings'),/NVDAx/)
+   await inspect('touchStart',.25)
+   await p.waitForTimeout(320)
+   assert.equal(await reading(),'$1,200.00')
+   await inspect('touchMove',.6)
+   await p.locator('#reading').filter({hasText:'此區間無資料'}).waitFor()
+   await inspect('touchMove',.98)
+   await p.locator('#chart[aria-valuetext*="$1,000.00"]').waitFor()
+   await touch('touchEnd')
+   assert.equal(await reading(),'$1,000.00')
+   await click('showHistory')
+   const history=await p.locator('.observation b').allTextContents()
+   assert.equal(history.at(-1),'$1,200.00')
+   assert.equal(history[0],'$1,000.00')
+   await click('close')
+   assert(!records.slice(beforeRemoval).some(([op])=>['price','query'].includes(op)))
+   console.log('PASS: a removed custom mint still contributes to past values after restart, without extra requests or a current holding')
+
+   // A spot-only position belongs to the current total, never to the curve.
+   store.profile=JSON.stringify(eqProfile)
+   entries['USD:nvidia-ondo-tokenized-stock'].series=[[time,1000]]
+   entries['USD:nvidia-xstock'].series.forEach(point=>{if(point[0]<time-24*hour)point[1]=90})
+   store.prices=JSON.stringify({entries})
+   await load()
+   const current=await reading()
+   assert.equal(current,'$1,900.00')
+   await inspect('touchStart',.35)
+   await p.waitForTimeout(320)
+   assert.equal(await p.innerText('#chartTitle'),'總資產')
+   assert.equal(await reading(),current)
+   assert.match(await p.innerText('.chartStamp'),/部分持倉 \$810\.00/)
+   assert.match(await p.getAttribute('#chart','aria-valuetext'),/部分持倉 \$810\.00/)
+   assert.match(await p.innerText('#reading .gain'),/1 \/ 2 項資產/)
+   await screen('partial-history')
+   await inspect('touchMove',.95)
+   await p.locator('.chartStamp').filter({hasText:'部分持倉 $900.00'}).waitFor()
+   assert.equal(await reading(),current)
+   await inspect('touchMove',.98)
+   await p.locator('#chart[aria-valuetext*="$1,900.00"]').waitFor()
+   assert.equal(await p.innerText('#chartTitle'),'總資產')
+   const held=await p.innerText('#reading')
+   assert.equal(await reading(),current)
+   assert.match(held,/\+\$90\.00/)
+   await screen('partial-now')
+   await touch('touchEnd')
+   assert.equal(await p.innerText('#reading'),held)
+   assert.equal(await p.innerText('#chartTitle'),'總資產')
+   await click('showHistory')
+   assert.doesNotMatch(await p.innerText('#observations'),/1,900/)
+   assert.equal(await p.locator('.observation b').first().innerText(),'$900.00')
+   await click('close')
+   await click('eye')
+   await inspect('touchStart',.35)
+   assert.match(await p.innerText('.chartStamp'),/部分持倉 ••••/)
+   assert.doesNotMatch(await p.getAttribute('#chart','aria-valuetext'),/\$/)
+   await touch('touchEnd')
+   await click('eye')
+   await click('chartZoom','in')
+   await inspect('touchStart',.98)
+   assert.equal(await p.innerText('#chartTitle'),'部分持倉')
+   assert.equal(await reading(),'$810.00')
+   await touch('touchEnd')
+   assert.equal(await reading(),'$810.00')
+   assert.deepEqual(errors,[])
+   console.log('PASS: overview tracks swaps, leaves gaps blank and keeps the current total separate from partial history during inspection')
+ }
+ {
+   const oldMint='1'.repeat(31)+'2',pool='1'.repeat(31)+'3'
+   const h=3600000,start=Math.floor(Date.now()/h)*h-10*h
+   const rows=[{signature:sig,owner,time:start,deltas:{[oldMint]:10}},
+     {signature:'sold',owner,time:start+6*h,deltas:{[oldMint]:-10}}]
+   const raw=`fiat: [USD]\ninclude_spl: true\nsolana:\n  addresses: [${owner}]\n  tokens: {}\n`
+   store.profile=JSON.stringify({...eqProfile,raw,rows,online:true,holdings:{solana:{'@native':0}}})
+   store.prices='{}'
+   const initial=count('closedPrice')
+   marketReply=url=>{
+     if(url.includes('/contract/'+oldMint+'/market_chart/range?'))return {prices:[]}
+     if(url.endsWith('/tokens/'+oldMint+'/pools?page=1'))return {data:[{id:'solana_'+pool,attributes:{address:pool},
+       relationships:{quote_token:{data:{id:'solana_'+oldMint}}}}]}
+     if(url.includes('/pools/'+pool+'/ohlcv/hour?')&&url.endsWith('&token=quote'))
+       return {data:{attributes:{ohlcv_list:[[start/1000,120,125,119,123,100]]}}}
+     return {}
+   }
+   await load()
+   await p.waitForTimeout(700)
+   assert.equal(count('closedPrice'),initial)
+   await click('wallet');await click('prices');await click('closedQuotes')
+   assert.match(await p.innerText('#modal'),/GeckoTerminal/)
+   assert.equal(count('closedPrice'),initial)
+   await click('ok')
+   await waitForRequests('closedPrice',initial+3)
+   await p.locator('[data-action="showHistory"]:visible').waitFor()
+   assert.equal(await p.innerText('#reading .big'),'$0.00')
+   await click('showHistory')
+   assert((await p.locator('.observation b').allTextContents()).includes('$1,200.00'))
+   await click('close')
+   assert.equal(JSON.parse(store.profile).closedQuotes,true)
+   assert.deepEqual(JSON.parse(store.prices).closedPrices['USD:'+oldMint+':'].series,[[start,120],[start+h,123]])
+   await load()
+   await p.waitForTimeout(700)
+   assert.equal(count('closedPrice'),initial+3)
+   await click('wallet');await click('prices');await click('closedQuotes')
+   assert.equal(JSON.parse(store.profile).closedQuotes,false)
+   assert.equal(records.findLast(([op])=>op==='allow')[1],'yes')
+   await click('home');await click('showHistory')
+   assert((await p.locator('.observation b').allTextContents()).includes('$1,200.00'))
+   await click('close')
+   marketReply=null
+   assert.deepEqual(errors,[])
+   console.log('PASS: Home backfills a removed mint after consent, persists history and revokes access without losing local prices')
+
+   const pegged=raw.replace('tokens: {}','tokens:\n    '+oldMint+': {symbol: double, peg: {base: SOL, ratio: 2}}')
+   store.profile=JSON.stringify({...eqProfile,raw:pegged,rows,holdings:{solana:{'@native':0}}})
+   store.prices=JSON.stringify({entries:{'USD:solana':{series:[[start,100],[start+h,110]]}}})
+   await load()
+   await click('showHistory')
+   const before=await p.locator('.observation b').allTextContents()
+   assert(before.includes('$2,000.00'))
+   await click('close')
+   await click('wallet');await click('raw')
+   await p.fill('#yaml',raw)
+   await click('ok')
+   assert.deepEqual(JSON.parse(store.profile).removedPrices,[[oldMint,{coingecko:'solana',pegged:true,multiplier:2}]])
+   await load()
+   await click('showHistory')
+   assert.deepEqual(await p.locator('.observation b').allTextContents(),before)
+   await click('close')
+   console.log('PASS: removing a 2 SOL peg preserves the exact historical valuation after reload')
+ }
  const marketTime=Math.floor(Date.now()/1000)-5
  const issuers={'nvidia-xstock':100,'nvidia-ondo-tokenized-stock':110}
  const points=Array.from({length:241},(_,i)=>marketTime-(240-i)*10800)
