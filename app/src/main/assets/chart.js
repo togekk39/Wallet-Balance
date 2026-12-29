@@ -238,6 +238,10 @@ function timestamp(time){
   const d=new Date(time)
   return d.getFullYear()+'/'+date(d)+' '+clock(d)
 }
+// Portfolio presets have one more slider position at the right edge: the
+// current total. It is not a price sample, and never enters the curve or P&L.
+const liveEdge=range=>!range.base&&!!range.timeline.holdings&&range.points.length>0
+const sliderEnd=range=>liveEdge(range)?range.points.length:Math.max(0,range.points.length-1)
 export function plot(range,step){
   const {points,from,to}=range
   const {path,area,start,end,left,right}=points.length?geometry(points,width,height,step,range):{}
@@ -252,10 +256,11 @@ export function plot(range,step){
       to-from>365*day?d.getFullYear()+'/'+pad(d.getMonth()+1):date(d)
     return '<span>'+label+'</span>'
   })
-  const last=Math.max(0,points.length-1)
+  const last=sliderEnd(range)
+  const endTime=liveEdge(range)?to:points[last]?.[0]
   const hint=range.base?uiText('輕點兩下還原'):uiText('雙指或輕點兩下放大')
   return `<div id="chart" data-from="${from}" data-to="${to}" data-points="${points.length}" tabindex="0" role="slider"
-    aria-valuemin="0" aria-valuemax="${last}" aria-valuenow="${last}" aria-valuetext="${points.length?timestamp(points[last][0]):uiText('此區間無資料')}"
+    aria-valuemin="0" aria-valuemax="${last}" aria-valuenow="${last}" aria-valuetext="${points.length?timestamp(endTime):uiText('此區間無資料')}"
     aria-label="${uiText('趨勢圖，右拖看較早、左拖看較新、長按查價')}、${hint}">
   <svg class="curve" aria-hidden="true" pointer-events="none" viewBox="0 -14 ${viewWidth} 180" preserveAspectRatio="none">
     <defs><linearGradient id="fade" x1="0" y1="0" x2="0" y2="1">
@@ -313,7 +318,7 @@ export function scrub(range,show,step,onZoom,onSettled=()=>{}){
   let gesture=null,pinch=null,tap=null,previous=-1,changed=false,deferred=null
   function bind(){
     points=range.points
-    last=points.length-1
+    last=sliderEnd(range)
     xy=coordinates(points,width,height,range)
     cursor=chart.querySelector('#cursor')
     dot=chart.querySelector('#dot')
@@ -342,29 +347,35 @@ export function scrub(range,show,step,onZoom,onSettled=()=>{}){
   function select(idx){
     if(previous===idx||!points.length)return
     previous=idx
-    const missing=idx===null,active=!missing&&idx>=0
+    const missing=idx===null,active=!missing&&idx>=0,current=idx===points.length
     cursor.style.display=active?'':'none'
     stamp.hidden=!active
-    const point=points[active?idx:last]
-    const when=missing?uiText('此區間無資料'):timestamp(point[0])
+    const point=active&&!current?points[idx]:null
+    const when=missing?uiText('此區間無資料'):timestamp(points[active?idx:last]?.[0]??range.to)
+    const caption=show(point,missing)?.caption
+    stamp.classList.toggle('subtotal',!!caption)
     if(active){
-      const [x,y]=xy(point)
+      // Place the timestamp clear of the last dot, even for the live edge.
+      const [sampleX,y]=xy(point||points.at(-1))
+      const x=current?width:sampleX
       cursor.setAttribute('transform','translate('+x+' 0)')
-      dot.setAttribute('cy',y)
+      dot.style.display=current?'none':''
+      if(!current)dot.setAttribute('cy',y)
       stamp.style.setProperty('--position',x/viewWidth*100+'%')
       stamp.classList.toggle('below',y<height*.38)
-      stamp.textContent=when
+      stamp.textContent=caption?when+'\n'+caption:when
     }
-    show(active?point:null,missing)
     chart.setAttribute('aria-valuenow',active?idx:last)
     // Respect the same currency, precision and privacy mask as the header.
-    const text=active?document.querySelector('#reading .big')?.textContent:''
+    const text=caption||(active?document.querySelector('#reading .big')?.textContent:'')
     chart.setAttribute('aria-valuetext',text?when+' · '+text:when)
   }
   const read=e=>{
     const box=chart.getBoundingClientRect()
     if(!box.width)return
-    const idx=nearest(range,(e.clientX-box.left)/box.width)
+    const fraction=(e.clientX-box.left)/box.width
+    if(liveEdge(range)&&fraction*viewWidth>=width-1)return select(last)
+    const idx=nearest(range,fraction)
     // During portfolio inspection the live total is not a historical sample.
     select(idx<0&&range.timeline.holdings?null:idx)
   }

@@ -410,13 +410,13 @@ function graph(item,kind='value',home=false){
     noId&&personal()&&item.mint&&item.mint!=='@native'?link('assetToken',tokenLabel(),item.id):noId?link('wallet',uiText('管理錢包')):retry
   const chart=interactive?plot(range,qty):emptyView(icon('trend',26)+`<span>${help}</span>`,setup)
   const daily=Object.keys(spans).map(n=>toggle('span',n,uiText(spans[n]),!range.base&&span===+n)).join('')
-  const reading=(point=null)=>{
+  const reading=(point=null,subtotal=false)=>{
     if(home&&!interactive)return !noBalance&&known(item.value)?headline(privateText(money(item.value))):''
     const visible=range.points
     const initial=visible.length>1?visible[0][1]:null
     const end=visible[visible.length-1]?.[1]
     const {count}=range.timeline
-    if(point)return summary(point[1],initial,point[0],kind,{count})
+    if(point)return summary(subtotal?item.value:point[1],initial,point[0],kind,{count,end:point[1]})
     if(range.base)return summary(end,initial,0,kind,{zoomed:true,count})
     // Keep the headline live, but compute portfolio changes between two
     // observations from the same curve, even when its last price is stale.
@@ -548,8 +548,12 @@ function graph(item,kind='value',home=false){
     }
     updateTools()
     const apply=scrub(range,(p,missing)=>{
-      $('#chartTitle').textContent=readingTitle(!!p||missing)
-      $('#reading').innerHTML=missing?headline('—')+`<div class="gain">${uiText('此區間無資料')}</div>`:reading(p)
+      // A historical subtotal is not comparable to the current total. Keep
+      // the latter in place and label the former beside its timestamp.
+      const subtotal=!!p&&!range.base&&!!range.timeline.subset
+      $('#chartTitle').textContent=readingTitle(!!p&&!subtotal||missing)
+      $('#reading').innerHTML=missing?headline('—')+`<div class="gain">${uiText('此區間無資料')}</div>`:reading(p,subtotal)
+      if(subtotal)return {caption:uiText('部分持倉')+' '+value(p[1])}
     },qty,(next,refreshed)=>{
       range=next
       if(next.base)route().zoom={key,from:next.from,to:next.to,days:historyPeriod(next)}

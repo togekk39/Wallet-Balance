@@ -205,6 +205,44 @@ test('scrubbing picks the last true observation over the endpoint halo, keeps ga
   assert.equal(samples.at(-1),null)
 })
 
+test('a portfolio preset separates the current total from stale history without filling the gap or moving the last quote',t=>{
+  const {chart,marker,points,pointer,attrs}=fixture(t)
+  const series=points.slice(0,2)
+  const preset=chartWindow(series,1,now,0,false,()=>({series}))
+  const samples=[]
+  function show(point,missing){
+    samples.push(missing?'missing':point)
+    if(point)return {caption:'部分持倉 ••••'}
+  }
+  scrub(preset,show,false)
+  assert.match(plot(preset),/data-points="2".*aria-valuemax="2"/s)
+  chart.onpointerdown(pointer(180))
+  assert.deepEqual(samples.at(-1),series[1])
+  assert.match(attrs['aria-valuetext'],/部分持倉 ••••$/)
+  chart.onpointermove(pointer(300))
+  assert.equal(samples.at(-1),'missing')
+  chart.onpointermove(pointer(360))
+  assert.equal(samples.at(-1),null)
+  assert.equal(marker.hidden,false)
+  assert.equal(attrs['aria-valuenow'],'2')
+  assert.match(attrs['aria-valuetext'],/ · ••••$/)
+  chart.onpointerup(pointer(374))
+  assert.equal(marker.hidden,true)
+  const key=key=>chart.onkeydown({key,preventDefault(){}})
+  key('ArrowLeft')
+  assert.deepEqual(samples.at(-1),series[1])
+  key('End')
+  assert.equal(samples.at(-1),null)
+  assert.deepEqual(preset.points,series)
+  assert.equal(preset.high,20)
+
+  const past=restoreRange(preset,now-day,now-day/2)
+  scrub(past,show,false)
+  assert.match(plot(past),/aria-valuemax="1"/)
+  chart.onpointerdown(pointer(374))
+  assert.deepEqual(samples.at(-1),series[1])
+})
+
 test('vertical drags stop scrubbing, horizontal drags ignore later vertical drift and unrelated pointers',t=>{
   const {chart,samples,pointer,points}=fixture(t)
   chart.onpointerdown(pointer(0))
