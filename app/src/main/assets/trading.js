@@ -1,4 +1,5 @@
 import {stockMatches} from './stock-identity.js'
+import {TradeStocks} from './trade-stocks.js'
 import {hasMint} from './basket-assets.js'
 import {BasketDesk} from './basket-desk.js'
 import {BasketRetry,readOnly,retryable} from './basket-retry.js'
@@ -26,13 +27,14 @@ const receiptStatus=r=>r.updated?t('已修改委託','Order updated'):r.failed?t
   r.unverified?t('存款已確認，排程待核對','Deposit confirmed, check schedule'):t('已確認','Confirmed')
 
 export class TradingDesk {
-  constructor({active,repaint,getAssets,getPortfolios=()=>[],getStrategyMarket=()=>null,onTradeConfirmed,notifyRetry,api=apiBridge(call)}){
+  constructor({active,repaint,getAssets,getPortfolios=()=>[],getStrategyMarket=()=>null,stockMarket,onTradeConfirmed,notifyRetry,api=apiBridge(call)}){
     this.active=active
     this.notifyRetry=notifyRetry
     this.repaint=repaint
     this.getAssets=getAssets
     this.getPortfolios=getPortfolios
     this.getStrategyMarket=getStrategyMarket
+    if(stockMarket)this.stocks=new TradeStocks(this,stockMarket)
     this.onTradeConfirmed=onTradeConfirmed
     this.api=jupiterLimits(api)
     this.options={}
@@ -50,11 +52,15 @@ export class TradingDesk {
     let resumed=true
     const visibility=()=>{
       this.foreground.setVisible(resumed&&!document.hidden)
-      if(this.foreground.visible)queueMicrotask(()=>this.refreshRetry())
+      if(this.foreground.visible)queueMicrotask(()=>{
+        this.refreshRetry()
+        this.stocks?.mount()
+      })
       else if(this.plan){
         this.plan.renewing=null
         this.plan.rfqAccepted=false
       }
+      if(!this.foreground.visible)this.stocks?.stop()
     }
     window.onStrategyVisibility=visible=>{resumed=visible;visibility()}
     visibility()
@@ -91,6 +97,7 @@ export class TradingDesk {
           if(this.quote){
             this.quote=null
             query('#quoteDetails')?.remove()
+            this.stocks?.stop()
             query('#deskOutput').textContent='— '+this.output.symbol
           }
           if(query('#deskLimit'))query('#deskLimit').textContent=this.limitOutput()
@@ -280,6 +287,7 @@ export class TradingDesk {
     return true
   }
   leave(){
+    this.stocks?.stop()
     if(this.task&&this.batch?.skipReview)this.batch.skipReview=false
     if(this.retry.job||this.retry.watch||this.plan?.renewal||this.batch?.form.mode==='market'||this.baskets.routes){
       if(this.plan){this.plan.rfqAccepted=false;this.plan.renewing=null}

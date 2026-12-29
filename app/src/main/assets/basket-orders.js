@@ -112,11 +112,12 @@ export async function buildBatch(api,wallet,draft,progress=()=>{},excluded=new S
     progress(t('試算交易','Checking routes'),i+1,batch.legs.length,leg.asset.symbol,positionKey(leg.asset))
     const x=ticket(order(leg,form))
     try{
-      const {r,out,min,scaledOut}=await quoteSwap(api,x)
+      const {r,out,min,scaledOut,trade}=await quoteSwap(api,x)
       wallet.valid()
       onQuote?.(x)
       leg.previewMinimum=min
       leg.previewRouter=r.router
+      leg.trade=trade
       leg.estimate=units(out,x.output.d)+' '+x.output.symbol
       if(scaledOut)leg.scaledEstimate=scaledOut
     }catch(e){quoteFailure(e,t('試算交易','Checking routes'),x)}
@@ -186,6 +187,7 @@ export function capPurchases(batch){
       if(leg.amount!==amounts[i]){
         if(!amounts[i]&&!leg.userSkipped)leg.unfunded=leg.amount
         delete leg.estimate
+        delete leg.trade
         delete leg.scaledEstimate
         if(leg.previewMinimum)leg.previewMinimum=ceil(leg.previewMinimum*amounts[i],leg.amount)
       }

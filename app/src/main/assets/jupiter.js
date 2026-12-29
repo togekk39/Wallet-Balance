@@ -92,7 +92,14 @@ function verifyQuote(r,x,owner){
   if(r.priceImpact!=null&&Number.isFinite(+r.priceImpact))lines.push([t('價格影響','Price impact'),Number(r.priceImpact).toFixed(3)+'%'])
   // For a wallet order the review uses the rent checked against that transaction.
   if(!owner&&r.rentFeeLamports)lines.push([t('帳戶租金','Rent'),units(integer(r.rentFeeLamports),9)+' SOL'])
-  return {r,out,min,lines,scaledOut}
+  return {r,out,min,lines,scaledOut,trade:tradeAmounts(x,out)}
+}
+
+// Keep the actual quantities for display. A slippage floor or a rounded
+// string from the review would give a different per-share price.
+function tradeAmounts({input,output,amount,mode},out){
+  const token=({id,d,multiplier})=>({id,d,multiplier})
+  return {input:token(input),output:token(output),amount,out,mode}
 }
 export async function solStatus(api,id){
   check(typeof id==='string'&&id.length<=88&&base58.decode(id).length===64)
@@ -721,6 +728,7 @@ export class Jupiter {
     // A renewal carries the exact intent and a fingerprint, never a signed
     // transaction or consent. Even a repeated price needs a new order.
     const x=terms.x
+    const trade=x&&tradeAmounts(x,market?BigInt(r.outAmount):terms.limit?BigInt(terms.limit.takingAmount):undefined)
     const renewal=market?Object.freeze({wallet,owner,input:x.input.id,output:x.output.id,amount:x.amount,bps:x.bps,
       minimum:terms.minimum,router:r.router,fixed:fixedStockQuote(r,x),requestId,quoteId:r.quoteId,
       digest:sha256(base64.decode(transaction))}):undefined
@@ -734,7 +742,7 @@ export class Jupiter {
         rfqRefresh=Object.freeze({})
         offers.set(rfqRefresh,renewal)
       }
-      return {lines,till,renewal,minimum:terms.minimum,minimumChange:terms.change,
+      return {lines,till,renewal,trade,minimum:terms.minimum,minimumChange:terms.change,
         rfqReceiver:rfq?.receiver,rfqRefresh,walletRequested:()=>requested,async send(beforeExecute,consent,beforeRequest){
           check(!used&&(!rfqRefresh||offers.delete(rfqRefresh)))
           used=true

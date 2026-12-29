@@ -57,7 +57,7 @@ function orderForm(s){
     extras(f)+
     (market?`<div class="deskQuote"><div><small>${s.quote?.scaledOut?t('預估收到（鏈上）','Est. on-chain'):t('預估收到','Est. proceeds')}</small><b id="deskOutput">${s.quote?e(units(s.quote.out,out.d)):'—'} ${e(out.symbol)}</b></div>
       ${button('quote',icon('refresh',16)+t('試算','Quote'),'pill')}</div>`:'')+
-    (s.quote?`<div id="quoteDetails">${facts(s.quote.lines.slice(1))}${note(t('試算報價，確認前會重新取得。','Indicative only. Refreshed before review.'))}</div>`:'')+
+    (s.quote?`<div id="quoteDetails">${sol?'<div data-trade-stock="quote"></div>':''}${facts(s.quote.lines.slice(1))}${note(t('試算報價，確認前會重新取得。','Indicative only. Refreshed before review.'))}</div>`:'')+
     (s.ticketRetry?button('ticketRetryStart',t('在背景繼續重試','Keep retrying in background'),'soft'):'')+
     (f.mode==='limit'?`<div class="deskQuote"><div><small>${t('依限價估計收到（未扣費）','At limit, before fees')}</small><b id="deskLimit">${e(s.limitOutput())}</b></div></div>`:'')+
     (custody?note(t('Jupiter V2 將全額存入 Privy 託管金庫。美元條件只決定何時執行，成交價不保證。','Jupiter V2 deposits the full budget into a Privy custodial vault. USD triggers do not guarantee the fill price.')+
@@ -280,6 +280,7 @@ function panel(s){
     const label=direct?(s.batch.legs.indexOf(plan.leg)+1)+' / '+s.batch.legs.length+' · '+
       directions()[plan.side]+' '+plan.leg.asset.symbol:plan.label
     const heading=deferredPanel(s)+`<div class="deskReview">${e(label)}</div><div id="deskExpiry"></div>`+
+      (plan.trade?'<div data-trade-stock="review"></div>':'')+
       (plan.signedNotSent||plan.previousSignatureExpired?note(t('上次簽署時報價已過期，舊交易未送出。新交易需要重新簽署。',
         'The quote expired while signing. Nothing was sent. The replacement needs a new signature.')):'')+
       (plan.renewed&&!stale?note(t('已更新本筆報價和交易，請核對最新金額與費用。','Swap refreshed. Check the latest amounts and fees.')):'')+

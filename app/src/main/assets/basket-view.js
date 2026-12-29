@@ -281,6 +281,7 @@ function batchReview(s){
     return `<div class="basketRow">${tokenMark(asset)}<div class="stretch"><b class="${sell?'neg':'pos'}">${i+1}. ${direction(side)} ${e(asset.symbol)}${!rebal?' · '+e(weight):''}</b>
       <small>${e(r?.status||(l.userSkipped?t('已略過','Skipped'):l.skipped?t('可用賣款不足，已略過','Insufficient proceeds, skipped'):l===next?(b.skipReview?t('下一筆','Up next'):t('待核對','Next to review')):t('未送出','Not submitted')))}</small></div>
       <div class="right"><b>${e(detail)}</b><small>${e(hint)}</small>${scaled}</div></div>`+
+      (!r&&!l.skipped?`<div data-trade-stock="${i}"></div>`:'')+
       (r?`<details class="basketReceipt"><summary>${t('交易回報','Receipt')} · ${e(short(r.id))}</summary>`+
         idCard(t('交易識別碼','Transaction ID'),r.id)+(r.order?idCard(t('訂單編號','Order ID'),r.order):'')+'</details>':'')
   }).join('')

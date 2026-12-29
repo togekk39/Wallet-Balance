@@ -64,7 +64,7 @@ const stockAccess=()=>state.online&&state.equityApproved&&personal()
 const liveStocks=(page=route().page)=>stockAccess()&&state.equityLive&&(watchScreen(page)?watchStock(page):state.stockView)
 const chainMode=()=>personal()&&state.online&&state.chainQuotes===true
 const mintPriced=a=>a.chain==='solana'&&a.quoteApproved&&!a.coingecko&&isXStock(a.mint)
-const stockPermission=()=>!!(stockAccess()&&state.equityLive&&(state.stockView||watch.mode==='stock'||watchStock()))
+const stockPermission=()=>!!(stockAccess()&&state.equityLive&&(state.stockView||watch.mode==='stock'||watchStock()||route().page==='trade'))
 const booksOn=()=>personal()&&state.online&&state.orderBooks===true
 // Only grant a public mint while its detail or saved list is on screen.
 // Typing a search must never grant the entire directory.
@@ -73,7 +73,9 @@ function watchMints(){
   const items=route().page==='market'?watchItems():[watchEntry(route().id)]
   return items.filter(a=>a?.publicQuote&&a.mint)
 }
-const allowPrices=(liquidity=[])=>{
+let priceGrant
+const allowPrices=liquidity=>priceGrant=setPriceGrant(liquidity)
+function setPriceGrant(liquidity=[]){
   if(!state.online)return call('allow','no')
   const stocks=stockPermission()
   if(!chainMode()&&!booksOn())return call('allow',stocks?'stocks':'yes')
@@ -130,6 +132,11 @@ async function trading(token,orders=false,portfolio){
         stocks:stockPermission()?[...new Set(watch.lists.flatMap(list=>list.stock))]:[],
         get:async url=>JSON.parse(await call('price',url))
       }:null,
+      stockMarket:()=>({
+        enabled:stockAccess()&&state.equityLive,personal:personal(),chainQuotes:chainMode(),cache,stream,
+        grant:priceGrant,worker:activeQuotes?.task,save:scheduleQuoteSave,
+        get:async url=>JSON.parse(await call('price',url))
+      }),
       getAssets:()=>personal()?model.assets:[],getPortfolios:()=>personal()?model.portfolios:[]
     })
   }
@@ -244,7 +251,7 @@ function navigate(page,id='',root=false,options){
   showLaunchHint=false
   const current=route(),stocks=stockPermission(),mints=watchMints()
   if(current.page==='trade'&&page!=='trade')desk?.leave()
-  if(watchScreen()||watchScreen(page))stopStockStream()
+  if(watchScreen()||watchScreen(page)||page==='trade')stopStockStream()
   Object.assign(current,{scroll:scrollY,query,metric,rail:$('.rail')?.scrollLeft||0})
   $('#status').hidden=true
   if(root) stack=[]
@@ -266,7 +273,7 @@ window.goBack=()=>{
   if(watchRows.editing){cancelWatchEdit();return true}
   if(stack.length>1){
     const stocks=stockPermission(),mints=watchMints()
-    if(watchScreen())stopStockStream()
+    if(watchScreen()||route().page==='trade')stopStockStream()
     if(route().page==='index')span=route().previousSpan
     stack.pop()
     if(stocks!==stockPermission()||mints.length||watchMints().length)allowPrices().catch(fail)
@@ -2421,6 +2428,7 @@ function render(enter=false){
   const tabs=$('.watchTabs'),tabLeft=tabs?.scrollLeft,tabFocus=tabs?.contains(document.activeElement)
   $('#main').dataset.page=page
   renderWithLogos($('#main'),`<div class="${enter?'enter':''}">${html}</div>`)
+  if(page==='trade')desk.stocks.mount()
   syncBook()
   if(enter&&currentBulletin())queueMicrotask(()=>refreshBulletins())
   if(enter){routeSync.resume();refreshStockTokens()}
@@ -3511,8 +3519,11 @@ async function changeView(settings){
   historyState=null
   close()
   if(personal()){
-    await save(settings)
+    const trade=route().page==='trade'
+    await save(settings,!trade)
+    if(trade)derive()
     await allowPrices()
+    if(trade)render()
     lazyHistory()
   }else{
     Object.assign(state,settings)
@@ -3529,7 +3540,7 @@ function viewMode(id){
 }
 function priceSource(id){
   const equityLive=id==='stock'
-  if(!stockScreen())return
+  if(!stockScreen()&&route().page!=='trade')return
   if(equityLive&&personal()&&!stockAccess())return approveStocks()
   if(equityLive===!!state.equityLive)return
   return changeView({equityLive})
@@ -3706,6 +3717,12 @@ function scheduleQuoteSave(){
   if(!quoteSave)quoteSave=setTimeout(flushQuoteCache,5000)
 }
 const stream=stockStream(window,()=>{
+  if(route().page==='trade'){
+    if(!desk?.stocks?.current||!stockPermission()||document.hidden)return
+    if(stream.merge(cache))scheduleQuoteSave()
+    desk.stocks.paint()
+    return
+  }
   if(!liveStocks()||document.hidden)return
   if(stream.merge(cache))scheduleQuoteSave()
   if(!stockPaint)stockPaint=setTimeout(()=>{
@@ -3725,6 +3742,7 @@ function flushQuoteCache(){
   call('prices',JSON.stringify(cache)).catch(fail)
 }
 function stopStockStream(){
+  desk?.stocks?.stop()
   stream?.stop()
   clearTimeout(stockPaint)
   stockPaint=null
@@ -3891,7 +3909,7 @@ function updateMarkets(scope='wallet',{automatic=false,checkLiquidity=false}={})
 }
 function startQuotePlan(plan,watch=plan.tickers){
   if(plan.indices.length&&indexScreen()&&!document.hidden)indexSocket?.watch(plan.indices)
-  if(watch?.length&&!document.hidden)stream?.watch(watch,cur)
+  if(watch?.length&&!document.hidden&&route().page!=='trade')stream?.watch(watch,cur)
   // Drain coalesced screen writes before the service reads its snapshot.
   flushQuoteCache()
   // Register the run synchronously, even while the native bridge checks
@@ -3925,7 +3943,7 @@ async function reconcileStartup({manual,plan,run,stocks,routed}){
 function automaticQuotes(launch=false){
   if(!personal()||!state.online)return
   if(!activeQuotes)return updateMarkets('wallet',{automatic:true,checkLiquidity:launch})
-  if(liveStocks())stream?.watch(quoteTargets(true,true).tickers,cur)
+  if(liveStocks()&&route().page!=='trade')stream?.watch(quoteTargets(true,true).tickers,cur)
   if(launch&&chainMode()){
     const run=activeQuotes
     run.task.then(()=>{
@@ -3951,6 +3969,7 @@ function onQuoteReturn(){
   }
   if(!$('#stockTokens'))scheduleBadges()
   else paintStockTokens()
+  if(route().page==='trade')desk.stocks.mount()
 }
 function finishAction(){
   busy=false
@@ -4620,7 +4639,7 @@ async function init(){
     if(session)return await followSync(JSON.parse(session),!!window.Luma?.openSync?.())
     if(!freshLaunch&&!returning){
       if(!quotes)lazyHistory()
-      else if(liveStocks()&&!document.hidden)stream?.watch(quoteTargets(true,true).tickers,cur)
+      else if(liveStocks()&&!document.hidden&&route().page!=='trade')stream?.watch(quoteTargets(true,true).tickers,cur)
     }
     if(!personal())return
     // Only a manual sync may request consent. One unapproved chain must

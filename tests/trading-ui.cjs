@@ -221,7 +221,15 @@ osmosis:
       }
       throw Error('unexpected service call: '+route)
     }
+    const charts=[]
     await p.exposeFunction('native',async(op,value)=>{
+      if(op==='price'&&value.includes('/chart/NVDA?')){
+        charts.push(value)
+        const time=Math.floor(Date.now()/1000)
+        return JSON.stringify({chart:{result:[{meta:{symbol:'NVDA',regularMarketPrice:107,regularMarketTime:time,
+          instrumentType:'EQUITY',currency:'USD',exchangeDataDelayedBy:15},
+          timestamp:[time-3600],indicators:{quote:[{close:[106]}]}}]}})
+      }
       if(op==='skippedOrders'){
         if(!value)return skippedStore
         if(failSkippedWrite)return 'failed'
@@ -360,7 +368,11 @@ osmosis:
       // Match the app's WebView, which disables DOM storage.
       for(const k of ['localStorage','sessionStorage'])Object.defineProperty(window,k,{value:null})
       Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}})
-      window.Luma={appearance:()=>'light',post:async(i,op,v)=>{
+      window.tradeStreams=[]
+      window.Luma={appearance:()=>'light',streamStocks(token,raw){
+        window.tradeStreams.push({token,codes:raw?JSON.parse(raw):[]})
+        return true
+      },post:async(i,op,v)=>{
         try{const s=await window.native(op,v);window.receive(i,true,btoa(unescape(encodeURIComponent(s))))}
         catch(err){
           if(err.message==='quote-unavailable')return window.receive(i,false,btoa(err.message),400)
@@ -372,6 +384,14 @@ osmosis:
     const desk=id=>p.locator('[data-desk="'+id+'"]').first()
     const click=id=>desk(id).click()
     const type=(k,text)=>p.locator('[data-field="'+k+'"]').fill(text)
+    const stock=p.locator('.desk .tradeStock')
+    const pushStock=async price=>{
+      await p.waitForFunction(()=>window.tradeStreams.at(-1)?.codes.includes('NVDA'))
+      await p.evaluate(price=>{
+        const {token}=window.tradeStreams.at(-1)
+        window.onStockEvent(token,'ticks',0,[{code:'NVDA',time:Date.now(),price}])
+      },price)
+    }
     const trust=async(id,wallet,answer)=>{
       const index=trustRequests.length,launchCount=launches.length,pinCount=pinRequests.length
       trustReply=answer
@@ -515,8 +535,39 @@ osmosis:
     await p.locator('#deskOutput').filter({hasText:'1.25 NVDAx'}).waitFor()
     await checkSlippage('30')
     await shot('trade-quote')
+    assert.equal(await p.evaluate(()=>window.tradeStreams.length),0)
+    assert.equal(charts.length,0)
+    const initialCalls=calls.length
+    await p.locator('[data-trade-stock] [data-action=priceSource]').click()
+    await p.locator('#modal [data-action=ok]').click()
+    // With a silent socket, only the public symbol is looked up via HTTPS.
+    await stock.filter({hasText:'$107.00'}).waitFor()
+    assert.match(await stock.innerText(),/延遲|休市/)
+    assert.equal(charts.length,1)
+    assert(!charts[0].includes(owner)&&!charts[0].includes(nvda.id))
+    assert.deepEqual(await p.evaluate(()=>window.tradeStreams.at(-1).codes),['NVDA'])
+    await pushStock(120)
+    assert.match(await stock.innerText(),/\$119\.76/)
+    assert.equal(await stock.locator('.tradeStockWarn').count(),0)
+    await pushStock(100)
+    assert.match(await stock.innerText(),/\+19\.76%/)
+    assert.match(await stock.locator('.tradeStockWarn').innerText(),/買價高於市價 3% 以上，仍可交易/)
+    await stock.evaluate(el=>el.scrollIntoView({block:'center'}))
+    await shot('trade-quote-warning')
+    await pushStock(140)
+    assert.equal(await p.locator('.tradeStock.favorable').count(),1)
+    assert.match(await stock.innerText(),/買價低於市價/)
+    const viewport=p.viewportSize()
+    await p.setViewportSize({...viewport,width:320})
+    await p.evaluate(()=>document.documentElement.dataset.theme='dark')
+    await shot('trade-quote-dark')
+    await p.evaluate(()=>document.documentElement.dataset.theme='light')
+    await p.setViewportSize(viewport)
+    assert.equal(calls.length,initialCalls)
+    await checkSlippage('30')
     await slippage.selectOption('200')
     assert.equal(await p.locator('#quoteDetails').count(),0)
+    assert.deepEqual(await p.evaluate(()=>window.tradeStreams.at(-1).codes),[])
     assert(!broadcasts)
     await click('connect')
     await desk('wallet:salmon').waitFor()
@@ -550,6 +601,22 @@ osmosis:
     await checkSlippage('200')
     assert.equal(broadcasts,0)
     assert.match(await p.innerText('.desk'),/預估收到（鏈上）\s*1\.25 NVDAx/)
+    await pushStock(120)
+    const signButton=await desk('sign').elementHandle()
+    await pushStock(100)
+    assert.equal(await p.locator('.tradeStock.costly').count(),1)
+    assert.equal(await signButton.evaluate(el=>el.isConnected&&!el.disabled),true)
+    await p.evaluate(()=>window.onStrategyVisibility(false))
+    assert.deepEqual(await p.evaluate(()=>window.tradeStreams.at(-1).codes),[])
+    await p.evaluate(()=>window.onStrategyVisibility(true))
+    await pushStock(110)
+    await p.evaluate(()=>{
+      const previous=window.tradeStreams.at(-3)
+      window.onStockEvent(previous.token,'ticks',0,[{code:'NVDA',time:Date.now(),price:999}])
+    })
+    assert.match(await stock.innerText(),/\$110\.00/)
+    assert.equal(await desk('sign').isEnabled(),true)
+    console.log('PASS: opt-in Yahoo fallback, foreground price updates and non-blocking gap warnings')
     await shot('trade-review')
     // The blockhash can go stale before the local timer runs out. The same
     // tap may refresh the preview but must never sign the replacement.
@@ -561,6 +628,8 @@ osmosis:
     assert.notEqual(swap.requestId,firstOrder.requestId)
     assert.notEqual(swap.transaction,firstOrder.transaction)
     assert.deepEqual(signatures,[])
+    await pushStock(120)
+    assert.equal(await stock.locator('.tradeStockWarn').count(),0)
     assert.equal(await desk('sign').isEnabled(),true)
     // A renewal already waiting on Jupiter must not reopen a cancelled preview.
     pauseRead=a=>a.path.startsWith('/swap/v2/order?')
@@ -616,6 +685,8 @@ osmosis:
     await click('preview')
     await desk('sign').waitFor()
     assert.match(await p.innerText('.desk'),/鏈上最低收款減少 20%.*1\.25 NVDAx → 1 NVDAx/)
+    await pushStock(100)
+    assert.match(await stock.innerText(),/\$149\.70/)
     assert.equal(await p.locator('.deskError').count(),0)
     assert.deepEqual(signatures,[])
     await click('return')
@@ -634,6 +705,8 @@ osmosis:
       assert((await p.innerText('.desk')).includes(rfq.receiver))
       assert.equal(await desk('sign').isDisabled(),true)
       await click('rfqAccept')
+      await pushStock(100)
+      assert.equal(await p.locator('.tradeStock.costly').count(),1)
       assert.equal(await desk('sign').isEnabled(),true)
       assert.deepEqual(signatures,[])
       if(leave){
@@ -1053,6 +1126,11 @@ osmosis:
     await type('basketAmount','300')
     await click('basketPreview')
     await desk('basketNext').waitFor()
+    await pushStock(100)
+    assert.equal(await stock.count(),1)
+    assert.match(await stock.innerText(),/NVDA · Yahoo Finance/)
+    assert.equal(await desk('basketNext').isEnabled(),true)
+    await shot('basket-stock-preview')
     rfq=await rfqFixture({stock:nvda,inAmount:'150000000',outAmount:'125000000'})
     await click('basketToggleReview')
     await click('basketDirect')

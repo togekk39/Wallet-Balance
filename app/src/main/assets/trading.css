@@ -63,6 +63,28 @@
 .desk [data-desk=basketDirect]{padding:7px 12px;overflow-wrap:anywhere}
 .minimumChange{font-size:14px;color:var(--red);line-height:1.55;margin:12px 0}
 #deskExpiry{font-size:13px;font-weight:600;color:var(--blue);font-variant-numeric:tabular-nums}
+[data-trade-stock]:empty{display:none}
+.tradeStock,.tradeStockOpt{margin:10px 0 14px;background:var(--panel);border-radius:14px;padding:13px 14px;line-height:1.4}
+.tradeStockOpt,.tradeStockHead{display:flex;align-items:center;justify-content:space-between;gap:4px 10px;flex-wrap:wrap;font-size:13px}
+.tradeStockOpt{padding-block:7px}
+.tradeStockOpt .pill{font-size:13px;color:var(--blue)}
+.tradeStock small,.tradeStockOpt small{font-size:12px;color:var(--secondary)}
+.tradeStockHead small{font-variant-numeric:tabular-nums}
+.tradeStockPrices{display:grid;grid-template-columns:1fr 1fr 1.1fr;gap:6px;margin:11px 0 5px;line-height:1.35}
+.tradeStockPrices>div{display:flex;flex-direction:column;justify-content:space-between;min-width:0}
+.tradeStockPrices>div:last-child{text-align:right}
+.tradeStockPrices b{display:block;font-size:clamp(14px,4.25vw,18px);letter-spacing:-.02em;margin-top:3px;font-variant-numeric:tabular-nums}
+.tradeStockNote{display:block}
+.tradeStock.costly{--gap-color:var(--red);--gap-bg:var(--loss)}
+.tradeStock.favorable{--gap-color:var(--green);--gap-bg:var(--profit)}
+.tradeStockPrices>div:last-child :is(b,small){color:var(--gap-color,var(--ink))}
+.tradeStockWarn{display:flex;align-items:flex-start;gap:7px;margin:10px -6px -5px;padding:9px;border-radius:9px;background:var(--gap-bg);color:var(--gap-color);font-weight:600;font-size:13px}
+.tradeStockWarn svg{flex:none;margin-top:1px}
+@media(max-width:360px){
+  .tradeStock{padding:10px}
+  .tradeStockPrices{gap:4px}
+  .tradeStockPrices>div:last-child small{font-size:11px}
+}
 .desk .primary:disabled{opacity:.45}
 .deskCard{padding:16px;margin:12px 0;border:1px solid var(--line);border-radius:17px}
 .deskCard summary{color:var(--blue);font-size:13px}
