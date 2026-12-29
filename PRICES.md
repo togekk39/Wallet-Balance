@@ -117,6 +117,7 @@ Jupiter 可看到 IP、公開交易對，以及手動搜尋未收錄股票時使
 - **CryptoCompare API Key（選填）**可以補查清單內加密貨幣的現價和走勢。股票與股票代幣不需要這把金鑰。未設定時不會向 CryptoCompare 發出請求。金鑰在本機加密保存，只會加在傳往 `min-api.cryptocompare.com` 的 HTTPS 授權標頭。留空儲存即可移除。收到 401 或 403 時會暫停該來源並提示檢查金鑰或方案權限，其他來源仍可更新。
 - **分鏈報價（推薦）**需要另外確認。只有同意後，App 才能向下列服務提交已設定或由可信註冊表確認的公開資產識別碼。不同意可繼續使用原模式。改回「僅 CoinGecko」或關閉公開行情會取消工作並撤回分鏈授權。
 - 服務可看到來源 IP、查詢時間和同批標的，可能據此推測關注清單。行情請求不含錢包地址、數量、總值、成本、交易、組合名稱、設定檔、私鑰或助記詞。掃描到的陌生 mint／合約不會自動提交。若希望保密關注清單，請使用本機價格。
+- Ethereum 與 Arbitrum 自動偵測的代幣，先在裝置上依鏈別與完整合約地址比對 CoinGecko 的 [平台資料](https://api.coingecko.com/api/v3/coins/list?include_platform=true)。只對能唯一比對且有正餘額的代幣沿用已啟用的行情服務。無法比對的代幣只顯示數量。同名代幣不會因此共用報價。更新離線行情目錄後可執行 `node scripts/index-contracts.mjs` 重建對照表，建置 APK 時不連線下載。
 - 基本查價由手機直接發出，無需後端或金鑰。Android 只允許指定主機、路徑、參數與批量的 HTTPS GET，並對照目前授權的資產清單。停用重新導向及 Cookies。YML 自訂行情網址或金鑰不生效。
 
 ### 分鏈即時價格
@@ -125,7 +126,7 @@ Jupiter 可看到 IP、公開交易對，以及手動搜尋未收錄股票時使
 | --- | --- | --- |
 | SOL、SPL、Token-2022、xStocks、Ondo | [Jupiter Price V3](https://developers.jup.ag/docs/price)，每批 50 個 mint | 原生 SOL 用 WSOL，其餘用完整 mint。取 `usdPrice`，有提供時另讀 `priceChange24h`、`liquidity` 和 `blockId`。 |
 | Ethereum、Arbitrum | [DEX Screener](https://docs.dexscreener.com/api/reference)，兩鏈分開，每批 30 個地址 | ETH 用各鏈正式 WETH。只取同鏈且 `baseToken.address` 相符的池，讀 `priceUsd`、`priceChange.h24`、`liquidity.usd`。不把基礎資產價格套給交易對另一方。 |
-| OSMO、TIA、ATOM、SEI、UX 及可辨識的 Osmosis IBC／Token Factory 資產 | [Osmosis SQS](https://docs.osmosis.zone/integrate/endpoints/sqs/)，App 每批 18 個 denom | 使用 `/tokens/prices?base=…` 預設模式。以 [Chain Registry](https://github.com/cosmos/chain-registry/blob/master/osmosis/assetlist.json) 的 Osmosis 端完整 denom 映射，Celestia 的 `utia` 會轉成 `ibc/D79E…3877`。SQS 內部可能引用 CoinGecko，無法保證每筆來自鏈上。 |
+| OSMO、TIA、ATOM、SEI 及可辨識的 Osmosis IBC／Token Factory 資產 | [Osmosis SQS](https://docs.osmosis.zone/integrate/endpoints/sqs/)，App 每批 18 個 denom | 使用 `/tokens/prices?base=…` 預設模式。以 [Chain Registry](https://github.com/cosmos/chain-registry/blob/master/osmosis/assetlist.json) 的 Osmosis 端完整 denom 映射，Celestia 的 `utia` 會轉成 `ibc/D79E…3877`。SQS 內部可能引用 CoinGecko，無法保證每筆來自鏈上。 |
 | 無正式映射或其他鏈 | CoinGecko，每批 24 個 ID | 只用既有或已核對的 ID。沒有合適的 ID 就保留本機資料。 |
 
 DEX Screener 使用各鏈已知的穩定幣與 WETH 作為交易對另一方。相同池去重，排除流動性低於 10,000 美元、穩定幣明顯偏離或價格無效的池。多池須有過半價格落在中位數的 1.15 倍範圍內，再選流動性最深者。單池至少要有 25,000 美元流動性，已知的 24 小時漲跌幅絕對值超過 300% 也會排除。這些是 App 採用的篩選門檻，仍有低成交量、價格失真及操縱風險。
@@ -166,7 +167,7 @@ Jupiter 的[免金鑰限制](https://github.com/jup-ag/docs/blob/1cf655b0ec0215e
 
 ## 背景更新
 
-- 在「錢包 → 同步與行情」可分別切換「啟動時更新報價」與「切回或解鎖時更新報價」。前者只在新啟動時執行，後者只在切回 Luma 或解鎖後直接看到 Luma 時執行。兩者都需要個人錢包已開啟「公開行情」。正在更新時會沿用同一項工作。切回及解鎖不會啟動鏈上同步，也不會變更任何報價授權。
+- 在「錢包 → 同步與行情」可分別切換「啟動時更新報價」與「切回或解鎖時更新報價」。前者只在新啟動時執行，後者只在切回 Luma 或解鎖後直接看到 Luma 時執行。兩者都需要個人錢包已開啟「公開行情」。正在更新時會沿用同一項工作。這兩個開關不會啟動鏈上同步，也不會變更任何報價授權。[Solana](docs/rpc.md#solana-前景即時監聽)、[Ethereum 和 Arbitrum](docs/rpc.md#ethereum-和-arbitrum-前景即時監聽) 的前景即時監聽各有獨立開關。
 - 啟動同步與報價同時開啟時，第一輪依本機持倉查價。兩項工作都完成且 App 仍在前景時，會比對同步前後的持倉，只補查新增標的所需的代幣價格、股價、匯率與走勢，並更新 WebSocket 訂閱。分鏈報價依鏈別和資產識別碼比對，略過已查過的代幣。例如，原先沒有 SPCXx，這次同步才取得餘額，已授權股票報價的使用者就能自動看到 SPCX 股價。取消本次報價、關閉啟動報價或撤回公開行情授權後，均不會追加查詢。
 - 下拉或點「更新價格與圖表」時，App 會記住當下的公開代號、已授權的鏈別與資產識別碼、幣別和圖表區間，在 Android 前景服務裡完成這一次查詢。股票報價及匯率依股票模式授權查詢。美股指數仍需獨立授權，單獨更新指數只查固定的指數代號。
 - 可以在進度列點「在背景繼續」，或直接切換到其他 App。通知僅顯示更新狀態與進度。未允許通知時仍可在 App 內查看。重新開啟畫面時會接回進行中的工作。

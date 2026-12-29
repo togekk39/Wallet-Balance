@@ -1,6 +1,6 @@
 import {SOL,check,t,integer,mints,units} from './trade-core.js'
 import {createStrategy,compile,periodAt} from './strategy.js'
-import {StrategyStore,ForegroundCoordinator,newEntry,log,canArchive} from './strategy-store.js'
+import {StrategyStore,newEntry,log,canArchive} from './strategy-store.js'
 import {syncOrders,prepareStrategy} from './strategy-execution.js'
 import {strategySummary,updateReference} from './strategy-view.js'
 import {referencePrice} from './strategy-reference.js'
@@ -15,13 +15,8 @@ export class StrategyDesk {
   constructor(desk,call){
     this.desk=desk
     this.store=new StrategyStore(call)
-    this.foreground=new ForegroundCoordinator()
+    this.foreground=desk.foreground
     this.reset()
-    let resumed=true
-    const visibility=()=>this.foreground.setVisible(resumed&&!document.hidden)
-    document.addEventListener('visibilitychange',visibility)
-    window.onStrategyVisibility=visible=>{resumed=visible;visibility()}
-    visibility()
   }
   reset(){
     this.data=null

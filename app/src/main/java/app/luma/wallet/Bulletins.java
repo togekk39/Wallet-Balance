@@ -42,8 +42,6 @@ final class Bulletins {
                 label="Sei Network SEI"; project="sei-protocol/sei-chain"; node="rest.sei-apis.com"; break;
             case "osmosis":
                 label="Osmosis OSMO"; project="osmosis-labs/osmosis"; node="lcd.osmosis.zone"; break;
-            case "ux":
-                label="\"UX Chain\" OR \"Umee\" blockchain"; project="umee-network/umee"; node="umee-api.polkachu.com"; break;
             default: throw new IOException();
         }
         switch(keys[1]) {
@@ -61,7 +59,6 @@ final class Bulletins {
                     ("sei".equals(keys[0])?"v1beta1":"v1")+"/proposals?proposal_status=2";
                 break;
             case "fallback":
-                if ("ux".equals(keys[0])) return "https://umee.api.kjnodes.com/cosmos/gov/v1beta1/proposals?proposal_status=2";
                 if (node!=null) return "https://"+node+"/cosmos/gov/v1beta1/proposals?proposal_status=2";
                 break;
         }
@@ -96,9 +93,9 @@ final class Bulletins {
         return path.matches("news\\.google\\.com/rss/articles/[a-zA-Z0-9_-]{6,1900}(\\?oc=5)?")
             || path.matches("(forum\\.solana\\.com|ethereum-magicians\\.org|forum\\.arbitrum\\.foundation)/t/[1-9][0-9]{0,11}")
             || path.matches("github\\.com/(ethereum/EIPs|solana-foundation/solana-improvement-documents)/pull/[1-9][0-9]{0,9}")
-            || path.matches("github\\.com/(anza-xyz/agave|ethereum/go-ethereum|OffchainLabs/nitro|celestiaorg/celestia-app|sei-protocol/sei-chain|osmosis-labs/osmosis|umee-network/umee)/releases/tag/[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}")
-            || path.matches("www\\.mintscan\\.io/(celestia|sei|osmosis|umee)/proposals(/[1-9][0-9]{0,15})?")
-            || path.matches("wallet\\.keplr\\.app/chains/(celestia|sei|osmosis|umee)\\?tab=governance")
+            || path.matches("github\\.com/(anza-xyz/agave|ethereum/go-ethereum|OffchainLabs/nitro|celestiaorg/celestia-app|sei-protocol/sei-chain|osmosis-labs/osmosis)/releases/tag/[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}")
+            || path.matches("www\\.mintscan\\.io/(celestia|sei|osmosis)/proposals(/[1-9][0-9]{0,15})?")
+            || path.matches("wallet\\.keplr\\.app/chains/(celestia|sei|osmosis)\\?tab=governance")
             || path.matches("snapshot\\.box/#/s:arbitrumfoundation\\.eth(/proposal/0x[a-fA-F0-9]{64})?")
             || path.equals("vote.arbitrum.foundation/")
             || path.matches("github\\.com/solana-foundation/solana-governance-proposals/blob/main/proposals/sgp-[0-9]{4,8}-[a-z0-9-]{1,120}\\.md")

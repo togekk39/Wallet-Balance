@@ -1,22 +1,21 @@
-// The caller obtains consent for a single HTTPS endpoint. Never follow a
+// The caller obtains consent for a single TLS endpoint. Never follow a
 // redirect, discover a fallback host, or send a configuration file to the node.
 import { solanaRows, CASH, transactionPayment } from './chain.js';
-import { readOther } from './altchains.js';
-import { evmBalanceTokens } from './price-assets.js';
+import { readOther, cosmosSections } from './altchains.js';
 import { solKey, tokenPrograms, watchedMints, readTokens, balanceHints } from './spl.js';
 export { watchedMints } from './spl.js';
 import { mainnet } from './solana-directory.js';
 import { solanaParts, solanaRewards } from './native.js';
+import { isXStock } from './stock-identity.js';
 
 const defaults = {
   solana: mainnet,
   tia: 'https://celestia-api.polkachu.com',
   sei: 'https://rest.sei-apis.com',
   osmosis: 'https://lcd.osmosis.zone',
-  ux: 'https://umee-api.polkachu.com',
   ethereum: '', arbitrum: ''
 };
-const prefixes = { tia: 'celestia', sei: 'sei', osmosis: 'osmo', ux: 'umee' };
+const prefixes = { tia: 'celestia', sei: 'sei', osmosis: 'osmo' };
 const stakeProgram = 'Stake11111111111111111111111111111111111111';
 const finalized = { commitment: 'finalized' };
 const parsed = { encoding: 'jsonParsed', ...finalized };
@@ -24,7 +23,7 @@ const parsed = { encoding: 'jsonParsed', ...finalized };
 // Both sync and manual review read finalized token balances, not instructions.
 const transactionOptions = { ...parsed, maxSupportedTransactionVersion: 1 };
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
-const solSignature = s => typeof s === 'string' && /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(s);
+export const solSignature = s => typeof s === 'string' && /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(s);
 const isEvm = chain => chain === 'ethereum' || chain === 'arbitrum';
 
 function check(ok, message = '節點回傳資料不完整') {
@@ -46,20 +45,21 @@ function addresses(config, chain) {
 function validAddress(key, chain) {
   if (chain === 'solana') return solKey(key);
   if (isEvm(chain)) return /^0x[0-9a-f]{40}$/.test(key);
-  return (key.startsWith(prefixes[chain] + '1') || (chain === 'ux' && key.startsWith('ux1'))) &&
+  return key.startsWith(prefixes[chain] + '1') &&
     /^[a-z0-9]{30,96}$/.test(key);
 }
 // A public EVM address alone cannot distinguish Ethereum from Arbitrum.
 // Prefer the explicit Cosmos prefix over a coincidental base58 match.
 export function addressChains(value) {
   const key = value.trim();
+  if (/^(?:umee|ux)1[a-z0-9]{28,}$/i.test(key)) return []; // Exclude retired Bech32 addresses from Solana inference.
   const matches = Object.keys(defaults).filter(chain =>
     validAddress(isEvm(chain) ? key.toLowerCase() : key, chain));
   return matches.some(chain => prefixes[chain]) ? matches.filter(chain => chain !== 'solana') : matches;
 }
-export function secureEndpoint(value) {
-  check(typeof value === 'string' && /^https:\/\//i.test(value) && !/[\s\\#]/.test(value),
-    '請使用 HTTPS 節點');
+export function secureEndpoint(value, chain, subscription=false) {
+  check(typeof value === 'string' && (/^https:\/\//i.test(value) || (subscription||isEvm(chain)) && /^wss:\/\//i.test(value)) &&
+    !/[\s\\#]/.test(value), isEvm(chain)?'請使用 HTTPS 或 WSS 節點':'請使用 HTTPS 節點');
   let u;
   try { u = new URL(value); }
   catch { throw new Error('節點網址有誤'); }
@@ -69,6 +69,16 @@ export function secureEndpoint(value) {
   const names = [...u.searchParams.keys()];
   check(names.every(Boolean) && names.length === new Set(names).size, '節點網址含空白或重複的參數名稱');
   return u.href;
+}
+// LCD and CometBFT RPC hosts are independent. Never copy an LCD key or
+// assume an HTTPS grant also authorizes an address filter on another host.
+export const isCosmos=chain=>own(prefixes,chain)
+export function watchEndpoint(config,chain){
+  if(!isCosmos(chain))return ''
+  const address=config[chain]?.wss_endpoint||globalThis.Luma?.cosmosEndpoint?.(chain)
+  if(typeof address!=='string'||!/^wss:\/\//i.test(address))return ''
+  try{return secureEndpoint(address,chain,true)}
+  catch{return ''}
 }
 // Backups are local settings, never supplied by an imported YML. A quota
 // window is shared by all paths on an origin, so require distinct origins.
@@ -89,7 +99,7 @@ export function endpoints(config) {
   for (const chain of Object.keys(defaults)) {
     const keys = addresses(config, chain);
     if (!keys.length || !keys.every(k => validAddress(k, chain))) continue;
-    try { result[chain] = secureEndpoint(config[chain].endpoint || defaults[chain]); }
+    try { result[chain] = secureEndpoint(config[chain].endpoint || defaults[chain],chain); }
     catch { /* Invalid endpoints are never eligible for network access. */ }
   }
   return result;
@@ -121,25 +131,31 @@ function rpcAt(endpoint, request) {
 }
 async function solanaBalances(config, rpc, owners, options) {
   const watched = watchedMints(config);
-  const balances = { '@native': 0 };
+  const balances = options.tokensOnly ? {} : { '@native': 0 };
   const accountsByOwner = {};
+  const emptyAccounts = {};
   const uncertain = new Set();
   const rawTotals = new Map();
   const tokenOptions = {...options,rawTotals,hints:balanceHints(options)};
   const commitment = options.minContextSlot ? {...finalized,minContextSlot:options.minContextSlot} : finalized;
   if (options.audit) Object.assign(options.audit,{recovered:0,lookups:0});
   for (const owner of owners) {
-    const native = await rpc('getBalance', [owner, commitment]);
-    balances['@native'] += quantity(native?.value) / 1e9;
-    options.step();
+    if (!options.tokensOnly) {
+      const native = await rpc('getBalance', [owner, commitment]);
+      if (options.watchSlot) check(Number.isSafeInteger(native?.context?.slot) && native.context.slot>=options.watchSlot);
+      balances['@native'] += quantity(native?.value) / 1e9;
+      options.step();
+    }
     if (!config.include_spl) continue;
     const result = await readTokens(owner, watched, rpc, tokenOptions);
     accountsByOwner[owner] = result.accounts;
+    if (Object.keys(result.empty).length) emptyAccounts[owner] = result.empty;
     for (const [mint,qty] of Object.entries(result.balances)) balances[mint] = (balances[mint] || 0) + qty;
     for (const mint of result.uncertain) uncertain.add(mint);
   }
-  const details={liquid:balances['@native']};
-  if (config.include_sol_stake) {
+  const details=options.tokensOnly?{}:{liquid:balances['@native']};
+  if (Object.keys(emptyAccounts).length) details.emptyAccounts=emptyAccounts;
+  if (config.include_sol_stake && !options.tokensOnly) {
     // One stake account may match both authority filters, or several owners.
     // Its lamports include rewards and deactivating stake.
     const stakes = new Map();
@@ -185,6 +201,9 @@ async function solanaBalances(config, rpc, owners, options) {
     for (const mint of uncertain) balances[mint] = null;
   }
   if (options.accounts) Object.assign(options.accounts, accountsByOwner);
+  if (options.discoverStocks && options.audit) {
+    options.audit.stocks = Object.keys(balances).filter(m=>isXStock(m) && balances[m]>0).length;
+  }
   for (const [mint,qty] of rawTotals) {
     if (balances[mint] > 0 && Number.isFinite(qty) && qty > 0 && qty !== balances[mint]) {
       if (!details.rawBalances) details.rawBalances = {};
@@ -202,13 +221,16 @@ export async function readBalances(config, chain, request, options = {}) {
   const owners = addresses(config, chain);
   // Count validated logical operations, not HTTP attempts or pagination.
   let total = chain === 'solana' ? owners.length *
-    (1 + (config.include_spl ? tokenPrograms.length : 0) + (config.include_sol_stake ? 2 : 0)) :
-    isEvm(chain) ? owners.length * (1 + evmBalanceTokens(chain, config[chain].tokens).length) :
-    chain === 'ux' ? 1 + 5 * owners.length : 4 * owners.length;
+    ((options.tokensOnly ? 0 : config.include_sol_stake ? 3 : 1) + (config.include_spl ? tokenPrograms.length : 0)) :
+    isEvm(chain) ? owners.length * (1 + Object.keys(config[chain].tokens||{}).length + Number(!!options.evmBatch) + Number(!!options.evmPage))
+      + 1 :
+    cosmosSections(options).length * owners.length;
   let completed = 0;
-  if(chain==='osmosis'&&options.orderRequest)total+=owners.length;
   options.onBalance?.(completed, total);
-  const tracked = {...options, reserve: n => {
+  const tracked = {...options, onOrders:()=>{
+    options.onOrders?.();
+    options.onBalance?.(completed, total);
+  }, reserve: n => {
     total += n;
     options.onBalance?.(completed, total);
   }, step: () => {
@@ -219,15 +241,21 @@ export async function readBalances(config, chain, request, options = {}) {
   return readOther(config, chain, url, owners, request, tracked);
 }
 
-// Explicit single-signature review bypasses the incremental cache without
-// moving a cursor. The result stays separate until the user accepts the diff.
-export async function reviewTransaction(config, request, rows, review) {
-  const {signature, mint} = review;
-  const owners = new Set(addresses(config,'solana'));
-  const local = rows.filter(row => row.signature === signature && owners.has(row.owner));
-  check(solSignature(signature) && solKey(mint) && local.some(row => row.deltas[mint]),
-    '找不到指定的本機交易');
-  const read = rpcAt(endpoints(config).solana, request);
+// Only accept complete public mainnet links. Never navigate to a pasted
+// URL, send a query string, or treat a bare key as a transaction ID.
+export function solscanSignatures(text) {
+  const values = text.trim() ? text.trim().split(/\s+/) : [];
+  if (values.length > 10) return null;
+  const keys = new Set();
+  for (const value of values) {
+    const match = /^https:\/\/solscan\.io\/tx\/([^/?#]+)\/?(?:\?cluster=mainnet(?:-beta)?)?$/.exec(value);
+    if (!match || !solSignature(match[1])) return null;
+    keys.add(match[1]);
+  }
+  return [...keys];
+}
+
+async function finalizedTrade(read, signature, local) {
   let tx;
   try {
     tx = await read('getTransaction',[signature,transactionOptions]);
@@ -238,6 +266,33 @@ export async function reviewTransaction(config, request, rows, review) {
   if (tx == null) return null;
   check(tx.transaction?.signatures?.[0] === signature && Number.isSafeInteger(tx.slot) &&
     tx.slot >= 0 && local.every(row=>row.slot==null || row.slot===tx.slot),'交易簽章或區塊不符');
+  return tx;
+}
+
+export async function missingTrade(config, request, rows, signature) {
+  check(solSignature(signature), '交易簽章或區塊不符');
+  const owners = new Set(addresses(config,'solana'));
+  const local = rows.filter(row=>row.signature===signature && owners.has(row.owner));
+  const tx = await finalizedTrade(rpcAt(endpoints(config).solana,request),signature,local);
+  if (!tx?.meta || tx.meta.err === undefined || !tx.blockTime) return {status:'missing'};
+  if (tx.meta.err !== null) return {status:'failed'};
+  const verified = solanaRows(tx,owners);
+  if (!verified.length) return {status:'unrelated'};
+  // Never overwrite a local import or a previously reviewed amount.
+  const added = verified.filter(row=>!local.some(prior=>prior.owner===row.owner));
+  return {status:added.length?'added':'known',added};
+}
+
+// Explicit single-signature review bypasses the incremental cache without
+// moving a cursor. The result stays separate until the user accepts the diff.
+export async function reviewTransaction(config, request, rows, review) {
+  const {signature, mint} = review;
+  const owners = new Set(addresses(config,'solana'));
+  const local = rows.filter(row => row.signature === signature && owners.has(row.owner));
+  check(solSignature(signature) && solKey(mint) && local.some(row => row.deltas[mint]),
+    '找不到指定的本機交易');
+  const tx = await finalizedTrade(rpcAt(endpoints(config).solana,request),signature,local);
+  if (tx == null) return null;
   check(tx.meta && tx.meta.err === null && Array.isArray(tx.meta.preTokenBalances) &&
     Array.isArray(tx.meta.postTokenBalances) &&
     [...tx.meta.preTokenBalances,...tx.meta.postTokenBalances].some(t=>t.mint===mint && owners.has(t.owner)),
@@ -299,6 +354,19 @@ export function applyReview(rows, review) {
   return updated.sort((a,b)=>b.time-a.time || (b.slot||0)-(a.slot||0));
 }
 
+// Only append a receipt if the finalized transaction confirms the exact
+// owner, time, slot and single debit. Prior values are never replaced here.
+async function stockReceipt(read,prior) {
+  const tx = await finalizedTrade(read,prior.signature,[prior]);
+  if (tx?.meta?.err !== null || tx.blockTime * 1000 !== prior.time) return;
+  const [row] = solanaRows(tx,new Set([prior.owner]));
+  const [cash] = Object.keys(prior.deltas);
+  if (row?.deltas[cash] !== prior.deltas[cash]) return;
+  const received = Object.keys(row.deltas).filter(m=>m!==cash);
+  if (received.length !== 1 || !isXStock(received[0]) || row.deltas[received[0]] <= 0) return;
+  return {...prior,deltas:{...prior.deltas,[received[0]]:row.deltas[received[0]]}};
+}
+
 /**
  * Incrementally synchronize one owner, checkpointing into its private state.
  * Each watched address (wallet or token account) has its own high-water mark.
@@ -314,7 +382,7 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
     pageSize >= 1 && pageSize <= 1000, '同步筆數有誤');
   // The shared request policy also paces balance, stake and cross-owner calls.
   let dirty = false;
-  const read = rpcAt(endpoint, (url, body) => request(url, body, () => dirty ? checkpoint() : undefined));
+  const read = rpcAt(endpoint, (url, body, _, policy) => request(url, body, () => dirty ? checkpoint() : undefined, policy));
 
   const sources = [...new Set([owner, ...accounts])];
   state.owner = owner;
@@ -324,7 +392,17 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
   state.cursors = state.cursors || {};
   state.complete = false;
   const seen = new Set(state.checked);
-  for (const row of state.rows) seen.add(row.signature);
+  // Revisit recent hits cached as having no changes or only a stablecoin
+  // debit. Only finalized transaction data can supply the missing receipt.
+  const empty = new Set(options.recent ? state.checked : []);
+  const payments = new Map();
+  for (const row of state.rows) {
+    seen.add(row.signature);
+    empty.delete(row.signature);
+    if (!options.recent || row.owner !== owner || !Number.isSafeInteger(row.slot)) continue;
+    const mints = Object.keys(row.deltas);
+    if (mints.length === 1 && CASH.has(mints[0]) && row.deltas[mints[0]] < 0) payments.set(row.signature,row);
+  }
   // A local import between refreshes may have supplied a pending transaction.
   state.pending = state.pending.filter(item => {
     if (seen.has(item.signature)) return false;
@@ -363,24 +441,50 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
       walked.add(key);
       params.before = before;
     }
-    if (until) params.until = until;
-    const page = await read('getSignaturesForAddress', [source, params]);
+    // A previously incomplete index can put a fill *behind* our saved head.
+    // On explicit repair, overlap one page without changing older ranges.
+    const overlap = !older && options.recent && until;
+    if (until && !overlap) params.until = until;
+    let page = await read('getSignaturesForAddress', [source, params]);
+    // A lagging address index can return a valid empty page. Only a manual
+    // repair with an approved fallback may try another provider for it.
+    if (!older && options.recent && options.hasBackup && Array.isArray(page) && !page.length) {
+      page = await read('getSignaturesForAddress', [source, params], {alternate:true,retry:true});
+    }
     check(Array.isArray(page) && page.length <= pageSize);
-    const queue = [];
-    let tail;
+    const queue = [], rechecked = new Set();
+    let tail, reachedHead = false;
     for (const item of page) {
       check(solSignature(item?.signature) && item.signature !== before, '交易簽章或分頁游標有誤');
       check((item.slot == null || Number.isSafeInteger(item.slot)) &&
         (item.blockTime == null || Number.isSafeInteger(item.blockTime)), '交易分頁資料不完整');
-      if (item.signature === until) { tail = null; break; }
+      if (item.signature === until) {
+        reachedHead = true;
+        if (!overlap) break;
+      }
       tail = item.signature;
-      if (seen.has(tail) || item.err != null) continue;
+      if (item.err != null) continue;
+      if (!older && empty.delete(tail)) {
+        rechecked.add(tail);
+        seen.delete(tail);
+      }
+      if (!older && payments.has(tail)) {
+        const prior = payments.get(tail);
+        payments.delete(tail);
+        if (item.slot != null && item.slot !== prior.slot) continue;
+        const complete = await stockReceipt(read,prior);
+        if (!complete) continue;
+        state.rows[state.rows.indexOf(prior)] = complete;
+        options.onReceipt?.();
+      }
+      if (seen.has(tail)) continue;
       seen.add(tail);
       queue.push({signature: tail, blockTime: item.blockTime, slot: item.slot});
     }
+    if (rechecked.size) state.checked = state.checked.filter(key=>!rechecked.has(key));
     if (older) current.ranges.shift();
     else if (page.length) current.head = page[0].signature;
-    if (tail && page.length === pageSize) current.ranges.unshift({before: tail, until});
+    if (!reachedHead && tail && page.length === pageSize) current.ranges.unshift({before: tail, until});
     state.cursors[source] = current;
     if (older) state.pending.push(...queue);
     else state.pending.unshift(...queue);
@@ -389,16 +493,15 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
     meter();
     if (page.length || older) await checkpoint();
   }
-  // Fetch new signatures first, even when an older backfill is unfinished.
-  if (!options.repairOnly) for (const source of sources) await scan(source, false);
   const watched = new Set([owner,...(options.owners || [])]);
   async function detail(item) {
     let tx = memo?.get(item.signature);
     if (!tx) {
-      const value = await read('getTransaction', [item.signature, transactionOptions]);
+      const value = await read('getTransaction', [item.signature, transactionOptions], item.retry?{retry:true}:undefined);
       if (value == null) return null; // Archive may be temporarily unavailable.
       check(value.transaction?.signatures?.[0] === item.signature &&
         (value.slot == null || item.slot == null || value.slot === item.slot), '交易簽章或區塊不符');
+      if (item.receipt && (value.slot == null || !value.blockTime || value.meta?.err === undefined)) return null;
       // Only keep fields needed for decoding, even in the optional per-run
       // memory shared by multiple owners. Discard instructions and logs.
       tx = {signature: item.signature, slot: value.slot ?? item.slot,
@@ -412,6 +515,13 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
       }
     }
     check(tx.slot == null || (Number.isSafeInteger(tx.slot) && tx.slot >= 0));
+    if (item.receipt) {
+      check(Number.isSafeInteger(tx.slot) && (item.slot == null || item.slot === tx.slot), '交易簽章或區塊不符');
+      if (tx.meta?.err === undefined || !tx.blockTime) {
+        memo?.delete(item.signature);
+        return null;
+      }
+    }
     // A transfer can be indexed only under the sending wallet and
     // the recipient's token account. Keep both sides when known.
     const changes = solanaRows(tx, watched);
@@ -419,22 +529,8 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
     return changes.filter(row => row.owner === owner);
   }
 
-  // Scan new heads once. Continue from saved ranges between batches so an
-  // active address cannot starve older history. A null archive reply is not
-  // a 429. Leave that signature pending rather than spinning on it forever.
   const unavailable = new Set();
-  const priority = item => unavailable.has(item.signature) ? 2 : item.retry ? 1 : 0;
-  for (;;) {
-    let pages = 3;
-    for (const source of sources) {
-      while (cursor(source).ranges.length && pages > 0 &&
-             state.pending.filter(x => !x.retry).length < limit) {
-        pages--;
-        await scan(source, true);
-      }
-    }
-    state.pending.sort((a,b) => priority(a) - priority(b));
-    const batch = Math.min(limit, state.pending.length - unavailable.size);
+  async function readBatch(batch) {
     for (let i = 0; i < batch; i++) {
       const item = state.pending[0];
       let rows;
@@ -466,6 +562,34 @@ export async function syncTransactions(owner, endpoint, state, request, onProgre
       if ((i + 1) % 5 === 0 && i + 1 < batch) await checkpoint();
     }
     state.rows.sort((a,b) => b.time - a.time || (b.slot || 0) - (a.slot || 0));
+  }
+
+  // Confirmed fills have their own signatures. Save their finalized deltas
+  // even if the address index is lagging or the first page is unavailable.
+  if (!options.repairOnly) {
+    const receipts = state.pending.filter(item => item.receipt);
+    if (receipts.length) {
+      state.pending = [...receipts, ...state.pending.filter(item => !item.receipt)];
+      await readBatch(receipts.length);
+      await checkpoint();
+    }
+    for (const source of sources) await scan(source, false);
+  }
+  // Scan new heads once. Continue from saved ranges between batches so an
+  // active address cannot starve older history. A null archive reply is not
+  // a 429. Leave that signature pending rather than spinning on it forever.
+  const priority = item => unavailable.has(item.signature) ? 2 : item.retry ? 1 : 0;
+  for (;;) {
+    let pages = 3;
+    for (const source of sources) {
+      while (cursor(source).ranges.length && pages > 0 &&
+             state.pending.filter(x => !x.retry).length < limit) {
+        pages--;
+        await scan(source, true);
+      }
+    }
+    state.pending.sort((a,b) => priority(a) - priority(b));
+    await readBatch(Math.min(limit, state.pending.length - unavailable.size));
     const hasOlder = sources.some(key => cursor(key).ranges.length);
     state.complete = !state.pending.length && !hasOlder;
     await checkpoint();

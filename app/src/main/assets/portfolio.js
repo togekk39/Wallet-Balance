@@ -5,7 +5,8 @@ import {stockByMint} from './stock-identity.js'
 import stockTokens from './vendor/stock-tokens.js'
 import {bound,startTolerance,exchangeTolerance} from './chart.js'
 import {symbols as osmosisSymbols} from './vendor/osmosis.js'
-import {denomGecko,evmPreset,evmBalanceTokens,wrapped,validMint} from './price-assets.js'
+import {denomGecko,wrapped,validMint} from './price-assets.js'
+import {contractMarket} from './contract-market.js'
 import {canonicalId} from './quotes.js'
 
 // Pure valuation of the local wallet snapshot. Monetary values are display
@@ -16,11 +17,9 @@ const NATIVE = {
   arbitrum: ['ETH', 'ethereum'],
   tia: ['TIA', 'celestia', 'utia'],
   sei: ['SEI', 'sei-network', 'usei'],
-  osmosis: ['OSMO', 'osmosis', 'uosmo'],
-  ux: ['UX', 'ux-chain', 'uumee']
+  osmosis: ['OSMO', 'osmosis', 'uosmo']
 }
 const AS_OF_LIMIT = 36 * 3600_000
-const ethereumDefaults = new Map(evmBalanceTokens('ethereum').map(([id,rule]) => [id.toLowerCase(),rule]))
 // Exact public mint pins for old journals that predate saved price mappings.
 const solanaIds = new Map([
   [stable.USDC,'usd-coin'], [stable.USDT,'tether'], [wrapped.solana,'solana'],
@@ -50,7 +49,7 @@ export function trackedInstrument(mint, rule) {
 
 // A present chain is a complete balance response, so an omitted mint has
 // quantity zero. A missing chain (e.g. before first sync) has no known amounts.
-function descriptors(config, holdings) {
+function descriptors(config, holdings, transactions, nativeDetails) {
   const bases = new Map(Object.values(NATIVE).map(([symbol, id]) => [symbol, id]))
   const all = []
   const owners=new Set(Object.keys(NATIVE).flatMap(k=>config[k]?.addresses||[])
@@ -58,14 +57,32 @@ function descriptors(config, holdings) {
   for (const chain of new Set([...Object.keys(config), ...Object.keys(holdings)])) {
     if (!own(NATIVE, chain)) continue
     const cfg = config[chain] || {}
-    const balances = holdings[chain]
+    let balances = holdings[chain]
     const [symbol, coingecko, denom] = NATIVE[chain]
     const rules = new Map(Object.entries(cfg.tokens || {}))
-    // Only held defaults enter the portfolio and price list. Imported snapshots
-    // can use a different case from the checksummed mainnet contract.
-    if (chain === 'ethereum') for (const [mint, qty] of Object.entries(balances || {})) {
-      const rule = ethereumDefaults.get(mint.toLowerCase())
-      if (rule && positive(qty) && !rules.has(mint)) rules.set(mint, rule)
+    const discoveries=nativeDetails[chain]?.discovered
+    // Keep configured spellings and combine case variants into one position.
+    if ((chain === 'ethereum'||chain === 'arbitrum') && balances) {
+      const keys = new Map([...rules.keys()].map(id=>[id.toLowerCase(),id]))
+      const normalized = {}
+      for (const [id, qty] of Object.entries(balances)) {
+        const lower = id.toLowerCase()
+        const mint = keys.get(lower) || id
+        keys.set(lower,mint)
+        if (!own(normalized,mint) || id === mint) normalized[mint] = qty
+      }
+      balances = normalized
+      for (const [mint,qty] of Object.entries(balances)) {
+        const id=mint.toLowerCase()
+        if (rules.has(mint)) continue
+        if (discoveries?.[id]?.spam) {
+          if(!discoveries[id].visible)delete balances[mint]
+          continue
+        }
+        if (!positive(qty)||owners.has(id)||discoveries?.[id]?.unverified) continue
+        const market=contractMarket(chain,id)
+        if (market) rules.set(mint,market)
+      }
     }
     for (const p of chain === 'solana' ? cfg.portfolios || [] : []) {
       for (const [mint, rule] of Object.entries(p.tokens)) {
@@ -85,17 +102,28 @@ function descriptors(config, holdings) {
     for (const mint of Object.keys(balances || {})) {
       if (!tokens.has(mint) && mint !== denom) tokens.set(mint, {})
     }
+    // Keep unlisted stock movements searchable. A final sale plus a complete
+    // SPL snapshot belongs only in the journal and historical valuation.
+    const journalMints = new Set()
+    if (chain === 'solana') for (const [mint,changes] of transactions) {
+      if (!changes.length || tokens.has(mint) || !stockByMint(mint)) continue
+      if (balances && config.include_spl !== false && changes.at(-1).delta < 0) journalMints.add(mint)
+      tokens.set(mint,{})
+    }
     for (const [mint, rule] of tokens) {
       const key = mint === '@native' && denom && !own(balances, mint) ? denom : mint
       const skipped = chain === 'solana' && mint !== '@native' && config.include_spl === false
       const qty = !balances ? null : own(balances, key) ? number(balances[key]) : skipped ? null : 0
       // Recognize a cached contract for display without granting a price lookup.
       const localSymbol=chain==='solana'?stockByMint(mint)?.symbol:
-        chain==='osmosis'&&own(osmosisSymbols,mint)?osmosisSymbols[mint]:evmPreset(chain,mint)?.[1]
+        chain==='osmosis'&&own(osmosisSymbols,mint)?osmosisSymbols[mint]:
+        discoveries?.[mint.toLowerCase()]?.symbol
       const label = rule.symbol || localSymbol || (mint.length > 16 ? mint.slice(0, 6) + '…' + mint.slice(-4) : mint)
-      if (rule.symbol && rule.coingecko) bases.set(rule.symbol, rule.coingecko)
+      // A new contract cannot change pricing for an unrelated configured peg.
+      if (rule.symbol && rule.coingecko && (chain!=='ethereum'&&chain!=='arbitrum'||own(cfg.tokens,mint)))
+        bases.set(rule.symbol, rule.coingecko)
       const quoteApproved=rules.has(mint)&&!owners.has(mint.toLowerCase())&&!(rule.peg&&!rule.coingecko)
-      all.push({id: chain + ':' + mint, chain, mint, symbol: label, rule, qty,quoteApproved})
+      all.push({id: chain + ':' + mint, chain, mint, symbol: label, rule, qty,quoteApproved, journalOnly:journalMints.has(mint)})
     }
   }
   return all.map(({rule, ...asset}) => {
@@ -107,7 +135,7 @@ function descriptors(config, holdings) {
     const coingecko = mintOnly ? null : rule.coingecko || (asset.chain==='osmosis'&&!rule.peg&&denomGecko(asset.mint)) || bases.get(base) || null
     const multiplier = !rule.coingecko && rule.peg ? rule.peg.ratio : 1
     const underlying = sol && asset.quoteApproved ? trackedInstrument(asset.mint,rule) : instrument(rule)
-    const stock = !!underlying || /xstock|ondo-tokenized/i.test(coingecko) || !!(sol && asset.quoteApproved && stockByMint(asset.mint))
+    const stock = !!underlying || /xstock|ondo-tokenized/i.test(coingecko) || !!(sol && stockByMint(asset.mint))
     return {
       ...asset, coingecko, multiplier, pegged:!!rule.peg&&!rule.coingecko, stock, instrument:underlying,
       target_pct: sol ? number(rule.target_pct) : null,
@@ -642,11 +670,11 @@ function closedPositions(tx, sol, ids, quote, unit, now, config, rows) {
   return {closed,candidates}
 }
 
-export function buildPortfolio(config, holdings, rows, quote, currency, now = Date.now(), cachedCosts = {}, prices = null, rawBalances = {}, exclusions = new Map(), historyIds = new Map()) {
+export function buildPortfolio(config, holdings, rows, quote, currency, now = Date.now(), cachedCosts = {}, prices = null, rawBalances = {}, exclusions = new Map(), historyIds = new Map(), nativeDetails = {}) {
   const unit = currency.toUpperCase()
   const tx = movements(rows, now)
   const displayTx = new Map()
-  const marketRows = descriptors(config, holdings).map(a => market(a, quote, unit, now))
+  const marketRows = descriptors(config, holdings, tx, nativeDetails).map(a => market(a, quote, unit, now))
   const convert = converter(marketRows, quote, unit)
   const costs = new Map()
   // The CLI cache is keyed by symbol. Never allocate an aggregate cost to
@@ -715,8 +743,9 @@ export function buildPortfolio(config, holdings, rows, quote, currency, now = Da
   })
   const {closed,candidates} = holdings.solana && config.include_spl !== false ?
     closedPositions(tx, sol, historyIds, quote, unit, now, config, rows) : {closed:[],candidates:[]}
-  const total = group('total', uiText('全部資產'), assets, costs, closed)
-  const result = {assets: total.assets, portfolios, total, closedHistory:candidates}
+  const journalStocks = assets.filter(a => a.journalOnly)
+  const total = group('total', uiText('全部資產'), assets.filter(a => !a.journalOnly), costs, closed)
+  const result = {assets: total.assets, portfolios, total, closedHistory:candidates, journalStocks}
   if (prices) result.stockView = stockView(total, portfolios, costs, displayTx, prices, now, closed)
   return result
 }

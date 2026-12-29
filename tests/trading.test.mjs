@@ -60,6 +60,24 @@ test('stock token search rejects lookalikes and applies current Token-2022 ratio
   assert.equal(units(info.multiplier*raw('2',8),26),'2.024691357802468')
   assert.equal(ticket({...sol,base:a,side:'sell',amount:'2'}).amount,200000000n)
 })
+test('scaled GEx display matches the wallet while both raw thresholds remain in mint units',async()=>{
+  const ge={id:'XsfsBjSZoXXKJsxoSt8TyLYsjhBAKFaDPZTCQbFRirP',symbol:'GEx',d:8,multiplier:raw('1.0019773541283725',18)}
+  const x=ticket({...sol,base:ge,amount:'19'})
+  const quote={inputMint:x.input.id,outputMint:ge.id,inAmount:'19000000',outAmount:'5267816',otherAmountThreshold:'5267816',
+    swapMode:'ExactIn',slippageBps:0,router:'jupiterz',guaranteedPrice:true}
+  const result=await quoteSwap(async()=>quote,x)
+  assert.equal(result.min,5267816n)
+  assert.equal(result.out,5267816n)
+  assert.equal(result.scaledOut,'0.052782323377… GEx')
+  const lines=new Map(result.lines)
+  assert.equal(lines.get('預估收到（顯示量）'),result.scaledOut)
+  assert.equal(lines.get('最低收到（鏈上）'),'0.05267816 GEx')
+  const variable=await quoteSwap(async()=>({...quote,slippageBps:50,otherAmountThreshold:'5250000'}),x)
+  assert.equal(variable.min,5250000n)
+  assert.equal(new Map(variable.lines).get('最低收到（顯示量）'),'0.052603811091… GEx')
+  const unchanged=await quoteSwap(async()=>quote,ticket({...sol,amount:'19',base:{...ge,multiplier:raw('1',18)}}))
+  assert.equal(unchanged.scaledOut,'')
+})
 test('Jupiter swap quote binds the mints, amount, signer and user slippage',async()=>{
   const x=ticket(sol)
   const quote={inputMint:x.input.id,outputMint:x.output.id,inAmount:String(x.amount),outAmount:'1000000',

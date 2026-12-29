@@ -89,6 +89,7 @@ h2{font-size:19px;line-height:1.4;letter-spacing:-.35px}
 .asset strong{font-size:16px;font-weight:650;letter-spacing:-.25px}
 .asset .right{min-width:24%;max-width:42%}
 .asset small,.trade small{margin-top:4px;font-size:13px;color:var(--muted)}
+.asset small.pendingBalance{white-space:normal;overflow-wrap:anywhere;line-height:1.5;color:var(--ink)}
 .asset .right strong{font-size:16px}
 .quoteRow .right{min-width:26%}
 .quoteRow .right small .pos,.quoteRow .right small .neg{display:inline-block;background:var(--profit);border-radius:7px;padding:3px 7px;line-height:1.14}
@@ -174,6 +175,8 @@ nav button span{display:grid;place-items:center;width:56px;height:31px;border-ra
 nav button.selected{color:var(--blue);font-weight:700}
 nav button.selected span{background:var(--wash)}
 nav button.selected svg{fill:var(--wash);stroke-width:2.1}
+nav.retryReady [data-action=trade] span{position:relative}
+nav.retryReady [data-action=trade] span::after{content:"";position:absolute;top:1px;inset-inline-end:6px;width:9px;height:9px;border-radius:50%;background:var(--blue)}
 .search{border-radius:16px;background:var(--panel);padding:0 14px;gap:9px;color:var(--muted);margin:7px 0 13px}
 .search:focus-within{box-shadow:inset 0 0 0 1.5px var(--blue);color:var(--blue)}
 .search input{background:none;border:0;outline:0;margin:0;padding:0;height:48px;color:var(--ink)}
@@ -224,6 +227,11 @@ textarea{font:14px/1.5 monospace;overflow-wrap:anywhere}
 #yaml{height:52vh;tab-size:2;white-space:pre;overflow:auto}
 .check{display:flex;align-items:center;font-size:15px;gap:10px;min-height:38px}
 .check input{width:19px;height:19px;accent-color:var(--blue)}
+.actionrow[data-action=evmFullScan] small{white-space:pre-line;line-height:1.45}
+.evmConsent{margin:12px 0;padding:10px 14px;border-radius:16px;background:var(--panel)}
+.evmConsent .check{font-size:14px;line-height:1.45}
+.evmConsent input{flex:none;margin-inline-start:0}
+.evmConsent .note{margin:2px 0 6px;overflow-wrap:anywhere}
 .primary,.remove,.soft{width:100%;min-height:49px;border-radius:15px;font-weight:650;margin-top:12px}
 .primary{background:#1168f2;color:#fff}
 .danger .primary{background:#d73850}
@@ -262,6 +270,8 @@ select{display:block;margin-top:8px;width:100%;border:1px solid var(--line);bord
 .syncOne{background:var(--wash);color:var(--blue)}
 .singleReview{background:var(--panel);border-radius:16px;padding:15px;overflow-wrap:anywhere}
 .singleReview small{display:block;margin-top:4px}
+.singleReview .evmAddress{font-family:monospace;font-size:13px;line-height:1.55;user-select:text}
+.singleReview+.singleReview{margin-top:10px}
 .syncControls{margin-top:9px}
 .sheet .syncHide{align-self:center;margin:3px auto 0;min-height:40px}
 #syncDock,#quoteDock,#routeDock{display:flex;align-items:center;position:fixed;left:50%;transform:translateX(-50%);bottom:calc(67px + env(safe-area-inset-bottom));z-index:3;width:100%;max-width:640px;background:var(--wash);color:var(--blue);padding:0 12px}
@@ -298,6 +308,22 @@ body{--dock-height:calc(var(--sync-height,0px) + var(--quote-height,0px) + var(-
 #syncMeter::-webkit-progress-value,.chainMeter::-webkit-progress-value{background:var(--bar,var(--blue));border-radius:10px;transition:width .18s ease}
 .chainMeter:indeterminate::-webkit-progress-bar{background:linear-gradient(90deg,var(--line) 25%,var(--blue),var(--line) 75%) 100% / 250% 100%;animation:scanning 1.5s linear infinite}
 @keyframes scanning{to{background-position:-65%}}
+.rpcTable{width:100%;border-collapse:collapse;table-layout:fixed;font-size:14px;font-variant-numeric:tabular-nums}
+.rpcTable th,.rpcTable td{text-align:end;padding:14px 2px;overflow-wrap:anywhere;border-bottom:1px solid var(--line)}
+.rpcTable th:first-child{text-align:start;width:32%}
+.rpcTable thead th{font-size:13px;color:var(--muted);font-weight:500}
+.rpcTable [data-chain]>*{padding-bottom:6px;border:0}
+.rpcTable [data-chain] td:last-child{color:var(--blue);font-weight:650}
+.rpcTable [data-transport] td{padding-top:0;text-align:start}
+.rpcTransport{display:flex;gap:5px 7px;flex-wrap:wrap;align-items:center;font-size:12px;line-height:1.5;font-variant-numeric:tabular-nums}
+.rpcVia{font-weight:600;padding:2px 8px;border-radius:7px;color:var(--secondary);background:var(--panel)}
+.rpcVia.ws{color:var(--green);background:var(--profit)}
+.rpcTime{margin-inline-start:auto}
+.rpcTransport .rpcReason{flex-basis:100%;text-align:start;color:var(--secondary)}
+.syncLine .rpcTransport:not(:empty){margin-top:6px}
+.syncLine .rpcTransport small{margin-top:0}
+.syncLine .rpcCounts{font-variant-numeric:tabular-nums;color:var(--secondary)}
+.rpcCounts:empty{display:none}
 .syncLine.done{--bar:var(--green)}
 .syncLine.done .chainHeading span{color:var(--green)}
 .syncLine.failed{--bar:var(--red)}
@@ -603,6 +629,7 @@ html:not(:lang(zh)) .walletStatus{flex-wrap:wrap}
 [dir=rtl] :is(.actionrow,.asset,.trade)>.uiIcon:last-child,[dir=rtl] button[data-action=back] svg{transform:scaleX(-1)}
 
 .launchSetting{text-align:start}
+.launchSetting[data-action$=Watch] small{white-space:pre-line;line-height:1.45;text-wrap:balance}
 .launchSetting .track{flex:none;width:44px;height:26px;padding:3px;background:var(--muted);border-radius:14px}
 .launchSetting .track:before{display:block;content:"";width:20px;height:20px;border-radius:50%;background:var(--bg)}
 .launchSetting[aria-checked=true] .track{background:var(--blue)}

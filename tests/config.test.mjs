@@ -45,13 +45,14 @@ test('structural edits round-trip every unrelated setting including repeated por
     {path:['solana','addresses',1],value:'third'},
     {path:['arbitrum','addresses'],value:[]},
     {path:['solana','tokens','NEW'],value:{symbol:'TEST',coingecko:'test'}},
-    {path:['ux','endpoint'],remove:true},
+    {path:['ethereum','endpoint'],remove:true},
     {path:['fiat'],value:['TWD','USD']}
   ])
   cfg.solana.addresses = ['你的SOL地址2','third']
   cfg.arbitrum.addresses = []
   cfg.solana.tokens.NEW = {symbol:'TEST',coingecko:'test'}
-  delete cfg.ux.endpoint
+  assert.equal(cfg.ux,undefined)
+  delete cfg.ethereum.endpoint
   cfg.fiat = ['TWD','USD']
   assert.deepEqual(parseConfig(mod), cfg)
   assert.equal(mod.match(/^  portfolio:/gm).length, 2)
@@ -351,4 +352,15 @@ test('portfolio editor refuses invalid rules, bad indices, prototype keys and sh
   assert.throws(()=>upsertPortfolio(legacy,1,'x',{a:{...aapl,target_pct:'5%'}}),/target_pct/)
   assert.throws(()=>upsertPortfolio(legacy,1,'x',{['__proto__']:aapl}))
   assert.throws(()=>portableConfig(shared+'  portfolio: {name: other}\n'),/原文/)
+})
+
+test('retired-only wallets still open and keep their source when adding a monitored chain',()=>{
+  const raw='ux: {addresses: [umee1old]} # legacy\ncustom: old\n'
+  assert.equal(parseConfig(raw).ux,undefined)
+  const endpoint='wss://events.test/websocket?project=my-wallet'
+  const edit=editConfig(raw,[{path:['tia','wss_endpoint'],value:endpoint}])
+  assert(edit.startsWith(raw))
+  assert.equal(parseConfig(edit).tia.wss_endpoint,endpoint)
+  assert.equal(parseConfig(edit).ux,undefined)
+  assert.throws(()=>parseConfig('sei: {wss_endpoint: 1}'),/wss_endpoint/)
 })

@@ -1,18 +1,26 @@
-import {base58,base64,hex,sha256,ed25519,getProgramDerivedAddress,getTransactionEncoder,getTransactionDecoder,getCompiledTransactionMessageDecoder} from './vendor/protocol.js'
+import {base58,base64,hex,sha256,ed25519,getTransactionEncoder,getTransactionDecoder,getCompiledTransactionMessageDecoder} from './vendor/protocol.js'
 import {SOL,SOL_MINT,check,solKey,t,raw,ratePrice,units,power,integer,ceil,textBytes,params,unitPrice} from './trade-core.js'
 import {tokenPrograms} from './spl.js'
+import {tokenSystem,associated,compute,ata,u64} from './solana-instructions.js'
+import {orderEngine,fixedStockQuote,verifyMakerShortfall} from './jupiter-rfq.js'
 
 const recurring='/recurring/v1'
 const v2='/trigger/v2',v1='/trigger/v1',swap='/swap/v2'
 const maxSol=(1n<<64n)-1n
 const same=(a,b)=>a.length===b.length&&a.every((b1,i)=>b1===b[i])
 const uuid=s=>typeof s==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(s)
-const expired=till=>check(Date.now()<till,t('委託已過期，請重新預覽。','Order expired. Preview again.'))
+const stale=message=>Object.assign(Error(message),{quoteExpired:true})
+function expired(till){
+  if(Date.now()>=till)throw stale(t('委託已過期，請重新預覽。','Order expired. Preview again.'))
+}
 const safeId=value=>typeof value==='string'&&value.length>0&&value.length<128
-async function rpc(api,method,params){
+async function rpcResult(api,method,params){
   const res=await api('solana','/',{jsonrpc:'2.0',id:1,method,params})
   check(!res.error&&res.result&&res.id===1,t('Solana 節點未能核對資料。','Solana RPC check failed.'))
-  return res.result.value
+  return res.result
+}
+async function rpc(api,method,params){
+  return (await rpcResult(api,method,params)).value
 }
 export async function searchTokens(api,query){
   check(/^[A-Za-z0-9 ._-]{1,48}$/.test(query))
@@ -30,9 +38,10 @@ export async function mintInfo(api,mint){
   const d=integer(parsed.info.decimals,0,18)
   const restricted=parsed.info.extensions?.some(e=>['transferHook','transferFeeConfig'].includes(e.extension))
   const state=parsed.info.extensions?.find(e=>e.extension==='scaledUiAmountConfig')?.state
-  if(!state)return restricted?{d,restricted:true}:{d}
+  const info={d,tokenProgram:result.owner,...(restricted?{restricted:true}:{})}
+  if(!state)return info
   const multiplier=String(Number(state.newMultiplierEffectiveTimestamp)*1000<=Date.now()?state.newMultiplier:state.multiplier)
-  return {d,multiplier:raw(multiplier,18),...(restricted?{restricted:true}:{})}
+  return {...info,multiplier:raw(multiplier,18)}
 }
 export async function solBalance(api,owner,asset){
   if(asset.id===SOL_MINT){
@@ -47,43 +56,70 @@ export async function solBalance(api,owner,asset){
   },0n)
 }
 
-export async function quoteSwap(api,x,owner){
+export async function quoteSwap(api,x,owner,excludeRouters){
   const query={inputMint:x.input.id,outputMint:x.output.id,amount:String(x.amount),slippageBps:x.bps}
   if(owner)query.taker=owner
+  if(excludeRouters)query.excludeRouters=excludeRouters
   const r=await api('jup',swap+'/order?'+params(query))
   return verifyQuote(r,x,owner)
 }
+// Token-2022 wallets may display a scaled quantity. This string is for
+// comparison only. Verify and sign using the untouched atomic out/min values.
+function displayOutput(asset,amount){
+  if(!asset.multiplier||asset.multiplier===power(18))return ''
+  const exact=units(amount*asset.multiplier,asset.d+18)
+  return exact.replace(/(\.\d{12})\d+$/,'$1…')+' '+asset.symbol
+}
 function verifyQuote(r,x,owner){
+  if(['NO_ROUTES_FOUND','COULD_NOT_FIND_ANY_ROUTE','TOKEN_NOT_TRADABLE'].includes(r.errorCode)||
+    typeof r.error==='string'&&/^(no route(s)?( found)?|could not find any route|failed to get quotes)$/i.test(r.error))
+    throw Object.assign(Error(t('Jupiter 暫時沒有可用路徑。','No Jupiter route available.')),{missingQuote:true})
   check(!r.error&&!r.errorCode,t('無可用報價或餘額不足。','No quote or insufficient funds.'))
   check(r.inputMint===x.input.id&&r.outputMint===x.output.id&&r.swapMode==='ExactIn'&&
     r.inAmount===String(x.amount)&&(!owner||r.taker===owner))
   const out=raw(r.outAmount,0,maxSol),min=raw(r.otherAmountThreshold,0,maxSol)
   const bps=integer(r.slippageBps,0,x.bps)
   check(min<=out&&min>=out*BigInt(10000-bps)/10000n)
-  const lines=[[t('預估收到','Est. proceeds'),units(out,x.output.d)+' '+x.output.symbol],
-    unitPrice(x,out),[t('最低收到','Minimum'),units(min,x.output.d)+' '+x.output.symbol],
-    [t('滑價上限','Max slippage'),x.bps/100+'%']]
+  const scaledOut=displayOutput(x.output,out)
+  const lines=[[scaledOut?t('預估收到（鏈上）','Est. on-chain'):t('預估收到','Est. proceeds'),units(out,x.output.d)+' '+x.output.symbol]]
+  if(scaledOut)lines.push([t('預估收到（顯示量）','Est. display amount'),scaledOut])
+  lines.push(unitPrice(x,out),[scaledOut?t('最低收到（鏈上）','Min. on-chain'):t('最低收到','Minimum'),units(min,x.output.d)+' '+x.output.symbol])
+  if(scaledOut&&out!==min)lines.push([t('最低收到（顯示量）','Min. display amount'),displayOutput(x.output,min)])
+  lines.push([t('滑價上限','Max slippage'),x.bps/100+'%'])
   if(bps<x.bps)lines.push([t('Jupiter 報價滑價','Jupiter quoted slippage'),bps/100+'%'])
   lines.push([t('路由','Route'),r.router||'Jupiter'])
   if(r.feeBps!=null)lines.push([t('路由費率','Route fee'),integer(r.feeBps,0,10000)/100+'%'])
   if(r.priceImpact!=null&&Number.isFinite(+r.priceImpact))lines.push([t('價格影響','Price impact'),Number(r.priceImpact).toFixed(3)+'%'])
   // For a wallet order the review uses the rent checked against that transaction.
   if(!owner&&r.rentFeeLamports)lines.push([t('帳戶租金','Rent'),units(integer(r.rentFeeLamports),9)+' SOL'])
-  return {r,out,min,lines}
+  return {r,out,min,lines,scaledOut,trade:tradeAmounts(x,out)}
+}
+
+// Keep the actual quantities for display. A slippage floor or a rounded
+// string from the review would give a different per-share price.
+function tradeAmounts({input,output,amount,mode,buy},out){
+  const token=({id,d,multiplier})=>({id,d,multiplier})
+  return {input:token(input),output:token(output),amount,out,mode,buy}
 }
 export async function solStatus(api,id){
   check(typeof id==='string'&&id.length<=88&&base58.decode(id).length===64)
-  const [status]=await rpc(api,'getSignatureStatuses',[[id],{searchTransactionHistory:true}])
+  const {value:[status],context}=await rpcResult(api,'getSignatureStatuses',[[id],{searchTransactionHistory:true}])
   if(!['confirmed','finalized'].includes(status?.confirmationStatus)||
     !(status.err===null||typeof status.err==='string'&&status.err.length>0||
       status.err&&typeof status.err==='object'&&!Array.isArray(status.err)&&Object.keys(status.err).length))return {pending:true}
-  return {pending:false,failed:status.err!==null,slot:status.slot,finalized:status.confirmationStatus==='finalized'}
+  const finalized=status.confirmationStatus==='finalized'
+  // A subscription proves finality at a particular bank, not the exact
+  // execution slot. Only getSignatureStatuses or getTransaction supplies that.
+  if(finalized&&status.err===null&&status.slot===undefined&&Number.isSafeInteger(context?.slot)&&context.slot>0)
+    return {pending:false,failed:false,finalized,contextSlot:context.slot}
+  return {pending:false,failed:status.err!==null,slot:status.slot,finalized}
 }
 export function swapDeadline(expireAt,now=Date.now()){
   const cap=now+20000
   if(expireAt==null)return cap
   const end=/^\d+$/.test(expireAt)?Number(expireAt)*(Number(expireAt)<1e12?1000:1):Date.parse(expireAt)
-  check(Number.isFinite(end)&&end>now,t('報價已過期，請重新預覽。','Quote expired. Preview again.'))
+  check(Number.isFinite(end),t('無效的報價期限。','Invalid quote deadline.'))
+  if(end<=now)throw stale(t('報價已過期，請重新預覽。','Quote expired. Preview again.'))
   return Math.min(cap,end)
 }
 
@@ -150,15 +186,7 @@ export function triggerTerms(x,form,now=Date.now()){
   return {body,lines}
 }
 
-const tokenSystem='11111111111111111111111111111111'
-const associated='ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL'
-const compute='ComputeBudget111111111111111111111111111111'
 const limitProgram='j1o2qRpjcyUwEvwtcfhEQefh773ZgjxcVRry7LDqg5X'
-const u64=(data,offset)=>new DataView(data.buffer,data.byteOffset,data.byteLength).getBigUint64(offset,true)
-async function ata(owner,mint,program){
-  const [id]=await getProgramDerivedAddress({programAddress:associated,seeds:[owner,program,mint].map(x=>base58.decode(x))})
-  return id
-}
 // Trigger V2 may create separate SPL accounts for each order, including both legs of OTOCO.
 function accountRent(data,code,destination,terms){
   check(terms.vault&&solKey(destination)&&[terms.deposit,terms.takeProfit].includes(destination))
@@ -234,16 +262,65 @@ function checkTokenInstruction(parsed,owner){
   }
 }
 
+// Custom codes belong to the program that failed. A nested transfer can
+// propagate the same number through the router. Never display RPC log text.
+function simulationFailure(sim,x,stage){
+  const {err}=sim,logs=Array.isArray(sim.logs)?sim.logs:[]
+  const pair=units(x.amount,x.input.d)+' '+x.input.symbol+' → '+x.output.symbol
+  const parts=[stage,pair,t('Solana 交易模擬失敗','Solana simulation failed')].filter(Boolean)
+  const ix=err.InstructionError
+  const detail=Array.isArray(ix)&&Number.isInteger(ix[0])&&ix[0]>=0&&ix[0]<=255?ix[1]:null
+  if(detail)parts.push(t('指令 #','Instruction #')+(ix[0]+1))
+  const code=detail?.Custom
+  let reason,outputShortage=false,quoteExpired=err==='BlockhashNotFound'
+  if(err==='BlockhashNotFound')reason=t('交易區塊已過期。','Blockhash expired.')
+  else if(err==='InsufficientFundsForFee'||err.InsufficientFundsForRent!=null)
+    reason=t('SOL 不足以支付網路費或帳戶租金。','Insufficient SOL for fees or rent.')
+  else if(err==='AccountInUse'||err==='WouldExceedMaxBlockCostLimit')
+    reason=t('網路或帳戶忙碌，請稍後再試。','Network or account busy. Try again later.')
+  else if(err==='AccountNotFound'||detail==='MissingAccount'||detail==='UninitializedAccount')
+    reason=t('交易需要的帳戶不存在或尚未初始化。','A required account is missing or uninitialized.')
+  else if(detail==='ComputationalBudgetExceeded')
+    reason=t('交易超出運算上限。','Transaction exceeded the compute budget.')
+  else if(detail==='InsufficientFunds')
+    reason=t('交易中的轉出帳戶餘額不足。','A source account has insufficient funds.')
+  else if(Number.isInteger(code)&&code>=0&&code<=0xffffffff){
+    parts.push('Custom '+code)
+    const failure=logs.find(line=>typeof line==='string'&&/^Program [1-9A-HJ-NP-Za-km-z]{32,44} failed: /.test(line))
+    const program=failure?.endsWith(' failed: custom program error: 0x'+code.toString(16))?failure.split(' ')[1]:null
+    if(tokenPrograms.includes(program)){
+      parts.push(program===tokenPrograms[1]?'Token-2022':'SPL Token')
+      if(code===1){
+        // The token program enforces balances for its own mints only. The
+        // failing transfer may be a maker's or an intermediate route leg.
+        const otherSide=tokenPrograms.includes(x.input.tokenProgram)&&program!==x.input.tokenProgram
+        outputShortage=otherSide&&x.output.tokenProgram===program
+        reason=outputShortage?
+          t('路由中可能是 '+x.output.symbol+' 供應端或中間帳戶餘額不足。這個錯誤無法判定你缺少 '+x.input.symbol+' 或 SOL。',
+            'The '+x.output.symbol+' provider or an intermediate account may lack tokens. This does not indicate a shortage of your '+x.input.symbol+' or SOL.'):
+          t('路由中的代幣轉出帳戶餘額不足，無法確認是哪個帳戶。','A token source on this route has insufficient funds. The account could not be identified.')
+      }
+      if(code===17)reason=t('路由中的代幣帳戶已凍結。','A token account on this route is frozen.')
+    }else if(program===tokenSystem&&code===1&&logs.some(line=>typeof line==='string'&&/^Transfer: insufficient lamports \d+, need \d+$/.test(line))){
+      reason=t('轉帳所需的 SOL 不足，請核對費用與新帳戶租金。','Insufficient SOL for a transfer. Check fees and new account rent.')
+    }else if(program==='JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4'&&code===6001){
+      reason=t('Jupiter 報價已超出滑價上限。','Jupiter slippage limit exceeded.')
+    }else if(program===orderEngine&&code===2506){
+      // JupiterZ order-engine fill checks expire_at with Anchor require_gte!.
+      quoteExpired=true
+      reason=t('JupiterZ 報價已過期。','JupiterZ quote expired.')
+    }
+  }
+  if(reason)parts.push(reason)
+  parts.push(t('本筆未簽署，請重新預覽。','Not signed. Preview this swap again.'))
+  return Object.assign(Error(parts.join(' · ')),{simulationFailed:true,outputShortage,quoteExpired})
+}
+
 // Validate the current simulated balance changes, including routed instructions
 // and v0 lookup tables. Never broadcast from RPC. Fail closed on incomplete data.
-export function checkSwapEffects(sim,owner,slot,x,minimum,fee,quotedRent,rentAccount){
+export function checkSwapEffects(sim,owner,slot,x,minimum,fee,quotedRent,rentAccount,stage){
   const failed=t('Solana 節點未提供完整的模擬資料，已停止簽署。','Incomplete Solana simulation data. Signing stopped.')
-  if(sim?.err!=null){
-    if(sim.err==='BlockhashNotFound')throw Error(t('交易區塊已過期，請重新預覽。','Blockhash expired. Preview again.'))
-    if(sim.err==='InsufficientFundsForFee'||sim.err.InsufficientFundsForRent)
-      throw Error(t('SOL 不足以支付網路費或帳戶租金，已停止簽署。','Insufficient SOL for fees or rent. Signing stopped.'))
-    throw Error(t('Solana 交易模擬失敗，請確認餘額並重新預覽。','Solana simulation failed. Check balances and preview again.'))
-  }
+  if(sim?.err!=null)throw simulationFailure(sim,x,stage)
   check(sim?.err===null&&Array.isArray(sim.preTokenBalances)&&Array.isArray(sim.postTokenBalances)&&
     Array.isArray(sim.preBalances)&&Array.isArray(sim.postBalances)&&Array.isArray(sim.innerInstructions),failed)
   check(sim.fee==null||sim.fee===fee,t('模擬網路費與預覽不符，請重新預覽。','Simulated fee differs from review. Preview again.'))
@@ -368,6 +445,137 @@ export function checkDcaCapacity(page){
     t('每個錢包最多 10 張進行中的 DCA 委託，請先核對現有委託。','A wallet can have up to 10 active DCA orders. Check existing orders first.'))
 }
 
+// Previous quotes are informational. The actual transaction still has to
+// meet its own verified minimum and the selected slippage cap.
+function minimumChange(x,previous,minimum){
+  if(!previous||minimum>=previous)return ''
+  const bps=(previous-minimum)*10000n/previous
+  const loss=(bps?units(bps,2):'<0.01')+'%'
+  const amount=n=>units(n,x.output.d)+' '+x.output.symbol
+  return t('鏈上最低收款減少 '+loss,'On-chain minimum down '+loss)+' · '+amount(previous)+' → '+amount(minimum)
+}
+
+// Never switch transactions during signing. A wallet-bound order may already
+// have switched away from the public JupiterZ quote before the first simulation.
+async function marketReview(api,x,owner,{previewMinimum,previewRouter},review){
+  let first
+  try{first=await quoteSwap(api,x,owner)}
+  catch(e){
+    // Only a failed initial GET is eligible to move to the back of a batch.
+    // Keep validation, simulation, RFQ exceptions and execution out of it.
+    if(e.missingQuote||e.status===0||e.status===408||e.status===429||e.status>=500)e.orderUnavailable=true
+    throw e
+  }
+  if(first.r.transaction===''||first.r.transaction==null)
+    throw Object.assign(Error(t('Jupiter 未提供可簽署的交易。','Jupiter returned no transaction.')),{orderUnavailable:true})
+  const switched=previewRouter==='jupiterz'&&first.r.router!=='jupiterz'
+  if(switched)first.lines.push([t('路由變更','Route change'),'JupiterZ → '+(first.r.router||'Jupiter')])
+  try{return await review(first,switched,previewMinimum)}
+  catch(e){
+    if(!e.outputShortage||first.r.router!=='jupiterz')throw e
+    try{
+      const alternate=await quoteSwap(api,x,owner,'jupiterz')
+      check(['metis','dflow','okx'].includes(alternate.r.router))
+      alternate.lines.push([t('替代路由','Alternate route'),'JupiterZ → '+alternate.r.router])
+      return await review(alternate,true,first.min)
+    }catch(error){
+      if(error.missingQuote||error.simulationFailed||error.retryAfterMs>0||error.status===429||error.status>=500||error.status===0){
+        error.simulationFailed=true
+        error.message=e.message+' · '+error.message
+      }
+      throw error
+    }
+  }
+}
+
+// The background check gets no wallet adapter or execute callback. Always
+// discard this unsigned order, even after a successful simulation.
+export async function probeMarket(api,x,owner,form={}){
+  check(x.mode==='market'&&solKey(owner))
+  await marketReview(api,x,owner,form,({r,min})=>inspectOrder(api,owner,r,{x,minimum:min},[],true))
+}
+
+// Offers are single use, local to one wallet session and carry no transaction.
+// Neither a form field nor a persisted skipped order can opt into this review.
+const offers=new WeakMap()
+function checkIntent(prior,wallet,x){
+  check(prior&&prior.wallet===wallet&&prior.owner===wallet.account&&x.chain===SOL&&
+    prior.input===x.input.id&&prior.output===x.output.id&&prior.amount===x.amount&&prior.bps===x.bps)
+}
+function checkFresh(prior,r){
+  if(!r.transaction||r.requestId===prior.requestId||prior.quoteId&&r.quoteId===prior.quoteId||
+      same(sha256(base64.decode(r.transaction)),prior.digest))
+    throw stale(prior.fixed?t('尚未取得新的 JupiterZ 固定價。','No fresh fixed JupiterZ price yet.'):
+      t('尚未取得新的交易。','A fresh transaction is not available yet.'))
+}
+async function repriceRfq(api,wallet,x,prior,review){
+  checkIntent(prior,wallet,x)
+  check(x.buy)
+  const fresh=await quoteSwap(api,x,prior.owner,'metis,dflow,okx')
+  const {r}=fresh
+  if(!fixedStockQuote(r,x)||!r.quoteId)
+    throw stale(t('尚未取得新的 JupiterZ 固定價。','No fresh fixed JupiterZ price yet.'))
+  checkFresh(prior,r)
+  return review(fresh,false,prior.minimum)
+}
+
+async function inspectOrder(api,owner,r,terms,lines,probe=false){
+  check(safeId(r.requestId)&&r.transaction,t('Jupiter 未提供可簽署的交易。','Jupiter returned no transaction.'))
+  const {transaction}=r
+  const tx=getTransactionDecoder().decode(base64.decode(transaction))
+  const slot=await inspectSolana(tx,owner,{...terms,lines})
+  const readFee=async(read=api)=>{
+    const fee=await rpc(read,'getFeeForMessage',[base64.encode(tx.messageBytes),{commitment:'processed'}])
+    if(fee===null)throw stale(t('交易區塊已過期。','Blockhash expired.'))
+    return fee
+  }
+  const simulate=(read=api)=>rpc(read,'simulateTransaction',[transaction,{encoding:'base64',sigVerify:false,
+    replaceRecentBlockhash:false,commitment:'processed',innerInstructions:true}])
+  const market=terms.x?.mode==='market'
+  const quotedRent=market&&(!r.rentFeePayer||r.rentFeePayer===owner)?BigInt(integer(r.rentFeeLamports??0,0,20000000)):0n
+  const rentAccount=quotedRent>0n&&terms.x.output.id!==SOL_MINT?
+    await outputRentAccount(tx,owner,slot,terms.x.output.id):undefined
+  terms.guard?.()
+  // Only the initial inspection runs under the retry clock. A later user
+  // signature must recheck this exact transaction through the normal API.
+  const retry=terms.retryRead
+  const candidate=market&&!probe&&!retry&&!terms.guard&&terms.wallet&&fixedStockQuote(r,terms.x)
+  const read=retry||terms.renewRead
+  const [fee,preview]=await Promise.all([readFee(read),(probe||read||rentAccount||terms.alternate||terms.recheck||candidate)&&simulate(read)])
+  check(Number.isSafeInteger(fee)&&fee>=0,t('區塊已過期或無法核對費用。','Expired blockhash or fee unavailable.'))
+  const effects=(sim,stage)=>checkSwapEffects(sim,owner,slot,terms.x,terms.minimum,fee,quotedRent,rentAccount,stage)
+  if(probe){
+    effects(preview,t('背景模擬','Background simulation'))
+    swapDeadline(r.expireAt)
+    return
+  }
+  const {x,wallet,minimum}=terms
+  // An isolated fill can fail before the maker supplies the stock at settlement.
+  // Only an independently verified failure qualifies for a manual review.
+  const verify=candidate?async(sim,failure,reader=api)=>{
+    if(!failure.outputShortage)throw failure
+    let proof
+    try{
+      proof=await verifyMakerShortfall({tx,r,x,owner,minimum,fee,sim,
+        readMint:()=>rpc(reader,'getAccountInfo',[x.output.id,{encoding:'jsonParsed',commitment:'processed'}])})
+    }catch{throw failure}
+    wallet.valid()
+    check(wallet.account===owner)
+    swapDeadline(r.expireAt)
+    return proof
+  }:null
+  const inspected={slot,readFee,simulate,market,fee,effects,verify}
+  if(!read&&!terms.alternate&&!rentAccount&&!terms.recheck&&!candidate)return {...inspected,rent:quotedRent}
+  const stage=retry?t('背景模擬','Background simulation'):terms.alternate?t('替代路由','Alternate route'):
+    rentAccount?t('預覽租金','Rent preview'):t('重新模擬','Recheck')
+  try{return {...inspected,rent:effects(preview,stage)}}
+  catch(e){
+    if(!verify)throw e
+    const rfq=await verify(preview,e,read)
+    return {...inspected,rent:rfq.rent,rfq}
+  }
+}
+
 export class Jupiter {
   constructor(api,wallet){this.api=api;this.wallet=wallet}
   async authenticate(){
@@ -421,18 +629,43 @@ export class Jupiter {
       }
     }catch(e){if(e.status===401)this.logout();throw e}
   }
-  async prepare(x,form,guard){
+  async prepare(x,form,guard,offer,retryRead){
     const owner=this.wallet.account,api=this.api
     this.wallet.valid()
+    if(retryRead)check(x.mode==='market'&&!guard&&!offer)
+    if(offer)check(x.mode==='market'&&!guard)
     const lines=[]
     let r,execute,terms={x}
     if(x.mode==='market'){
-      const quote=await quoteSwap(api,x,owner)
-      r=quote.r
-      terms.minimum=quote.min
-      lines.push(...quote.lines)
-      execute=signedTransaction=>api('jup',swap+'/execute',{signedTransaction,requestId:r.requestId,
-        ...(r.lastValidBlockHeight?{lastValidBlockHeight:String(r.lastValidBlockHeight)}:{})})
+      const direct=form.direct
+      const {renewal,renewRead}=form
+      if(renewal){
+        check(!offer&&!direct&&!guard&&!retryRead&&typeof renewRead==='function')
+        checkIntent(renewal,this.wallet,x)
+      }
+      if(direct)check(!offer&&!retryRead&&!guard)
+      // The limiter calls this again after any wait, before sending the
+      // wallet address. A skip or a paused foreground invalidates the GET.
+      const valid=()=>{this.wallet.valid();check(this.wallet.account===owner);direct?.guard()}
+      const read=(service,path,body)=>{valid();return api(service,path,body,undefined,false,valid)}
+      const review=({r,min,lines},alternate,reference)=>{
+        valid()
+        if(renewal&&!renewal.fixed)checkFresh(renewal,r)
+        const change=minimumChange(x,reference,min)
+        const {requestId,lastValidBlockHeight}=r
+        return this.signingPlan(r,{x,minimum:min,guard,alternate,retryRead,renewRead,recheck:!!form.recheck,
+          change,wallet:this.wallet},lines,
+          signedTransaction=>api('jup',swap+'/execute',{signedTransaction,requestId,
+            ...(lastValidBlockHeight?{lastValidBlockHeight:String(lastValidBlockHeight)}:{})}))
+      }
+      if(offer){
+        const prior=offers.get(offer)
+        offers.delete(offer)
+        return repriceRfq(read,this.wallet,x,prior,review)
+      }
+      if(renewal?.fixed)return repriceRfq(renewRead,this.wallet,x,renewal,review)
+      return marketReview(retryRead||renewRead||read,x,owner,renewal?
+        {previewMinimum:renewal.minimum,previewRouter:renewal.router}:form,review)
     }else if(x.mode==='limit'){
       const limit=exactTerms(x,form.price,form.days)
       terms.limit=limit
@@ -477,36 +710,52 @@ export class Jupiter {
   }
   async signingPlan(r,terms,lines,execute){
     const wallet=this.wallet
-    check(safeId(r.requestId)&&r.transaction,t('Jupiter 未提供可簽署的交易。','Jupiter returned no transaction.'))
     const {transaction,requestId}=r,owner=wallet.account,api=this.api
-    const tx=getTransactionDecoder().decode(base64.decode(transaction))
-    const slot=await inspectSolana(tx,wallet.account,{...terms,lines})
-    const readFee=()=>rpc(api,'getFeeForMessage',[base64.encode(tx.messageBytes),{commitment:'processed'}])
-    const simulate=()=>rpc(api,'simulateTransaction',[transaction,{encoding:'base64',sigVerify:false,
-      replaceRecentBlockhash:false,commitment:'processed',innerInstructions:true}])
-    const market=terms.x?.mode==='market'
-    const quotedRent=market&&(!r.rentFeePayer||r.rentFeePayer===owner)?BigInt(integer(r.rentFeeLamports??0,0,20000000)):0n
-    const rentAccount=quotedRent>0n&&terms.x.output.id!==SOL_MINT?
-      await outputRentAccount(tx,owner,slot,terms.x.output.id):undefined
-    terms.guard?.()
-    const [fee,preview]=await Promise.all([readFee(),rentAccount&&simulate()])
-    check(Number.isSafeInteger(fee)&&fee>=0,t('區塊已過期或無法核對費用。','Expired blockhash or fee unavailable.'))
-    const effects=sim=>checkSwapEffects(sim,owner,slot,terms.x,terms.minimum,fee,quotedRent,rentAccount)
-    const rent=rentAccount?effects(preview):quotedRent
+    const deadline=terms.x?.mode==='market'?swapDeadline(r.expireAt):null
+    const {slot,readFee,simulate,market,fee,effects,rent,verify,rfq:initialProof}=await inspectOrder(api,owner,r,terms,lines)
     if(rent)lines.push([t('帳戶租金上限','Maximum account rent'),units(rent,9)+' SOL'])
     lines.push([t('本帳戶網路費（另計租金）','Your network fee, excl. rent'),units(slot===0?fee:0,9)+' SOL'])
-    const till=market?swapDeadline(r.expireAt):Math.min(Date.now()+60000,terms.guard?.deadline??Infinity)
+    const till=deadline??Math.min(Date.now()+60000,terms.guard?.deadline??Infinity)
+    if(market)expired(till)
     const snapshot=()=>JSON.stringify([r.inputMint,r.outputMint,r.inAmount,r.outAmount,r.otherAmountThreshold,
-      r.slippageBps,r.rentFeeLamports,r.rentFeePayer,r.lastValidBlockHeight,r.expireAt,terms.x?.bps])
+      r.slippageBps,r.rentFeeLamports,r.rentFeePayer,r.lastValidBlockHeight,r.expireAt,terms.x?.bps,
+      r.router,r.swapType,r.guaranteedPrice,r.maker,r.quoteId])
     const expected=snapshot()
-    let used=false,requested=false
     const checkCapacity=async()=>checkDcaCapacity(await this.list('dca',false,1,terms.guard))
-    return {lines,till,minimum:terms.minimum,walletRequested:()=>requested,async send(){
-      check(!used)
-      used=true
+    const checkOrder=()=>check(wallet.account===owner&&(!wallet.chain||wallet.chain===SOL)&&
+      r.transaction===transaction&&requestId===r.requestId&&expected===snapshot())
+    let requested=false
+    // A renewal carries the exact intent and a fingerprint, never a signed
+    // transaction or consent. Even a repeated price needs a new order.
+    const x=terms.x
+    const trade=x&&tradeAmounts(x,market?BigInt(r.outAmount):terms.limit?BigInt(terms.limit.takingAmount):undefined)
+    const renewal=market?Object.freeze({wallet,owner,input:x.input.id,output:x.output.id,amount:x.amount,bps:x.bps,
+      minimum:terms.minimum,router:r.router,fixed:fixedStockQuote(r,x),requestId,quoteId:r.quoteId,
+      digest:sha256(base64.decode(transaction))}):undefined
+    // A refresh consumes the same one-use handle as signing. The old order
+    // can never be submitted after the user has asked for a different price.
+    const makePlan=rfq=>{
+      let used=false,rfqRefresh
+      if(rfq){
+        lines.push([t('JupiterZ 固定收款（鏈上）','JupiterZ fixed amount on-chain'),
+          units(terms.minimum,x.output.d)+' '+x.output.symbol])
+        rfqRefresh=Object.freeze({})
+        offers.set(rfqRefresh,renewal)
+      }
+      return {lines,till,renewal,trade,minimum:terms.minimum,minimumChange:terms.change,
+        rfqReceiver:rfq?.receiver,rfqRefresh,walletRequested:()=>requested,async send(beforeExecute,consent,beforeRequest){
+          check(!used&&(!rfqRefresh||offers.delete(rfqRefresh)))
+          used=true
+          return submit(rfq,beforeExecute,consent,beforeRequest)
+        }}
+    }
+    const submit=async(rfq,beforeExecute,consent,beforeRequest)=>{
+      const confirm=()=>check(!rfq||typeof consent==='function'&&consent()===true,
+        t('請在前景確認本筆模擬失敗的風險。','Confirm this failed simulation in the foreground.'))
+      confirm()
       wallet.valid()
       expired(till)
-      check(wallet.account===owner&&(!wallet.chain||wallet.chain===SOL)&&r.transaction===transaction&&requestId===r.requestId)
+      checkOrder()
       if(terms.x?.mode==='dca'){
         await checkCapacity()
         terms.guard?.()
@@ -516,16 +765,36 @@ export class Jupiter {
       const costs=readFee()
       if(market){
         const [current,sim]=await Promise.all([costs,simulate()])
+        expired(till)
         check(current===fee,t('網路費已變更，請重新預覽。','Network fee changed. Preview again.'))
         check(expected===snapshot()&&verifyQuote(r,terms.x,owner).min===terms.minimum)
-        check(effects(sim)===rent,t('帳戶租金已變更，請重新預覽。','Account rent changed. Preview again.'))
+        const stage=t('簽署前核對','Pre-sign check')
+        let currentRent
+        if(verify&&sim?.err!=null){
+          const failure=simulationFailure(sim,terms.x,stage)
+          const proof=await verify(sim,failure)
+          expired(till)
+          checkOrder()
+          // A late maker failure needs fresh consent, even if the initial
+          // preview passed. Keep the same bytes, request ID and deadline.
+          if(!rfq&&proof.rent===rent)throw Object.assign(failure,{rfqReview:makePlan(proof)})
+          check(!rfq||proof.receiver===rfq.receiver)
+          currentRent=proof.rent
+        }else currentRent=effects(sim,stage)
+        check(currentRent===rent,t('帳戶租金已變更，請重新預覽。','Account rent changed. Preview again.'))
       }else if(await costs!==fee){
         throw Object.assign(Error(t('網路費已變更，請重新預覽。','Network fee changed. Preview again.')),{feeChanged:true})
       }
       wallet.valid()
       expired(till)
       terms.guard?.()
-      const signed=await signSolana(wallet,transaction,{...terms,onRequest:()=>{requested=true}})
+      const signed=await signSolana(wallet,transaction,{...terms,onRequest:()=>{
+        beforeRequest?.()
+        confirm()
+        expired(till)
+        checkOrder()
+        requested=true
+      }})
       // Persist only the public transaction ID, never the signed wire. A crash
       // after dispatch can then be reconciled against a finalized deposit.
       if(terms.guard?.recordSigned){
@@ -533,8 +802,18 @@ export class Jupiter {
         if(first)await terms.guard.recordSigned(base58.encode(first))
       }
       wallet.valid()
+      // Only this point proves the wallet returned a signature but neither
+      // the saved-order lock nor /execute has been touched. Discard the wire.
+      if(market&&Date.now()>=till)throw Object.assign(stale(t('簽署時報價已過期，交易未送出。',
+        'Quote expired while signing. Nothing submitted.')),{signedNotSent:true})
       expired(till)
       terms.guard?.()
+      if(beforeExecute){
+        await beforeExecute()
+        wallet.valid()
+        expired(till)
+      }
+      checkOrder()
       let res
       try{res=await execute(signed)}
       catch(e){
@@ -546,7 +825,8 @@ export class Jupiter {
       if(res?.status==='Success'&&safeId(res.signature))return {id:res.signature,chain:SOL,slot:res.slot}
       if(!uuid(res?.id)||!safeId(res?.txSignature))throw Object.assign(Error(t('結果未知，請先查訂單再操作。','Unknown outcome. Check orders before retrying.')),{unknown:true})
       return {id:res.txSignature,order:res.id,pending:res.depositConfirmed!==true,chain:SOL,slot:res.slot}
-    }}
+    }
+    return makePlan(initialProof)
   }
   async list(kind,past,page=1,guard){
     const user=this.wallet.account
