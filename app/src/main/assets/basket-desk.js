@@ -82,32 +82,47 @@ export class BasketDesk {
     check(wallet===s.wallet)
     s.notice=t('已存到「待重試」，下次可重新核對。','Saved to Skipped orders for later review.')
   }
-  async calculate(excluded=new Set(),f=this.draft,entry){
+  async calculate(excluded=new Set(),f=this.draft,entry,retry){
     const s=this.desk,wallet=s.wallet
     wallet.valid()
     if(entry)check(entry.account===wallet.account&&!entry.locked)
+    const previous=this.routes
+    const announced=new Set()
+    const onQuote=retry?.manual?x=>{
+      const recovered=previous?.missing.some(({order})=>order.base.id===x.base.id&&order.buy===x.buy)
+      const saved=!previous&&(entry?.mode==='invest'||entry?.targets?.includes(positionKey(x.base)))
+      if((!recovered&&!saved)||s.wallet!==wallet||this.routes!==previous||announced.has(x.base.id))return
+      announced.add(x.base.id)
+      s.retry.success('quote',x.base)
+    }:undefined
     let batch
     try{
-      batch=await buildBatch(s.api,wallet,{...f,...copy(f)},(label,i,n,symbol)=>{
+      batch=await buildBatch(retry?.read||s.api,wallet,{...f,...copy(f)},(label,i,n,symbol)=>{
         const el=document.querySelector('.deskWait')
         if(el)el.textContent=label+' '+i+' / '+n+' · '+symbol
-      },excluded)
+      },excluded,onQuote)
     }catch(e){
       if(!e.missingRoutes)throw e
+      retry?.guard?.()
       wallet.valid()
-      check(wallet===s.wallet)
+      check(wallet===s.wallet&&this.routes===previous)
       this.routes={wallet,excluded,draft:f,entry,missing:e.missingRoutes,selected:new Set(e.missingRoutes.map(m=>m.key))}
       s.screen='basketRoutes'
       return
     }
+    retry?.guard?.()
     wallet.valid()
-    check(wallet===s.wallet)
+    check(wallet===s.wallet&&this.routes===previous)
     this.routes=null
     batch.source=f
     batch.retryEntry=entry
     if(entry?.minimum)batch.legs[0].routeFloor=BigInt(entry.minimum)
     s.batch=batch
     s.screen='batch'
+    if(retry?.manual&&nextLeg(batch)){
+      batch.autoReview=true
+      await s.prepareLeg()
+    }
   }
   async action(k,v){
     const s=this.desk,f=this.draft,{rows}=f
@@ -203,7 +218,7 @@ export class BasketDesk {
             check(s.screen==='basketSkipped'&&item&&!item.locked)
             const entry=list.find(r=>r.id===v)
             check(entry&&JSON.stringify(entry)===JSON.stringify(item),t('清單已變更，請重新核對。','List changed. Review again.'))
-            return this.calculate(new Set(),entry,entry)
+            return this.calculate(new Set(),entry,entry,{manual:true})
           }
           s.screen='basketSkipped'
         })
@@ -219,8 +234,7 @@ export class BasketDesk {
         check(wallet===s.wallet)
         wallet.valid()
         if(k==='basketRetryRoutes'){
-          this.routes.ready=false
-          return s.run(working,()=>this.calculate(excluded,draft,entry))
+          return s.run(working,()=>this.calculate(excluded,draft,entry,{manual:true}))
         }
         if(k==='basketSkipRoutes'){
           check(selected.size>0)

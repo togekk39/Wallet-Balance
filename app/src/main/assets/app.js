@@ -106,13 +106,21 @@ const navs=[['home','總覽'],['market','行情'],['trade','交易'],['pie','組
 const tradeLabel=()=>walletText('交易','交易','Trade')
 let desk
 window.showTradeRetry=()=>{
-  if(desk&&(desk.screen==='basketRoutes'||desk.screen==='batch')&&!desk.active())trading()
+  if(!desk||!(desk.screen==='basketRoutes'||desk.screen==='batch'||desk.screen==='review'&&desk.plan?.leg))return
+  if(!desk.active())trading()
+  else desk.refreshRetry()
 }
 async function trading(token,orders=false,portfolio){
   if(!desk){
     const {TradingDesk}=await import('./trading.js')
     if(!desk)desk=new TradingDesk({
       active:()=>route().page==='trade',repaint:()=>render(),onTradeConfirmed,
+      notifyRetry:message=>{
+        if(route().page==='notifications')render()
+        else if($('.bell'))$('.bell').outerHTML=liquidityButton()
+        $('nav').classList.toggle('retryReady',!!desk.retry.unread)
+        if(message&&(desk.retry.unread||desk.task||scrollY>120))notify(message,5500)
+      },
       getStrategyMarket:()=>personal()?{
         cache,online:state.online&&navigator.onLine!==false,ready:activeQuotes?.task,
         assets:chainMode()||!state.online?model.assets:[],
@@ -266,7 +274,7 @@ window.goBack=()=>{
 const refreshButton=()=>ib('refresh','sliders',uiText('更新資料與設定'))
 function liquidityButton(){
   const count=chainMode()?liquidityInbox(liquidityTargets(watch),cache).unread:0
-  return bell(count,btn)
+  return bell(count+(desk?.retry.unread||0),btn)
 }
 function notifications(){
   const targets=liquidityTargets(watch),inbox=liquidityInbox(targets,cache)
@@ -279,7 +287,13 @@ function notifications(){
     quoteDirty=true
     flushQuoteCache()
   }
+  const retry=desk?.retry
+  if(retry&&!document.hidden)retry.unread=0
+  const trades=retry?.results.map(({stage,symbol,at})=>actionRow('trade','trade',
+    symbol+' · '+(stage==='quote'?walletText('已取得報價','已取得报价','Quote available'):
+      walletText('模擬已通過','模拟已通过','Simulation passed')),dt(at))).join('')
   return notificationPage(targets,inbox,{personal:personal(),enabled:chainMode(),automatic:launchSettings.launchQuotes,
+    trades:trades?title(walletText('本次交易重試','本次交易重试','Current trade retry'))+trades:'',
     running:!!activeQuotes?.plan?.liquidity,offline:navigator.onLine===false,fresh,names,btn,ib,emptyView,note,dt})
 }
 function header(name='',sub=false,extra=''){
@@ -2402,6 +2416,8 @@ function render(enter=false){
   if(rail&&$('.rail'))$('.rail').scrollLeft=rail
   if(page==='market'&&watch.current)bindWatchTabs($('.watchTabs'),moveWatchTab,tabLeft,tabFocus)
   const current=page==='trade'?'trade':stack[0].page
+  if(page==='trade'&&desk)desk.retry.unread=0
+  $('nav').classList.toggle('retryReady',!!desk?.retry.unread)
   if($('nav').dataset.tab!==current){
     $('nav').dataset.tab=current
     $('nav').innerHTML=navs.map(([key,s])=>`<button ${attr(key)}${key===current?' class="selected" aria-current="page"':''}><span>${icon(key,23)}</span>${key==='trade'?tradeLabel():uiText(s)}</button>`).join('')

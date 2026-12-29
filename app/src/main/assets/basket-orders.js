@@ -18,7 +18,7 @@ function order(leg,form){
 
 // The trading account is independent of tracked addresses. Never use balances,
 // prices or issuer display multipliers from the dashboard to size an order.
-export async function buildBatch(api,wallet,draft,progress=()=>{},excluded=new Set()){
+export async function buildBatch(api,wallet,draft,progress=()=>{},excluded=new Set(),onQuote){
   const {mode,bps,count,interval,start}=draft
   check(wallet&&wallet.chain===SOL&&Object.hasOwn(strategies(),mode))
   wallet.valid()
@@ -89,13 +89,14 @@ export async function buildBatch(api,wallet,draft,progress=()=>{},excluded=new S
       valuation=balance?ticket(order({side:'sell',asset,amount:balance},form)):null
       const value=valuation?(await quoteSwap(api,valuation)).out:0n
       wallet.valid()
+      if(valuation)onQuote?.(valuation)
       holdings.push({asset,balance,value})
     }catch(e){
       if(valuation){
         quoteFailure(e,t('持倉估值','Holding valuation'),valuation)
         continue
       }
-      throw Error(asset.symbol+' · '+e.message)
+      throw Object.assign(Error(asset.symbol+' · '+e.message),{status:e.status,retryAfterMs:e.retryAfterMs})
     }
   }
   requireRoutes()
@@ -110,6 +111,7 @@ export async function buildBatch(api,wallet,draft,progress=()=>{},excluded=new S
     try{
       const {r,out,min,scaledOut}=await quoteSwap(api,x)
       wallet.valid()
+      onQuote?.(x)
       if(r.router==='jupiterz')leg.rfqMinimum=min
       leg.estimate=units(out,x.output.d)+' '+x.output.symbol
       if(scaledOut)leg.scaledEstimate=scaledOut

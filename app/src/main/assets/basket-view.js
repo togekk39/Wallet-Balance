@@ -6,14 +6,14 @@ import {weights} from './basket.js'
 import {splitBudget,strategies,nextLeg,reviewGroups} from './basket-orders.js'
 import {button,bar,field,section,select,note,facts,idCard,main,tokenMark} from './trade-controls.js'
 
-export const basketTitles=routes=>({
+export const basketTitles=retrying=>({
   basketLibrary:t('選擇組合','Choose portfolio'),basketSave:t('儲存配置','Save allocation'),
   basketDelete:t('刪除配置','Delete allocation'),basketReplace:t('更新配置','Replace allocation'),
   basketPaste:t('貼上配置','Paste allocation'),basketImport:t('核對配置','Check allocation'),
   basketShare:t('複製配置','Copy allocation'),batch:t('批次交易','Batch review'),
   basketSkipped:t('待重試','Skipped orders'),basketDeleteSaved:t('移除待重試項目','Remove skipped order'),
   basketSkipReview:t('選擇要略過的項目','Choose orders to skip'),
-  basketRoutes:routes?.ready?t('已取得報價','Quotes available'):t('暫無交易路徑','No route available')
+  basketRoutes:retrying?t('重新查價中','Retrying quotes'):t('暫無交易路徑','No route available')
 })
 const periods=()=>[['1440',t('每天','Daily')],['10080',t('每週','Weekly')],['20160',t('每兩週','Biweekly')],['43200',t('每 30 天','30 days')]]
 const usdc=n=>units(n,6)+' USDC'
@@ -137,20 +137,25 @@ function skippedOrders(s){
 function retryControls(s,simulation){
   const job=s.retry?.job
   if(!job)return note(simulation?
-    t('每 30 秒以目前錢包地址重新取價並模擬，最久至本批到期。不會簽署或送單。','Requote and simulate with this wallet address every 30 seconds until batch expiry. No signing or submission.'):
-    t('每 30 秒重查缺少的公開報價，最多 15 分鐘。不會簽署或送單。','Recheck missing public quotes every 30 seconds for up to 15 minutes. No signing or submission.'))+
+    t('每 30 秒用目前錢包地址重新取價並模擬，最久至本批到期。通過時通知你，逐筆由你簽署。','Requote and simulate with this wallet every 30 seconds until batch expiry. You’ll be notified when ready. Sign each swap yourself.'):
+    t('每 30 秒重查缺價項目，最多 15 分鐘。每檔恢復時通知你，報價齊全後自動用目前錢包地址重新預覽並模擬。逐筆由你簽署。','Check missing quotes every 30 seconds for up to 15 minutes. Get notified for each recovery. Once all are available, refresh and simulate with this wallet. You sign each swap.'))+
     button('basketRetryStart',t('在背景繼續重試','Keep retrying in background'),'soft')
   const until=new Date(job.end).toLocaleTimeString()
-  return '<div class="deskNotice" role="status">'+e(t('背景重試中 · 已檢查 ','Checking in background · Attempts ')+job.attempts)+
-    (job.misses?e(t(' · 仍有 '+job.misses+' 檔缺價',' · Missing '+job.misses+' quotes')):'')+'</div>'+
-    note(t('每 30 秒檢查一次，最晚於 '+until+' 停止。通過後請重新核對，不會自動送單。',
-      'Checks every 30 seconds until '+until+'. Review again when ready. No automatic orders.'))+
+  const missing=job.routes?job.routes.missing.length-job.quoted.size:0
+  const rows=job.routes?.missing.map(({asset})=>{
+    const ok=job.quoted.has(asset.id)
+    return '<div class="basketRow">'+tokenMark(asset)+'<b class="stretch">'+e(asset.symbol)+'</b>'+
+      (ok?'<b class="pos">'+t('已取得報價','Quote available')+'</b>':'<small>'+t('等待報價','Waiting for quote')+'</small>')+'</div>'
+  }).join('')
+  return '<div role="status">'+e(t('背景重試中 · 已檢查 ','Checking in background · Attempts ')+job.attempts)+
+    (missing?e(t(' · 仍有 '+missing+' 檔缺價',' · Missing '+missing+' quotes')):'')+'</div>'+
+    (rows||'')+
+    note(t('每 30 秒檢查一次，最晚於 '+until+' 停止。通過後自動進入簽署前核對，不會自動送單。',
+      'Checks every 30 seconds until '+until+'. Continues to review automatically. No automatic orders.'))+
     (job.detail?note(job.detail):'')+button('basketRetryStop',t('停止背景重試','Stop background checks'),'soft')
 }
 function routeChoices(b){
   if(b.desk.retry?.job)return retryControls(b.desk,false)
-  if(b.routes.ready)return main('basketRetryRoutes',t('重新預覽整批交易','Review batch again'))+
-    button('return',t('返回組合','Back to portfolio'),'soft')
   const {missing,selected,excluded}=b.routes
   const {rows,mode}=b.routes.draft
   const labels=new Map(rows.map(row=>[positionKey(row.asset),positionLabel(row)]))

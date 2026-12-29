@@ -45,6 +45,8 @@ public final class MainActivity extends Activity {
     private final StockSocket.Channel indexChannel=StockSocket.INSTANCE.new Channel(true,sendQuote);
     private boolean resumed;
     private String retryId;
+    private boolean askingNotifications;
+    private String pendingTradeNotice;
     private final BroadcastReceiver screen=new BroadcastReceiver() {
         @Override public void onReceive(Context context,Intent intent) {
             if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) leaveQuotes();
@@ -211,6 +213,8 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
     private void disposeWeb() {
+        pendingTradeNotice=null;
+        TradeRetryService.clearResult(this);
         if (retryId!=null) {
             String token=retryId;
             retryId=null;
@@ -256,11 +260,17 @@ public final class MainActivity extends Activity {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED ||
             getPreferences(MODE_PRIVATE).getBoolean("askedNotifications", false)) return;
         getPreferences(MODE_PRIVATE).edit().putBoolean("askedNotifications",true).apply();
+        askingNotifications=true;
         requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 23);
     }
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(code,permissions,grants);
         if (code==23) {
+            askingNotifications=false;
+            if (pendingTradeNotice!=null) {
+                TradeRetryService.success(this,packs.traditionalChinese(),"review".equals(pendingTradeNotice));
+                pendingTradeNotice=null;
+            }
             SyncService.refreshNotification();
             QuoteService.refreshNotification();
         }
@@ -553,13 +563,29 @@ public final class MainActivity extends Activity {
                 });
                 return;
             }
-            if ("tradeRetryStart".equals(op) || "tradeRetryStop".equals(op)) {
+            if ("tradeRetryClear".equals(op)) {
+                runOnUiThread(()->{
+                    pendingTradeNotice=null;
+                    TradeRetryService.clearResult(MainActivity.this);
+                    reply(id,true,"ok");
+                });
+                return;
+            }
+            if ("tradeRetryStart".equals(op) || "tradeRetryStop".equals(op) || "tradeRetrySuccess".equals(op)) {
                 runOnUiThread(()->{
                     try {
                         JSONObject args=new JSONObject(value);
-                        String token=args.getString("id");
-                        if ("tradeRetryStart".equals(op)) {
+                        String token=args.optString("id","");
+                        if ("tradeRetrySuccess".equals(op)) {
+                            String stage=args.getString("stage");
+                            if (!("quote".equals(stage)||"review".equals(stage)) || web==null || isDestroyed()
+                                || (args.has("id")?!token.equals(retryId):retryId!=null)) throw new IOException();
+                            if (resumed) askForNotifications();
+                            if (askingNotifications) pendingTradeNotice=stage;
+                            else TradeRetryService.success(MainActivity.this,packs.traditionalChinese(),"review".equals(stage));
+                        } else if ("tradeRetryStart".equals(op)) {
                             if (!resumed || isDestroyed() || web==null || retryId!=null) throw new IOException();
+                            pendingTradeNotice=null;
                             TradeRetryService.start(MainActivity.this,token,args.getLong("duration"),event->{
                                 if (!token.equals(retryId)) return;
                                 if (!"tick".equals(event)) retryId=null;

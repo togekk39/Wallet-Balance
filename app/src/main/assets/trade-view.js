@@ -268,6 +268,8 @@ function panel(s){
     note(t('開始撤單後會停止執行，無法恢復。接著請簽署退款交易。若中途離開，請再查詢委託並完成退款。','Starting cancellation stops execution irreversibly. Sign the withdrawal next. If interrupted, reopen orders to finish the refund.'))+
     main('initCancel',t('開始撤單','Start cancellation'),'sell')
   if(screen==='review')return `<div class="deskReview">${e(plan.label)}</div><div id="deskExpiry"></div>`+
+    (plan.leg&&s.batch?.autoReview&&!plan.rfqReceiver?
+      button('refreshRetry',t('重新取價並核對','Refresh and review'),'soft','','hidden'):'')+
     (plan.rfqReceiver?'<div class="deskError" role="alert">'+t(
       '單筆模擬失敗。報價商的股票代幣不足，可能到結算時才補足。已保留本筆 JupiterZ 固定價，簽署後仍可能交易失敗。',
       'Simulation failed. The maker lacks stock tokens and may supply them at settlement. The same JupiterZ price applies if filled. The trade can still fail after signing.')+'</div>'+
@@ -304,7 +306,7 @@ export function pickerRows(s){
 }
 export function tradeView(s){
   const {screen,task}=s
-  const titles={...basketTitles(s.baskets.routes),edit:t('修改委託','Edit order'),settings:t('進階設定','Advanced settings'),custom:customTitle(),salmonIdentity:hotWallets[s.identityKind],walletInfo:hotWallets[s.pairKind],probeResult:hotWallets.salmonTest,picker:t('選擇資產','Select asset'),connect:connectLabel(),accounts:t('已連結帳戶','Accounts'),pair:hotWallets[s.pairKind],
+  const titles={...basketTitles(s.retry?.job),edit:t('修改委託','Edit order'),settings:t('進階設定','Advanced settings'),custom:customTitle(),salmonIdentity:hotWallets[s.identityKind],walletInfo:hotWallets[s.pairKind],probeResult:hotWallets.salmonTest,picker:t('選擇資產','Select asset'),connect:connectLabel(),accounts:t('已連結帳戶','Accounts'),pair:hotWallets[s.pairKind],
     auth:t('驗證帳戶','Verify wallet'),review:t('核對委託','Review'),result:t('交易回報','Receipt'),cancel:t('確認撤單','Cancel order')}
   const pages=[['ticket',s.sol?t('單筆','Single'):t('下單','Trade')],['orders',t('委託','Orders')]]
   Object.assign(titles,strategyTitles())

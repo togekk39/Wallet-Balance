@@ -10,6 +10,53 @@ const sol={chain:SOL,account:base58.encode(new Uint8Array(32).fill(7)),name:'Sol
 const osmo={chain:OSMO,account:bech32.encode('osmo',bech32.toWords(new Uint8Array(20).fill(2))),name:'Osmosis'}
 const copyButtons=desk=>Array.from(desk.render().matchAll(/data-desk="(copy[^"]*)"/g),m=>m[1])
 
+test('expired retry reviews refresh only the current unsigned leg when visible, never a risk exception',async()=>{
+  let visible=false,previews=0
+  const desk=new TradingDesk({active:()=>visible,getAssets:()=>[],repaint(){}})
+  const wallet={...sol,valid(){}}
+  desk.sessions.set(SOL,wallet)
+  const leg={},batch=desk.batch={wallet,autoReview:true,legs:[leg]}
+  desk.screen='review'
+  desk.plan={wallet,leg,till:Date.now()-1,send(){assert.fail('an expired review must never be signed')}}
+  desk.prepareLeg=async()=>{previews++}
+  desk.run=(_,work)=>work()
+  await assert.rejects(desk.sign())
+  await desk.refreshRetry()
+  visible=true
+  desk.plan.rfqReceiver='manual'
+  await desk.refreshRetry()
+  delete desk.plan.rfqReceiver
+  batch.stopped=true
+  await desk.refreshRetry()
+  batch.stopped=false
+  assert.equal(previews,0)
+  await desk.refreshRetry()
+  await desk.refreshRetry()
+  assert.equal(previews,1)
+  assert.equal(desk.plan,null)
+  assert.equal(desk.screen,'batch')
+})
+
+test('automatic progression requires a confirmed receipt in this same retry batch',async()=>{
+  const desk=new TradingDesk({active:()=>false,getAssets:()=>[]})
+  desk.sessions.set(SOL,sol)
+  const receipt={},batch=desk.batch={wallet:sol,legs:[{receipt},{}]}
+  desk.screen='batch'
+  let calls=0
+  desk.prepareLeg=async()=>{calls++}
+  await desk.advanceRetry(receipt)
+  batch.autoReview=true
+  await desk.advanceRetry({...receipt})
+  for(const key of ['pending','unverified','failed']){
+    receipt[key]=true
+    await desk.advanceRetry(receipt)
+    delete receipt[key]
+  }
+  assert.equal(calls,0)
+  await desk.advanceRetry(receipt)
+  assert.equal(calls,1)
+})
+
 test('a pending sale confirmed after switching tabs refreshes the original chain and signer once',async()=>{
   const syncs=[],hash='A'.repeat(64)
   const desk=new TradingDesk({

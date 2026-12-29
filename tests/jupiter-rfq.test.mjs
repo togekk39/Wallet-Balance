@@ -148,6 +148,8 @@ test('expiry and changes to the original order or account never request a signat
 test('background and generic Token-2022 failures never create an exception',async()=>{
   const {api,x,f,calls,j,hooks}=await setup()
   await assert.rejects(probeMarket(api,x,f.owner),e=>e.simulationFailed&&!e.rfqReview)
+  await assert.rejects(j.prepare(x,{},undefined,undefined,api),e=>e.belowMinimum&&e.simulationFailed&&!e.rfqReview)
+  assert.equal(calls.executes,0)
   assert.equal(calls.mints,0)
   hooks.sim=sim=>{sim.innerInstructions=[]}
   await assert.rejects(j.prepare(x,{rfqOffer:true,manualRfq:true}),e=>e.belowMinimum&&!e.rfqReview)

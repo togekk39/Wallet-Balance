@@ -525,16 +525,19 @@ async function inspectOrder(api,owner,r,terms,lines,probe=false){
   const {transaction}=r
   const tx=getTransactionDecoder().decode(base64.decode(transaction))
   const slot=await inspectSolana(tx,owner,{...terms,lines})
-  const readFee=()=>rpc(api,'getFeeForMessage',[base64.encode(tx.messageBytes),{commitment:'processed'}])
-  const simulate=()=>rpc(api,'simulateTransaction',[transaction,{encoding:'base64',sigVerify:false,
+  const readFee=(read=api)=>rpc(read,'getFeeForMessage',[base64.encode(tx.messageBytes),{commitment:'processed'}])
+  const simulate=(read=api)=>rpc(read,'simulateTransaction',[transaction,{encoding:'base64',sigVerify:false,
     replaceRecentBlockhash:false,commitment:'processed',innerInstructions:true}])
   const market=terms.x?.mode==='market'
   const quotedRent=market&&(!r.rentFeePayer||r.rentFeePayer===owner)?BigInt(integer(r.rentFeeLamports??0,0,20000000)):0n
   const rentAccount=quotedRent>0n&&terms.x.output.id!==SOL_MINT?
     await outputRentAccount(tx,owner,slot,terms.x.output.id):undefined
   terms.guard?.()
-  const candidate=market&&!probe&&!terms.guard&&terms.wallet&&fixedStockQuote(r,terms.x)
-  const [fee,preview]=await Promise.all([readFee(),(probe||rentAccount||terms.alternate||terms.recheck||candidate)&&simulate()])
+  // Only the initial inspection runs under the retry clock. A later user
+  // signature must recheck this exact transaction through the normal API.
+  const retry=terms.retryRead
+  const candidate=market&&!probe&&!retry&&!terms.guard&&terms.wallet&&fixedStockQuote(r,terms.x)
+  const [fee,preview]=await Promise.all([readFee(retry),(probe||retry||rentAccount||terms.alternate||terms.recheck||candidate)&&simulate(retry)])
   check(Number.isSafeInteger(fee)&&fee>=0,t('區塊已過期或無法核對費用。','Expired blockhash or fee unavailable.'))
   const effects=(sim,stage)=>checkSwapEffects(sim,owner,slot,terms.x,terms.minimum,fee,quotedRent,rentAccount,stage)
   if(probe){
@@ -558,8 +561,8 @@ async function inspectOrder(api,owner,r,terms,lines,probe=false){
     return proof
   }:null
   const inspected={slot,readFee,simulate,market,fee,effects,verify}
-  if(!terms.alternate&&!rentAccount&&!terms.recheck&&!candidate)return {...inspected,rent:quotedRent}
-  const stage=terms.alternate?t('替代路由','Alternate route'):
+  if(!retry&&!terms.alternate&&!rentAccount&&!terms.recheck&&!candidate)return {...inspected,rent:quotedRent}
+  const stage=retry?t('背景模擬','Background simulation'):terms.alternate?t('替代路由','Alternate route'):
     rentAccount?t('預覽租金','Rent preview'):t('重新模擬','Recheck')
   try{return {...inspected,rent:effects(preview,stage)}}
   catch(e){
@@ -622,9 +625,10 @@ export class Jupiter {
       }
     }catch(e){if(e.status===401)this.logout();throw e}
   }
-  async prepare(x,form,guard,offer){
+  async prepare(x,form,guard,offer,retryRead){
     const owner=this.wallet.account,api=this.api
     this.wallet.valid()
+    if(retryRead)check(x.mode==='market'&&!guard&&!offer)
     if(offer)check(x.mode==='market'&&!guard)
     const lines=[]
     let r,execute,terms={x}
@@ -637,13 +641,13 @@ export class Jupiter {
           [t('原最低收款（鏈上）','Original minimum on-chain'),units(reference,x.output.d)+' '+x.output.symbol],
           [t('最低收款減少（上限 2%）','Minimum decrease (2% limit)'),minimumLoss(reference,min)])
         const {requestId,lastValidBlockHeight}=r
-        return this.signingPlan(r,{x,minimum:min,guard,alternate,recheck:!!form.routeFloor,
+        return this.signingPlan(r,{x,minimum:min,guard,alternate,retryRead,recheck:!!form.routeFloor||!!form.recheck,
           referenceMinimum:highestMinimum(reference,min),wallet:this.wallet},lines,
           signedTransaction=>api('jup',swap+'/execute',{signedTransaction,requestId,
             ...(lastValidBlockHeight?{lastValidBlockHeight:String(lastValidBlockHeight)}:{})}))
       }
       if(offer)return repriceRfq(read,this.wallet,x,form,offer,review)
-      return marketReview(read,x,owner,form,review)
+      return marketReview(retryRead||read,x,owner,form,review,!!retryRead)
     }else if(x.mode==='limit'){
       const limit=exactTerms(x,form.price,form.days)
       terms.limit=limit

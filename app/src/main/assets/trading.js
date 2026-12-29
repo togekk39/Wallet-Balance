@@ -25,8 +25,9 @@ const receiptStatus=r=>r.updated?t('已修改委託','Order updated'):r.failed?t
   r.unverified?t('存款已確認，排程待核對','Deposit confirmed, check schedule'):t('已確認','Confirmed')
 
 export class TradingDesk {
-  constructor({active,repaint,getAssets,getPortfolios=()=>[],getStrategyMarket=()=>null,onTradeConfirmed,api=apiBridge(call)}){
+  constructor({active,repaint,getAssets,getPortfolios=()=>[],getStrategyMarket=()=>null,onTradeConfirmed,notifyRetry,api=apiBridge(call)}){
     this.active=active
+    this.notifyRetry=notifyRetry
     this.repaint=repaint
     this.getAssets=getAssets
     this.getPortfolios=getPortfolios
@@ -46,6 +47,7 @@ export class TradingDesk {
     this.strategies=new StrategyDesk(this,call)
     this.reset(SOL)
     document.addEventListener('visibilitychange',()=>{
+      if(!document.hidden)this.refreshRetry()
       if(document.hidden&&this.plan?.rfqAccepted){
         this.plan.rfqAccepted=false
         this.paint()
@@ -113,6 +115,7 @@ export class TradingDesk {
   }
   endBatch(){
     this.retry.stop('silent')
+    this.retry.dismiss()
     this.baskets.routes=null
     if(this.batch&&!this.batch.retryEntry&&(this.batch.legs.some(l=>l.receipt)||this.batch.stopped))this.baskets.draft.amount=''
     this.batch=null
@@ -153,7 +156,18 @@ export class TradingDesk {
       if(a)this.choose('base',a)
       else if(sol&&solKey(asset.mint))this.choose('base',{id:asset.mint,symbol:asset.symbol,stock:asset.stock,custom:true})
       else this.error=t('找不到此資產，請重新選擇。','Asset not found. Select again.')
-    }
+    }else queueMicrotask(()=>this.refreshRetry())
+  }
+  refreshRetry(){
+    const {batch,plan}=this
+    if(!this.active()||document.hidden||this.task||this.retry.job||this.screen!=='review'||
+      !batch?.autoReview||!plan?.leg||plan.rfqReceiver||plan.till>Date.now()||
+      batch.wallet!==this.wallet||nextLeg(batch)!==plan.leg||batch.stopped||plan.leg.receipt)return
+    this.plan=null
+    this.screen='batch'
+    this.notice=''
+    this.retry.dismiss()
+    return this.run(t('報價已過期，正在重新核對…','Quote expired. Checking again…'),()=>this.prepareLeg())
   }
   paint(top=false){
     if(!this.active())return
@@ -174,6 +188,13 @@ export class TradingDesk {
       remaining.textContent=this.plan.rfqRefresh?t('固定價已過期，請重新取價。','Fixed price expired. Request a new quote.'):
         t('已過期，請返回重新預覽。','Expired. Go back to review again.')
       query('[data-desk="sign"]').disabled=true
+      const refresh=query('[data-desk="refreshRetry"]')
+      if(refresh){
+        refresh.hidden=false
+        remaining.textContent=t('報價已過期，請重新取價。','Quote expired. Refresh the price.')
+        const message=query('.deskNotice')
+        if(message)message.hidden=true
+      }
       return
     }
     remaining.textContent=t('簽署剩餘時間 ','Time to sign ')+seconds+t(' 秒','s')
@@ -183,6 +204,7 @@ export class TradingDesk {
     if(this.task)return true
     if(!this.screen)return false
     this.retry.stop('silent')
+    this.retry.dismiss()
     if(this.screen==='pair'){this.pairToken=null;this.wallets.abort()}
     if(this.screen==='walletInfo'||this.screen==='probeResult'){
       this.probeAccount=null
@@ -203,7 +225,10 @@ export class TradingDesk {
     return true
   }
   leave(){
-    if(this.retry.job)return
+    if(this.retry.job||this.batch?.autoReview&&this.screen==='review'){
+      if(this.plan)this.plan.rfqAccepted=false
+      return
+    }
     if(!this.task&&this.screen){this.back();this.screen='';this.endBatch()}
   }
   filtered(){
@@ -240,9 +265,9 @@ export class TradingDesk {
       return '≈ '+units(n,this.output.d)+' '+this.output.symbol
     }catch{return '— '+this.output.symbol}
   }
-  async resolve(a){
+  async resolve(a,api=this.api){
     if(!this.sol)return a
-    const info=await mintInfo(this.api,a.id)
+    const info=await mintInfo(api,a.id)
     check(a.d==null||a.d===info.d)
     Object.assign(a,info)
     return a
@@ -353,32 +378,47 @@ export class TradingDesk {
     this.plan={...plan,wallet,label,ids,side,till:plan.till||Date.now()+60000}
     this.screen='review'
   }
-  async prepareLeg(offer){
+  async prepareLeg(offer,retry){
     const batch=this.batch
     const leg=nextLeg(batch)
-    if(leg&&!offer)delete leg.unavailable
-    const f=await nextOrder(this.api,batch,this.wallet)
+    const resuming=!!(retry||batch.autoReview||leg?.unavailable)
+    const f=await nextOrder(retry?.read||this.api,batch,this.wallet)
+    retry?.guard()
     check(this.batch===batch)
-    try{await this.prepareOrder(f,undefined,offer)}
+    if(resuming)f.recheck=true
+    try{
+      const review=await this.prepareOrder(f,undefined,offer,retry)
+      if(retry){
+        retry.guard()
+        this.review(...review)
+      }
+    }
     catch(e){
+      if(retry)retry.guard()
       if(e.routeFloor)leg.routeFloor=e.routeFloor
       if(f.mode==='market'&&(e.missingQuote||e.simulationFailed))leg.unavailable=true
       throw e
     }
     if(this.screen!=='review')return
     this.plan.leg=leg
+    delete leg.unavailable
     if(this.plan.rfqReceiver)leg.unavailable=true
-    if(this.plan.rfqReceiver||this.plan.referenceMinimum>this.plan.minimum)leg.routeFloor=this.plan.referenceMinimum
+    if(resuming||this.plan.rfqReceiver||this.plan.referenceMinimum>this.plan.minimum)leg.routeFloor=this.plan.referenceMinimum
     this.plan.label=strategies()[batch.mode]+' · '+(batch.legs.indexOf(leg)+1)+'/'+batch.legs.length+' · '+this.plan.label
     this.plan.lines.unshift([t('投資組合','Portfolio'),batch.name])
+    if(!retry&&resuming&&!this.plan.rfqReceiver){
+      batch.autoReview=true
+      this.retry.success('review',leg.asset)
+    }
   }
-  async prepareOrder(form=this.f,guard,offer){
+  async prepareOrder(form=this.f,guard,offer,retry){
     const f={...form},wallet=this.wallet
     check(wallet)
+    if(retry)check(this.sol&&f.mode==='market'&&!guard&&!offer)
     // Strategy review has just checked both mints and the full remaining budget.
     if(!guard){
-      await this.resolve(f.base)
-      await this.resolve(f.quote)
+      await this.resolve(f.base,retry?.read)
+      await this.resolve(f.quote,retry?.read)
     }
     const x=ticket(f)
     if(this.sol&&['trigger','dca'].includes(f.mode)&&!this.jup.auth){
@@ -395,7 +435,7 @@ export class TradingDesk {
       plan=await this.jup.prepare(x,f,guard)
       guard()
     }else if(this.sol){
-      const balance=await solBalance(this.api,wallet.account,x.input)
+      const balance=await solBalance(retry?.read||this.api,wallet.account,x.input)
       wallet.valid()
       const reserve=this.batch?.mode==='rebalance'&&x.buy?this.batch.initial:0n
       if(!this.batch)this.balance=balance
@@ -403,7 +443,7 @@ export class TradingDesk {
       const quoted=this.quote?.r
       if(!this.batch&&x.mode==='market'&&quoted?.router==='jupiterz'&&quoted.inputMint===x.input.id&&
         quoted.outputMint===x.output.id&&quoted.inAmount===String(x.amount))f.rfqMinimum=this.quote.min
-      plan=await this.jup.prepare(x,f,undefined,offer)
+      plan=await this.jup.prepare(x,f,undefined,offer,retry?.read)
     }else{
       const order=await osmoOrder(this.api,x,f.price,wallet.account)
       plan=await prepareCosmos(this.api,wallet,{...order,input:{id:x.input.id,amount:x.amount}},x.mode==='market'?20000:60000)
@@ -415,7 +455,7 @@ export class TradingDesk {
     if(['trigger','dca'].includes(f.mode))plan.lines.unshift([t('執行方式','Execution'),t('全額託管，成交價不保證','Custodial deposit, fill price may vary')])
     // Only orders carry a trading account. A cancellation also uses the sell button style.
     const review=[{...plan,tradeAccount:wallet.account},wallet,label,[[x.input.symbol,x.input.id],[x.output.symbol,x.output.id]],f.side]
-    if(guard)return review
+    if(guard||retry)return review
     this.review(...review)
   }
   async prepareFunds(){
@@ -449,6 +489,8 @@ export class TradingDesk {
     const plan=this.plan
     check(plan&&this.screen==='review')
     const batch=this.batch
+    if(plan.leg)check(this.active()&&!document.hidden&&this.wallet===plan.wallet&&this.wallet.account===plan.tradeAccount)
+    if(plan.leg)this.retry.dismiss()
     const consent=()=>plan.rfqAccepted===true&&this.active()&&!document.hidden&&this.wallet===plan.wallet&&
       (!plan.leg||this.batch===batch&&!batch.stopped&&nextLeg(batch)===plan.leg&&!plan.leg.receipt)
     if(plan.rfqReceiver)check(consent())
@@ -493,11 +535,25 @@ export class TradingDesk {
       if(batch.mode==='dca')this.f.kind='dca'
       capPurchases(batch)
       await this.settleSkipped(receipt)
+      await this.advanceRetry(receipt)
       return
     }
     if(this.section==='ticket'&&this.sol&&this.f.mode!=='market')this.f.kind=this.f.mode
     this.f.amount=this.f.fundAmount=''
     this.screen='result'
+  }
+  async advanceRetry(receipt){
+    const batch=this.batch
+    if(!batch?.autoReview||batch.mode==='dca'||this.error||this.screen!=='batch'||this.plan||
+      batch.stopped||this.wallet!==batch.wallet||!batch.legs.some(l=>l.receipt===receipt)||
+      receipt.pending||receipt.unverified||receipt.failed||!nextLeg(batch)||nextLeg(batch).receipt)return
+    this.task=t('前一筆已確認，正在核對下一筆…','Previous swap confirmed. Checking the next swap…')
+    this.paint()
+    try{
+      await this.prepareLeg()
+      if(this.plan?.leg&&receipt.syncHint)this.plan.lines.unshift([t('前一筆已確認','Previous swap confirmed'),receipt.syncHint])
+    }
+    catch(e){this.error=t('前一筆已確認。下一筆核對未完成。','Previous swap confirmed. Next review failed.')+' '+errorText(e)}
   }
   async settleSkipped(r){
     if(!r.saved||r.pending)return
@@ -689,6 +745,7 @@ export class TradingDesk {
         this.updateReceipt(r)
         if(this.batch)capPurchases(this.batch)
         await this.settleSkipped(r)
+        await this.advanceRetry(r)
       })
       case 'edit':{
         const row=this.editRow=this.history.orders[Number(v)]
@@ -711,6 +768,7 @@ export class TradingDesk {
       case 'preview':
         if(this.section==='strategy')return
         return this.run(working,()=>this.section==='funds'?this.prepareFunds():this.prepareOrder())
+      case 'refreshRetry':return this.refreshRetry()
       case 'sign':return this.run(this.plan?.update?working:approving,()=>this.sign())
     }
     this.paint(['pick','choose','accounts','cancel','edit'].includes(k))

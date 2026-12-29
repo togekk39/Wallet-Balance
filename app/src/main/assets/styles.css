@@ -175,6 +175,8 @@ nav button span{display:grid;place-items:center;width:56px;height:31px;border-ra
 nav button.selected{color:var(--blue);font-weight:700}
 nav button.selected span{background:var(--wash)}
 nav button.selected svg{fill:var(--wash);stroke-width:2.1}
+nav.retryReady [data-action=trade] span{position:relative}
+nav.retryReady [data-action=trade] span::after{content:"";position:absolute;top:1px;inset-inline-end:6px;width:9px;height:9px;border-radius:50%;background:var(--blue)}
 .search{border-radius:16px;background:var(--panel);padding:0 14px;gap:9px;color:var(--muted);margin:7px 0 13px}
 .search:focus-within{box-shadow:inset 0 0 0 1.5px var(--blue);color:var(--blue)}
 .search input{background:none;border:0;outline:0;margin:0;padding:0;height:48px;color:var(--ink)}

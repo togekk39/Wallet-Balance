@@ -64,6 +64,7 @@ osmosis:
     let retryingSaved=false,skippedStore='',strategyStore='',strategyOrders=0,testingStrategy=false
     let swap,extraApproval=false,simulationError,rfq,rfqSerial=0,reviewMinimum
     const missingRoutes=new Set()
+    const notices=[]
     let retry
     const spl='TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
     globalThis.isSecureContext=true // Solana Kit browser build, for the Node fixture only
@@ -322,6 +323,14 @@ osmosis:
         retry=JSON.parse(value)
         assert.deepEqual(Object.keys(retry),['id','duration'])
         assert(retry.duration>0&&retry.duration<=900000)
+        return 'ok'
+      }
+      if(op==='tradeRetrySuccess'){
+        const alert=JSON.parse(value)
+        if(alert.id!==undefined)assert.equal(alert.id,retry.id)
+        assert.deepEqual(Object.keys(alert),alert.id?['id','stage']:['stage'])
+        assert(['quote','review'].includes(alert.stage))
+        notices.push(alert.stage)
         return 'ok'
       }
       if(op==='tradeRetryStop'){
@@ -682,6 +691,29 @@ osmosis:
     await desk('basketRetryStop').waitFor()
     await p.evaluate(id=>window.onTradeRetry(id,'tick'),retry.id)
     assert.match(await p.innerText('.desk'),/仍有 2 檔缺價/)
+    assert.deepEqual(notices,[])
+    missingRoutes.delete(jup.id)
+    await p.evaluate(id=>window.onTradeRetry(id,'tick'),retry.id)
+    assert.deepEqual(notices,['quote'])
+    assert.match(await p.innerText('.desk'),/仍有 1 檔缺價/)
+    assert.match(await p.innerText('.deskNotice'),/JUP.*取得報價/)
+    await shot('retry-quote')
+    await p.evaluate(id=>window.onTradeRetry(id,'tick'),retry.id)
+    assert.deepEqual(notices,['quote'])
+    missingRoutes.delete(wbtc.id)
+    await p.evaluate(id=>window.onTradeRetry(id,'tick'),retry.id)
+    await desk('sign').waitFor()
+    assert.deepEqual(notices,['quote','quote','review'])
+    assert.equal(retry.ready,true)
+    assert.deepEqual(signatures,[])
+    assert.equal(fills.length,0)
+    await click('return')
+    await click('return')
+    missingRoutes.add(wbtc.id)
+    missingRoutes.add(jup.id)
+    await click('basketPreview')
+    await click('basketRetryStart')
+    await desk('basketRetryStop').waitFor()
     await click('basketRetryStop')
     await desk('basketSkipRoutes').waitFor()
     assert.equal(retry.ready,false)
@@ -732,10 +764,9 @@ osmosis:
     await desk('basketRetrySaved:'+saved[0].id).waitFor()
     assert.match(await p.innerText('.desk'),/50 USDC → WBTC/)
     await click('basketRetrySaved:'+saved[0].id)
-    await desk('basketNext').waitFor()
-    assert.match(await desk('basketNext').innerText(),/1 \/ 1.*JUP/)
-    await click('basketNext')
     await desk('sign').waitFor()
+    assert.match(await p.innerText('.deskReview'),/1\/1.*JUP/)
+    assert.deepEqual(notices.slice(-2),['quote','review'])
     assert.equal(swap.inAmount,'50000000')
     assert.equal(swap.outputMint,jup.id)
     assert.deepEqual(signatures,[])
@@ -759,9 +790,9 @@ osmosis:
     await desk('basketNext').waitFor()
     assert.deepEqual(signatures,[])
     assert.deepEqual(fills,[])
-    const approveSwap=async(input,output,amount)=>{
+    const approveSwap=async(input,output,amount,ready=false)=>{
       const count=fills.length,priorSigns=signatures.length
-      await click('basketNext')
+      if(!ready)await click('basketNext')
       await desk('sign').waitFor()
       assert.equal(signatures.length,priorSigns)
       assert.equal(fills.length,count)
@@ -772,7 +803,19 @@ osmosis:
       assert.equal(fills.length,count+1)
       assert.deepEqual(fills.at(-1),[input.id,output.id,amount])
     }
+    // Retry the first unavailable leg manually. After its one signature,
+    // the second review must open on its own without a second signature.
+    missingRoutes.add(wbtc.id)
+    await click('basketNext')
+    await desk('basketSkipLeg:'+wbtc.id).waitFor()
+    missingRoutes.clear()
+    const priorAlerts=notices.length
     await approveSwap(usdc,wbtc,'50000000')
+    await desk('sign').waitFor()
+    assert.deepEqual(notices.slice(priorAlerts),['review','review'])
+    assert.match(await p.innerText('.deskReview'),/2\/2.*JUP/)
+    assert.equal(signatures.length,1)
+    assert.equal(fills.length,1)
     await p.locator('#syncDock:visible').waitFor()
     assert.match(await p.innerText('.desk'),/已排入同步/)
     await shot('basket-partial')
@@ -780,7 +823,6 @@ osmosis:
     // allow fresh review of the second leg without replaying either order.
     simulationError={err:{InstructionError:[0,{Custom:6001}]},logs:[
       'Program log: private','Program JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4 failed: custom program error: 0x1771']}
-    await click('basketNext')
     await click('sign')
     await p.locator('.deskError').filter({hasText:'簽署前核對'}).waitFor()
     const failure=await p.innerText('.deskError')
@@ -793,19 +835,31 @@ osmosis:
     await click('basketRetryStart')
     await desk('basketRetryStop').waitFor()
     assert.equal(await desk('basketNext').count(),0)
+    const beforeRecovery=notices.length
     await p.evaluate(id=>window.onTradeRetry(id,'tick'),retry.id)
     assert.match(await p.innerText('.desk'),/背景模擬.*6001/)
+    assert.equal(notices.length,beforeRecovery)
     await p.locator('nav [data-action=home]').click()
     simulationError=null
     await p.evaluate(id=>window.onTradeRetry(id,'tick'),retry.id)
     assert.equal(retry.ready,true)
     assert.equal(fills.length,1)
     assert.equal(signatures.length,1)
+    assert.deepEqual(notices.slice(beforeRecovery),['review'])
+    assert.match(await p.innerText('#status'),/JUP.*模擬已通過/)
+    assert.equal(await p.locator('nav.retryReady').count(),1)
+    assert.equal(await p.innerText('.bell b'),'1')
+    await shot('retry-other-tab')
+    await p.locator('.bell').click()
+    await p.locator('#main [data-action=trade]').filter({hasText:'JUP · 模擬已通過'}).waitFor()
+    await shot('retry-inbox')
     await p.evaluate(()=>window.showTradeRetry())
     await p.locator('.deskNotice').filter({hasText:'模擬已通過'}).waitFor()
-    assert.equal(await desk('sign').count(),0)
-    assert.match(await desk('basketNext').innerText(),/2 \/ 2/)
-    await approveSwap(usdc,jup,'50000000')
+    assert.equal(await p.locator('nav.retryReady').count(),0)
+    assert.match(await p.innerText('.deskReview'),/2\/2.*JUP/)
+    assert.equal(await desk('sign').count(),1)
+    await shot('retry-review')
+    await approveSwap(usdc,jup,'50000000',true)
     assert.equal(await desk('basketNext').count(),0)
     await click('return')
     assert.equal(await p.inputValue('[data-field=basketAmount]'),'')
@@ -1013,7 +1067,7 @@ osmosis:
     await shot('skipped-orders')
     retryingSaved=true
     await click('basketRetrySaved:'+saved[1].id)
-    await approveSwap(usdc,wbtc,'50000000')
+    await approveSwap(usdc,wbtc,'50000000',true)
     retryingSaved=false
     assert.deepEqual(JSON.parse(skippedStore).entries,[])
     console.log('PASS: skipped orders survive reload, reprice individually, lock before dispatch and clear after confirmation')
