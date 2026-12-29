@@ -5,7 +5,8 @@ import {stockByMint} from './stock-identity.js'
 import stockTokens from './vendor/stock-tokens.js'
 import {bound,startTolerance,exchangeTolerance} from './chart.js'
 import {symbols as osmosisSymbols} from './vendor/osmosis.js'
-import {denomGecko,evmPreset,evmBalanceTokens,wrapped} from './price-assets.js'
+import {denomGecko,evmPreset,evmBalanceTokens,wrapped,validMint} from './price-assets.js'
+import {canonicalId} from './quotes.js'
 
 // Pure valuation of the local wallet snapshot. Monetary values are display
 // estimates in the selected currency. Null means unknown, including for cost.
@@ -224,8 +225,14 @@ function market(asset, quote, currency, now) {
   }
   for (const [time, price] of q.series || []) record(time, price)
   record(q.time, q.price)
-  const series = [...prices].sort(byTime)
+  // Cold quotes may extend a sold token's chart, but cannot supply a
+  // current price, issuer average or conversion rate.
+  let series = [...prices].sort(byTime)
   const latest = series[series.length - 1]
+  if (q.closedSeries?.length) {
+    for (const [t,p] of q.closedSeries) if (!prices.has(t)) record(t,p)
+    series = [...prices].sort(byTime)
+  }
   const undated = positive(q.price) && positive(factor) && !q.time
   const time = undated ? null : latest?.[0] ?? null
   const price = undated ? number(q.price * factor) : latest?.[1] ?? null
@@ -582,25 +589,57 @@ function stockView(total, portfolios, costs, displayTx, prices, now, closed) {
   return {assets:all.assets,total:all,portfolios:portfolios.map(reprice)}
 }
 
-// A complete SPL snapshot omits empty accounts. Replay the journal from a
-// zero ending balance, without adding price targets, positions or issuers.
-function closedPositions(tx, sol, ids, quote, unit, now) {
-  const closed = []
+// Retain the pricing rule, never the balance, cost or a network permission.
+// Older profiles stored just an ID for directly priced tokens.
+export function archivedPrice(a) {
+  const id = canonicalId(a.coingecko)
+  if (a.excluded || a.pegged && !id) return null
+  return a.pegged ? {coingecko:id, pegged:true, multiplier:a.multiplier} : id || undefined
+}
+
+function heldIntervals(a) {
+  const intervals = []
+  let start = a.openingQty > 0 ? a.historyFrom : null
+  for (const [t,qty] of a.balanceChanges) {
+    if (qty > 0) start ??= t
+    else if (start !== null) {
+      if (t > start) intervals.push([start,t])
+      start = null
+    }
+  }
+  return intervals
+}
+
+// Keep unpriced candidates separate from the chart. Otherwise the absence
+// of an initial quote would prevent the very first history request.
+function closedPositions(tx, sol, ids, quote, unit, now, config, rows) {
+  const closed = [], candidates = []
+  const owners = new Set(Object.keys(NATIVE).flatMap(k=>config[k]?.addresses||[]).map(a=>String(a).trim()))
+  for (const {owner} of rows) owners.add(owner)
   for (const [mint, changes] of tx) {
     const exit = changes.at(-1)
     if (!exit || exit.delta >= 0 || mint === '@native') continue
     const current = sol.get(mint)
-    if (current && (current.qty !== 0 || current.excluded || current.quoteApproved || current.coingecko)) continue
-    const coingecko = ids.has(mint) ? ids.get(mint) : solanaIds.get(mint)
-    if (coingecko === null) continue // explicitly excluded before removal
-    const a = market({chain:'solana', mint, coingecko, multiplier:1, qty:0, historyOnly:true}, quote, unit, now)
-    // A spot observed only after the sale cannot establish an earlier value.
-    if (!a.series.length || a.series[0][0] >= exit.time) continue
-    a.series = a.series.slice(0,bound(a.series,exit.time))
-    const past = history(a, changes, now)
-    if (past.valueSeries.some(([,value]) => value > 0)) closed.push({...a,...past})
+    if (current && (current.qty !== 0 || current.excluded)) continue
+    let a = current
+    if (!a || !(a.quoteApproved || a.coingecko || a.pegged)) {
+      const rule = ids.has(mint) ? ids.get(mint) : solanaIds.get(mint)
+      if (rule === null) continue // explicitly excluded or ambiguous
+      const pegged = rule?.pegged === true
+      const coingecko = pegged ? rule.coingecko : rule
+      const multiplier = pegged ? rule.multiplier : 1
+      if (pegged && (!positive(multiplier) || !canonicalId(coingecko))) continue
+      a = market({chain:'solana', mint, coingecko, multiplier, pegged, qty:0, historyOnly:true}, quote, unit, now)
+      a.series = a.series.slice(0,bound(a.series,exit.time))
+      Object.assign(a,history(a,changes,now))
+      if (a.valueSeries.some(([,value]) => value > 0)) closed.push(a)
+    }
+    if (!owners.has(mint) && validMint(mint) && (!a.pegged || canonicalId(a.coingecko))) {
+      const intervals = heldIntervals(a)
+      if (intervals.length) candidates.push({mint,coingecko:canonicalId(a.coingecko),pegged:a.pegged,intervals,series:a.series})
+    }
   }
-  return closed
+  return {closed,candidates}
 }
 
 export function buildPortfolio(config, holdings, rows, quote, currency, now = Date.now(), cachedCosts = {}, prices = null, rawBalances = {}, exclusions = new Map(), historyIds = new Map()) {
@@ -674,9 +713,10 @@ export function buildPortfolio(config, holdings, rows, quote, currency, now = Da
     }))
     return group('p' + i, p.name, members, costs)
   })
-  const closed = holdings.solana && config.include_spl !== false ? closedPositions(tx, sol, historyIds, quote, unit, now) : []
+  const {closed,candidates} = holdings.solana && config.include_spl !== false ?
+    closedPositions(tx, sol, historyIds, quote, unit, now, config, rows) : {closed:[],candidates:[]}
   const total = group('total', uiText('全部資產'), assets, costs, closed)
-  const result = {assets: total.assets, portfolios, total}
+  const result = {assets: total.assets, portfolios, total, closedHistory:candidates}
   if (prices) result.stockView = stockView(total, portfolios, costs, displayTx, prices, now, closed)
   return result
 }

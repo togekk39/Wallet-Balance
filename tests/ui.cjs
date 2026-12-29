@@ -74,6 +74,12 @@ async function run(){
    if(op==='folder')return 'local'
    if(op==='list')return JSON.stringify([{key:'sample',stamp:'20251009',name:'sample.csv'}])
    if(op==='file')return text('examples/trades/01-buy.csv')
+   if(op==='closedPrice'){
+     const scope=JSON.parse(records.findLast(([name])=>name==='allow')[1])
+     assert(scope.historyMints.length&&!v.includes(owner)&&!v.includes(sig))
+     assert(!scope.assets)
+     return JSON.stringify(await marketReply(v))
+   }
    if(op==='price'){
      assert(!v.includes(owner)&&!v.includes(mint))
      if(marketReply){
@@ -253,7 +259,7 @@ async function run(){
    if(op==='display'){
      assert(session)
      display={...display,...JSON.parse(value)}
-     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','orderBooks','osmosisBooks','costExclusions','watchlist'].includes(k)))
+     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','closedQuotes','orderBooks','osmosisBooks','costExclusions','watchlist'].includes(k)))
      store.profile=JSON.stringify({...JSON.parse(store.profile),...display})
      return ''
    }
@@ -2213,6 +2219,69 @@ solana:
    assert.equal(await reading(),'$810.00')
    assert.deepEqual(errors,[])
    console.log('PASS: overview tracks swaps, leaves gaps blank and keeps the current total separate from partial history during inspection')
+ }
+ {
+   const oldMint='1'.repeat(31)+'2',pool='1'.repeat(31)+'3'
+   const h=3600000,start=Math.floor(Date.now()/h)*h-10*h
+   const rows=[{signature:sig,owner,time:start,deltas:{[oldMint]:10}},
+     {signature:'sold',owner,time:start+6*h,deltas:{[oldMint]:-10}}]
+   const raw=`fiat: [USD]\ninclude_spl: true\nsolana:\n  addresses: [${owner}]\n  tokens: {}\n`
+   store.profile=JSON.stringify({...eqProfile,raw,rows,online:true,holdings:{solana:{'@native':0}}})
+   store.prices='{}'
+   const initial=count('closedPrice')
+   marketReply=url=>{
+     if(url.includes('/contract/'+oldMint+'/market_chart/range?'))return {prices:[]}
+     if(url.endsWith('/tokens/'+oldMint+'/pools?page=1'))return {data:[{id:'solana_'+pool,attributes:{address:pool},
+       relationships:{quote_token:{data:{id:'solana_'+oldMint}}}}]}
+     if(url.includes('/pools/'+pool+'/ohlcv/hour?')&&url.endsWith('&token=quote'))
+       return {data:{attributes:{ohlcv_list:[[start/1000,120,125,119,123,100]]}}}
+     return {}
+   }
+   await load()
+   await p.waitForTimeout(700)
+   assert.equal(count('closedPrice'),initial)
+   await click('wallet');await click('prices');await click('closedQuotes')
+   assert.match(await p.innerText('#modal'),/GeckoTerminal/)
+   assert.equal(count('closedPrice'),initial)
+   await click('ok')
+   await waitForRequests('closedPrice',initial+3)
+   await p.locator('[data-action="showHistory"]:visible').waitFor()
+   assert.equal(await p.innerText('#reading .big'),'$0.00')
+   await click('showHistory')
+   assert((await p.locator('.observation b').allTextContents()).includes('$1,200.00'))
+   await click('close')
+   assert.equal(JSON.parse(store.profile).closedQuotes,true)
+   assert.deepEqual(JSON.parse(store.prices).closedPrices['USD:'+oldMint+':'].series,[[start,120],[start+h,123]])
+   await load()
+   await p.waitForTimeout(700)
+   assert.equal(count('closedPrice'),initial+3)
+   await click('wallet');await click('prices');await click('closedQuotes')
+   assert.equal(JSON.parse(store.profile).closedQuotes,false)
+   assert.equal(records.findLast(([op])=>op==='allow')[1],'yes')
+   await click('home');await click('showHistory')
+   assert((await p.locator('.observation b').allTextContents()).includes('$1,200.00'))
+   await click('close')
+   marketReply=null
+   assert.deepEqual(errors,[])
+   console.log('PASS: Home backfills a removed mint after consent, persists history and revokes access without losing local prices')
+
+   const pegged=raw.replace('tokens: {}','tokens:\n    '+oldMint+': {symbol: double, peg: {base: SOL, ratio: 2}}')
+   store.profile=JSON.stringify({...eqProfile,raw:pegged,rows,holdings:{solana:{'@native':0}}})
+   store.prices=JSON.stringify({entries:{'USD:solana':{series:[[start,100],[start+h,110]]}}})
+   await load()
+   await click('showHistory')
+   const before=await p.locator('.observation b').allTextContents()
+   assert(before.includes('$2,000.00'))
+   await click('close')
+   await click('wallet');await click('raw')
+   await p.fill('#yaml',raw)
+   await click('ok')
+   assert.deepEqual(JSON.parse(store.profile).removedPrices,[[oldMint,{coingecko:'solana',pegged:true,multiplier:2}]])
+   await load()
+   await click('showHistory')
+   assert.deepEqual(await p.locator('.observation b').allTextContents(),before)
+   await click('close')
+   console.log('PASS: removing a 2 SOL peg preserves the exact historical valuation after reload')
  }
  const marketTime=Math.floor(Date.now()/1000)-5
  const issuers={'nvidia-xstock':100,'nvidia-ondo-tokenized-stock':110}
