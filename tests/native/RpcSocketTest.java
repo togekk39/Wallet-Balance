@@ -304,7 +304,7 @@ public final class RpcSocketTest {
             assert events.get(7).equals("error/0/0/HTTP_429/8000");
         }
     }
-    static String answer(int id,String result) throws JSONException {
+    static String answer(int id,Object result) throws JSONException {
         return new JSONObject().put("jsonrpc","2.0").put("id",id).put("result",result).toString();
     }
     static void watchEvm(String chain,boolean discover) throws Exception {
@@ -383,6 +383,65 @@ public final class RpcSocketTest {
         }
         assert f.cancels==2;
     }
+    static void watchCosmos(String chain,String prefix,String network) throws Exception {
+        String owner=prefix+"1"+"q".repeat(38);
+        JSONArray grant=new JSONArray().put(chain).put(BASE).put(new JSONArray().put(owner))
+            .put(new JSONArray()).put(false).put(false);
+        if (chain.equals("osmosis")) grant.put("osmosis-orders-v1").put(false);
+        String scope=grant.toString(), wss="wss://events.test/websocket?key=approved";
+        JSONObject approval=new JSONObject().put("scope",scope);
+        JSONObject profile=new JSONObject().put("approvals",new JSONObject().put(chain,approval));
+        List<String> updates=new ArrayList<>();
+        BalanceSocket.Events sink=(kind,block,sent,issue,delay,id)->updates.add(kind+"/"+sent+"/"+issue+id);
+        profile.put(chain+"Watch",true);
+        rejects(IOException.class,()->new CosmosBalanceSocket(profile,chain,scope,wss,sink));
+        approval.put("watchEndpoint",wss);
+        rejects(IOException.class,()->new CosmosBalanceSocket(profile,chain,scope,wss+"2",sink));
+        rejects(IOException.class,()->new CosmosBalanceSocket(profile,chain,scope+" ",wss,sink));
+        profile.put(chain+"Watch",false);
+        rejects(IOException.class,()->new CosmosBalanceSocket(profile,chain,scope,wss,sink));
+        profile.put(chain+"Watch",true);
+        Factory f=new Factory();
+        f.mode="stall";
+        JSONObject info=new JSONObject().put("network","testnet");
+        JSONObject status=new JSONObject().put("node_info",info);
+        try (CosmosBalanceSocket wrong=new CosmosBalanceSocket(profile,chain,scope,wss,sink)) {
+            wrong.connect(f);
+            wrong.onMessage(f.opened,answer(1,status));
+            assert f.frames.size()==1 && !f.frames.get(0).toString().contains(owner);
+            assert updates.equals(List.of("sent/1/","error/1/CHAIN"));
+        }
+        updates.clear();
+        f.frames.clear();
+        info.put("network",network);
+        try (CosmosBalanceSocket live=new CosmosBalanceSocket(profile,chain,scope,wss,sink)) {
+            live.connect(f);
+            assert f.last.url().toString().equals(wss.replace("wss:","https:"));
+            assert f.frames.get(0).getString("method").equals("status");
+            live.onMessage(f.opened,answer(1,status));
+            int count=chain.equals("sei")?6:4;
+            assert f.frames.size()==count;
+            List<String> fields=List.of("message.sender","coin_received.receiver","coin_spent.spender",
+                "wei_received.receiver","wei_spent.spender");
+            for (int n=count;n>=2;n--) {
+                JSONObject item=f.frames.get(n-1);
+                assert item.getString("method").equals("subscribe") && item.getInt("id")==n;
+                assert item.getJSONObject("params").getString("query").equals("tm.event='Tx' AND "+fields.get(n-2)+"='"+owner+"'");
+                assert updates.size()==2;
+                live.onMessage(f.opened,answer(n,new JSONObject()));
+            }
+            assert updates.get(2).equals("ready/"+count+"/");
+            for (int n=2;n<=count;n++) {
+                JSONObject event=f.frames.get(n-1).getJSONObject("params");
+                event.put("data",new JSONObject().put("type","tendermint/event/Tx"));
+                live.onMessage(f.opened,answer(n,event));
+                assert updates.get(n+1).equals((n==2?"activity/":"bank/")+count+"/");
+            }
+            live.onMessage(f.opened,answer(2,f.frames.get(2).getJSONObject("params")));
+            assert updates.get(updates.size()-1).equals("error/"+count+"/INVALID");
+        }
+        assert f.cancels==2;
+    }
     public static void main(String[] args) throws Exception {
         URL.setURLStreamHandlerFactory(protocol->!protocol.equals("https")?null:new URLStreamHandler(){
             protected URLConnection openConnection(URL url) { return new NodeSpec.Fake(url); }
@@ -391,8 +450,11 @@ public final class RpcSocketTest {
         failover();
         finality();
         watchBalances();
+        watchCosmos("tia","celestia","celestia");
+        watchCosmos("sei","sei","pacific-1");
+        watchCosmos("osmosis","osmo","osmosis-1");
         watchEvm("ethereum",true);
         watchEvm("arbitrum",false);
-        System.out.println("PASS: RPC WebSocket scope, pooling, batch reads, fallback, cancellation, quota, Solana finality, Solana and EVM balances");
+        System.out.println("PASS: RPC WebSocket scope, pooling, batch reads, fallback, cancellation, quota, Solana finality, Solana, EVM and Cosmos balances");
     }
 }

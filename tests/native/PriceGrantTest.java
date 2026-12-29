@@ -40,7 +40,7 @@ final class PriceGrantTest {
         String factory="factory/osmo147h5x9pcj7lm0cttlaefx6sqq5vdfnmwfcqxkmjd7exqm9gc7grqhr75m0/alloyed/allUSDC";
         JSONArray list=new JSONArray().put(asset("solana",usdc).put("coingecko","usd-coin"))
             .put(asset("ethereum",contract)).put(asset("osmosis",factory));
-        for(String chain:new String[]{"solana","ethereum","arbitrum","tia","osmosis","cosmoshub","ux","sei"})
+        for(String chain:new String[]{"solana","ethereum","arbitrum","tia","osmosis","cosmoshub","sei"})
             list.put(asset(chain,"@native"));
         Markets.Grant grant=Markets.Grant.from(list);
         for(String url:new String[]{jup+sol+","+usdc,dex+"ethereum/"+eth+","+contract,dex+"arbitrum/"+arb,

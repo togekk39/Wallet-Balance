@@ -19,7 +19,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Reads only from the node selected for this sync. Never log endpoints or requests. */
 final class NodeReader {
-    private static final String OWNER = "(?:celestia|sei|osmo|umee|ux)1[a-z0-9]{1,93}";
+    private static final String OWNER = "(?:celestia|sei|osmo)1[a-z0-9]{1,93}";
     private static final int MAX_RESPONSE = 8 * 1024 * 1024;
 
     // Public endpoint metadata only. The URL is fixed and the GET has no
@@ -66,8 +66,8 @@ final class NodeReader {
     private static URI parse(String value) throws Exception {
         return parse(value,false);
     }
-    static URI subscriptionNode(String value,boolean evm) throws Exception {
-        URI endpoint=parse(value,evm);
+    static URI subscriptionNode(String value,boolean allowWss) throws Exception {
+        URI endpoint=parse(value,allowWss);
         query(endpoint);
         return endpoint;
     }
@@ -113,12 +113,7 @@ final class NodeReader {
             String key = args.remove("pagination.key");
             check(limit == null || "500".equals(limit));
             check(key == null || key.matches("[a-zA-Z0-9+/=_-]{1,2048}"));
-        } else if (route.equals("/umee/leverage/v1/account_balances")) {
-            String address = args.remove("address");
-            check(address != null && address.matches(OWNER));
-        } else {
-            check(route.equals("/umee/leverage/v1/registered_tokens"));
-        }
+        } else throw new IOException();
         check(args.isEmpty());
     }
 

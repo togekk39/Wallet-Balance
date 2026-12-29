@@ -166,7 +166,8 @@ public final class MainActivity extends Activity {
                 JSONObject profile=new JSONObject(vault.read("profile"));
                 String scope=options.getString("scope");
                 BalanceSocket listener=chain.equals("solana")?new SolanaBalanceSocket(profile,scope,events):
-                    new EvmBalanceSocket(profile,chain,scope,events);
+                    chain.equals("ethereum")||chain.equals("arbitrum")?new EvmBalanceSocket(profile,chain,scope,events):
+                    new CosmosBalanceSocket(profile,chain,scope,options.getString("endpoint"),events);
                 runOnUiThread(()->{
                     if (generation!=balanceGenerations.get(chain) || web==null || !balancesVisible) { reply(id,true,""); return; }
                     balanceSockets.put(chain,listener);
@@ -578,7 +579,8 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public String appVersion() { return BuildConfig.VERSION_NAME; }
 
         @JavascriptInterface public void post(int id, String op, String value) {
-            if ("solanaListen".equals(op) || "ethereumListen".equals(op) || "arbitrumListen".equals(op)) {
+            if ("solanaListen".equals(op) || "ethereumListen".equals(op) || "arbitrumListen".equals(op) ||
+                "tiaListen".equals(op) || "seiListen".equals(op) || "osmosisListen".equals(op)) {
                 String chain=op.substring(0,op.length()-"Listen".length());
                 runOnUiThread(()->listenBalances(id,chain,value));
                 return;

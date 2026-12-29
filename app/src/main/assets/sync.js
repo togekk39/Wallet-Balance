@@ -1,10 +1,10 @@
-import {endpoints, readBalances, syncTransactions, watchedMints, solanaBackups, reviewTransaction, solSignature, missingTrade} from './rpc.js'
+import {endpoints, cosmosSockets, watchEndpoint, readBalances, syncTransactions, watchedMints, solanaBackups, reviewTransaction, solSignature, missingTrade} from './rpc.js'
 import {checkRunning, nodeRequests, sleep} from './retry.js'
 import {sqs,feeHost} from './orders.js'
 import {indexHosts} from './evm-discovery.js'
 import {evmId} from './price-assets.js'
 import {isXStock} from './stock-identity.js'
-import {localDay,scanDue} from './sync-time.js'
+import {localDay,scanDue,cosmosChecks} from './sync-time.js'
 
 export {scanDue}
 export const owners=(c,k)=>[...new Set((c[k]?.addresses||[]).map(x=>x.trim()))].sort()
@@ -45,7 +45,7 @@ export function permissionScope(config,chain,url,tx,orders=false,discoverTokens=
   // missing details, even if the list of origins has not changed.
   if(sol&&config.solanaNodes?.length)scope.push('provider-failover-v2')
   if(sol&&contracts.length)scope.push('spl-balance-v1',!!tx)
-  if(sol&&config.include_sol_stake||chain==='ux')scope.push('native-stake-v1')
+  if(sol&&config.include_sol_stake)scope.push('native-stake-v1')
   // Never use an old LCD-only approval for the additional SQS host.
   if(chain==='osmosis')scope.push('osmosis-orders-v1',!!orders)
   // Keep existing opt-outs. An index-first grant cannot silently authorize
@@ -61,7 +61,10 @@ export function validApprovals(config,approvals){
   for(const [chain,url] of Object.entries(endpoints(config))){
     const saved=approvals?.[chain]
     if(saved?.blockscout&&(!indexHosts[chain]||saved.discoverTokens!==true||saved.blockscout!==true))continue
-    if(saved&&saved.scope===permissionScope(config,chain,url,saved.tx,saved.orders,saved.discoverTokens,saved.blockscout))valid[chain]=saved
+    if(saved&&saved.scope===permissionScope(config,chain,url,saved.tx,saved.orders,saved.discoverTokens,saved.blockscout)){
+      const {watchEndpoint:approved,...rest}=saved
+      valid[chain]=approved&&approved!==watchEndpoint(config,chain)?rest:saved
+    }
   }
   return valid
 }
@@ -82,8 +85,7 @@ export function syncPlan(config,approvals,only){
 
 // A scan belongs to one chain and its approved inputs. Never copy an RPC
 // credential, address list or the digest itself into progress reports.
-async function scanScope(config,{chain,endpoint,blockscout}){
-  const scope=permissionScope(config,chain,endpoint,false,false,true,blockscout)
+async function scopeDigest(scope){
   const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(scope))
   return btoa(String.fromCharCode(...new Uint8Array(bytes)))
 }
@@ -158,7 +160,7 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
     const incremental=!!indexHosts[chain]&&['native','tokens'].includes(job.watchOnly)
     let scope,heldOnly=false
     if(evmBatch){
-      scope=await scanScope(config,job)
+      scope=await scopeDigest(permissionScope(config,chain,job.endpoint,false,false,true,job.blockscout))
       const last=prior?.lastFullScan
       heldOnly=incremental||!!previousBalances&&!!prior?.discovered&&last?.scope===scope&&
         !job.forceFullScan&&!scanDue(last.at,now())
@@ -168,11 +170,14 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
     const previousBlock=scope&&scope===prior?.watchScope?prior.watchBlock:undefined
     const transfers=evmBatch&&job.watchResume?range=>request(job.endpoint,
       {jsonrpc:'2.0',id:1,method:'eth_getLogs',params:[range]},undefined,{optional:true}):undefined
-    let scanning=false
+    const cosmosWatch=cosmosSockets[chain]&&(job.watchOnly||current()[chain+'Watch'])?
+      await scopeDigest(JSON.stringify([chain,config[chain],!!job.orders])):undefined
+    let scanning=false,readingOrders=false
     const balances=await readBalances(solOnly?{...config,include_spl:false}:config,chain,request,{
       audit,breakdown,orderRequest,previous:current().holdings?.solana,rows:current().rows,
       recheck:job.recheck,minContextSlot:Math.max(job.minContextSlot||0,job.watchSlot||0),now,
       tokensOnly,watchSlot:job.watchSlot,
+      cosmosWatch,previousDetails:prior,watchOnly:job.watchOnly,
       previousEmpty:prior?.emptyAccounts,forceCheck:!!(job.recent||job.tradeAt||job.minContextSlot||job.recheck),
       incremental,watchContracts:job.watchContracts,watchBlock:job.watchBlock,previousBlock,transfers,
       waitForHead:()=>pause(1500,signal),
@@ -182,7 +187,8 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
       history:job.tx&&!job.recent?current().sync:undefined,
       accounts,onWarning:t=>warnings.add(t),
       onScan:active=>{scanning=active},
-      onBalance:(current,total)=>meter({stage:scanning?'catalog':job.orders&&current>=4*owners(config,chain).length?'orders':'balances',current,total})
+      onOrders:()=>{readingOrders=true},
+      onBalance:(current,total)=>meter({stage:scanning?'catalog':readingOrders?'orders':'balances',current,total})
     })
     checkRunning(signal)
     if(transport?.evm?.invalid)throw transport.evm.invalid
@@ -191,6 +197,7 @@ async function updateChain(config,job,request,current,commit,signal,report,{now=
     const savedAt=now()
     await commit(state=>{
       const details={...(incremental?prior:{}),...breakdown,time:savedAt}
+      if(cosmosWatch&&breakdown.orders)details.ordersAt=readingOrders?savedAt:prior.ordersAt??prior.time
       if(scope&&(breakdown.watchBlock??previousBlock)!==undefined){
         details.watchBlock=breakdown.watchBlock??previousBlock
         details.watchScope=scope
@@ -394,6 +401,11 @@ function validWatch(config,job){
   if(watchSlot!==undefined&&(chain!=='solana'||!Number.isSafeInteger(watchSlot)||watchSlot<=0))return false
   if(!indexHosts[chain]){
     if(watchBlock!==undefined||watchResume!==undefined||ids!==undefined)return false
+    if(cosmosSockets[chain]&&mode!==undefined){
+      if(mode==='all')return true
+      if(typeof mode!=='string'||!mode)return false
+      return cosmosChecks(mode)===mode&&(!mode.includes('orders')||chain==='osmosis'&&job.orders===true)
+    }
     return mode===undefined||chain==='solana'&&['sol','spl','all'].includes(mode)&&(mode!=='spl'||config.include_spl)
   }
   if(mode!==undefined&&!['native','tokens','all'].includes(mode))return false
@@ -406,7 +418,7 @@ function validWatch(config,job){
 }
 
 const socketIssues=new Set(['CONNECT','CLOSED','TIMEOUT','TLS','DNS','METHOD','ENDPOINT','CHAIN',
-  'INVALID','LIMITED','REJECTED','PENDING'])
+  'INVALID','LIMITED','REJECTED','PENDING','SYNCING'])
 const tracedCount=u=>(u?.HTTPS||0)+(u?.WSS||0)
 
 // Jobs retain already-saved balances and token accounts for "retry unfinished"
@@ -473,7 +485,7 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
     if(job.usage===live)dirty.set(job.chain,live)
     // Subscriptions were dispatched by the Activity, before the worker
     // started. Fold them into this checkpoint only once across redelivery.
-    const listen=(job.chain==='solana'||indexHosts[job.chain])&&job.watchUsage
+    const listen=(job.chain==='solana'||indexHosts[job.chain]||cosmosSockets[job.chain])&&job.watchUsage
     if(listen&&!live&&!prior){
       const {requests,retries,day,issue}=listen
       if(Number.isSafeInteger(requests)&&requests>0&&Number.isSafeInteger(retries)&&retries>=0&&retries<=requests){
@@ -575,7 +587,14 @@ export async function runSync({config,jobs,call,current,save,signal,report=()=>{
               checkRunning(signal)
               server.pace.next=now()+gap
               // Osmosis fee reads use an LCD. SQS and Blockscout are indexes.
-              if(host!==feeHost)return JSON.parse(await call('orders',target))
+              if(host!==feeHost){
+                // An order-only check can complete with no billable RPC reads.
+                if(!job.usage.requests){
+                  job.usage={...job.usage,at:now()}
+                  dirty.set(chain,job.usage)
+                }
+                return JSON.parse(await call('orders',target))
+              }
               count(job,retry)
               return JSON.parse(await rpcCall(job,'orders',target))
             })

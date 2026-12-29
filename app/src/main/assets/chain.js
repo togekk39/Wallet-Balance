@@ -104,7 +104,7 @@ export function cliCosts(raw) {
 }
 
 /** Rust BalanceCache v0.9.0 stores already-normalized units, including escrow
- * in Osmosis totals. Its UX entry has fiat aggregates only, no token counts. */
+ * in Osmosis totals. Only chains with token counts are imported. */
 export function cliBalances(raw, config, breakdown = {}) {
   const cache = parseCache(raw);
   const message = uiText('找不到符合目前設定的 CLI 餘額快取');

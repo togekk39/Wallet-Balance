@@ -173,8 +173,8 @@ class NodeSpec {
     for(String p : Arrays.asList(path, "cosmos/staking/v1beta1/delegations/sei1test","cosmos/staking/v1beta1/delegators/sei1test/unbonding_delegations","cosmos/distribution/v1beta1/delegators/celestia1test/rewards")) {
       accept(url+p+query+"&pagination.limit=500&pagination.key=bA%2F%2B%3D","");
     }
-    accept(url+"umee/leverage/v1/account_balances"+query+"&address=umee1test","");
-    accept(url+"umee/leverage/v1/registered_tokens"+query,"");
+    reject(url+"umee/leverage/v1/account_balances"+query+"&address=umee1test","");
+    reject(url+"umee/leverage/v1/registered_tokens"+query,"");
     String valid=body("getBalance","\""+owner+"\"");
     for(String target : Arrays.asList(base.replace("https","http"), base.replace("node.example","node.example.evil"), base.replace("node.example","user@node.example"), base.replace("node.example","node.example@evil.example"),base.replace(":8443",""), base.replace(":8443",":8444"),base.replace("secret","secret42"),base+"#fragment",base+"&x=1",base+"&api-key=other",base.replace("%2B123","%2B124"),base.replace("secret","%2e%2e"),base.replace("secret","../secret"))) reject(target,valid);
     for(String p : Arrays.asList("../"+path,"%2e%2e/"+path,"umee/leverage/v1/account_balances","api/v1/account/nada", "cosmos/sign", "cosmos/bank/v1beta1/balances/secret1example", path+"/../secret")) reject(url+p+query,"");

@@ -19,12 +19,18 @@ abstract class BalanceSocket extends WebSocketListener implements AutoCloseable 
     int sent;
 
     BalanceSocket(JSONObject profile,String chain,String expected,Events events) throws Exception {
+        this(profile,chain,expected,null,events);
+    }
+
+    BalanceSocket(JSONObject profile,String chain,String expected,String endpoint,Events events) throws Exception {
         JSONObject grant=profile.getJSONObject("approvals").getJSONObject(chain);
         if (!Boolean.TRUE.equals(profile.opt(chain+"Watch")) || !expected.equals(grant.opt("scope")))
             throw new IOException();
         scope=new JSONArray(expected);
         if (!chain.equals(scope.opt(0)) || scope.getJSONArray(2).length()==0) throw new IOException();
-        request=RpcSocket.request(NodeReader.subscriptionNode(scope.getString(1),!"solana".equals(chain)));
+        if (endpoint!=null && (!endpoint.startsWith("wss://") || !endpoint.equals(grant.opt("watchEndpoint"))))
+            throw new IOException();
+        request=RpcSocket.request(NodeReader.subscriptionNode(endpoint==null?scope.getString(1):endpoint,!"solana".equals(chain)));
         this.events=events;
     }
 

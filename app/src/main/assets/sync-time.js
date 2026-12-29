@@ -9,3 +9,11 @@ export function localDay(now=Date.now()){
   const d=new Date(now)
   return d.getFullYear()*10000+(d.getMonth()+1)*100+d.getDate()
 }
+
+// One canonical order for coalescing deadlines and validating worker jobs.
+// Unbonding completion moves funds into the bank in the same block.
+export function cosmosChecks(...modes){
+  const work=new Set(modes.join('+').split('+'))
+  if(work.has('unbonding'))work.add('bank')
+  return ['bank','unbonding','rewards','orders'].filter(k=>work.has(k)).join('+')
+}

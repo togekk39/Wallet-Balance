@@ -51,7 +51,7 @@ public final class SyncService extends Service {
             all = request.getBoolean("all");
             JSONArray jobs = request.getJSONArray("jobs");
             total = jobs.length();
-            if (total < 1 || total > 7 || (!all && total != 1)) throw new JSONException("Invalid sync");
+            if (total < 1 || total > 6 || (!all && total != 1)) throw new JSONException("Invalid sync");
             monitor=total==1 && jobs.getJSONObject(0).has("watchOnly");
             for (int i=0; i<total; i++) {
                 JSONObject job = jobs.getJSONObject(i);

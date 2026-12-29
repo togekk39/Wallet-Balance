@@ -180,34 +180,10 @@ test('Cosmos refuses incomplete, malformed and repeated pages instead of returni
   }
 })
 
-test('UX nets uToken collateral and token debt before rounding, retains negative amounts', async () => {
-  const calls = []
-  const request = async url => {
-    calls.push(url)
-    const target = new URL(url)
-    assert.equal(target.searchParams.get('api-key'),'only+this')
-    if (target.pathname.includes('/cosmos/')) return {balances:[],delegation_responses:[],unbonding_responses:[],total:[]}
-    if (target.pathname === '/tenant/umee/leverage/v1/registered_tokens') {
-      return {registry:[{base_denom:'uumee',exponent:6}, {base_denom:'ibc/w',exponent:'18'}, {base_denom:'uusd',exponent:6}]}
-    }
-    assert.equal(target.pathname,'/tenant/umee/leverage/v1/account_balances')
-    assert.equal(target.searchParams.get('address'),'umee' + (calls.length - 1))
-    return {collateral:[{denom:'u/uumee',amount:'1000000'},{denom:'u/ibc/w',amount:'10000000000000000001'}],
-      borrowed:[{denom:'ibc/w',amount:'10000000000000000000'},{denom:'uusd',amount:'3000000'}]}
-  }
-  const result = await readOther({},'ux',base,['umee1','umee2'],request)
-  assert.equal(calls.length,11)
-  assert.deepEqual(result,{'@native':2,'ibc/w':2e-18,uusd:-6})
-})
-
-test('UX reports a decimal fallback explicitly or fails if the caller cannot surface it', async () => {
-  const request = async url => url.includes('registered_tokens') ? {registry:[]} :
-    {collateral:[{denom:'u/unknown',amount:'1000000'}],borrowed:[],balances:[],delegation_responses:[],unbonding_responses:[],total:[]}
-  await assert.rejects(readOther({},'ux',base,['umee'],request),/6/)
-  let warning
-  const result = await readOther({},'ux',base,['umee'],request,{onWarning:async msg=>{warning=msg}})
-  assert.match(warning,/6/)
-  assert.equal(result.unknown,1)
+test('retired chains cannot query a balance or leverage endpoint',async()=>{
+  let called=false
+  await assert.rejects(readOther({},'ux',base,['umee1'],async()=>{called=true}),/不支援/)
+  assert.equal(called,false)
 })
 
 test('Osmosis skips unrecognized assets and warns instead of estimating units', async () => {

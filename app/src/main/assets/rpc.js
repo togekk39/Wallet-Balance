@@ -1,7 +1,7 @@
 // The caller obtains consent for a single TLS endpoint. Never follow a
 // redirect, discover a fallback host, or send a configuration file to the node.
 import { solanaRows, CASH, transactionPayment } from './chain.js';
-import { readOther } from './altchains.js';
+import { readOther, cosmosSections } from './altchains.js';
 import { solKey, tokenPrograms, watchedMints, readTokens, balanceHints } from './spl.js';
 export { watchedMints } from './spl.js';
 import { mainnet } from './solana-directory.js';
@@ -13,10 +13,9 @@ const defaults = {
   tia: 'https://celestia-api.polkachu.com',
   sei: 'https://rest.sei-apis.com',
   osmosis: 'https://lcd.osmosis.zone',
-  ux: 'https://umee-api.polkachu.com',
   ethereum: '', arbitrum: ''
 };
-const prefixes = { tia: 'celestia', sei: 'sei', osmosis: 'osmo', ux: 'umee' };
+const prefixes = { tia: 'celestia', sei: 'sei', osmosis: 'osmo' };
 const stakeProgram = 'Stake11111111111111111111111111111111111111';
 const finalized = { commitment: 'finalized' };
 const parsed = { encoding: 'jsonParsed', ...finalized };
@@ -46,19 +45,20 @@ function addresses(config, chain) {
 function validAddress(key, chain) {
   if (chain === 'solana') return solKey(key);
   if (isEvm(chain)) return /^0x[0-9a-f]{40}$/.test(key);
-  return (key.startsWith(prefixes[chain] + '1') || (chain === 'ux' && key.startsWith('ux1'))) &&
+  return key.startsWith(prefixes[chain] + '1') &&
     /^[a-z0-9]{30,96}$/.test(key);
 }
 // A public EVM address alone cannot distinguish Ethereum from Arbitrum.
 // Prefer the explicit Cosmos prefix over a coincidental base58 match.
 export function addressChains(value) {
   const key = value.trim();
+  if (/^(?:umee|ux)1[a-z0-9]{28,}$/i.test(key)) return []; // Exclude retired Bech32 addresses from Solana inference.
   const matches = Object.keys(defaults).filter(chain =>
     validAddress(isEvm(chain) ? key.toLowerCase() : key, chain));
   return matches.some(chain => prefixes[chain]) ? matches.filter(chain => chain !== 'solana') : matches;
 }
-export function secureEndpoint(value, chain) {
-  check(typeof value === 'string' && (/^https:\/\//i.test(value) || isEvm(chain) && /^wss:\/\//i.test(value)) &&
+export function secureEndpoint(value, chain, subscription=false) {
+  check(typeof value === 'string' && (/^https:\/\//i.test(value) || (subscription||isEvm(chain)) && /^wss:\/\//i.test(value)) &&
     !/[\s\\#]/.test(value), isEvm(chain)?'請使用 HTTPS 或 WSS 節點':'請使用 HTTPS 節點');
   let u;
   try { u = new URL(value); }
@@ -69,6 +69,19 @@ export function secureEndpoint(value, chain) {
   const names = [...u.searchParams.keys()];
   check(names.every(Boolean) && names.length === new Set(names).size, '節點網址含空白或重複的參數名稱');
   return u.href;
+}
+// LCD and CometBFT RPC hosts are independent. Never copy an LCD key or
+// assume an HTTPS grant also authorizes an address filter on another host.
+export const cosmosSockets={
+  tia:'wss://celestia-rpc.polkachu.com/websocket',
+  sei:'wss://rpc.sei-apis.com/websocket',
+  osmosis:'wss://rpc.osmosis.zone/websocket'
+}
+export function watchEndpoint(config,chain){
+  const address=config[chain]?.wss_endpoint||cosmosSockets[chain]
+  if(!own(cosmosSockets,chain)||typeof address!=='string'||!/^wss:\/\//i.test(address))return ''
+  try{return secureEndpoint(address,chain,true)}
+  catch{return ''}
 }
 // Backups are local settings, never supplied by an imported YML. A quota
 // window is shared by all paths on an origin, so require distinct origins.
@@ -214,11 +227,13 @@ export async function readBalances(config, chain, request, options = {}) {
     ((options.tokensOnly ? 0 : config.include_sol_stake ? 3 : 1) + (config.include_spl ? tokenPrograms.length : 0)) :
     isEvm(chain) ? owners.length * (1 + Object.keys(config[chain].tokens||{}).length + Number(!!options.evmBatch) + Number(!!options.evmPage))
       + 1 :
-    chain === 'ux' ? 1 + 5 * owners.length : 4 * owners.length;
+    cosmosSections(options).length * owners.length;
   let completed = 0;
-  if(chain==='osmosis'&&options.orderRequest)total+=owners.length;
   options.onBalance?.(completed, total);
-  const tracked = {...options, reserve: n => {
+  const tracked = {...options, onOrders:()=>{
+    options.onOrders?.();
+    options.onBalance?.(completed, total);
+  }, reserve: n => {
     total += n;
     options.onBalance?.(completed, total);
   }, step: () => {

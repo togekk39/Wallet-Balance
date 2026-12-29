@@ -36,7 +36,7 @@ async function run(){
  }
  const native=async(op,v)=>{
    records.push([op,v])
-   if(['solanaListen','ethereumListen','arbitrumListen'].includes(op))return v?'ok':''
+   if(['solanaListen','ethereumListen','arbitrumListen','tiaListen','seiListen','osmosisListen'].includes(op))return v?'ok':''
    if(op==='stockTokens'||op==='stockTokenRoute')return stockTokenReply?stockTokenReply(op,v):'[]'
    if(op==='stockRoutes'){
      if(v)store.stockRoutes=v
@@ -261,7 +261,7 @@ async function run(){
    if(op==='display'){
      assert(session)
      display={...display,...JSON.parse(value)}
-     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','orderBooks','osmosisBooks','costExclusions','watchlist','solanaWatch','ethereumWatch','arbitrumWatch'].includes(k)))
+     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','orderBooks','osmosisBooks','costExclusions','watchlist','solanaWatch','ethereumWatch','arbitrumWatch','tiaWatch','seiWatch','osmosisWatch'].includes(k)))
      store.profile=JSON.stringify({...JSON.parse(store.profile),...display})
      return ''
    }
@@ -3630,7 +3630,7 @@ solana:
  await click('indexSettings');await click('stopIndices')
  assert.equal(consent.indexAccess,'no')
  await click('chains')
- assert.equal(await p.locator('[data-action="chain"]').count(),7)
+ assert.equal(await p.locator('[data-action="chain"]').count(),6)
  await click('chain','tia')
  assert.match(await p.innerText('.nativeCard'),/質押中\n100/)
  assert.equal(count('bulletin'),0)
@@ -3665,7 +3665,9 @@ solana:
  await click('newsSettings');await click('stopNews')
  assert.equal(consent.bulletinAccess,'no')
  const sent=count('bulletin')
- await click('back');await click('chain','ux')
+ await click('back')
+ assert.equal(await p.locator('[data-action="chain"][data-id="ux"]').count(),0)
+ await click('chain','sei')
  assert.equal(await p.locator('#bulletins .portals button').count(),2)
  assert.equal(count('bulletin'),sent)
  assert.equal(count('query'),baseRequests)
@@ -4355,6 +4357,97 @@ solana:
    await click('arbitrumWatch')
    balancesReply=batch=null
    console.log('PASS: independent EVM subscriptions, targeted EURCV, foreground, reconnect, usage and unsupported subscription')
+ }
+ // Three independent CometBFT grants, including a custom node separate from the LCD.
+ {
+   const prefixes={tia:'celestia',sei:'sei',osmosis:'osmo'},chains=Object.keys(prefixes)
+   const raw='fiat: [USD]\n'+chains.map(chain=>chain+':\n  addresses: ['+prefixes[chain]+'1'+'q'.repeat(38)+']\n  endpoint: https://'+chain+'.test/?key=lcdkey\n').join('')
+   store.profile=JSON.stringify({raw,rows:[],dates:{},holdings:{},costs:{},receipts:{},sync:{},approvals:{},online:false})
+   const profile=()=>JSON.parse(store.profile)
+   const requests=[],current=chain=>JSON.parse(records.findLast(([name,v])=>name===chain+'Listen'&&v)[1])
+   const event=(chain,kind,reason='',token=current(chain).token)=>p.evaluate(args=>window.onBalanceEvent(...args),
+     [chain,token,kind,0,chain==='sei'?6:4,reason])
+   batch=url=>{
+     const target=new URL(url)
+     assert.equal(target.searchParams.get('key'),'lcdkey')
+     requests.push(target.pathname)
+     return {reply:JSON.stringify({balances:[{denom:'u'+({tia:'tia',sei:'sei',osmosis:'osmo'})[target.hostname.split('.')[0]],amount:'2100000'}],
+       delegation_responses:[],unbonding_responses:[],total:[]}),transport:{via:'HTTPS'}}
+   }
+   const settle=async n=>{
+     for(let i=0;i<350&&(session||requests.length<n);i++)await p.waitForTimeout(65)
+     assert.equal(requests.length,n)
+     assert(!session)
+     await p.waitForTimeout(150)
+   }
+   const orderCount=count('orders')
+   await load();await click('wallet')
+   await click('edit','tia')
+   await p.fill('#watchEndpoint','https://invalid.test/')
+   await click('ok')
+   assert.match(await p.innerText('#error'),/wss:/)
+   await p.fill('#watchEndpoint','wss://events.test/websocket?api=wskey')
+   await click('ok')
+   for(const chain of chains){
+     assert.equal(await p.getAttribute('.'+chain+'Watch','aria-checked'),'false')
+     await click(chain+'Watch')
+     assert(await p.isChecked('#remember'))
+     const host={tia:'events.test',sei:'rpc.sei-apis.com',osmosis:'rpc.osmosis.zone'}[chain]
+     assert((await p.innerText('#modal')).includes('WebSocket · '+host))
+     assert.doesNotMatch(await p.innerText('#modal'),/lcdkey|wskey/)
+     assert.equal(count(chain+'Listen'),0)
+     if(chain==='osmosis')await p.uncheck('#syncOrders')
+     if(chain==='tia')await screen('cosmos-watch-consent')
+     await click('ok');await waitForRequests(chain+'Listen',1)
+     assert.equal(new URL(current(chain).endpoint).host,host)
+     assert(!current(chain).endpoint.includes('lcdkey'))
+     await event(chain,'ready')
+     await settle(4*(chains.indexOf(chain)+1))
+     assert.equal(profile()[chain+'Watch'],true)
+     assert.match(await p.innerText('.'+chain+'Watch'),/WebSocket 監聽中\s+獎勵每 30 分鐘/)
+   }
+   assert.equal(profile().approvals.osmosis.orders,false)
+   assert.match(await p.innerText('.osmosisWatch'),/未授權掛單查詢/)
+   await p.locator('.seiWatch').evaluate(el=>el.scrollIntoView({block:'center'}))
+   if(photo)await p.waitForSelector('#status',{state:'hidden'})
+   await screen('cosmos-watch')
+   await p.setViewportSize({width:320,height:676})
+   await screen('cosmos-watch-small')
+   await p.setViewportSize({width:400,height:860})
+   await click('rpcUsage')
+   assert.match(await p.innerText('[data-transport=sei]'),/WebSocket × 6\s+HTTPS × 4/)
+   await screen('cosmos-watch-usage')
+   await event('tia','bank');await event('tia','bank')
+   await settle(13)
+   assert.match(requests.at(-1),/bank.+celestia1/)
+   const old=current('sei').token
+   await p.evaluate(()=>window.onBalanceVisibility(false))
+   for(const chain of chains)assert.equal(records.findLast(([name])=>name===chain+'Listen')[1],'')
+   await p.evaluate(()=>window.onBalanceVisibility(true))
+   for(const chain of chains)await waitForRequests(chain+'Listen',3)
+   await event('sei','bank','',old)
+   for(const chain of chains)await event(chain,'ready')
+   await settle(25)
+   await event('osmosis','error','CLOSED')
+   await waitForRequests('osmosisListen',5)
+   await event('osmosis','ready');await settle(29)
+   assert.equal(profile().rpcUsage.osmosis.retries,4)
+   await event('sei','error','HTTP_403');await settle(33)
+   assert.match(await p.innerText('[data-transport=sei]'),/HTTP 403/)
+   assert.equal(count('orders'),orderCount)
+   await click('close')
+   await click('edit','tia')
+   await p.fill('#watchEndpoint','wss://events.test/websocket?api=changed')
+   await click('ok')
+   assert.equal(profile().tiaWatch,false)
+   assert.equal(profile().approvals.tia.watchEndpoint,undefined)
+   assert.equal(profile().seiWatch,true)
+   await click('tiaWatch')
+   assert(await p.isChecked('#remember'))
+   await click('close')
+   await click('seiWatch');await click('osmosisWatch')
+   batch=null
+   console.log('PASS: Cosmos WSS consent, partial bank read, background, reconnect, fallback, independent revocation and SQS opt-out')
  }
  // Independent Osmosis order consent, gated worker, list, drilldown and offline snapshots.
  const orderOwner='osmo1'+'q'.repeat(38),book='osmo1'+'p'.repeat(58)

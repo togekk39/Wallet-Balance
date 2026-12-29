@@ -170,8 +170,8 @@ test('an unreliable pool or a quote-side-only asset triggers a deduplicated fall
   assert.equal(quote(cache,ondo).quoteInfo.source,'CoinGecko')
   assert(!urls.some(s=>s.includes('cryptocompare')))
 })
-test('SQS maps TIA, ATOM, OSMO, SEI and UX, respects full quote denom and converts USDC to USD',async()=>{
-  const assets=['tia','cosmoshub','osmosis','sei','ux'].map(c=>token(c,'@native'))
+test('SQS maps TIA, ATOM, OSMO and SEI, respects full quote denom and converts USDC to USD',async()=>{
+  const assets=['tia','cosmoshub','osmosis','sei'].map(c=>token(c,'@native'))
   assets.push(token('osmosis',cosmosDenoms.cosmoshub),token('osmosis',usdcDenoms[0]))
   const cache={},urls=[]
   await new PriceRouter(cache,async url=>{
@@ -181,11 +181,11 @@ test('SQS maps TIA, ATOM, OSMO, SEI and UX, respects full quote denom and conver
   }).refresh(targets(assets),'USD')
   const sqs=urls.find(s=>s.includes('sqs.'))
   assert(sqs.includes('ibc%2FD79E')&&sqs.includes('factory%2F')&&!sqs.includes('utia'))
-  assert.equal(query(sqs,'base').length,6)
+  assert.equal(query(sqs,'base').length,5)
   assert.equal(quote(cache,assets[0]).price,1.96)
   assert.equal(quote(cache,assets[2]).price,.49)
-  assert.equal(quote(cache,assets[5]).quoteInfo.source,'Osmosis SQS')
-  assert.equal(quote(cache,assets[6]).quoteInfo.fx.usdcUsd,.98)
+  assert.equal(quote(cache,assets[4]).quoteInfo.source,'Osmosis SQS')
+  assert.equal(quote(cache,assets[5]).quoteInfo.fx.usdcUsd,.98)
   assert.equal(quote(cache,assets[0]).change,null)
   assert.equal(providerId({chain:'osmosis',assetId:'utia'}),null)
   assert.equal(providerId({chain:'tia',assetId:'uatom'}),null)

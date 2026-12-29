@@ -126,7 +126,7 @@ Jupiter 可看到 IP、公開交易對，以及手動搜尋未收錄股票時使
 | --- | --- | --- |
 | SOL、SPL、Token-2022、xStocks、Ondo | [Jupiter Price V3](https://developers.jup.ag/docs/price)，每批 50 個 mint | 原生 SOL 用 WSOL，其餘用完整 mint。取 `usdPrice`，有提供時另讀 `priceChange24h`、`liquidity` 和 `blockId`。 |
 | Ethereum、Arbitrum | [DEX Screener](https://docs.dexscreener.com/api/reference)，兩鏈分開，每批 30 個地址 | ETH 用各鏈正式 WETH。只取同鏈且 `baseToken.address` 相符的池，讀 `priceUsd`、`priceChange.h24`、`liquidity.usd`。不把基礎資產價格套給交易對另一方。 |
-| OSMO、TIA、ATOM、SEI、UX 及可辨識的 Osmosis IBC／Token Factory 資產 | [Osmosis SQS](https://docs.osmosis.zone/integrate/endpoints/sqs/)，App 每批 18 個 denom | 使用 `/tokens/prices?base=…` 預設模式。以 [Chain Registry](https://github.com/cosmos/chain-registry/blob/master/osmosis/assetlist.json) 的 Osmosis 端完整 denom 映射，Celestia 的 `utia` 會轉成 `ibc/D79E…3877`。SQS 內部可能引用 CoinGecko，無法保證每筆來自鏈上。 |
+| OSMO、TIA、ATOM、SEI 及可辨識的 Osmosis IBC／Token Factory 資產 | [Osmosis SQS](https://docs.osmosis.zone/integrate/endpoints/sqs/)，App 每批 18 個 denom | 使用 `/tokens/prices?base=…` 預設模式。以 [Chain Registry](https://github.com/cosmos/chain-registry/blob/master/osmosis/assetlist.json) 的 Osmosis 端完整 denom 映射，Celestia 的 `utia` 會轉成 `ibc/D79E…3877`。SQS 內部可能引用 CoinGecko，無法保證每筆來自鏈上。 |
 | 無正式映射或其他鏈 | CoinGecko，每批 24 個 ID | 只用既有或已核對的 ID。沒有合適的 ID 就保留本機資料。 |
 
 DEX Screener 使用各鏈已知的穩定幣與 WETH 作為交易對另一方。相同池去重，排除流動性低於 10,000 美元、穩定幣明顯偏離或價格無效的池。多池須有過半價格落在中位數的 1.15 倍範圍內，再選流動性最深者。單池至少要有 25,000 美元流動性，已知的 24 小時漲跌幅絕對值超過 300% 也會排除。這些是 App 採用的篩選門檻，仍有低成交量、價格失真及操縱風險。

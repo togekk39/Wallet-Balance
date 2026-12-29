@@ -57,9 +57,30 @@ Android 13 以上首次同步會詢問通知權限。允許後，收合通知可
 - 開啟、回到前景、解鎖或重連後會自動補查 ETH 與已持有或待核對的代幣。啟用自動偵測時，會記住區塊高度，之後用 `eth_getLogs` 補查中斷期間的轉帳。每次最多回查 Ethereum 40,000 或 Arbitrum 400,000 個區塊，最多核對 128 個事件合約。節點限制歷史查詢或超出範圍時會提示可能漏列新代幣。仍保留首次、每 24 小時及手動完整掃描。
 - 暫時斷線會自動重連。節點不支援訂閱時，介面顯示原因，仍會定時查 ETH。回到前景時會再試訂閱。若節點支援一般 WebSocket 查詢，餘額補查仍可使用 WebSocket。部分供應商會依連線時間或通知流量另外收費。
 
+## Celestia、Sei 和 Osmosis 前景即時監聽
+
+在「錢包 → 同步與行情」或「更新資料」分別開啟需要的鏈。各鏈預設關閉，有有效的公開地址才會顯示開關。授權頁會列出 HTTPS 節點及接收公開地址的 WebSocket 節點，兩者都會看到來源 IP。即使已授權同步，首次開啟監聽仍會要求確認。
+
+| 鏈 | 預設監聽節點 | 主網識別碼 |
+| --- | --- | --- |
+| Celestia | `wss://celestia-rpc.polkachu.com/websocket` | `celestia` |
+| Sei | `wss://rpc.sei-apis.com/websocket` | `pacific-1` |
+| Osmosis | `wss://rpc.osmosis.zone/websocket` | `osmosis-1` |
+
+可在「錢包 → 該鏈 → HTTPS / WSS 節點」設定自己的 CometBFT 或 Tendermint 監聽網址（YML 的 `wss_endpoint`），留空會使用上表的網址。原有的 `endpoint` 仍是 HTTPS LCD。Luma 不會把 LCD 金鑰帶到監聽節點。自訂網址會隨 YML 匯出，授權與開關只存本機。更換監聽網址後，須重新開啟該鏈的監聽。
+
+- 每次連線會先查 `status`，核對主網後才按地址訂閱交易。每個地址訂閱 `coin_received.receiver`、`coin_spent.spender`、`message.sender`，Sei 另訂閱 `wei_received.receiver` 和 `wei_spent.spender`。以一個地址為例，建立監聽共送出 4 次 WebSocket 請求，Sei 是 6 次。
+- 收到收支事件時透過 HTTPS 重讀可用餘額。地址本身送出的交易可能同時影響委託、解綁和掛單，會補查整條鏈。短時間內的事件會合併，通知中的數量不會直接寫入持倉。
+- 開啟、回到前景、解鎖或重連時補查完整餘額。一般是一個地址 4 次 LCD 查詢，包含錢包、委託、解綁及獎勵，分頁與重試另計。進入背景或鎖定螢幕會停止監聽和計時。
+- 每 30 分鐘只查質押獎勵。到達最早一筆解綁的完成時間時，補查可用餘額和解綁清單，再安排下一筆。若節點仍列出已到期項目，先等 1 分鐘再查，之後逐步延長間隔，最長 30 分鐘。
+- Osmosis 另需同意查詢限價單。只要上次查到未成交部分，每 5 分鐘向 SQS 補查訂單，必要時再向費率節點查詢。只剩待領成交時停止定時查單。未授權者不會向 SQS 傳送地址。
+- 節點可能限制訂閱數、停用事件索引或漏送事件。短暫斷線會自動重連，拒絕訂閱時會顯示原因並以 HTTPS 補查一次。定時查詢仍會執行，回到前景時會再次嘗試訂閱。隨時可手動同步。
+
+協定可參考 [Celestia Core](https://github.com/celestiaorg/celestia-core/blob/v0.44.0-rc0/rpc/core/events.go)、[Sei Tendermint](https://github.com/sei-protocol/sei-chain/blob/main/sei-tendermint/internal/rpc/core/events.go)、[CometBFT](https://github.com/cometbft/cometbft/blob/v0.38.27/rpc/core/events.go) 和 [Cosmos SDK 的代幣事件](https://github.com/cosmos/cosmos-sdk/blob/v0.50.15/x/bank/types/events.go)。
+
 ## WebSocket 支援範圍
 
-Ethereum、Arbitrum 可填入 `https://` 或 `wss://`。其他鏈沿用 HTTPS 節點設定。Luma 只會在授權的主機、連接埠、路徑和查詢參數下建立加密連線，不會猜測其他供應商的 WebSocket 網址或將金鑰轉給其他主機。更換網址會要求重新授權。暫停或結束同步時關閉同步用的連線。
+Ethereum、Arbitrum 可填入 `https://` 或 `wss://`。其他鏈的餘額查詢沿用 HTTPS，Celestia、Sei、Osmosis 的監聽可另設 WSS。Luma 只會在授權的主機、連接埠、路徑和查詢參數下建立加密連線，不會猜測其他供應商的 WebSocket 網址或將金鑰轉給其他主機。更換網址會要求重新授權。暫停或結束同步時關閉同步用的連線。
 
 | 操作 | 連線方式與重試 |
 | --- | --- |
@@ -69,7 +90,7 @@ Ethereum、Arbitrum 可填入 `https://` 或 `wss://`。其他鏈沿用 HTTPS �
 | Solana 帳戶、歷史和模擬 | 同步用的 `getGenesisHash`、`getBalance`、`getTokenAccountsByOwner`、`getTokenAccountBalance`、`getMultipleAccounts`、`getProgramAccounts`、`getInflationReward`、`getSignaturesForAddress` 和 `getTransaction` 使用 HTTPS。交易用的 `getAccountInfo`、`getFeeForMessage`、`simulateTransaction` 也使用 HTTPS。帳戶變動事件無法提供完整快照、指定區塊下限、歷史分頁或交易模擬。 |
 | Jupiter 市價和股票路徑 | 公開試算與錢包取單均為 [GET /swap/v2/order](https://developers.jup.ag/docs/api-reference/swap/order)。股票清單的雙向試算使用 `/swap/v1/quote`。[JupiterZ 串流](https://developers.jup.ag/docs/swap/routing/rfq/v2/streaming) 提供報價商透過 gRPC 供應流動性。公開的錢包取單介面未列出對應的 WebSocket。背景重新取單約每 30 秒一次。[POST /swap/v2/execute](https://developers.jup.ag/docs/api-reference/swap/execute) 不會自動重送。 |
 | Jupiter 其他查詢 | [Price V3](https://developers.jup.ag/docs/price)、[Tokens V2 搜尋](https://developers.jup.ag/docs/api-reference/tokens/search)、Trigger V1、Recurring V1 和 [Trigger V2 訂單及 DCA 紀錄](https://developers.jup.ag/docs/trigger/order-history) 沿用各自的 HTTPS 介面。這些查詢沒有可替代錢包取單或核對交易的公開 WebSocket。 |
-| Celestia、Sei、Osmosis、UX，以及交易用的 Cosmos Hub 和 Noble | 使用 Cosmos LCD REST 查詢餘額、質押、借貸、合約、IBC 通道、交易和模擬。CometBFT 訂閱不提供同一組 LCD 回覆。Osmosis SQS 路由、訂單及價格和選用的 Blockscout 索引也維持 HTTPS。 |
+| Celestia、Sei、Osmosis，以及交易用的 Cosmos Hub 和 Noble | 前三條鏈可選擇使用 WSS 訂閱交易事件。Cosmos LCD REST 負責查詢餘額、質押、合約、IBC 通道、交易和模擬。Osmosis SQS 路由、訂單及價格和選用的 Blockscout 索引也維持 HTTPS。 |
 
 WebSocket 可重用連線，供應商仍可能逐次計費。每次讀取、重送、重查鏈別和已發出的同步訂閱都計入 RPC 用量。交握不另計。收到限流回覆或指定等候時間時保留原有退避機制。背景查價、訂閱通知及斷線重連都不會簽署或送單。
 
@@ -84,7 +105,7 @@ WebSocket 可重用連線，供應商仍可能逐次計費。每次讀取、重�
 
 - **連線方式** 依本次同步實際送出查詢的方式顯示。若同一鏈用到兩種連線，會分別列出次數，例如「WebSocket × 2　HTTPS × 2」。升級連線的交握不算 WebSocket 請求。舊紀錄沒有連線資料時會顯示「未記錄連線方式」。
 - **已退回 HTTPS** 表示 WebSocket 未能完成查詢或訂閱，接著已使用 HTTPS。下方會顯示原因，例如交握未獲接受（HTTP 403）、連線逾時、中斷、節點不支援此方法或未收到最終確認。手動指定 WSS 的節點失敗時會顯示原因，仍只使用 WSS。
-- Solana 的成交確認可使用 WebSocket，餘額快照和歷史查詢照常使用 HTTPS。兩種連線都有使用時，只有訂閱未成功才會提示退回。Cosmos 系列的 LCD 查詢直接顯示 HTTPS。連線統計只保留次數、原因代碼及必要的 HTTP 狀態碼。新一輪同步會重新統計。
+- Solana 的成交確認可使用 WebSocket，餘額快照和歷史查詢照常使用 HTTPS。兩種連線都有使用時，只有訂閱未成功才會提示退回。Cosmos 系列的 LCD 查詢顯示 HTTPS，建立監聽時的主網驗證與訂閱會記為 WebSocket，收到的通知不計次。連線統計只保留次數、原因代碼及必要的 HTTP 狀態碼。新一輪同步會重新統計。
 
 - **本次請求** 是該鏈進行中或最近一次同步送給節點的請求次數，包含重試、拒絕和失敗的請求。按下暫停後，已送出的請求仍計入。未發出請求的等待時間和切換節點動作不計次。
 - **重試** 是其中重送的次數。例如遇到一次 HTTP 429，重送後成功，畫面顯示 2 次請求、1 次重試。改用備援重送同一查詢也算重試，首次驗證備援的主網識別碼則算獨立請求。
@@ -149,9 +170,8 @@ YML 指定的 `endpoint` 為主節點。未填寫時依下表選擇。限流、�
 | `tia` | `celestia-api.polkachu.com` | 可用餘額、質押、解綁及獎勵。 |
 | `sei` | `rest.sei-apis.com` | 可用餘額、質押、解綁及獎勵。 |
 | `osmosis` | `lcd.osmosis.zone` | 可用餘額、質押、解綁及獎勵。可另行授權查詢限價單鎖定金額與成交待領淨額。 |
-| `ux` | `umee-api.polkachu.com` | 沿用 CLI 的借貸模組欄位，按代幣列出抵押減借款的淨額。UX 原生幣另外計入錢包餘額、質押、解綁與獎勵。 |
 
-Celestia 與 Sei 原生幣採 6 位小數，非原生幣可透過 `tokens` 內的 `decimals` 指定，預設為 6。Osmosis 其他幣種優先使用指定的小數位或隨 App 提供的鏈上資產登錄表。無法確認單位時，請在 YML 補上該幣的小數位數。UX 優先使用節點的代幣登錄表。
+Celestia 與 Sei 原生幣採 6 位小數，非原生幣可透過 `tokens` 內的 `decimals` 指定，預設為 6。Osmosis 其他幣種優先使用指定的小數位或隨 App 提供的鏈上資產登錄表。無法確認單位時，請在 YML 補上該幣的小數位數。
 
 ## Osmosis 掛單與成交待領
 
@@ -162,9 +182,9 @@ Celestia 與 Sei 原生幣採 6 位小數，非原生幣可透過 `tokens` 內�
 
 ## 原生幣明細
 
-餘額與明細在同一次成功同步寫入。數量顯示「—」時代表缺少資料。變更地址會移除該鏈資料，手動修改原生幣合計也會清除原有拆分。匯入 CLI 餘額快取時只讀取實際提供的欄位，匯出 YML 不包含快取或手動記錄。升級後若啟用 SOL 質押或使用 UX，擴大查詢範圍時會重新確認一次。
+餘額與明細在同一次成功同步寫入。數量顯示「—」時代表缺少資料。變更地址會移除該鏈資料，手動修改原生幣合計也會清除原有拆分。匯入 CLI 餘額快取時只讀取實際提供的欄位，匯出 YML 不包含快取或手動記錄。升級後若啟用 SOL 質押，擴大查詢範圍時會重新確認一次。
 
-- Cosmos 系列合併每個地址的原生面額，以整數和小數精度分別累計，包含未領取的分配獎勵。「下一筆預計解綁」取有餘額的解綁項目中最早的完成時間，以手機時區顯示。UX 僅合併一般錢包中的 `uumee`，不把借貸憑證再計入原生幣。
+- Cosmos 系列合併每個地址的原生面額，以整數和小數精度分別累計，包含未領取的分配獎勵。「下一筆預計解綁」取有餘額的解綁項目中最早的完成時間，以手機時區顯示。
 - SOL 啟用 `include_sol_stake` 後，會合併質押者與提款授權查到的帳戶，按公鑰去重。以委託資訊和解除委託的 epoch 區分仍委託與已申請解綁的金額。解綁欄也包含已冷卻但尚未提領的部分，租金保留及未委託餘額另列。沒有足夠資訊時只列質押帳戶合計。
 - `getInflationReward` 僅向已同意的節點批次查詢質押帳戶的上期獎勵。獎勵自動再投入，已包含在帳戶總額。查詢失敗、缺漏或不同批次跨越 epoch 時，顯示未知並保留餘額。此選用查詢不會無限重試，交易同步的輪替邏輯不變。
 - Ethereum 的 `eth_getBalance` 無法從執行層地址還原驗證者持倉。Arbitrum 上的原生 ETH 沒有原生委託機制。兩者都可手動記錄其他質押、獎勵與解綁數量，只供參考，不會與持有的質押代幣重複加總。
@@ -235,4 +255,4 @@ Luma 會重查錢包及找到的相關代幣帳戶各自最近 100 筆簽章，�
 
 ## 測試範圍
 
-`tests/positions.test.mjs`、`tests/sync.test.mjs`、`tests/rpc.test.mjs` 與 `tests/altchains.test.mjs` 使用模擬節點回應，涵蓋分頁、續讀、跨帳戶去重、回應錯誤和數量換算。測試沒有使用任何個人錢包，也無法保證每個公共節點目前都允許所有查詢。
+`tests/balance-watch.test.mjs`、`tests/positions.test.mjs`、`tests/sync.test.mjs`、`tests/rpc.test.mjs` 與 `tests/altchains.test.mjs` 使用模擬節點回應，涵蓋分頁、續讀、跨帳戶去重、回應錯誤和數量換算。測試沒有使用任何個人錢包，也無法保證每個公共節點目前都允許所有查詢。

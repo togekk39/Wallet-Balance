@@ -2,7 +2,8 @@ import {test} from 'node:test'
 import batchReply from './evm-batch.cjs'
 import {marketContracts} from '../app/src/main/assets/contract-market.js'
 import assert from 'node:assert/strict'
-import {runSync, syncPlan, permissionScope, queueTradeDetails} from '../app/src/main/assets/sync.js'
+import {watchEndpoint} from '../app/src/main/assets/rpc.js'
+import {runSync, syncPlan, permissionScope, validApprovals, queueTradeDetails} from '../app/src/main/assets/sync.js'
 import {nodeRequests} from '../app/src/main/assets/retry.js'
 import {buildPortfolio} from '../app/src/main/assets/portfolio.js'
 import {stable} from '../app/src/main/assets/chain.js'
@@ -16,7 +17,7 @@ const solana={addresses:[owner],endpoint:'https://sol.test/node?key=example'}
 const ethereum={addresses:[eth],endpoint:'https://eth.test/'}
 const cosmos=prefix=>({addresses:[prefix+'1'+'x'.repeat(38)],endpoint:'https://'+prefix+'.test/'})
 const config={solana,ethereum,arbitrum:{...ethereum,endpoint:'https://arb.test/'},
-  tia:cosmos('celestia'),sei:cosmos('sei'),osmosis:cosmos('osmo'),ux:cosmos('umee')}
+  tia:cosmos('celestia'),sei:cosmos('sei'),osmosis:cosmos('osmo')}
 const tick=()=>new Promise(resolve=>setImmediate(resolve))
 const failure=(status,retryAfterMs=0)=>Object.assign(Error('HTTP '+status),{status,retryAfterMs})
 function success({url,method}){
@@ -30,8 +31,6 @@ function success({url,method}){
   if(url.includes('/unbonding_delegations'))return {unbonding_responses:[]}
   if(url.includes('/delegations/'))return {delegation_responses:[]}
   if(url.includes('/rewards'))return {total:[]}
-  if(url.includes('/registered_tokens'))return {registry:[]}
-  if(url.includes('/account_balances'))return {collateral:[],borrowed:[]}
   throw Error('Unexpected request')
 }
 
@@ -569,7 +568,7 @@ test('redelivered service uses the newer per-run total without double counting a
   }
 })
 
-test('seven chains share the native gate without losing writes and retry both GET and POST',async()=>{
+test('six chains share the native gate without losing writes and retry both GET and POST',async()=>{
   const seen=new Set()
   const h=harness(config,event=>{
     const host=new URL(event.url).hostname
@@ -984,7 +983,7 @@ test('per-chain meters count validated balance operations, not pages or retries'
   await h.run()
   assert.equal(bank,3)
   assert(h.jobs.every(j=>j.phase==='done'))
-  for(const [key,total] of Object.entries({solana:5,ethereum:3,arbitrum:2,tia:4,sei:4,osmosis:5,ux:6})){
+  for(const [key,total] of Object.entries({solana:5,ethereum:3,arbitrum:2,tia:4,sei:4,osmosis:5})){
     assert.deepEqual([...values[key]],Array.from({length:total+1},(_,i)=>i+'/'+total))
   }
 })
@@ -1819,7 +1818,7 @@ test('WSS endpoints are EVM only, preserve the full grant, and never accept plai
       assert.equal(syncPlan({[chain]:{...ethereum,endpoint:bad}}).length,0)
     }
   }
-  for(const chain of ['solana','tia','sei','ux','osmosis'])
+  for(const chain of ['solana','tia','sei','osmosis'])
     assert.equal(syncPlan({[chain]:{...config[chain],endpoint:'wss://node.test'}}).length,0)
 })
 
@@ -2179,4 +2178,126 @@ test('custom-only EVM consent permits a matching transfer and excludes log histo
   await next.run()
   assert.deepEqual(next.ranges,[])
   assert.deepEqual(next.reads,[custom,other])
+})
+
+test('CometBFT requires separate WSS permission. Changing its query drops only the subscription',()=>{
+  for(const chain of ['tia','sei','osmosis']){
+    const cfg={[chain]:{...config[chain],endpoint:'https://rest.test/?key=private'}}
+    const scope=permissionScope(cfg,chain,cfg[chain].endpoint,false,false)
+    const endpoint=watchEndpoint(cfg,chain)
+    assert.match(endpoint,/^wss:\/\/[^/?]+\/websocket$/)
+    const old={scope,orders:false}
+    assert.deepEqual(validApprovals(cfg,{[chain]:old})[chain],old)
+    const grants={[chain]:{...old,watchEndpoint:endpoint}}
+    assert.deepEqual(validApprovals(cfg,grants),grants)
+    cfg[chain].wss_endpoint=endpoint+'?project=two'
+    assert.deepEqual(validApprovals(cfg,grants)[chain],old)
+    for(const invalid of ['ws://public.test','https://rest.test','wss://u:p@rpc.test','wss://rpc.test/a#b']){
+      cfg[chain].wss_endpoint=invalid
+      assert.equal(watchEndpoint(cfg,chain),'')
+      assert.equal(syncPlan(cfg,grants)[0].remembered,true)
+    }
+  }
+})
+
+test('Cosmos partial reads replace exact sections, remove spent coins and restore missing or changed baselines',async()=>{
+  const cfg={tia:{...config.tia,tokens:{other:{decimals:6}}}}
+  const end=Date.parse('2030-12-01T02:03:04Z')
+  let liquid='1250000',reward='100000.123456789',broken=false
+  const respond=event=>{
+    const url=event.url
+    if(url.includes('/bank/'))return {balances:liquid?[{denom:'utia',amount:liquid},{denom:'other',amount:'1250000'}]:[]}
+    if(url.includes('/delegations/'))return {delegation_responses:[{balance:{denom:'utia',amount:'3000000'}}]}
+    if(url.includes('/unbonding_'))return {unbonding_responses:[{entries:[{balance:'500000',completion_time:new Date(end).toISOString()}]}]}
+    if(url.endsWith('/rewards'))return broken?{}:{total:[{denom:'utia',amount:reward},{denom:'other',amount:'750000'}]}
+    throw Error('unexpected endpoint')
+  }
+  const first=harness(cfg,respond)
+  Object.assign(first.jobs[0],{watchOnly:'bank',watchUsage:{requests:4,retries:0,day:19700101}})
+  const base=await first.run()
+  assert.equal(first.events.length,4)
+  assert.equal(base.rpcUsage.tia.WSS,4)
+  assert.equal(base.rpcUsage.tia.HTTPS,4)
+  assert.deepEqual(base.holdings.tia,{'@native':4.850000123456789,other:2})
+  reward='500000'
+  const rewards=harness(cfg,respond,base)
+  rewards.jobs[0].watchOnly='rewards'
+  const next=await rewards.run()
+  assert.equal(rewards.events.length,1)
+  assert.match(rewards.events[0].url,/\/rewards$/)
+  assert.deepEqual(next.holdings.tia,{'@native':5.25,other:2})
+  assert.equal(next.nativeDetails.tia.unlockAt,end)
+  liquid=null
+  const bank=harness(cfg,respond,next)
+  bank.jobs[0].watchOnly='bank'
+  const spent=await bank.run()
+  assert.equal(bank.events.length,1)
+  assert.match(bank.events[0].url,/\/bank\//)
+  assert.deepEqual(spent.holdings.tia,{'@native':4,other:0.75})
+  const move=harness({tia:{...cfg.tia,endpoint:'https://new.test/'}},respond,spent)
+  move.jobs[0].watchOnly='bank'
+  await move.run()
+  assert.equal(move.events.length,4)
+  broken=true
+  liquid='3000000'
+  const bad=harness(cfg,respond,spent)
+  bad.jobs[0].watchOnly='bank+rewards'
+  const protectedState=await bad.run()
+  assert.equal(bad.jobs[0].phase,'failed')
+  assert.deepEqual(protectedState.holdings,spent.holdings)
+  assert.deepEqual(protectedState.nativeDetails,spent.nativeDetails)
+})
+
+test('an Osmosis order check alone clears closed escrow without losing other balances, and cannot override consent',async()=>{
+  const cfg={osmosis:config.osmosis}
+  const order={owner:config.osmosis.addresses[0],order_id:8,placed_at:1660000000,tick_id:0,orderbookAddress:'osmo1'+'p'.repeat(58),
+    order_direction:'ask',status:'open',claim_bounty:'0',base_asset:{symbol:'uosmo'},
+    quote_asset:{symbol:'ibc/231FD77ECCB2DB916D314019DA30FE013202833386B1908A191D16989AD80B5A'},
+    quantity:'80000000',placed_quantity:'80000000',totalFilled:'0'}
+  const first=harness(cfg,event=>event.method==='orders'?{orders:[order],is_best_effort:false}:
+    event.url.includes('/bank/')?{balances:[{denom:'uosmo',amount:'3000000'}]}:success(event))
+  first.jobs[0].watchOnly='all'
+  const base=await first.run()
+  assert.equal(base.holdings.osmosis['@native'],83)
+  assert.equal(base.nativeDetails.osmosis.orders.rows[0].locked,80)
+  const poll=harness(cfg,success,base)
+  poll.jobs[0].watchOnly='orders'
+  const settled=await poll.run()
+  assert.equal(settled.rpcUsage.osmosis.requests,0)
+  assert.equal(settled.holdings.osmosis['@native'],3)
+  assert.deepEqual(settled.nativeDetails.osmosis.orders.rows,[])
+  assert.deepEqual(poll.events.map(e=>e.method),['orders'])
+  const denied=harness(cfg,success,base)
+  Object.assign(denied.jobs[0],{watchOnly:'rewards+orders',orders:false})
+  await denied.run()
+  assert.equal(denied.jobs[0].phase,'failed')
+  assert.equal(denied.events.length,0)
+})
+
+test('maturity reads bank and unbonding together and advances the deadline without querying SQS',async()=>{
+  let mature=false
+  const cfg={osmosis:config.osmosis}
+  const respond=event=>{
+    if(event.url.includes('/bank/'))return {balances:[{denom:'uosmo',amount:mature?'3000000':'1000000'}]}
+    if(event.url.includes('/unbonding_'))return {unbonding_responses:[{entries:[
+      ...mature?[]:[{balance:'2000000',completion_time:'2030-03-01T00:00:00Z'}],
+      {balance:'4000000',completion_time:'2030-03-05T00:00:00Z'}
+    ]}]}
+    return success(event)
+  }
+  const initial=harness(cfg,respond)
+  initial.jobs[0].watchOnly='all'
+  const base=await initial.run()
+  const prior=base.nativeDetails.osmosis
+  assert.equal(prior.unlockAt,Date.parse('2030-03-01T00:00:00Z'))
+  mature=true
+  const refresh=harness(cfg,respond,base,undefined,200000)
+  refresh.jobs[0].watchOnly='bank+unbonding'
+  const state=await refresh.run()
+  assert.equal(refresh.events.length,2)
+  assert.equal(state.holdings.osmosis['@native'],7)
+  assert.equal(state.nativeDetails.osmosis.unbonding,4)
+  assert.equal(state.nativeDetails.osmosis.liquid,3)
+  assert.equal(state.nativeDetails.osmosis.unlockAt,Date.parse('2030-03-05T00:00:00Z'))
+  assert.equal(state.nativeDetails.osmosis.ordersAt,prior.ordersAt)
 })

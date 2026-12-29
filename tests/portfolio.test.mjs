@@ -49,7 +49,7 @@ test('CLI sample keeps both portfolios, inherits cost and flags, and prices nati
   const {portfolios, total} = buildPortfolio(cfg, holdings, [], quotes(market), 'TWD', NOW)
   assert.deepEqual(portfolios.map(p => p.name), ['US Tech Basket', 'US Tech Basket2'])
   assert.deepEqual([...new Set(total.assets.map(a => a.chain))].sort(),
-    ['arbitrum', 'ethereum', 'osmosis', 'sei', 'solana', 'tia', 'ux'])
+    ['arbitrum', 'ethereum', 'osmosis', 'sei', 'solana', 'tia'])
   assert.equal(total.assets.filter(a => a.chain === 'tia').length, 1)
   assert.equal(asset(total, 'MINT_ADDR_NVDAx').stock, true)
   assert.equal(asset(total, 'MINT_ADDR_ASMLx').hideCost, true)
@@ -399,4 +399,12 @@ test('unheld portfolios apply a stock target once across issuers in both views',
   assert.equal(estimate({...shared,C:{...c,exclude_from_subtotal_and_total:true}}), 7.5)
   market[c.coingecko] = usd({price:102})
   assert.equal(estimate(shared), 7.5)
+})
+
+test('retired chain caches and rules never reach totals, search or the price provider',()=>{
+  const raw='ux:\n  addresses: [umee1legacy]\n  tokens: {uumee: {symbol: UX}}\nsei:\n  addresses: [sei1example]\n'
+  const cfg=parseConfig(raw),balances={ux:{'@native':999,uumee:42},sei:{'@native':1}}
+  const model=buildPortfolio(cfg,balances,[],a=>{assert.notEqual(a.chain,'ux')},'USD',NOW)
+  assert(!model.assets.some(a=>a.chain==='ux'||a.symbol==='UX'))
+  assert.equal(model.assets.find(a=>a.chain==='sei').qty,1)
 })

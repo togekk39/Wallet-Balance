@@ -15,8 +15,7 @@ const NATIVE = {
   arbitrum: ['ETH', 'ethereum'],
   tia: ['TIA', 'celestia', 'utia'],
   sei: ['SEI', 'sei-network', 'usei'],
-  osmosis: ['OSMO', 'osmosis', 'uosmo'],
-  ux: ['UX', 'ux-chain', 'uumee']
+  osmosis: ['OSMO', 'osmosis', 'uosmo']
 }
 const AS_OF_LIMIT = 36 * 3600_000
 // An underlying share can close on Friday and next trade on Tuesday.

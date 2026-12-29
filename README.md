@@ -85,6 +85,7 @@ Luma 沿用 wallet-balance 0.9.0 的 YML 結構。用公開地址即可查詢餘
 - **啟動時同步全部鏈** 只在從桌面新啟動 App 時同步已記住授權的鏈，略過尚未授權或查詢範圍已變更的鏈。若要加入自動同步，請手動同步並勾選「下次同步這些鏈時不再提示」。
 - **Solana 前景即時監聽** 有有效地址時可選用，預設關閉。開啟後，Luma 在前景透過 WebSocket 監聽 SOL，已啟用 SPL 時也會監聽 SPL Token 和 Token-2022。收到變動通知後，以 HTTPS 補查該類餘額。切到背景或鎖定螢幕會停止監聽，回到前景、解鎖或重連後會自動核對餘額。[查看授權、補查與節點用量](docs/rpc.md#solana-前景即時監聽)
 - **Ethereum 前景即時監聽** 和 **Arbitrum 前景即時監聽** 可分別開啟。收到 ERC-20 轉帳通知時，Luma 核對涉及的合約和 ETH。沒有轉帳時，每 5 分鐘只查 ETH。回到前景、解鎖或重連時自動補查。若開啟代幣自動偵測，會核對離線期間轉入的新代幣。[查看節點需求與補查範圍](docs/rpc.md#ethereum-和-arbitrum-前景即時監聽)
+- **Celestia、Sei 和 Osmosis 前景即時監聽** 各自預設關閉。依[監聽設定](docs/rpc.md#celestiasei-和-osmosis-前景即時監聽)授權後，收到交易事件、重新連線或回到前景會自動補查。每 30 分鐘查質押獎勵，解綁到期查可用餘額和解綁明細。已授權查詢掛單的 Osmosis 只在有未成交數量時每 5 分鐘查一次掛單。
 - **啟動時更新報價** 會在從桌面新啟動 Luma 時，在背景更新一次價格與走勢。已授權分鏈報價時，也會檢查所有自選清單的股票代幣流動性。
 - **切回或解鎖時更新報價** 會在切回 Luma 或解鎖後直接看到 Luma 時更新報價。若解鎖後看到其他 App，會等到切回 Luma 才更新。這個報價開關不會觸發鏈上同步。
 
@@ -280,7 +281,7 @@ Ethereum 和 Arbitrum 可沿用原本的 HTTPS 網址。Luma 會先在同一個�
 | --- | --- |
 | Solana | [Solana Governance](https://governance.solana.com/proposals) 提供投票頁。[SGP 文件](https://github.com/solana-foundation/solana-governance-proposals/tree/main/proposals)與社群討論不代表投票已開始。 |
 | Arbitrum | [鏈上治理](https://vote.arbitrum.foundation/) 與 [Snapshot](https://snapshot.box/#/s:arbitrumfoundation.eth)。App 內的表決清單來自 Snapshot。 |
-| Celestia、Sei、Osmosis、UX | Keplr 的 [Celestia](https://wallet.keplr.app/chains/celestia?tab=governance)、[Sei](https://wallet.keplr.app/chains/sei?tab=governance)、[Osmosis](https://wallet.keplr.app/chains/osmosis?tab=governance) 和 [Umee](https://wallet.keplr.app/chains/umee?tab=governance) 頁面。另提供依編號開啟的 Mintscan 提案。實際支援依各鏈及錢包為準。 |
+| Celestia、Sei、Osmosis | Keplr 的 [Celestia](https://wallet.keplr.app/chains/celestia?tab=governance)、[Sei](https://wallet.keplr.app/chains/sei?tab=governance) 和 [Osmosis](https://wallet.keplr.app/chains/osmosis?tab=governance) 頁面。另提供依編號開啟的 Mintscan 提案。實際支援依各鏈及錢包為準。 |
 | Ethereum | [協議治理流程](https://ethereum.org/zh-tw/governance/)。以社群共識討論協議升級，沒有通用的 ETH 持有人投票頁。 |
 
 ## 本機資料與連線範圍
@@ -292,13 +293,13 @@ Ethereum 和 Arbitrum 可沿用原本的 HTTPS 網址。Luma 會先在同一個�
 - **交易連線**獨立於公開行情與追蹤地址同步。組合金額分配和內建代幣搜尋可離線使用。取得報價、手動在 Jupiter 搜尋與提交交易會連線至相應服務。請參閱[資料流向與驗證範圍](docs/trading.md#資料流向與驗證範圍)。中斷連線、清除本機資料或解除安裝都不會取消已送出的委託。
 - **本機匯出**產生明文 YML，可能包含節點的 API 金鑰。行情與交易頁的 API 金鑰、交易錢包連線資料不會寫入 YML。請避免雲端同步資料夾，先確認系統檔案選擇器的目的地。
 - 目前同時保留一份設定。取代整份設定前會提示清除舊餘額與交易。單獨調整地址時會清除受影響鏈的合計餘額，保留其他地址的 Solana 交易進度。解除安裝會清除所有 App 私有資料。
-- 支援 Solana、Ethereum、Arbitrum、Celestia、Sei、Osmosis、UX。舊檔中的 Namada 與 Secret 欄位可保留供匯出，不進行查詢、估值或顯示。
+- 支援 Solana、Ethereum、Arbitrum、Celestia、Sei、Osmosis。舊檔中的 UX、Namada 與 Secret 欄位可保留供匯出，不進行查詢、估值或顯示。
 
 ## 估值與已知限制
 
 本機價格可保留約兩年。「全部」從本機最早的可用資料畫到現在。CoinGecko 公開查詢最多提供最近 365 天。其他來源可能提供更早的報價，實際可查範圍受行情來源、代幣上市日期及服務授權限制。歷史市值會從現有餘額和 SPL 淨變化回推。缺乏交易紀錄時會以目前數量推估，畫面會標示。持倉缺價時，合計只納入能估值的項目。成本沒有足夠證據時留空。節點保留期限、速率限制、已關閉的代幣帳戶和時間不同步，都可能影響結果。
 
-Osmosis 掛單涵蓋 SQS 回報的有效訂單簿限價單。若 SQS 回覆不完整或無法核對費率，App 會保留上次成功同步的 Osmosis 餘額與明細。UX 合併原生幣與借貸淨額，舊版 CLI 的 UX 快取只有法幣摘要，無法從中還原數量。公開價格來源不一定涵蓋每種股票代幣。個別標的的 YML 規則若同時存在於頂層與組合，組合未寫明的手動成本及排除欄位會沿用頂層設定。請以鏈上資料核對重要金額。
+Osmosis 掛單涵蓋 SQS 回報的有效訂單簿限價單。若 SQS 回覆不完整或無法核對費率，App 會保留上次成功同步的 Osmosis 餘額與明細。公開價格來源不一定涵蓋每種股票代幣。個別標的的 YML 規則若同時存在於頂層與組合，組合未寫明的手動成本及排除欄位會沿用頂層設定。請以鏈上資料核對重要金額。
 
 ## 文件與開發
 
