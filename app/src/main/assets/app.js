@@ -24,7 +24,7 @@ import {priceTargets,refreshTokens} from './price-router.js'
 import {indexHosts} from './evm-discovery.js'
 import {contractMarket} from './contract-market.js'
 import {buildPortfolio, unheldChange, chartHoldings, tokenMovements, receiptExclusions} from './portfolio.js'
-import {stockQuote,stockIssues,refreshStocks,spreadLimit,quoteAgeDays} from './equities.js'
+import {stockQuote,stockIssues,refreshStocks,spreadLimit,tradeGapPercent,parseTradeGap,quoteAgeDays} from './equities.js'
 import {parseConfig, upsertPortfolio, portableConfig, setHoldingCost} from './config.js'
 import {addAddress,editAddresses,editWalletToken,tokenList,editPortfolio,editCurrencies,walletText} from './wallet-forms.js'
 import {quoteTokens, getQuote, refreshHistory, backfillHistory, historyDepth, mergePriceFile, canonicalId, compareEnabled, setCompareEnabled} from './quotes.js'
@@ -134,6 +134,7 @@ async function trading(token,orders=false,portfolio){
       }:null,
       stockMarket:()=>({
         enabled:stockAccess()&&state.equityLive,personal:personal(),chainQuotes:chainMode(),cache,stream,
+        tradeGapBps:state.tradeGapBps,
         grant:priceGrant,worker:activeQuotes?.task,save:scheduleQuoteSave,
         get:async url=>JSON.parse(await call('price',url))
       }),
@@ -180,7 +181,7 @@ async function save(patch,repaint=true){
     stopStockStream()
     await stopQuotes()
   }
-  const preferencesOnly=Object.keys(patch).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','orderBooks','osmosisBooks','costExclusions','watchlist'].includes(k)||watchChains.some(chain=>k===chain+'Watch'))
+  const preferencesOnly=Object.keys(patch).every(k=>['currency','online','stockView','equityLive','equityApproved','tradeGapBps','chainQuotes','orderBooks','osmosisBooks','costExclusions','watchlist'].includes(k)||watchChains.some(chain=>k===chain+'Watch'))
   if(activeSync&&preferencesOnly){
     // Patch the latest encrypted snapshot without writing stale wallet data.
     await call('display',JSON.stringify(patch))
@@ -3545,6 +3546,47 @@ function priceSource(id){
   if(equityLive===!!state.equityLive)return
   return changeView({equityLive})
 }
+const tradeGapTitle=()=>walletText('交易價差警示','交易价差提醒','Trade price gap alert')
+function editTradeGap(){
+  if(!personal())return
+  const value=tradeGapPercent(state.tradeGapBps)
+  const label=walletText('警示門檻','提醒阈值','Alert threshold')
+  const hint=walletText('請輸入 0.01% 至 100%，最多兩位小數。','请输入 0.01% 至 100%，最多两位小数。',
+    'Enter 0.01% to 100% with up to two decimal places.')
+  const presets=[1,spreadLimit,5].map(n=>`<button type="button" data-gap="${n}">${n}%${n===spreadLimit?
+    ' · '+walletText('預設','默认','Default'):''}</button>`).join('')
+  sheet(tradeGapTitle(),note(walletText(
+    '每股交易價高於或低於 Yahoo Finance 股價達此比例時，單筆和組合預覽都會提醒，仍可交易。',
+    '每股交易价高于或低于 Yahoo Finance 股价达到此比例时，单笔和组合预览都会提醒，仍可交易。',
+    'Show a warning in single and portfolio previews when the price per share differs from Yahoo Finance by at least this percentage. You can still trade.'))+
+    `<label>${label}<span class="gapInput"><input id="tradeGap" dir="ltr" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="${value}" aria-label="${label} (%)" aria-describedby="gapHint"><span aria-hidden="true">%</span></span></label>
+     <div class="gapPresets">${presets}</div><small id="gapHint">${hint}</small>`,
+    uiText('儲存'),async()=>{
+      const tradeGapBps=parseTradeGap(input.value)
+      if(tradeGapBps===null)throw Error(hint)
+      if(tradeGapBps/100!==value)await save({tradeGapBps},false)
+      close()
+      if(route().page==='trade')desk.stocks.paint()
+    })
+  const input=$('#tradeGap'),ok=$('#modal [data-action=ok]')
+  const choices=$('#modal .gapPresets').querySelectorAll('button')
+  input.oninput=()=>{
+    const bps=parseTradeGap(input.value)
+    $('#error').hidden=true
+    ok.disabled=bps===null
+    input.setAttribute('aria-invalid',String(ok.disabled))
+    for(const button of choices)button.setAttribute('aria-pressed',String(bps===Number(button.dataset.gap)*100))
+  }
+  for(const button of choices)button.onclick=()=>{
+    input.value=button.dataset.gap
+    input.oninput()
+  }
+  input.onkeydown=e=>{
+    if(e.key==='Enter'&&!e.isComposing){e.preventDefault();ok.click()}
+  }
+  input.oninput()
+  input.onfocus=()=>input.select()
+}
 function approveStocks(){
   return confirmBox(uiText('開啟股票報價？'),
     uiText('Yahoo Finance 會收到你的 IP、美股或 ETF 代號，以及換算所需的幣別。')+
@@ -3689,6 +3731,7 @@ function prices(){
     (routed?actionRow('jupiterKey','sliders',copy.key):'')+
     actionRow('compareKey','sliders',copy.compareKey,keyStatus)+
     actionRow('bookSettings','list',bookText().title,uiText(booksOn()?'已開啟':'已關閉')+' · Cboe BZX / Nasdaq / Kraken / Osmosis')+
+    (personal()?actionRow('tradeGap','sliders',tradeGapTitle(),'Yahoo Finance · '+tradeGapPercent(state.tradeGapBps)+'%'):'')+
     actionRow('sourceReport','info',copy.sources)+
     (state.equityApproved?actionRow('disableStocks','offline',uiText('撤回股票報價授權'),uiText('改用各發行商的代幣均價')):'')+
     actionRow('disable','offline',uiText('關閉公開行情'),uiText('保留本機價格與走勢'))+
@@ -4477,6 +4520,7 @@ async function action(key,id){
     case 'refreshStockTokens':return refreshStockTokens(true)
     case 'stockTokenInfo':return stockTokenInfo(id)
     case 'priceSource':close();return priceSource(id)
+    case 'tradeGap':return editTradeGap()
     case 'alerts':return priceWarnings()
     case 'quantity':return editQty(asset(id))
     case 'equityCost':return equityCostSheet(equity(id))

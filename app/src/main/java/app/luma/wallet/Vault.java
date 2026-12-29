@@ -111,6 +111,13 @@ final class Vault {
             profile.put("currency", patch.getString("currency"));
             accepted++;
         }
+        Object gap=patch.opt("tradeGapBps");
+        if (gap instanceof Number) {
+            int bps=((Number)gap).intValue();
+            if (bps<1 || bps>10000 || bps!=((Number)gap).doubleValue()) throw new IOException();
+            profile.put("tradeGapBps",bps);
+            accepted++;
+        }
         JSONObject watchlist=patch.optJSONObject("watchlist");
         if (watchlist!=null) {
             validateWatchlist(watchlist);
@@ -135,6 +142,7 @@ final class Vault {
         JSONObject display = new JSONObject().put("currency", profile.optString("currency", ""));
         for (String key:settings) display.put(key,profile.optBoolean(key));
         // Preserve earlier edits when multiple patches precede one checkpoint.
+        if (profile.has("tradeGapBps")) display.put("tradeGapBps",profile.get("tradeGapBps"));
         if (profile.has("watchlist") && !profile.isNull("watchlist")) display.put("watchlist",profile.getJSONObject("watchlist"));
         if (profile.has("costExclusions")) display.put("costExclusions",profile.getJSONArray("costExclusions"));
         write("profile", profile.toString());

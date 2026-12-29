@@ -6,6 +6,16 @@ const minute=60_000, day=86_400_000
 const positive=n=>Number.isFinite(n)&&n>0
 export const tickerPattern=/^[A-Z]{1,6}(?:-[A-Z])?$/
 export const spreadLimit=3
+// Store the trading preference as integer basis points. The portfolio's
+// issuer comparison keeps its own fixed threshold.
+const validGap=bps=>Number.isInteger(bps)&&bps>=1&&bps<=10000
+export const tradeGapPercent=bps=>validGap(bps)?bps/100:spreadLimit
+export function parseTradeGap(text){
+  const value=text.trim().replace(',','.')
+  if(!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(value))return null
+  const bps=Math.round(Number(value)*100)
+  return validGap(bps)?bps:null
+}
 const equalWeight=values=>values.length?values.reduce((a,b)=>a+b,0)/values.length:null
 
 export function instrument(rule){

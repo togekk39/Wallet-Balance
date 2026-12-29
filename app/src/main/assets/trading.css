@@ -74,7 +74,18 @@
 .tradeStockPrices>div{display:flex;flex-direction:column;justify-content:space-between;min-width:0}
 .tradeStockPrices>div:last-child{text-align:right}
 .tradeStockPrices b{display:block;font-size:clamp(14px,4.25vw,18px);letter-spacing:-.02em;margin-top:3px;font-variant-numeric:tabular-nums}
-.tradeStockNote{display:block}
+.tradeStockFoot{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:4px -4px -5px 0}
+.tradeStockFoot small,.sheet:has(#tradeGap) .note{text-wrap:balance}
+.tradeStockFoot .pill{gap:5px;padding:0 9px;font-size:12px;min-height:38px}
+.gapInput{display:block;position:relative;direction:ltr;margin-top:8px}
+.gapInput span{position:absolute;right:15px;top:50%;transform:translateY(-50%);color:var(--secondary);font-size:16px}
+.gapInput #tradeGap{margin-top:0;padding-right:40px;font-size:20px;font-weight:600;font-variant-numeric:tabular-nums}
+.gapPresets{display:grid;grid-template-columns:1fr 1.5fr 1fr;gap:8px;margin:0 0 12px}
+.gapPresets button{background:var(--panel);font-size:14px;border-radius:12px;border:1px solid transparent;font-weight:600}
+.gapPresets [aria-pressed=true]{background:var(--wash);color:var(--blue);border-color:var(--blue)}
+#gapHint{color:var(--secondary)}
+.sheet:has(#tradeGap) .primary:disabled{opacity:.45}
+.sheet:has(#tradeGap[aria-invalid=true]) #gapHint{color:var(--red)}
 .tradeStock.costly{--gap-color:var(--red);--gap-bg:var(--loss)}
 .tradeStock.favorable{--gap-color:var(--green);--gap-bg:var(--profit)}
 .tradeStockPrices>div:last-child :is(b,small){color:var(--gap-color,var(--ink))}

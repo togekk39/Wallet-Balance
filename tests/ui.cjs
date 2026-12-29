@@ -263,7 +263,7 @@ async function run(){
    if(op==='display'){
      assert(session)
      display={...display,...JSON.parse(value)}
-     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','orderBooks','osmosisBooks','costExclusions','watchlist','solanaWatch','ethereumWatch','arbitrumWatch','tiaWatch','seiWatch','osmosisWatch'].includes(k)))
+     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','tradeGapBps','chainQuotes','orderBooks','osmosisBooks','costExclusions','watchlist','solanaWatch','ethereumWatch','arbitrumWatch','tiaWatch','seiWatch','osmosisWatch'].includes(k)))
      store.profile=JSON.stringify({...JSON.parse(store.profile),...display})
      return ''
    }
@@ -1595,6 +1595,13 @@ arbitrum:
  }
  await click('appearance');await click('theme','oled')
  await click('prices');await click('ok')
+ await click('prices')
+ assert.match(await p.innerText('[data-action=tradeGap]'),/Yahoo Finance · 3%/)
+ await click('tradeGap')
+ await p.fill('#tradeGap','2.75')
+ await click('ok')
+ assert.equal(display.tradeGapBps,275)
+ assert.equal(session.id,runId)
  await click('home')
  await click('span','365')
  await click('currency')
@@ -1638,6 +1645,7 @@ arbitrum:
  assert.equal(await p.innerText('nav button.selected'),'錢包')
  assert.equal(JSON.parse(store.profile).currency,'TWD')
  assert.equal(JSON.parse(store.profile).online,true)
+ assert.equal(JSON.parse(store.profile).tradeGapBps,275)
  await click('close');await click('home')
  assert.deepEqual(detailIds,[0,1,2,0])
  assert.equal(JSON.parse(store.profile).sync[owner].complete,true)

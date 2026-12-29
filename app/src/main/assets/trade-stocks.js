@@ -1,4 +1,4 @@
-import {spreadLimit,stockSpot,tickerPattern} from './equities.js'
+import {tradeGapPercent,stockSpot,tickerPattern} from './equities.js'
 import {stockSession} from './stock-session.js'
 import {stockByMint} from './stock-identity.js'
 import {updateStocks} from './stock-stream.js'
@@ -65,16 +65,17 @@ function dollarRate(row,assets,cache,now,chainQuotes){
   if(symbol)return {price:1,source:symbol,approx:true}
 }
 
-export function compareTrade(row,assets,cache,now=Date.now(),chainQuotes=false){
+export function compareTrade(row,assets,cache,now=Date.now(),{chainQuotes=false,tradeGapBps}={}){
+  const limit=tradeGapPercent(tradeGapBps)
   const yahoo=stockSpot(cache,row.ticker,now)
   const rate=row.unitPrice&&dollarRate(row,assets,cache,now,chainQuotes)
   const price=rate&&row.unitPrice*rate.price
-  if(!yahoo||!positive(price))return {yahoo,rate,price}
+  if(!yahoo||!positive(price))return {yahoo,rate,price,limit}
   const difference=price-yahoo.price
   const percent=difference/yahoo.price*100
-  const warning=Math.abs(percent)>=spreadLimit-1e-9
+  const warning=Math.abs(percent)>=limit-1e-9
   const adverse=row.buy?percent>0:percent<0
-  return {yahoo,rate,price,difference,percent,warning,adverse}
+  return {yahoo,rate,price,limit,difference,percent,warning,adverse}
 }
 
 const fmt=(n,d=2)=>n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:d})
@@ -82,11 +83,11 @@ const usd=n=>'$'+fmt(n,n<1?6:2)
 const signed=n=>n>0?'+':n<0?'−':''
 const priceLabel=row=>row.mode==='limit'?t('委託價','Limit'):
   row.buy?t('預估買價','Est. buy'):t('預估賣價','Est. sell')
-function warningText(buy,higher){
+function warningText(buy,higher,limit){
   const side=buy?t('買價','Buy price'):t('賣價','Sell price')
   const direction=higher?t('高於',' above '):t('低於',' below ')
-  return t(side+direction+'市價 '+spreadLimit+'% 以上，仍可交易。',
-    side+' is '+spreadLimit+'% or more'+direction+'market. You can still trade.')
+  return t(side+direction+'市價 '+limit+'% 以上，仍可交易。',
+    side+' is '+limit+'% or more'+direction+'market. You can still trade.')
 }
 function status(q,live,now){
   if(!q)return ''
@@ -99,9 +100,25 @@ function status(q,live,now){
   return label+' · '+(time.toDateString()===new Date(now).toDateString()?'':(time.getMonth()+1)+'/'+time.getDate()+' ')+stamp
 }
 
-function card(row,assets,feed,loading,expired){
+// Keep the settings button mounted across price ticks, including while
+// its dialog is open. Only announce changes to the warning itself.
+function createCard(node,row){
+  node.innerHTML='<div class="tradeStock">'+
+    '<div class="tradeStockHead"><strong>'+esc(row.ticker)+' · Yahoo Finance</strong><small></small></div>'+
+    '<div class="tradeStockPrices">'+
+    '<div><small>'+t('每股市價','Stock / share')+'</small><b></b></div>'+
+    '<div><small>'+priceLabel(row)+t('／股',' / share')+'</small><b></b></div>'+
+    '<div><small></small><b></b></div></div>'+
+    '<div class="tradeStockFoot"><small></small>'+
+    '<button type="button" class="pill" data-action="tradeGap" aria-haspopup="dialog">'+
+      icon('sliders',15)+'<span></span></button></div>'+
+    '<div role="status"></div></div>'
+  return node.firstElementChild
+}
+function paintCard(entry,assets,feed,loading,expired){
+  const {row,node}=entry
   const now=Date.now(),{cache,stream}=feed
-  const {yahoo,rate,price,difference,percent,warning,adverse}=compareTrade(row,assets,cache,now,feed.chainQuotes)
+  const {yahoo,rate,price,limit,difference,percent,warning,adverse}=compareTrade(row,assets,cache,now,feed)
   const stamp=status(yahoo,stream?.live(row.ticker),now)
   const compared=!expired&&Number.isFinite(percent)
   const warn=compared&&warning
@@ -114,15 +131,25 @@ function card(row,assets,feed,loading,expired){
     !rate?t('缺少美元換算價，無法比較','USD conversion unavailable'):
     !yahoo?loading?t('正在取得股價…','Loading stock price…'):t('暫無有效股價，仍可交易','Stock price unavailable. You can still trade.'):
     (rate.approx?'1 '+rate.source+' ≈ $1':t('依 ','Via ')+rate.source+t(' 換算',''))+' · '+t('行情可能延遲','May be delayed')
-  return '<div class="tradeStock'+tone+'">'+
-    '<div class="tradeStockHead"><strong>'+esc(row.ticker)+' · Yahoo Finance</strong><small>'+esc(stamp)+'</small></div>'+
-    '<div class="tradeStockPrices">'+
-    '<div><small>'+t('每股市價','Stock / share')+'</small><b>'+(yahoo?usd(yahoo.price):'—')+'</b></div>'+
-    '<div><small>'+priceLabel(row)+t('／股',' / share')+'</small><b>'+priceText+'</b></div>'+
-    '<div><small>'+t('價差','Gap')+(delta?' '+delta:'')+'</small><b>'+gap+'</b></div></div>'+
-    '<small class="tradeStockNote">'+esc(note)+'</small>'+
-    (warn?'<div class="tradeStockWarn" role="status">'+icon('info',16)+
-      '<span>'+warningText(row.buy,percent>0)+'</span></div>':'')+'</div>'
+  const panel=entry.panel??=createCard(node,row)
+  const set=(selector,value)=>{
+    const el=panel.querySelector(selector)
+    if(el.textContent!==value)el.textContent=value
+  }
+  if(panel.className!=='tradeStock'+tone)panel.className='tradeStock'+tone
+  set('.tradeStockHead small',stamp)
+  set('.tradeStockPrices div:first-child b',yahoo?usd(yahoo.price):'—')
+  set('.tradeStockPrices div:nth-child(2) b',priceText)
+  set('.tradeStockPrices div:last-child small',t('價差','Gap')+(delta?' '+delta:''))
+  set('.tradeStockPrices div:last-child b',gap)
+  set('.tradeStockFoot small',note)
+  set('[data-action=tradeGap] span',t('價差警示 ','Alert ')+limit+'%')
+  const message=warn?warningText(row.buy,percent>0,limit):''
+  if(entry.message!==message){
+    panel.querySelector('[role=status]').innerHTML=message?
+      '<div class="tradeStockWarn">'+icon('info',16)+'<span>'+esc(message)+'</span></div>':''
+    entry.message=message
+  }
 }
 
 function amounts(desk,key){
@@ -163,7 +190,8 @@ export class TradeStocks {
     const assets=s.getAssets()
     const rows=[]
     for(const node of nodes){
-      if(node.closest('[inert]'))continue
+      // A settings sheet makes #main inert, but quotes can renew behind it.
+      if(node.closest('.desk [inert]'))continue
       const key=node.dataset.tradeStock
       const row=stockTrade(amounts(s,key),assets)
       if(row)rows.push({row,node,key})
@@ -211,11 +239,10 @@ export class TradeStocks {
     if(!feed.enabled)return this.stop()
     const assets=this.desk.getAssets()
     for(const entry of this.current.rows){
-      const {row,node,key}=entry
+      const {node,key}=entry
       if(!node.isConnected)continue
       const expired=key==='review'&&this.desk.plan?.till<=Date.now()
-      const html=card(row,assets,feed,this.current.loading,expired)
-      if(html!==entry.last){node.innerHTML=html;entry.last=html}
+      paintCard(entry,assets,feed,this.current.loading,expired)
     }
   }
 }

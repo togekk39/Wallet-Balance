@@ -4,7 +4,7 @@ import {mints,SOL,ticket} from '../app/src/main/assets/trade-core.js'
 import {quoteSwap} from '../app/src/main/assets/jupiter.js'
 import {stockMatches} from '../app/src/main/assets/stock-identity.js'
 import {stockTrade,compareTrade} from '../app/src/main/assets/trade-stocks.js'
-import {applyTick} from '../app/src/main/assets/equities.js'
+import {applyTick,parseTradeGap,spreadLimit,tradeGapPercent} from '../app/src/main/assets/equities.js'
 
 const [sol,usdc,usdt,jup,,nvda,ondo,apple]=mints
 const now=Date.parse('2026-06-08T15:00:00Z')
@@ -50,6 +50,33 @@ test('gap is signed against Yahoo and warnings include both sides of the 3% boun
   assert.equal(compare(buy(102999999n)).warning,false)
   assert.equal(compare(sell(97000001n)).warning,false)
   assert.equal(compare(buy()).percent,0)
+})
+
+test('gap preferences accept decimal percentages, reject malformed entries and default old profiles to 3%',()=>{
+  for(const [input,bps] of [['.01',1],['0.29',29],[' 1,75 ',175],['3',300],['5.0',500],['100.00',10000]]){
+    assert.equal(parseTradeGap(input),bps)
+    assert.equal(tradeGapPercent(bps),bps/100)
+  }
+  for(const input of ['',' ','0','-1','0.001','1.999','100.01','1000','1e-2','NaN','3%','2.2.2'])
+    assert.equal(parseTradeGap(input),null)
+  for(const bps of [undefined,null,'50',0,-12,1.5,10001,Infinity])assert.equal(tradeGapPercent(bps),3)
+  assert.equal(spreadLimit,3)
+})
+
+test('a custom threshold immediately changes both buy and sell warnings without changing prices',()=>{
+  const cache=prices()
+  for(const trade of [buy(101750000n),sell(98250000n),buy(98250000n),sell(101750000n)]){
+    const row=stockTrade(trade)
+    const change=tradeGapBps=>compareTrade(row,[],cache,now,{tradeGapBps})
+    const normal=change()
+    assert.equal(normal.warning,false)
+    assert.equal(change(176).warning,false)
+    for(const bps of [1,174,175]){
+      assert.deepEqual(change(bps),{...normal,limit:bps/100,warning:true})
+    }
+  }
+  assert.equal(compareTrade(stockTrade(buy(150000000n)),[],{},now,{tradeGapBps:25}).warning,undefined)
+  assert.equal(compareTrade(stockTrade(buy(150000000n)),[],cache,now,{tradeGapBps:10000}).warning,false)
 })
 
 test('mint precision, display multiplier and configured shares per token apply to buys and sells',()=>{
