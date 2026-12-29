@@ -13,6 +13,17 @@ const venues=new Map([
   ['NYQ','XNYS'],['NYSE','XNYS'],['PCX','ARCX'],['ASE','XASE']
 ])
 export const equityVenue=code=>venues.get(code)
+
+// Store the trading preference as integer basis points. The portfolio's
+// issuer comparison keeps its own fixed threshold.
+const validGap=bps=>Number.isInteger(bps)&&bps>=1&&bps<=10000
+export const tradeGapPercent=bps=>validGap(bps)?bps/100:spreadLimit
+export function parseTradeGap(text){
+  const value=text.trim().replace(',','.')
+  if(!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(value))return null
+  const bps=Math.round(Number(value)*100)
+  return validGap(bps)?bps:null
+}
 const equalWeight=values=>values.length?values.reduce((a,b)=>a+b,0)/values.length:null
 
 export function instrument(rule){
@@ -366,14 +377,22 @@ export async function refreshStocks(tickers,currency,cache,get,days=1,force=fals
   }
   return currency!=='USD'&&!stockRate(cache,currency,Date.now())?0:hits
 }
-export function stockQuote(cache,ticker,currency,now=Date.now()){
-  if(!supported(currency))return null
+// Live comparisons only need the last USD trade, without copying chart bars.
+export function stockSpot(cache,ticker,now=Date.now()){
   const stock=cache.stocks?.[ticker]
-  const fx=currency==='USD'?null:stockRate(cache,currency,now)
-  if(invalidQuote(stock,now)||currency!=='USD'&&invalidQuote(fx,now))return null
+  if(invalidQuote(stock,now))return null
   const session=stock.start>0&&stock.end>stock.start
   const closed=stock.closed||session&&(now<stock.start||now>=stock.end)
   const stockStatus=closed?'closed':stock.delayed||now-stock.time>5*minute?'delayed':null
+  return {price:stock.price,time:stock.time,stockStatus,streamed:stock.streamed}
+}
+export function stockQuote(cache,ticker,currency,now=Date.now()){
+  if(!supported(currency))return null
+  const spot=stockSpot(cache,ticker,now)
+  const fx=currency==='USD'?null:stockRate(cache,currency,now)
+  if(!spot||currency!=='USD'&&invalidQuote(fx,now))return null
+  const {stockStatus}=spot
+  const stock=cache.stocks[ticker]
   const fxDelayed=!!fx&&(fx.delayed||now-fx.time>60*minute)
   // Only Yahoo's coin pairs give dollars per coin. A CoinGecko fallback
   // has already been inverted, including during a market closure.
@@ -399,7 +418,7 @@ export function stockQuote(cache,ticker,currency,now=Date.now()){
   // A crypto-denominated holding can move throughout a US market holiday.
   // Only apply rates observed after the verified close, retaining the
   // original stock timestamp separately from the time of each valuation.
-  if(closed&&tokenUnit[currency]){
+  if(stockStatus==='closed'&&tokenUnit[currency]){
     for(;j+1<fx.series.length;j++){
       const [at,rate]=fx.series[j+1]
       const value=convert(stock.price,rate)

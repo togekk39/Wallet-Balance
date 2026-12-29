@@ -1,9 +1,10 @@
 import {uiText} from './language.js'
+import {isXStock} from './stock-identity.js'
 // The original YAML is the source of truth. Never export the normalized view:
 // Rust accepts repeated portfolios and multiple equivalent token representations.
 import { parseDocument, isMap, isSeq, isScalar, isAlias } from './vendor/yaml.js'
 
-const cosmos = ['tia', 'sei', 'osmosis', 'ux']
+const cosmos = ['tia', 'sei', 'osmosis']
 const evm = ['ethereum', 'arbitrum']
 const chains = ['solana', ...cosmos, ...evm]
 const known = [...chains, 'include_sol_stake', 'include_spl', 'fiat', 'price']
@@ -110,13 +111,18 @@ function flags(obj, keys) {
 
 function validateRules(chain, tokens) {
   check(isObject(tokens), `${chain}.tokens ${uiText('應以代幣識別碼對應代幣設定。')}`)
-  for (const rule of Object.values(tokens)) {
+  for (const [mint,rule] of Object.entries(tokens)) {
     check(isObject(rule), `${chain} ${uiText('的代幣設定格式錯誤。')}`)
     if(owns(rule,'stock_ticker'))check(isText(rule.stock_ticker)&&/^[A-Za-z]{1,6}(?:[.-][A-Za-z])?$/.test(rule.stock_ticker),uiText('stock_ticker 請填寫股票代號。'))
     if(owns(rule,'shares_per_token'))check(Number.isFinite(rule.shares_per_token)&&rule.shares_per_token>0,uiText('shares_per_token 應為正數。'))
     if(owns(rule,'issuer'))check(isText(rule.issuer)&&rule.issuer.trim().length>0,uiText('issuer 請填寫發行商名稱。'))
     if (chain === 'solana' || evm.includes(chain)) {
-      check(isText(rule.symbol) && isText(rule.coingecko), `${chain} ${uiText('的代幣需填寫 symbol 和')} coingecko。`)
+      // An empty string keeps the CLI string field without inventing a
+      // CoinGecko ID for an xStock priced only by its verified Solana mint.
+      const mintOnly=chain==='solana'&&rule.coingecko===''&&isXStock(mint)
+      const pegged=chain==='solana'&&rule.coingecko==null&&isText(rule.peg?.base)&&
+        Number.isFinite(rule.peg.ratio)&&rule.peg.ratio>0
+      check(isText(rule.symbol) && (isText(rule.coingecko)||mintOnly||pegged), `${chain} ${uiText('的代幣需填寫 symbol 和')} coingecko。`)
     } else {
       check((rule.symbol == null || isText(rule.symbol)) && (rule.coingecko == null || isText(rule.coingecko)),
         `${chain} ${uiText('的 symbol 和 coingecko 應為文字。')}`)
@@ -164,7 +170,9 @@ function normalizeSolana(sol) {
 }
 
 function normalize(cfg) {
-  check(!Object.keys(cfg).length || known.some(k => owns(cfg, k)), uiText('找不到錢包設定，請選擇原 CLI 的 YML 檔。'))
+  // Leave obsolete CLI sections intact in the source document only.
+  check(!Object.keys(cfg).length || owns(cfg, 'ux') || known.some(k => owns(cfg, k)), uiText('找不到錢包設定，請選擇原 CLI 的 YML 檔。'))
+  delete cfg.ux
   check(!cfg.sol?.tok_agg && !cfg.tia?.tok_agg, uiText('這是餘額快取，請改用 YML 設定檔。'))
   flags(cfg, ['include_sol_stake', 'include_spl'])
   cfg.include_sol_stake = cfg.include_sol_stake ?? false
@@ -176,6 +184,7 @@ function normalize(cfg) {
     const item = cfg[chain]
     check(isObject(item), `${chain} ${uiText('需填寫鏈的設定。')}`)
     check(item.endpoint == null || typeof item.endpoint === 'string', `${chain}.endpoint ${uiText('應為網址文字。')}`)
+    if (cosmos.includes(chain)) check(item.wss_endpoint == null || typeof item.wss_endpoint === 'string', `${chain}.wss_endpoint ${uiText('應為網址文字。')}`)
     check(!owns(item, 'addresses') || isList(item.addresses), `${chain}.addresses ${uiText('應為地址清單。')}`)
     if (chain !== 'solana' && owns(item, 'tokens')) validateRules(chain, item.tokens)
   }

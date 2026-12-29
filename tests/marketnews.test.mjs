@@ -95,7 +95,7 @@ test('a synchronous feed error permits another attempt',async()=>{
 })
 const voted={id:'71',title:'Test',status:'PROPOSAL_STATUS_VOTING_PERIOD',voting_end_time:'2026-08-16T00:00:00Z',metadata:'https://evil.test/'}
 test('Cosmos v1 and legacy proposals use ID only, never an untrusted link',()=>{
-  for(const k of ['tia','sei','osmosis','ux']){
+  for(const k of ['tia','sei','osmosis']){
     const result=readVotes(k,{proposals:[voted,{...voted,status:3},{status:2,proposal_id:'72',content:{title:'Legacy'},voting_end_time:voted.voting_end_time}]})
     assert.equal(result.length,2)
     assert.equal(result[1].title,'#72 Legacy')

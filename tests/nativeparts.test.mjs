@@ -63,15 +63,13 @@ test('reward batches never exceed RPC limit and must agree on epoch',async()=>{
   assert.deepEqual(out,{epoch:9,rewards:210/1e9})
   assert.equal(calls,3)
 })
-const chains={tia:['celestia','utia'],sei:['sei','usei'],osmosis:['osmo','uosmo'],ux:['umee','uumee']}
+const chains={tia:['celestia','utia'],sei:['sei','usei'],osmosis:['osmo','uosmo']}
 const date='2027-01-01T10:22:30Z'
 for(const [k,[name,denom]] of Object.entries(chains)){
   test(k+' preserves native split across pages, addresses and decimal rewards',async()=>{
     const addresses=[name+'1'+'x'.repeat(36),name+'1'+'q'.repeat(36)]
     const breakdown={}
     const h=await readBalances({[k]:{addresses}},k,async url=>{
-      if(url.includes('registered_tokens'))return {registry:[{base_denom:'uumee',exponent:6}]}
-      if(url.includes('account_balances'))return {collateral:[{denom:'u/uumee',amount:'3000000'}],borrowed:[{denom,amount:'1000000'}]}
       if(url.includes('/bank/'))return {balances:[{denom,amount:'1000000'}]}
       if(url.includes('/distribution/'))return {total:[{denom,amount:'10000.5'}]}
       if(url.includes('unbonding_'))return {unbonding_responses:[{entries:[{balance:'2000000',completion_time:date}]}]}
@@ -79,16 +77,19 @@ for(const [k,[name,denom]] of Object.entries(chains)){
         pagination:{next_key:url.includes('pagination.key')?null:'abc'}}
       throw Error()
     },{breakdown})
-    const net=k==='ux'?4:0
-    assert.deepEqual(breakdown,{liquid:2,staked:12,unbonding:4,rewards:.020001,unlockAt:Date.parse(date),...(net?{netLending:4}:{})})
-    assert.equal(h['@native'],18.020001+net)
+    assert.deepEqual(breakdown,{liquid:2,staked:12,unbonding:4,rewards:.020001,unlockAt:Date.parse(date)})
+    assert.equal(h['@native'],18.020001)
   })
 }
 test('EVM balance reads never assume validator roles or chain staking based on the address',async()=>{
   for(const k of ['ethereum','arbitrum']){
     const breakdown={}
     const h=await readBalances({[k]:{addresses:['0x'+'1'.repeat(40)],endpoint:'https://rpc.test'}},k,
-      async (_,body)=>{assert.equal(body.method,'eth_getBalance');return {result:'0xde0b6b3a7640000'}},{breakdown})
+      async (_,body)=>{
+        if(body.method==='eth_chainId')return {result:k==='ethereum'?'0x1':'0xa4b1'}
+        assert.equal(body.method,'eth_getBalance')
+        return {result:'0xde0b6b3a7640000'}
+      },{breakdown})
     assert.deepEqual(h,{'@native':1})
     assert.deepEqual(breakdown,{liquid:1})
   }

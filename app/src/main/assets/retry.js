@@ -47,7 +47,7 @@ function rpcFailure(reply){
 
 // Calls are sequential per chain. Sleeps and checkpoints happen outside the
 // shared native node gate, so one throttled chain does not block other hosts.
-export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait,
+export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait,evm,
                               backups=[],discovered=[],paceFor,onSwitch=()=>{},onUnavailable=()=>{},
                               onPageRetry=()=>{},onIssue=()=>{},now=Date.now,pause=sleep,random=Math.random}){
   const target=new URL(endpoint)
@@ -94,6 +94,9 @@ export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait
     const sig=detail&&body.params[0]
     // Prefer another approved provider for missing positions, sequentially.
     const prior=detail&&missed.get(sig)
+    // Count repeated dispatches, not errors, provider selection or sleeps.
+    // A backup's genesis probe is a separate logical request.
+    let sent=!!(policy?.retry||prior)
     let retry=0,advance=policy?.alternate||prior?.node===index
     // Keep compatibility probes local to one signature and provider. A
     // timeout or 429 must not downgrade the next provider's version ceiling.
@@ -101,6 +104,7 @@ export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait
     const legacy=new Set()
     for(;;){
       checkRunning(signal)
+      if(evm?.invalid)throw evm.invalid
       const server=select(advance,history)
       advance=false
       const {origin,pace,publicSol}=server
@@ -118,10 +122,26 @@ export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait
       if(gap>0)await pause(gap,signal)
       checkRunning(signal)
       const minimum=publicSol?(detail?525:350):100
-      const issue=(kind,code)=>onIssue({kind,code,method:server.verify?'getGenesisHash':method,node:index,at:now()})
+      const checkingChain=evm?.verify&&method!=='eth_chainId'
+      const issue=(kind,code)=>onIssue({kind,code,method:server.verify?'getGenesisHash':checkingChain?'eth_chainId':method,node:index,at:now()})
       try{
+        if(checkingChain){
+          const repeated=!!evm.probed
+          evm.probed=true
+          const proof=await send(server.url,{jsonrpc:'2.0',id:0,method:'eth_chainId',params:[]},minimum,server,repeated)
+          if(quota(proof))throw Object.assign(Error(),{status:429})
+          if(!validRpcReply(proof,0)||proof.id!==0||typeof proof.result!=='string'||
+            !/^0x[0-9a-fA-F]{1,64}$/.test(proof.result)||BigInt(proof.result)!==evm.id){
+            evm.invalid=Error('節點連線變更後無法確認原網路，已保留上次餘額。')
+            throw evm.invalid
+          }
+          evm.verify=evm.probed=false
+          continue
+        }
         if(server.verify){
-          const proof=await send(server.url,{jsonrpc:'2.0',id:0,method:'getGenesisHash',params:[]},minimum,server)
+          const retryProbe=!!server.probed
+          server.probed=true
+          const proof=await send(server.url,{jsonrpc:'2.0',id:0,method:'getGenesisHash',params:[]},minimum,server,retryProbe)
           if(quota(proof))throw Object.assign(Error(),{status:429})
           if(proof?.error&&uncertainRpc.has(Number(proof.error.code)))throw rpcFailure(proof)
           if(proof?.error||proof?.id!==0||proof.result!==mainnetGenesis)throw Error('主網驗證失敗')
@@ -133,7 +153,9 @@ export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait
           const patch=legacy.has(index)?{maxSupportedTransactionVersion:0}:{encoding:'json'}
           payload={...body,params:[sig,{...options,...patch}]}
         }
-        const reply=await send(backups.length?server.url:url,payload,Math.max(minimum,pace.slow),server)
+        const repeated=sent
+        sent=true
+        const reply=await send(backups.length?server.url:url,payload,Math.max(minimum,pace.slow),server,repeated)
         if(quota(reply))throw Object.assign(Error(),{status:429})
         const valid=body&&validRpcReply(reply,body.id)
         const floor=policy?.floor||body?.params?.[2]?.minContextSlot||body?.params?.[1]?.minContextSlot
@@ -165,6 +187,17 @@ export function nodeRequests({endpoint,send,signal,pace,cooldown,remember,onWait
         return reply
       }catch(error){
         checkRunning(signal)
+        // The native socket was lost after a read or did not support that
+        // method. Check the new connection before sending another address.
+        if(evm&&error.status===-2){
+          evm.verify=method!=='eth_chainId'
+          if(!evm.switched){
+            evm.switched=true
+            issue('connection')
+            continue
+          }
+          error.status=-1
+        }
         const {status}=error
         const limited=status===429
         const temporary=error.rpc||error instanceof SyntaxError||transient.has(status)

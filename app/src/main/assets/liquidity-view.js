@@ -57,12 +57,12 @@ function errorGroup(group,names,dt){
 }
 
 export function notificationPage(targets,inbox,{personal,enabled,automatic,running,offline,fresh,names,
-    btn,ib,emptyView,note,dt}){
+    btn,ib,emptyView,note,dt,trades=''}){
   const {rows,latest,failed,checked,errors}=inbox
   const refresh=enabled&&targets.tokens.size&&!running?
     btn('liquidityRefresh',icon('refresh',17)+t('重新檢查','重新检查','Check now'),'','pill'):''
   const header='<header>'+ib('back','back',uiText('返回'))+'<div class="stretch"><h1>'+
-    notificationTitle()+'</h1></div>'+refresh+'</header>'
+    notificationTitle()+'</h1></div>'+refresh+'</header>'+trades
   const scope=personal?t('全部清單','全部清单','All lists')+' · '+uiText('股票')+' '+targets.stocks+' · '+
     t('追蹤合約','跟踪合约','Contracts')+' '+targets.tokens.size:uiText('示範帳戶')
   const intro='<div class="liquidityIntro"><span class="tile">'+icon('coins')+'</span><div>'+

@@ -60,7 +60,8 @@ async function recoverDeposit(desk,entry,rows,guard){
   if(!leg?.tx||leg.orderId||!['submitting','unverified'].includes(leg.state))return
   const status=await solStatus(desk.api,leg.tx)
   guard()
-  if(!status.finalized||!Number.isSafeInteger(status.slot)||status.slot<0)return
+  const proofSlot=status.slot??status.contextSlot
+  if(!status.finalized||!Number.isSafeInteger(proofSlot)||proofSlot<0)return
   const matches=rows.filter(r=>Array.isArray(r.events)&&r.events.some(e=>e?.type==='deposit'&&e.txSignature===leg.tx))
   if(status.failed){
     if(!matches.length){
@@ -176,7 +177,7 @@ export async function prepareStrategy(controller,id,guard){
       units(market.quote.min,ticket(form).output.d)+' '+ticket(form).output.symbol],
     ...market.lines.slice(4),[t('費用說明','Fees'),t('路由費僅供試算，實際執行費用可能變動。','Indicative route fees. Actual execution fees may vary.')])
   const send=plan.send
-  plan.send=async()=>{
+  plan.send=async(beforeExecute,consent,beforeRequest)=>{
     ready()
     if(index>0){
       await syncOrders(desk,entry,ready)
@@ -206,7 +207,8 @@ export async function prepareStrategy(controller,id,guard){
     try{
       ready()
       signing=true
-      result=await send()
+      // Keep the desk's final foreground and account check at the wallet boundary.
+      result=await send(beforeExecute,consent,beforeRequest)
     }catch(e){
       // Only release a provably unsigned reservation. Adapters without a
       // wallet boundary must be treated as ambiguous on timeout.

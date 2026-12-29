@@ -296,6 +296,9 @@ async function run(){
       await click('strategyAcceptFixed:'+rollingId)
       await p.getByText('104.5 USD',{exact:true}).waitFor()
       await check('fixed-capture')
+      await click('return')
+      assert.equal(await p.locator('[data-field="strategy.amount"]').inputValue(),'20')
+      await click('strategyAcceptFixed:'+rollingId)
       await click('strategySave')
       await p.locator('.strategyCard').nth(4).waitFor()
       const capture=JSON.parse(storage).entries[0].strategy

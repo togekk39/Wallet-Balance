@@ -25,7 +25,7 @@ export function orderView(info,{assets,fmt,money,privateText,dt,stampFull,btn,no
   }
   function summary(compact=false){
     if(!data)return note(uiText('同步 Osmosis 並勾選查詢限價單，即可查看掛單鎖定與成交待領金額。'))
-    const stamp=note((info.imported?uiText('CLI 快取 · 匯入於 '):uiText('上次同步 '))+dt(info.time))
+    const stamp=note((info.imported?uiText('CLI 快取 · 匯入於 '):uiText('上次同步 '))+dt(info.ordersAt??info.time))
     if(!denoms.length&&!rows.length)return note(uiText('這次查詢沒有掛單或待領成交。'))+stamp
     const list=denoms.slice(0,compact?3:undefined)
     return `<div class="orderSummary"><div class="orderTotals">

@@ -38,9 +38,10 @@ class StockTokensTest {
         JSONObject stock=token("BRK-B","xstocks");
         String mint=stock.getString("id"),prefix="tokens/v2/search?query=";
         JSONObject unrelated=token("NVDA","xstocks").put("symbol","BRK.Bx");
+        JSONObject foreign=new JSONObject(stock.toString()).put("id",older.getJSONArray("tokenOnly").getJSONArray(0).getString(1));
         JSONObject wrongClass=new JSONObject(stock.toString()).put("symbol","BRK.Ax");
         JSONObject spoof=new JSONObject(stock.toString()).put("id",USDC).put("isVerified",false);
-        JSONArray hits=new JSONArray().put(unrelated).put(wrongClass).put(spoof).put(stock).put(stock);
+        JSONArray hits=new JSONArray().put(unrelated).put(foreign).put(wrongClass).put(spoof).put(stock).put(stock);
         StockTokens manual=new StockTokens();
         Set<String> queries=new HashSet<>();
         assert manual.search(older,"BRK-B",false,never).length()==0;

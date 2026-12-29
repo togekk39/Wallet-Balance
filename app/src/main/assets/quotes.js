@@ -1,7 +1,7 @@
 import {spotKey,usesDirectPrice} from './price-assets.js'
 import {uiText} from './language.js'
 // Read-only public prices. This module has no access to the wallet or RPC client.
-// Only the public CoinGecko ID and display currency enter the URL builder.
+// Regular price targets use public IDs. Contract history requires its own native grant.
 import {bound,historyGap,startTolerance,periodStart} from './chart.js'
 const CG = 'https://api.coingecko.com/api/v3'
 const CC = 'https://min-api.cryptocompare.com/data'
@@ -137,11 +137,32 @@ function dailyChange(series, time, price) {
   return Number.isFinite(pct) ? pct : null
 }
 
+// Older profiles can still link an ID-based chart through a persisted chain
+// quote. Use the exact Solana mint, never a ticker or another chain's ID.
+export function historicalPriceIds(cache, removed = []) {
+  const ids = new Map()
+  for (const [key, spot] of Object.entries(cache.spots || {})) {
+    if (spot?.chain !== 'solana' || !spot.assetId || key !== spotKey(spot,spot.currency)) continue
+    const id = canonicalId(spot.coingecko)
+    if (!id) continue
+    const mint = spot.assetId
+    ids.set(mint,ids.has(mint) && ids.get(mint) !== id ? null : id)
+  }
+  // The last explicit wallet rule takes precedence over a provider cache.
+  for (const [mint,id] of removed) ids.set(mint,id)
+  return ids
+}
+
+// Never let a pool candle become a spot price, or leak into another issuer,
+// a different currency, or the price of a peg's underlying asset.
+export const closedKey=(a,code)=>code+':'+a.mint+':'+(a.pegged?'peg:':'')+canonicalId(a.coingecko)
 export function getQuote(asset, currency, cache = {}, useChain=true) {
   const code=fiat(currency)
   const id=canonicalId(asset?.coingecko)
   const item=entry(cache,id,code)
   const series=cachedCross(cache,id,code,item)
+  const closed=asset?.chain==='solana'&&asset.qty===0&&cache.closedPrices?.[closedKey(asset,code)]?.series
+  const past=closed?.length?{closedSeries:closed}:null
   const key=asset?.chain&&useChain&&usesDirectPrice(asset)?spotKey(asset,code):null
   const spot=key&&cache.spots?.[key]
   const issue=key&&cache.spotErrors?.[key]
@@ -157,10 +178,10 @@ export function getQuote(asset, currency, cache = {}, useChain=true) {
     const stale=spot.stale||Date.now()-time>5*MIN||spot.fetchedAt>Date.now()+MIN
     const history=series.filter(([t])=>t<time)
     history.push([time,price])
-    return {price,time,change:spot.change24h,series:history,
+    return {price,time,change:spot.change24h,series:history,...past,
       quoteInfo:{...spot,price,stale,error:issue||spot.error}}
   }
-  const result={price:null,change:null,time:null,series}
+  const result={price:null,change:null,time:null,series,...past}
   if(last){
     const [time,price]=last
     const useSpotChange=Number.isFinite(item.change)&&Math.abs(time-item.time)<5*MIN
@@ -357,7 +378,7 @@ export async function refreshPrices(assets, currency, cache, get, force = false,
 }
 
 // CoinGecko samples coins independently. Allow more drift for hourly and daily data.
-function crossSeries(values,rates,tolerance){
+export function crossSeries(values,rates,tolerance){
   const prices=[]
   for(const [time,value] of values){
     const i=bound(rates,time)
@@ -374,7 +395,7 @@ function toleranceFor(window){
   return span>90*DAY?12*HOUR:span>DAY?30*MIN:5*MIN
 }
 
-async function geckoSeries(id,code,window,cache,get){
+export async function geckoSeries(id,code,window,cache,get){
   const unit=code.toLowerCase()
   const path=window.days?'/market_chart?vs_currency='+unit+'&days='+window.days:
     '/market_chart/range?vs_currency='+unit+'&from='+window.from/1000+'&to='+window.to/1000

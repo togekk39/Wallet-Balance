@@ -2,10 +2,10 @@ import {uiText} from './language.js'
 import {tickerPattern} from './equities.js'
 // No remote HTML is inserted in the page. Proposal links below are built
 // from known destinations and typed IDs, never from third-party metadata.
-const networks={tia:'celestia',sei:'sei',osmosis:'osmosis',ux:'umee'}
+const networks={tia:'celestia',sei:'sei',osmosis:'osmosis'}
 const forums={ethereum:'ethereum-magicians.org',solana:'forum.solana.com',arbitrum:'forum.arbitrum.foundation'}
 const repos={solana:'anza-xyz/agave',ethereum:'ethereum/go-ethereum',arbitrum:'OffchainLabs/nitro',
-  tia:'celestiaorg/celestia-app',sei:'sei-protocol/sei-chain',osmosis:'osmosis-labs/osmosis',ux:'umee-network/umee'}
+  tia:'celestiaorg/celestia-app',sei:'sei-protocol/sei-chain',osmosis:'osmosis-labs/osmosis'}
 const drafts={solana:'solana-foundation/solana-improvement-documents',ethereum:'ethereum/EIPs'}
 const snapshot='https://snapshot.box/#/s:arbitrumfoundation.eth'
 const trim=(s,n=160)=>typeof s==='string'?s.replace(/[\u0000-\u001f\u202A-\u202E\u2066-\u2069]/g,' ').replace(/\s+/g,' ').trim().slice(0,n):''

@@ -16,12 +16,19 @@ App 使用本機的 [yaml 2.9.1](https://www.npmjs.com/package/yaml/v/2.9.1) 瀏
 
 舊設定可直接使用。公開行情、分鏈授權和個人 Jupiter 金鑰都由 App 管理，匯入 YML 不會授權查價。請勿在設定檔中加入 Jupiter 金鑰。行情服務不使用 YML 內自訂的網址或金鑰。
 
-- Solana 使用 `tokens` 或組合中設定的完整 mint。xStocks 與 Ondo 分別設定自己的 mint 和 `coingecko` ID。Ethereum 與 Arbitrum 以各鏈的 ERC-20 合約地址為鍵，地址相同也會分開查價。請先向發行商核對，勿填入持有人地址。同步時發現的陌生代幣不會自動提交給新服務。
+- Solana 使用 `tokens` 或組合中設定的完整 mint。xStocks 與 Ondo 分別設定自己的 mint 和 `coingecko` ID。內建清單已核對 mint 的 Solana xStocks（如 `SAROx`、`MTX.DEx`）若沒有 CoinGecko ID，可保留 `coingecko: ""`。開啟分鏈報價後，App 會用 mint 向 Jupiter 查價。
+- Ethereum 與 Arbitrum 以各鏈的 ERC-20 合約地址為鍵，地址相同也會分開查價。請先向發行商核對，勿填入持有人地址。同步時發現的陌生代幣不會自動提交給新服務。
 - 原生幣無需新增設定。內部以 `@native` 表示原生資產，查價時用 WSOL、各鏈 WETH 或正式 Osmosis denom。Osmosis 的 IBC 與 Token Factory 資產使用完整的 `ibc/…` 或 `factory/…` 識別碼。原生 TIA 的 `utia` 對應由 App 處理，不依代號猜測 IBC 路線。
 - 保留 `coingecko` 欄位供備援、歷史與本機匯入使用。未設定時，若無已知對應 ID，這些功能可能無法補價。`shares_per_token` 表示每個顯示單位代表的股數，請勿再次乘入 Token-2022 已反映的顯示倍率。
 - 只有設定 `peg` 且未指定 `coingecko` 時，才會按基準資產的價格和走勢乘上 `ratio`。例如 `peg: {base: SOL, ratio: 0.01}` 在 SOL 報價 100 美元時，每枚估值為 1 美元。若缺少基準報價，會保留缺價狀態，即使離線也不會套用代幣原先的分鏈快取。
 
 詳見[公開行情與隱私範圍](PRICES.md#啟用公開行情時)。
+
+## Ethereum 與 Arbitrum 代幣
+
+開啟[自動偵測 ERC-20 代幣](docs/rpc.md#搜尋尚未顯示的持倉)後，App 預設只透過指定的 RPC 節點核對持倉及掃描行情目錄，可另行同意使用 Blockscout 補查目錄外代幣。無需逐筆填寫 `ethereum.tokens` 或 `arbitrum.tokens`。結果只存入裝置上的加密快取，匯出 YML 不會新增自動偵測的合約。
+
+若想自訂代號、指定行情 ID 或在 CLI 追蹤，可繼續設定 `tokens`。同鏈合約地址比對不分大小寫，已設定的代號、`coingecko` 和 `decimals` 優先。自動偵測開啟時，未指定的小數位會向節點查詢。若關閉自動偵測，App 只更新 ETH 和已設定的合約，未指定 `decimals` 時沿用 18 位。
 
 ## 驗證與重建
 

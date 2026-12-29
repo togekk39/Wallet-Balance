@@ -1,11 +1,12 @@
 // Same-share allocations in the offline Android tracking UI.
 const {chromium}=require('playwright')
 const path=require('node:path'),assert=require('node:assert/strict')
-const {tickers}=require('../app/src/main/assets/stock-mints.json')
+const {tickers,tokenOnly}=require('../app/src/main/assets/stock-mints.json')
 const origin='https://appassets.androidplatform.net'
 async function run(){
   const {parseConfig}=await import('../app/src/main/assets/config.js')
   const x=tickers.NVDA.xstocks,on=tickers.NVDA.ondo,apple=tickers.AAPL.xstocks
+  const saro=tickers.SARO.xstocks,mtu=tokenOnly.find(([s])=>s==='MTX.DEx')[1]
   const raw=`fiat: [USD]
 include_spl: true
 solana:
@@ -44,10 +45,17 @@ solana:
         prices.entries['USD:nvidia-ondo-tokenized-stock'].change=2
         prices.entries['USD:apple-xstock'].change=0
       }
+      if(location.search==='?routed'){
+        profile.online=profile.chainQuotes=true
+        profile.watchlist={mode:'token',stock:[],token:[]}
+      }
       window.saved=profile
+      window.requests=[]
       window.Luma={appearance:()=>'light',post(id,op,k){
         if(op==='profile')window.saved=JSON.parse(k)
-        const result=op==='read'&&k==='profile'?JSON.stringify(window.saved):op==='read'&&k==='prices'?JSON.stringify(prices):''
+        if(op==='allow'||op==='price'||op==='tradeRequest')window.requests.push([op,k])
+        const result=op==='read'&&k==='profile'?JSON.stringify(window.saved):op==='read'&&k==='prices'?JSON.stringify(prices):
+          op==='price'?JSON.stringify({[new URL(k).searchParams.get('ids')]:{usdPrice:123.45}}):''
         window.receive(id,true,btoa(unescape(encodeURIComponent(result))))
       }}
     },{profile,prices})
@@ -129,8 +137,48 @@ solana:
     await click('ok')
     groups=await config()
     assert.deepEqual([groups[0].tokens[x].target_pct,groups[0].tokens[on].target_pct,groups[1].tokens[x].target_pct],[52,52,100])
+    await click('market')
+    for(const [symbol,mint] of [['SAROx',saro],['MTX.DEx',mtu]]){
+      await p.fill('#search',symbol)
+      await click('watch','solana:'+mint)
+      assert((await p.innerText('#main')).includes(mint))
+      assert.doesNotMatch(await p.innerText('#main'),/CoinGecko ID|undefined/)
+      assert.equal(await p.locator('#main [data-action="routePrices"]').count(),1)
+      await click('watchChoose','solana:'+mint)
+      await p.locator('#destinations input').check()
+      await p.waitForFunction(id=>saved.watchlist.lists[0].token.includes(id),'solana:'+mint)
+      await click('close')
+      await click('back')
+    }
+    assert.equal(await p.evaluate(()=>saved.raw.includes('SAROx')),false)
+    await click('pie')
+    await click('basket','')
+    await p.fill('#basketName','Aero')
+    for(const [symbol,mint] of [['sarox',saro],['MTX.DE',mtu]]){
+      await p.fill('#basketSearch',symbol)
+      await p.locator('.basketResult[value="'+mint+'"]').click()
+    }
+    await click('ok')
+    const aero=(await config()).at(-1).tokens
+    assert.deepEqual(aero,{[saro]:{symbol:'SAROx',coingecko:''},[mtu]:{symbol:'MTX.DEx',coingecko:''}})
+    assert.deepEqual(await p.evaluate(()=>requests.filter(([op])=>op!=='allow')),[])
+
+    // No address grant on typing, even with chain pricing on. Only a selected
+    // public mint may reach Jupiter and it leaves the grant on return.
+    await p.goto(origin+'/index.html?routed')
+    await click('market')
+    await p.fill('#search','mtx.dex')
+    const grant=async()=>p.evaluate(()=>JSON.parse(requests.findLast(([op])=>op==='allow')[1]).assets.map(a=>a.assetId))
+    assert(!(await grant()).includes(mtu))
+    await click('watch','solana:'+mtu)
+    await p.getByText('$123.45',{exact:true}).first().waitFor()
+    assert((await grant()).includes(mtu)&&!(await grant()).includes(saro))
+    assert.deepEqual(await p.evaluate(()=>requests.filter(([op,url])=>op==='price'&&url.includes('jup.ag'))),
+      [['price','https://api.jup.ag/price/v3?ids='+mtu]])
+    await click('back')
+    assert(!(await grant()).includes(mtu))
     assert.deepEqual(errors,[])
-    console.log('PASS: shared stock targets, separate token detail, conflicting legacy weights, remove/re-add, scoped YAML and token edits')
+    console.log('PASS: shared stock targets, scoped edits, offline xStock search and per-mint Jupiter grants')
   }finally{await browser.close()}
 }
 run().catch(e=>{console.error(e);process.exitCode=1})

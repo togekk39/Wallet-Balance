@@ -44,7 +44,7 @@ final class Vault {
     private AtomicFile slot(String name) throws IOException {
         if (!name.equals("profile") && !name.equals("prices") && !name.equals("sync") &&
                 !name.equals("trading") && !name.equals("baskets") && !name.equals("stockRoutes") &&
-                !name.equals("strategies") && !name.equals("jupiter") && !name.equals("compare")) throw new IOException();
+                !name.equals("strategies") && !name.equals("skippedOrders") && !name.equals("jupiter") && !name.equals("compare")) throw new IOException();
         return new AtomicFile(new File(directory, name + ".bin"));
     }
     synchronized String read(String name) throws Exception {
@@ -102,13 +102,20 @@ final class Vault {
         JSONObject profile = new JSONObject(read("profile"));
         JSONObject patch = new JSONObject(value);
         int accepted=0;
-        String[] settings={"online","stockView","equityLive","equityApproved","chainQuotes","orderBooks","osmosisBooks"};
+        String[] settings={"online","stockView","equityLive","equityApproved","chainQuotes","closedQuotes","orderBooks","osmosisBooks","solanaWatch","ethereumWatch","arbitrumWatch","tiaWatch","seiWatch","osmosisWatch"};
         for (String key:settings) if (patch.opt(key) instanceof Boolean) {
             profile.put(key,patch.getBoolean(key));
             accepted++;
         }
         if (patch.optString("currency").matches("[A-Z]{3,5}")) {
             profile.put("currency", patch.getString("currency"));
+            accepted++;
+        }
+        Object gap=patch.opt("tradeGapBps");
+        if (gap instanceof Number) {
+            int bps=((Number)gap).intValue();
+            if (bps<1 || bps>10000 || bps!=((Number)gap).doubleValue()) throw new IOException();
+            profile.put("tradeGapBps",bps);
             accepted++;
         }
         JSONObject watchlist=patch.optJSONObject("watchlist");
@@ -135,6 +142,7 @@ final class Vault {
         JSONObject display = new JSONObject().put("currency", profile.optString("currency", ""));
         for (String key:settings) display.put(key,profile.optBoolean(key));
         // Preserve earlier edits when multiple patches precede one checkpoint.
+        if (profile.has("tradeGapBps")) display.put("tradeGapBps",profile.get("tradeGapBps"));
         if (profile.has("watchlist") && !profile.isNull("watchlist")) display.put("watchlist",profile.getJSONObject("watchlist"));
         if (profile.has("costExclusions")) display.put("costExclusions",profile.getJSONArray("costExclusions"));
         write("profile", profile.toString());
@@ -156,15 +164,16 @@ final class Vault {
         return display == null ? "" : display.toString();
     }
     // Compare and write under the same lock, even across Activity instances.
-    synchronized String strategies(String value) throws Exception {
-        String current = read("strategies");
+    synchronized String versioned(String name, String value) throws Exception {
+        if (!name.equals("strategies") && !name.equals("skippedOrders")) throw new IOException();
+        String current = read(name);
         if (value.isEmpty()) return current;
         if (value.length() > 262144) throw new IOException();
         long revision = current.isEmpty() ? 0 : new JSONObject(current).getLong("revision");
         JSONObject next = new JSONObject(value);
         if (next.getLong("revision") != revision + 1 || next.getJSONArray("entries").length() > 40)
             throw new IOException();
-        write("strategies", value);
+        write(name, value);
         return "ok";
     }
     synchronized void forgetSync() throws IOException {
@@ -181,6 +190,7 @@ final class Vault {
         slot("trading").delete();
         slot("baskets").delete();
         slot("strategies").delete();
+        slot("skippedOrders").delete();
         slot("jupiter").delete();
         slot("compare").delete();
         forgetSync();

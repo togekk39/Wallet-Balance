@@ -34,7 +34,7 @@ public final class SyncService extends Service {
         String reason="", recovery="";
         boolean reportFailed;
         final Set<String> endpoints = new HashSet<>();
-        final boolean all;
+        final boolean all,monitor;
         final int total;
         String plan;
         int revision, done;
@@ -51,7 +51,8 @@ public final class SyncService extends Service {
             all = request.getBoolean("all");
             JSONArray jobs = request.getJSONArray("jobs");
             total = jobs.length();
-            if (total < 1 || total > 7 || (!all && total != 1)) throw new JSONException("Invalid sync");
+            if (total < 1 || total > 6 || (!all && total != 1)) throw new JSONException("Invalid sync");
+            monitor=total==1 && jobs.getJSONObject(0).has("watchOnly");
             for (int i=0; i<total; i++) {
                 JSONObject job = jobs.getJSONObject(i);
                 endpoints.add(job.getString("endpoint"));
@@ -88,6 +89,9 @@ public final class SyncService extends Service {
     // Keep journal writes ordered with completion, deletion and reads. Only
     // the encrypted vault sees the request, never an intent or notification.
     private static void save(Context context, Session current) {
+        // A foreground catch-up must never replace the resumable manual
+        // sync record or restart on Android redelivery after process death.
+        if (current.monitor) return;
         Vault vault=Vault.shared(context);
         String snapshot=current.snapshot();
         records.execute(() -> {
@@ -187,6 +191,9 @@ public final class SyncService extends Service {
     static void acknowledge(String id) {
         if (session != null && session.finished && session.id.equals(id)) session = null;
     }
+    static void pauseMonitor() {
+        if (session!=null && session.monitor) pause(session.id);
+    }
     static void pause(String id) {
         Session run = session;
         if (run == null || !run.id.equals(id) || run.finished || run.paused) return;
@@ -260,8 +267,9 @@ public final class SyncService extends Service {
             if (run == null && !restoring) stopSelf(startId);
             return START_NOT_STICKY;
         }
+        boolean monitor=session.monitor;
         if (run == null) begin(session);
-        return START_REDELIVER_INTENT;
+        return monitor?START_NOT_STICKY:START_REDELIVER_INTENT;
     }
 
     private void restore(String id) {
@@ -306,7 +314,7 @@ public final class SyncService extends Service {
         run.owner=this;
         try {
             channel();
-            manager.cancel(ERROR_NOTICE);
+            if (!run.monitor) manager.cancel(ERROR_NOTICE);
             run.visible=notificationsEnabled();
             foreground(notification());
             run.publish();
@@ -381,7 +389,7 @@ public final class SyncService extends Service {
         } else {
             b.setStyle(new Notification.BigTextStyle().setBigContentTitle(packs.label(active.title)).bigText(packs.label(active.detail)));
         }
-        if (Build.VERSION.SDK_INT >= 31)
+        if (Build.VERSION.SDK_INT >= 31 && !run.monitor)
             b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
         if (run.resumeAt>0) {
             long seconds=(Math.max(0,run.resumeAt-System.currentTimeMillis())+999)/1000;
@@ -436,7 +444,7 @@ public final class SyncService extends Service {
         run.resumeAt=0;
         run.publish();
         save(this,run);
-        boolean alert=!run.paused&&(run.failed||SyncRecord.incomplete(run.plan));
+        boolean alert=!run.monitor&&!run.paused&&(run.failed||SyncRecord.incomplete(run.plan));
         String alertText=alert?SyncProgress.failure(reason,run.plan):"";
         run = null;
         stopForeground(STOP_FOREGROUND_REMOVE);

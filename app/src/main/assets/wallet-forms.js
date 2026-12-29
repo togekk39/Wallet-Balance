@@ -2,11 +2,14 @@ import {locale, uiText, watchText} from './language.js'
 import {esc, icon, mark} from './icons.js'
 import {editConfig, editToken} from './config.js'
 import {trackedInstrument} from './portfolio.js'
-import {addressChains, secureEndpoint} from './rpc.js'
+import {isXStock} from './stock-identity.js'
+import {mintListings} from './market-directory.js'
+import {addressChains, secureEndpoint, isCosmos, watchEndpoint} from './rpc.js'
 import {automaticSolana} from './solana-directory.js'
 import {solanaPresets,basketCatalog} from './basket-tokens.js'
 import {canonicalId, tokenSymbols} from './quotes.js'
 import {cosmosDenoms, denomGecko, evmId} from './price-assets.js'
+import {contractMarket} from './contract-market.js'
 import {solKey} from './spl.js'
 import osmosisDecimals, {symbols as osmosisSymbols} from './vendor/osmosis.js'
 
@@ -34,12 +37,15 @@ function clearError(){
   $('[aria-invalid]')?.removeAttribute('aria-invalid')
 }
 function nodeField(value,evm){
-  return `<label>HTTPS RPC<input id="endpoint" type="url" ${off} value="${esc(value)}" placeholder="${evm?uiText('查詢前請指定 RPC'):uiText('留空使用預設節點')}"></label>`
+  return `<label>${evm?'HTTPS / WSS':'HTTPS'} RPC<input id="endpoint" type="url" ${off} value="${esc(value)}" placeholder="${evm?uiText('查詢前請指定 RPC'):uiText('留空使用預設節點')}"></label>`+
+    (evm?hint(t('填入 HTTPS 網址會先嘗試同址的加密 WebSocket。填入 WSS 網址則只用 WebSocket。',
+      '填入 HTTPS 网址会先尝试同址的加密 WebSocket。填入 WSS 网址则只用 WebSocket。',
+      'HTTPS endpoints try secure WebSocket at the same URL first. WSS endpoints use WebSocket only.')):'')
 }
 function nodeChange(chain,item){
   const field=$('#endpoint'),endpoint=field.value.trim()
   if(endpoint===(item.endpoint||''))return []
-  try{if(endpoint)secureEndpoint(endpoint)}
+  try{if(endpoint)secureEndpoint(endpoint,chain)}
   catch(e){invalid(field,e.message)}
   return [{path:[chain,'endpoint'],value:endpoint,remove:!endpoint}]
 }
@@ -78,7 +84,7 @@ export function addAddress({sheet,raw,cfg,names,save}){
     const value=input.value.trim(),matches=addressChains(value)
     if(matches.length===1){
       const key=matches[0]
-      networks.innerHTML=`<div class="networkMatch">${mark({solana:'SOL',tia:'TIA',sei:'SEI',osmosis:'OSMO',ux:'UX'}[key])}${names[key]}${icon('check',18)}</div>`
+      networks.innerHTML=`<div class="networkMatch">${mark({solana:'SOL',tia:'TIA',sei:'SEI',osmosis:'OSMO'}[key])}${names[key]}${icon('check',18)}</div>`
     }else if(matches.length){
       networks.innerHTML=hint(uiText('選擇區塊鏈'))+'<div class="choiceRow">'+matches.map(key=>
         `<button type="button" value="${key}">${names[key]}</button>`).join('')+'</div>'
@@ -98,10 +104,13 @@ export function editAddresses({sheet,chain,cfg,names,raw,nodes,save}){
     hint(uiText('從 GitHub 下載 Solana 主網節點清單，不附帶錢包資料。新節點會先請你確認。'))+
     `<label>${uiText('手動備援（選填）')}<textarea id="backups" rows="2" ${off} placeholder="${uiText('每行一個')} HTTPS RPC ${uiText('網址')}">${esc(nodes.join('\n'))}</textarea></label>`+
     hint(uiText('遇到限流、連線失敗或缺少交易資料時，依序切到手動備援、公共備援，再輪回主節點。備援清單只存本機。')):''
+  const socket=isCosmos(chain)?
+    `<label>${t('前景監聽節點','前台监听节点','Foreground monitoring')} (WSS)<input id="watchEndpoint" type="url" ${off} value="${esc(item.wss_endpoint||'')}" placeholder="${esc(watchEndpoint({},chain))}"></label>`+
+    hint(t('留空使用預設節點。開啟監聽並授權後才會連線。','留空使用默认节点。开启监听并授权后才会连接。','Leave blank for the default. Connects only after you enable and approve monitoring.')):''
   sheet(names[chain],
     `<div class="between"><b>${uiText('公開地址')}</b>${button('appendAddress',icon('plus',16)+uiText('新增地址'))}</div>
     <div id="addressRows"></div>`+hint(publicOnly())+options+
-    more(uiText('HTTPS 節點'),nodeField(item.endpoint,isEvm(chain))+backups,isEvm(chain)||!!item.endpoint||sol&&nodes.length>0),
+    more(isEvm(chain)||socket?t('HTTPS / WSS 節點','HTTPS / WSS 节点','HTTPS / WSS endpoint'):uiText('HTTPS 節點'),nodeField(item.endpoint,isEvm(chain))+backups+socket,isEvm(chain)||!!item.endpoint||!!item.wss_endpoint||sol&&nodes.length>0),
     uiText('儲存'),()=>{
       const entries=[],seen=new Set()
       for(const field of rows.querySelectorAll('textarea')){
@@ -116,6 +125,12 @@ export function editAddresses({sheet,chain,cfg,names,raw,nodes,save}){
         entries.push(address)
       }
       const ops=nodeChange(chain,item)
+      if(socket){
+        const field=$('#watchEndpoint'),value=field.value.trim()
+        if(value&&!watchEndpoint({[chain]:{wss_endpoint:value}},chain))
+          invalid(field,t('請輸入有效的 WSS 網址。','请输入有效的 WSS 网址。','Enter a valid WSS URL.'))
+        if(value!==(item.wss_endpoint||''))ops.push({path:[chain,'wss_endpoint'],value,remove:!value})
+      }
       if(JSON.stringify(entries)!==JSON.stringify(list))ops.push({path:[chain,'addresses'],value:entries})
       if(sol)for(const key of ['include_spl','include_sol_stake']){
         if(cfg[key]!==$('#'+key).checked)ops.push({path:[key],value:!cfg[key]})
@@ -167,13 +182,18 @@ export function editAddresses({sheet,chain,cfg,names,raw,nodes,save}){
 // and recorded Jupiter assets. Symbols alone are never pricing identities.
 const presets={
   solana:solanaPresets,
-  ethereum:[['0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48','USDC','usd-coin',6]],
-  arbitrum:[['0xaf88d065e77c8cC2239327C5EDb3A432268e5831','USDC','usd-coin',6]],
   osmosis:Object.values(cosmosDenoms).filter(denomGecko).map(id=>[id,osmosisSymbols[id],denomGecko(id),osmosisDecimals[id]])
 }
-function lookup(chain,mint){
+function lookup(chain,mint,details){
+  const listing=chain==='solana'&&mintListings().get(mint)
+  if(listing)return [mint,listing.symbol,'']
+  if(isEvm(chain)){
+    const market=contractMarket(chain,mint)
+    const info=details?.[chain]?.discovered?.[mint.toLowerCase()]
+    if(market||info)return [mint,market?.symbol||info?.symbol,market?.coingecko,info?.decimals]
+  }
   if(chain==='osmosis'&&Object.prototype.hasOwnProperty.call(osmosisSymbols,mint))return [mint,osmosisSymbols[mint],denomGecko(mint),osmosisDecimals[mint]]
-  return presets[chain]?.find(([id])=>keyOf(chain,mint)===keyOf(chain,id))
+  return presets[chain]?.find(([id])=>id===mint)
 }
 export function tokenList(cfg,assets,names){
   const entries=[],seen=new Set()
@@ -283,9 +303,11 @@ function tokenChanges(chain,entry,cfg,names){
       invalid($('#tokenId'),t('已有這個代幣，請從「管理代幣」編輯。','已有此代币，请从「管理代币」编辑。','This token already exists. Edit it in Manage tokens.'))
   }
   if(!symbol&&(sol||evm))invalid($('#tokenSymbol'),uiText('請填寫代幣代號'))
-  if((gecko||sol||evm)&&!canonicalId(gecko)&&gecko!==rule.coingecko)invalid($('#tokenGecko'),uiText('請填入有效的 CoinGecko ID'))
+  const pegged=sol&&!gecko&&rule.peg&&rule.coingecko==null
+  const mintOnly=sol&&!pegged&&!gecko&&isXStock(mint)
+  if(!pegged&&!mintOnly&&(gecko||sol||evm)&&!canonicalId(gecko)&&gecko!==rule.coingecko)invalid($('#tokenGecko'),uiText('請填入有效的 CoinGecko ID'))
   change('symbol',symbol||null)
-  change('coingecko',gecko||null)
+  change('coingecko',mintOnly?'':gecko||null)
   if(sol){
     const base=group>=0?cfg.solana.tokens[entry.mint]:null
     for(const key of Object.keys(flagLabels())){
@@ -320,7 +342,7 @@ function tokenChanges(chain,entry,cfg,names){
   return {chain,group,previous,mint,changes}
 }
 
-export function editWalletToken({sheet,confirmBox,entry={},cfg,names,cur,concealed,raw,save}){
+export function editWalletToken({sheet,confirmBox,entry={},cfg,names,cur,concealed,raw,save,nativeDetails}){
   const {rule,group=-1}=entry
   const shared=sharedTarget(entry,cfg)
   const initial=entry.chain||Object.keys(names).find(k=>cfg[k]?.addresses?.length)||'solana'
@@ -359,6 +381,10 @@ export function editWalletToken({sheet,confirmBox,entry={},cfg,names,cur,conceal
     function suggest(){
       suggestion.innerHTML=''
       if(!symbol.value.trim()||gecko.value.trim())return
+      if(chain==='solana'&&mintListings().has(id.value.trim())){
+        suggestion.innerHTML=hint(mintPricingHint())
+        return
+      }
       const match=[...tokenSymbols].find(([,s])=>s.toLowerCase()===symbol.value.trim().toLowerCase())
       if(!match)return
       suggestion.innerHTML=button('useGecko',icon('plus',16)+esc(match[1])+' · '+esc(match[0]),'pill')
@@ -379,7 +405,7 @@ export function editWalletToken({sheet,confirmBox,entry={},cfg,names,cur,conceal
       suggest()
     }
     if(!rule){
-      id.oninput=()=>fill(lookup(chain,id.value.trim()))
+      id.oninput=()=>fill(lookup(chain,id.value.trim(),nativeDetails))
       if(id.value)id.oninput()
       const quick=$('.quickTokens')
       if(quick)quick.onclick=e=>{
@@ -457,8 +483,10 @@ export function editCurrencies({sheet,units,builtInUnits,cur,raw,save}){
 }
 
 const shortMint=mint=>mint.length>16?mint.slice(0,6)+'…'+mint.slice(-5):mint
+const mintPricingHint=()=>t('可留空。開啟分鏈報價後，會用 Mint 向 Jupiter 查價。',
+  '可留空。开启分链报价后，会用 Mint 向 Jupiter 查价。','Optional. Chain pricing uses the mint to check Jupiter.')
 function basketResult(a){
-  const issuer=a.instrument?.issuer,name=a.name
+  const issuer=a.instrument?.issuer||a.issuer,name=a.name
   return `<button type="button" class="basketResult" value="${esc(a.mint)}">
     ${mark(a,false)}<span class="stretch">
       <strong dir="auto">${esc(a.symbol)}</strong>${issuer?' <span class="issuer">'+esc(issuer)+'</span>':''}
@@ -528,7 +556,8 @@ function addRule(rows,a={}){
     <div class="ruleInputs">
       ${input('symbol',uiText('代號'),a.symbol,'NVDAx')}
       ${input('mint','Solana Mint',a.mint,uiText('代幣鑄造地址'))}
-      ${input('gecko','CoinGecko ID',a.coingecko,'nvidia-xstock')}
+      ${input('gecko','CoinGecko ID',a.coingecko,isXStock(a.mint)?optional():'nvidia-xstock')}
+      ${!a.coingecko&&isXStock(a.mint)?hint(mintPricingHint()):''}
     </div>`
   const info=node.querySelector('.ruleInfo'),inputs=node.querySelector('.ruleInputs')
   function describe(){
@@ -561,7 +590,7 @@ function readRules(rows,choices,addresses,targetConflict){
       invalid(el.querySelector('.'+key)||el.querySelector('.ruleTarget button'),message)
     }
     if(!symbol)reject('symbol',uiText('請填寫代幣代號'))
-    if(!canonicalId(coingecko))reject('gecko',uiText('請填入有效的 CoinGecko ID'))
+    if(!canonicalId(coingecko)&&(coingecko||!isXStock(mint)))reject('gecko',uiText('請填入有效的 CoinGecko ID'))
     if(!mint||/\s/.test(mint)||['__proto__','prototype','constructor','@native','portfolio'].includes(mint)||tokens[mint]||
       !choices.has(mint)&&!solKey(mint))reject('mint',uiText('代幣重複或 Mint 格式有誤'))
     if(addresses.includes(mint))reject('mint',t('這是你的錢包地址，請改填代幣地址。','这是你的钱包地址，请填写代币地址。','This is a wallet address. Enter the token address.'))

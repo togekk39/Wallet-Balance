@@ -1,11 +1,12 @@
 /* Browser smoke suite. All requests are intercepted, no real wallet data. */
 const {chromium}=require('playwright')
+const batchReply=require('./evm-batch.cjs')
 const path=require('path'),fs=require('fs'),assert=require('node:assert/strict')
 const root=path.join(__dirname,'..')
 const text=p=>fs.readFileSync(path.join(root,p),'utf-8')
 const store={},records=[]
 const consent={}
-let indexReply,bulletinReply,ordersReply,bookReply,stockTokenReply
+let evmReply,balancesReply,indexReply,bulletinReply,ordersReply,bookReply,stockTokenReply
 const owner='A'.repeat(44), mint='M'.repeat(44),sig='B'.repeat(88)
 let batch=null,directoryData="",marketReply=null
 let picker='',saved='',now=Date.now(),calls=0,photo=process.env.SCREENS
@@ -35,6 +36,7 @@ async function run(){
  }
  const native=async(op,v)=>{
    records.push([op,v])
+   if(['solanaListen','ethereumListen','arbitrumListen','tiaListen','seiListen','osmosisListen'].includes(op))return v?'ok':''
    if(op==='stockTokens'||op==='stockTokenRoute')return stockTokenReply?stockTokenReply(op,v):'[]'
    if(op==='stockRoutes'){
      if(v)store.stockRoutes=v
@@ -57,6 +59,12 @@ async function run(){
      return bulletinReply(v)
    }
    if(op==='openPublic')return ''
+   if(op==='evmTokens'){
+     const reply=evmReply?evmReply(JSON.parse(v)):{items:[],next_page_params:null}
+     return reply.status?reply:JSON.stringify(reply)
+   }
+   if(op==='evmTransfers')return {reply:JSON.stringify({id:1,result:[]}),transport:{via:'WSS'}}
+   if(op==='evmBalances')return JSON.stringify(balancesReply(JSON.parse(v)))
    if(op==='orders')return JSON.stringify(ordersReply(v))
    if(op==='orderBook'){
      const grant=records.findLast(([name])=>name==='allow')[1]
@@ -74,6 +82,12 @@ async function run(){
    if(op==='folder')return 'local'
    if(op==='list')return JSON.stringify([{key:'sample',stamp:'20251009',name:'sample.csv'}])
    if(op==='file')return text('examples/trades/01-buy.csv')
+   if(op==='closedPrice'){
+     const scope=JSON.parse(records.findLast(([name])=>name==='allow')[1])
+     assert(scope.historyMints.length&&!v.includes(owner)&&!v.includes(sig))
+     assert(!scope.assets)
+     return JSON.stringify(await marketReply(v))
+   }
    if(op==='price'){
      assert(!v.includes(owner)&&!v.includes(mint))
      if(marketReply){
@@ -110,7 +124,7 @@ async function run(){
  const publish=changes=>{
    Object.assign(session,changes,{token:String(++serial),updated:Date.now()})
    const report=JSON.parse(session.plan)
-   for(const job of report.jobs)for(const key of ['scope','accounts','activeHost','endpoint','backups','review'])delete job[key]
+   for(const job of report.jobs)for(const key of ['scope','accounts','activeHost','endpoint','backups','review','tradeSignatures'])delete job[key]
    last={...session,plan:JSON.stringify(report)}
    if(watcher){watcher(JSON.stringify(session));watcher=null}
  }
@@ -135,21 +149,23 @@ async function run(){
      await native(op,JSON.stringify({...JSON.parse(value),...patch}))
      return JSON.stringify(patch)
    }
-   assert(['profile','node','query','orders','solanaDirectory'].includes(op))
+   assert(['profile','node','query','orders','evmTokens','evmBalances','evmTransfers','solanaDirectory'].includes(op))
    return native(op,value)
  })
- await worker.addInitScript(()=>{
+ const cosmosDefaults={tia:'wss://celestia-rpc.polkachu.com/websocket',sei:'wss://rpc.sei-apis.com/websocket',osmosis:'wss://rpc.osmosis.zone/websocket'}
+ await worker.addInitScript(defaults=>{
    window.Luma={
+     cosmosEndpoint:chain=>defaults[chain]||'',
      post:async(id,op,v)=>{
        const data=await window.workerCall(op,v)
-       if(data.status)window.receive(id,false,btoa('HTTP '+data.status),data.status,data.retryAfterMs)
-       else window.receive(id,true,btoa(unescape(encodeURIComponent(data))))
+       if(data.status)window.receive(id,false,btoa('HTTP '+data.status),data.status,data.retryAfterMs,data.transport)
+       else window.receive(id,true,btoa(unescape(encodeURIComponent(data.reply??data))),0,0,data.transport)
      },
      paused:()=>false,
      failed:reason=>window.workerEvent(null,0,false,true,reason),
      progress:(...args)=>window.workerEvent(...args)
    }
- })
+ },cosmosDefaults)
  // The quote service owns its own WebView and price cache even when the
  // screen and chain worker are busy. Key availability is read-only here.
  const quotesPage=await browser.newPage()
@@ -202,7 +218,7 @@ async function run(){
  await p.exposeFunction('native',async(op,value)=>{
    if(op.startsWith('quoteRoutes'))return routeService(op,value)
    if(op==='allow'&&(!value.startsWith('{')||!JSON.parse(value).assets))await routeService('revoke')
-   assert(!['node','query','delay','orders'].includes(op),'only the foreground service may issue RPCs')
+   assert(!['node','query','delay','orders','evmTokens','evmBalances'].includes(op),'only the foreground service may issue RPCs')
    if(op==='quoteStart'){
      assert(!quoteRun,'only one market update')
      assert(!value.includes(owner)&&!value.includes(mint)&&!value.includes('https://'))
@@ -253,7 +269,7 @@ async function run(){
    if(op==='display'){
      assert(session)
      display={...display,...JSON.parse(value)}
-     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','chainQuotes','orderBooks','osmosisBooks','costExclusions','watchlist'].includes(k)))
+     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','tradeGapBps','chainQuotes','closedQuotes','orderBooks','osmosisBooks','costExclusions','watchlist','solanaWatch','ethereumWatch','arbitrumWatch','tiaWatch','seiWatch','osmosisWatch'].includes(k)))
      store.profile=JSON.stringify({...JSON.parse(store.profile),...display})
      return ''
    }
@@ -264,7 +280,7 @@ async function run(){
    return native(op,value)
  })
  const betaVersion=text('build.gradle').match(/versionName = '([^']+)'/)[1]+'-beta.1234'
- await p.addInitScript(version=>{window.Luma={appVersion:()=>version,appearance:()=>localStorage.theme||'light',
+ await p.addInitScript(({version,defaults})=>{window.Luma={cosmosEndpoint:chain=>defaults[chain]||'',appVersion:()=>version,appearance:()=>localStorage.theme||'light',
     ...(location.protocol==='https:'&&sessionStorage.mockSocket==='yes'?{
       streamStocks:(token,symbols)=>{(window.stockRequests??=[]).push({token,symbols});return true},
       streamIndices:(token,symbols)=>{(window.indexRequests??=[]).push({token,symbols});return true}
@@ -296,7 +312,7 @@ async function run(){
     const data=await window.native(op,v)
     if(data.status)window.receive(id,false,btoa('HTTP '+data.status),data.status,data.retryAfterMs)
     else window.receive(id,true,btoa(unescape(encodeURIComponent(data))))
- }}},betaVersion)
+ }}},{version:betaVersion,defaults:cosmosDefaults})
  const click=async(action,id)=>{const selector='[data-action="'+action+'"]'+(id===undefined?'':'[data-id="'+id+'"]')
     await p.locator(selector).filter({visible:true}).first().click()
     await p.waitForTimeout(60)
@@ -592,8 +608,15 @@ async function run(){
    await p.fill('#newAddress',address)
    assert(await submit.isDisabled())
    await p.click('button[value=arbitrum]')
+   assert.match(await p.innerText('#modal'),/HTTPS \/ WSS RPC/)
    await p.fill('#endpoint','http://node.test')
    await click('ok');assert(await p.isVisible('#error'))
+   await p.fill('#endpoint','ws://node.test')
+   await click('ok');assert(await p.isVisible('#error'))
+   await p.fill('#endpoint','wss://node.test/ws/v3')
+   await click('ok')
+   assert.deepEqual(config().arbitrum,{addresses:[address],endpoint:'wss://node.test/ws/v3'})
+   await click('edit','arbitrum')
    await p.fill('#endpoint','https://node.test')
    await click('ok')
    assert.deepEqual(config().arbitrum,{addresses:[address],endpoint:'https://node.test'})
@@ -611,9 +634,11 @@ async function run(){
    assert.equal(await p.inputValue('#tokenGecko'),'usd-coin')
    const usdc=await p.inputValue('#tokenId')
    await p.selectOption('#tokenChain','arbitrum')
-   await p.locator('.quickTokens button').first().click()
-   assert.match(await p.inputValue('#tokenId'),/^0x/)
-   assert.equal(await p.inputValue('#decimals'),'6')
+   assert.equal(await p.locator('.quickTokens button').count(),0)
+   await p.fill('#tokenId','0xaf88d065e77c8cc2239327c5edb3a432268e5831')
+   assert.equal(await p.inputValue('#tokenGecko'),'usd-coin')
+   assert.equal(await p.inputValue('#tokenSymbol'),'USDC')
+   assert.equal(await p.inputValue('#decimals'),'')
    await p.selectOption('#tokenChain','solana')
    assert.equal(await p.inputValue('#tokenId'),usdc)
    await screen('wallet-preset')
@@ -1033,6 +1058,9 @@ arbitrum:
    if(host==='sol'&&JSON.parse(body).method==='getTokenAccountsByOwner'){
      return JSON.stringify({result:{value:[]}})
    }
+   if(host==='arb'&&JSON.parse(body).method==='eth_chainId')return JSON.stringify({result:'0xa4b1'})
+   if(host==='eth'&&JSON.parse(body).method==='eth_chainId')return JSON.stringify({result:'0x1'})
+   if(host==='eth'&&JSON.parse(body).method==='eth_call')return JSON.stringify({result:'0x'+'0'.repeat(64)})
    hits[host]++
    if(host==='sol'){
      if(limited-->0)return {status:429,retryAfterMs:3000}
@@ -1043,13 +1071,15 @@ arbitrum:
    return JSON.stringify({result:'0xde0b6b3a7640000'})
  }
  await click('syncAll')
+ // This timing test needs native-only EVM reads to finish inside the SOL cooldown.
+ await p.uncheck('#discover-ethereum');await p.uncheck('#discover-arbitrum')
  await p.uncheck('#tx');await p.check('#remember');await click('ok')
  await p.locator('[data-chain=solana].waiting').waitFor()
  await p.locator('[data-chain=ethereum].done').waitFor()
  await p.locator('[data-chain=arbitrum].failed').waitFor()
  assert((await p.innerText('#syncLines')).includes('429'))
  assert.equal(hits.sol,1)
- assert.deepEqual(await p.locator('#syncLines .chainMeter').evaluateAll(bars=>bars.map(b=>[b.value,b.max])),[[0,3],[1,1],[0,1]])
+ assert.deepEqual(await p.locator('#syncLines .chainMeter').evaluateAll(bars=>bars.map(b=>[b.value,b.max])),[[0,3],[2,2],[1,2]])
  assert.equal(await p.locator('#syncMeter').evaluate(b=>b.value),1)
  await screen('bulk-wait')
  assert.equal(await p.evaluate(()=>goBack()),true)
@@ -1159,10 +1189,12 @@ arbitrum:
  const verified=JSON.parse(store.profile)
  store.profile=JSON.stringify({...verified,raw:verified.raw.replace('eth.test','new.test')})
  store.prices='{}'
- const beforeChainsOnly=count('price')
+ const beforeChainsOnly=count('price'),beforeSync=last?.id
  await launch()
+ // The dock can still be hidden while the launch request is being accepted.
+ for(let i=0;i<200&&(last?.id===beforeSync||session);i++)await p.waitForTimeout(50)
+ assert(last?.id!==beforeSync&&last.finished&&!session)
  await p.waitForSelector('#syncDock',{state:'hidden'})
- await p.waitForTimeout(300)
  assert.equal(count('price'),beforeChainsOnly)
  assert.equal(quoteStarts,offlineStarts+3)
  assert.equal(JSON.parse(store.profile).online,true)
@@ -1340,6 +1372,7 @@ arbitrum:
  await click('syncAll')
  await p.locator('[data-chain=solana].waiting').waitFor()
  await p.locator('[data-chain=arbitrum].done').waitFor()
+ await p.locator('[data-chain=ethereum].done').waitFor()
  assert((await p.locator('[data-action=cancel]').boundingBox()).width>=100)
  await click('cancel')
  await p.getByText('同步已暫停').waitFor()
@@ -1361,6 +1394,7 @@ arbitrum:
  await p.fill('#yaml',config+'sei:\n  addresses: [invalid]\n');await click('ok')
  await click('home');await click('syncAll')
  assert((await p.innerText('#modal')).includes('略過 Sei'))
+ for(const input of await p.locator('input[id^=discover-]').all())await input.uncheck()
  await click('ok')
  await p.getByText('全部鏈同步結果').waitFor()
  assert.equal(await p.locator('#modal .done').count(),3)
@@ -1551,6 +1585,8 @@ arbitrum:
  assert((await p.innerText('#syncLines .syncEvents')).includes('限流 429'))
  assert(!(await p.innerText('#syncLines')).includes('do not expose'))
  await screen('sync-events')
+ // The first event is visible before the next paced detail has been sent.
+ for(let i=0;i<80&&!releaseTx;i++)await p.waitForTimeout(50)
  assert.equal(typeof releaseTx,'function')
  const runId=session.id
  await click('syncMin')
@@ -1565,6 +1601,13 @@ arbitrum:
  }
  await click('appearance');await click('theme','oled')
  await click('prices');await click('ok')
+ await click('prices')
+ assert.match(await p.innerText('[data-action=tradeGap]'),/Yahoo Finance · 3%/)
+ await click('tradeGap')
+ await p.fill('#tradeGap','2.75')
+ await click('ok')
+ assert.equal(display.tradeGapBps,275)
+ assert.equal(session.id,runId)
  await click('home')
  await click('span','365')
  await click('currency')
@@ -1608,6 +1651,7 @@ arbitrum:
  assert.equal(await p.innerText('nav button.selected'),'錢包')
  assert.equal(JSON.parse(store.profile).currency,'TWD')
  assert.equal(JSON.parse(store.profile).online,true)
+ assert.equal(JSON.parse(store.profile).tradeGapBps,275)
  await click('close');await click('home')
  assert.deepEqual(detailIds,[0,1,2,0])
  assert.equal(JSON.parse(store.profile).sync[owner].complete,true)
@@ -1759,6 +1803,180 @@ solana:
  const oldRow={signature:sig,owner,slot:123,time:1700000000000,deltas:{[mint]:-2}}
  const oldState={...JSON.parse(store.profile),solanaAuto:false,solanaNodes:[],solanaDirectory:[],raw:configReview,
    holdings:{solana:{'@native':0}},currency:'USD',rows:[oldRow],sync:{},approvals:{},cooldowns:{},online:false,splChecked:0,review:null}
+ // A balance-only grant and a newer cached head must not hide earlier
+ // purchases. Repair is one-shot unless the user asks to remember it.
+ {
+   const ge='XsfsBjSZoXXKJsxoSt8TyLYsjhBAKFaDPZTCQbFRirP',tdg='XsaY4eSxkNswy2kg8j7CWS7v154y5kkxYRiqX2ffpVZ'
+   const usdc='EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
+   const raw=`include_spl: true
+include_sol_stake: false
+solana:
+  addresses: [${owner}]
+  endpoint: https://verify.test/
+  tokens:
+    ${ge}: {symbol: GEx, coingecko: ge-xstock}
+    ${tdg}: {symbol: TDGx, coingecko: tdg-xstock}
+`
+   const approvals={solana:{tx:false,scope:JSON.stringify(['solana','https://verify.test/',[owner],[ge,tdg].sort(),true,false,'spl-balance-v1',false])}}
+   const buys=['G'.repeat(88),'T'.repeat(88)],holdings={solana:{[ge]:0.05307875,[tdg]:0.02}}
+   const sync={[owner]:{cursors:{[owner]:{head:sig,ranges:[]}},checked:[sig],complete:true}}
+   store.profile=JSON.stringify({...oldState,raw,holdings,rows:[],sync,approvals,stockView:false})
+   let details=0,reads=0,direct=false
+   batch=async(url,body)=>{
+     const {id,method,params}=JSON.parse(body)
+     const reply=result=>JSON.stringify({id,result})
+     reads++
+     if(method==='getBalance')return reply({value:1e9})
+     const token=i=>({owner,mint:[ge,tdg][i],uiTokenAmount:{amount:i?'2000000':'5307875',decimals:8}})
+     if(method==='getMultipleAccounts')return reply({context:{slot:120},value:params[0].map(()=>null)})
+     if(method==='getTokenAccountsByOwner')return reply({value:params[1].programId.startsWith('Tokenz')?[0,1].map(i=>{
+       const info={...token(i),tokenAmount:token(i).uiTokenAmount}
+       return {pubkey:(i?'R':'S').repeat(44),account:{data:{parsed:{info}}}}
+     }):[]})
+     if(method==='getSignaturesForAddress'){
+       assert(!direct)
+       return reply(params[0]===owner&&!params[1].until?[sig,...buys].map(signature=>({signature})):[])
+     }
+     assert.equal(method,'getTransaction')
+     if(params[0]===sig)return reply({transaction:{signatures:[sig]},slot:105,blockTime:1700000005,
+       meta:{err:null,preTokenBalances:[],postTokenBalances:[]}})
+     const i=buys.indexOf(params[0])
+     assert(i>=0)
+     details++
+     return reply({transaction:{signatures:[params[0]]},slot:100+i,blockTime:1700000000+i,
+       meta:{err:null,preTokenBalances:[{owner,mint:usdc,uiTokenAmount:{amount:'19213800',decimals:6}}],postTokenBalances:[token(i)]}})
+   }
+   await load()
+   await click('asset','solana:'+ge)
+   assert.match(await p.innerText('#main'),/目前只自動更新餘額/)
+   await click('repairTrades')
+   assert.match(await p.innerText('#modal'),/最近 100 筆交易/)
+   assert.equal(reads,0)
+   assert.equal(await p.isChecked('#remember'),false)
+   await click('ok')
+   await p.getByText('Solana 同步結果',{exact:true}).waitFor({timeout:9000})
+   assert.equal(details,2)
+   assert.deepEqual(JSON.parse(store.profile).approvals,approvals)
+   assert.equal(JSON.parse(store.profile).rows.length,2)
+   await click('close')
+   assert.equal(await p.locator('.trade').count(),1)
+   await click('movement')
+   assert.match(await p.innerText('#modal'),/USDC 淨支出\s*19\.2138/)
+   await click('close')
+   await load()
+   await click('asset','solana:'+tdg)
+   assert.equal(await p.locator('.trade').count(),1)
+   // Test a completely unavailable index and one previously recorded buy.
+   direct=true
+   const restored=JSON.parse(store.profile)
+   store.profile=JSON.stringify({...restored,rows:restored.rows.filter(r=>r.signature===buys[0])})
+   await load()
+   await click('asset','solana:'+tdg)
+   await click('repairTrades')
+   const before=reads
+   await p.fill('#repairLinks','https://example.com/tx/'+buys[1])
+   await click('ok')
+   assert.match(await p.innerText('#error'),/完整的 Solscan/)
+   assert.equal(reads,before)
+   await p.fill('#repairLinks',buys.map(key=>'https://solscan.io/tx/'+key).join('\n'))
+   await screen('repair-links')
+   await click('ok')
+   await p.getByText('Solana 同步結果',{exact:true}).waitFor({timeout:9000})
+   assert.match(await p.innerText('#modal'),/連結 1 · 已有紀錄\s*連結 2 · 已補回/)
+   assert(!JSON.stringify(last).includes(buys[0]))
+   assert.equal(JSON.parse(store.profile).rows.length,2)
+   assert.deepEqual(JSON.parse(store.profile).approvals,approvals)
+   await click('close')
+   assert.equal(await p.locator('.trade').count(),1)
+   await click('movement')
+   assert.match(await p.innerText('#modal'),/USDC 淨支出\s*19\.2138/)
+   await click('close')
+   console.log('PASS: recovered GEx and TDGx behind a newer head without extending a balance-only grant')
+   // Neither mint is configured, and both owner indexes return nothing.
+   // Only the stock accounts themselves have a balance and transaction index.
+   const sources=['Dnh5dSHBkcv4eF1TMxKnwqJmhNyuTq7gGxjxUtrk3Kn3','CP4rsMAQujhqE1eM2eyH56RBqYkz9SXKH1G2umQ9WdRr']
+   const {base58}=await import('../app/src/main/assets/vendor/protocol.js')
+   const amounts=['5307875','2000000']
+   const record=i=>{
+     const bytes=Buffer.alloc(109)
+     bytes.set(base58.decode([ge,tdg][i]))
+     bytes.set(base58.decode(owner),32)
+     bytes.writeBigUInt64LE(BigInt(amounts[i]),64)
+     bytes[108]=1
+     return {owner:'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',data:[bytes.toString('base64'),'base64']}
+   }
+   const previous=batch
+   let batches=0
+   direct=false
+   batch=(url,body)=>{
+     const {id,method,params}=JSON.parse(body)
+     const reply=value=>JSON.stringify({id,result:{context:{slot:123},value}})
+     if(method==='getTokenAccountsByOwner')return reply([])
+     if(method==='getMultipleAccounts'){
+       batches++
+       assert(body.length<=4096&&params[0].length<=80)
+       assert.deepEqual(params[1].dataSlice,{offset:0,length:109})
+       return reply(params[0].map(key=>sources.includes(key)?record(sources.indexOf(key)):null))
+     }
+     const i=sources.indexOf(params[0])
+     if(method==='getTokenAccountBalance'){
+       assert(i>=0)
+       return reply({amount:amounts[i],decimals:8})
+     }
+     if(method==='getSignaturesForAddress')return JSON.stringify({id,result:i<0?[]:[{signature:buys[i],slot:100+i}]})
+     return previous(url,body)
+   }
+   store.profile=JSON.stringify({...oldState,raw:raw.split('  tokens:')[0],holdings:{solana:{'@native':1}},stockView:false,
+     rows:[{owner,signature:buys[1],time:1700000001000,slot:101,deltas:{[usdc]:-19.2138}}],
+     sync:{[owner]:{checked:[buys[0]],complete:true}},approvals:{}})
+   await load()
+   await click('holdings')
+   for(const name of ['TDGx','GEx']){
+     await p.fill('#search',name)
+     assert.match(await p.innerText('#results'),/補查 Solana 交易/)
+     assert.equal(await p.locator('#results .asset').count(),0)
+   }
+   await click('repairTrades')
+   assert.equal(await p.inputValue('#repairLinks'),'')
+   assert.equal(batches,0)
+   await click('ok')
+   await p.getByText('Solana 同步結果',{exact:true}).waitFor({timeout:20000})
+   assert(batches>1)
+   assert.match(await p.innerText('#modal'),/查到 2 檔 xStocks 有餘額/)
+   assert.match(await p.innerText('#modal'),/補齊已有交易的收款 · 1/)
+   assert.match(await p.innerText('#modal'),/這些股票都有收款紀錄/)
+   const repaired=JSON.parse(store.profile)
+   assert.equal(repaired.rows.length,2)
+   assert.equal(repaired.holdings.solana[ge],0.05307875)
+   assert.equal(repaired.holdings.solana[tdg],0.02)
+   assert.deepEqual(repaired.approvals,{})
+   await click('close')
+   for(const [name,id] of [['GEx',ge],['TDGx',tdg]]){
+     await load()
+     await click('holdings')
+     await p.fill('#search',name)
+     await click('asset','solana:'+id)
+     assert.equal(await p.locator('.trade').count(),1)
+     await click('movement')
+     assert.match(await p.innerText('#modal'),/USDC 淨支出\s*19\.2138/)
+     await click('close')
+   }
+   console.log('PASS: blank repair from search discovered unconfigured GEx and TDGx despite empty wallet indexes')
+   // Removing a fully sold xStock keeps its receipts searchable without
+   // putting it back into the current portfolio or granting live quotes.
+   const sale={signature:'S'.repeat(88),owner,time:1700000009000,slot:109,deltas:{[ge]:-0.05307875,[usdc]:20}}
+   delete repaired.holdings.solana[ge]
+   store.profile=JSON.stringify({...repaired,rows:[sale,...repaired.rows]})
+   await load()
+   await click('holdings')
+   const geResult=p.locator('#results [data-action=asset][data-id="solana:'+ge+'"]')
+   assert.equal(await geResult.count(),0)
+   await p.fill('#search','GEx')
+   await geResult.click()
+   await p.locator('.trade').nth(1).waitFor()
+   assert.equal(await p.locator('.trade').count(),2)
+   console.log('PASS: closed GEx stays out of current holdings but both transactions are searchable')
+ }
  store.profile=JSON.stringify(oldState)
  last=null
  const checks=[]
@@ -2101,6 +2319,180 @@ solana:
 `
  const eqProfile={raw:eqConfig,holdings:{solana:{'@native':0,[mint]:9,[secondaryMint]:1}},
    dates:{},sync:{},costs:{},rows:[],receipts:{},currency:'USD',online:false,approvals:{},solanaAuto:false}
+ // Inspect a token swap on the actual overview, including an outage between
+ // the swap and the first quote for the new position.
+ {
+   const time=Date.now()-1000,hour=3600000
+   const series=(from,to)=>Array.from({length:to-from+1},(_,i)=>[time+(from+i)*hour,100])
+   const entries={'USD:nvidia-xstock':{series:series(-32*24,0)},
+     'USD:nvidia-ondo-tokenized-stock':{series:series(-6,0)}}
+   last=null
+   store.profile=JSON.stringify({...eqProfile,holdings:{solana:{[secondaryMint]:10}},
+     rows:[{signature:sig,owner,time:time-12*hour,deltas:{[mint]:-10,[secondaryMint]:10}}]})
+   store.prices=JSON.stringify({entries})
+   await load()
+   await click('span','1')
+   const chart=await p.locator('#chart').boundingBox()
+   const inspect=(type,x)=>touch(type,chart.x+chart.width*x,chart.y+70)
+   const reading=()=>p.innerText('#reading .big')
+   assert.equal(await reading(),'$1,000.00')
+   await inspect('touchStart',.25)
+   await p.waitForTimeout(320)
+   assert.equal(await p.innerText('#chartTitle'),'歷史市值')
+   assert.equal(await reading(),'$1,000.00')
+   await inspect('touchMove',.6)
+   await p.locator('#reading').filter({hasText:'此區間無資料'}).waitFor()
+   assert.equal(await reading(),'—')
+   await inspect('touchMove',.98)
+   await p.locator('.chartStamp:visible').waitFor()
+   assert.equal(await reading(),'$1,000.00')
+   await touch('touchEnd')
+   assert.equal(await p.innerText('#chartTitle'),'總資產')
+   await click('showHistory')
+   assert((await p.locator('.observation b').allTextContents()).every(v=>v==='$1,000.00'))
+   await click('close')
+
+   // Remove the old issuer's last rule. Only the journal and local chart
+   // know about it after a restart. Its mint has no built-in price mapping.
+   const beforeRemoval=records.length
+   await click('wallet');await click('raw')
+   await p.fill('#yaml',eqConfig.split('\n').filter(row=>!row.includes(mint)).join('\n'))
+   await click('ok')
+   assert(!JSON.parse(store.profile).raw.includes(mint))
+   store.prices=JSON.stringify({entries:{...entries,'USD:nvidia-xstock':{
+     series:series(-32*24,-13).map(([t])=>[t,120])}}})
+   await load()
+   await click('span','1')
+   assert.equal(await reading(),'$1,000.00')
+   assert.doesNotMatch(await p.innerText('#topHoldings'),/NVDAx/)
+   await inspect('touchStart',.25)
+   await p.waitForTimeout(320)
+   assert.equal(await reading(),'$1,200.00')
+   await inspect('touchMove',.6)
+   await p.locator('#reading').filter({hasText:'此區間無資料'}).waitFor()
+   await inspect('touchMove',.98)
+   await p.locator('#chart[aria-valuetext*="$1,000.00"]').waitFor()
+   await touch('touchEnd')
+   assert.equal(await reading(),'$1,000.00')
+   await click('showHistory')
+   const history=await p.locator('.observation b').allTextContents()
+   assert.equal(history.at(-1),'$1,200.00')
+   assert.equal(history[0],'$1,000.00')
+   await click('close')
+   assert(!records.slice(beforeRemoval).some(([op])=>['price','query'].includes(op)))
+   console.log('PASS: a removed custom mint still contributes to past values after restart, without extra requests or a current holding')
+
+   // A spot-only position belongs to the current total, never to the curve.
+   store.profile=JSON.stringify(eqProfile)
+   entries['USD:nvidia-ondo-tokenized-stock'].series=[[time,1000]]
+   entries['USD:nvidia-xstock'].series.forEach(point=>{if(point[0]<time-24*hour)point[1]=90})
+   store.prices=JSON.stringify({entries})
+   await load()
+   const current=await reading()
+   assert.equal(current,'$1,900.00')
+   await inspect('touchStart',.35)
+   await p.waitForTimeout(320)
+   assert.equal(await p.innerText('#chartTitle'),'總資產')
+   assert.equal(await reading(),current)
+   assert.match(await p.innerText('.chartStamp'),/部分持倉 \$810\.00/)
+   assert.match(await p.getAttribute('#chart','aria-valuetext'),/部分持倉 \$810\.00/)
+   assert.match(await p.innerText('#reading .gain'),/1 \/ 2 項資產/)
+   await screen('partial-history')
+   await inspect('touchMove',.95)
+   await p.locator('.chartStamp').filter({hasText:'部分持倉 $900.00'}).waitFor()
+   assert.equal(await reading(),current)
+   await inspect('touchMove',.98)
+   await p.locator('#chart[aria-valuetext*="$1,900.00"]').waitFor()
+   assert.equal(await p.innerText('#chartTitle'),'總資產')
+   const held=await p.innerText('#reading')
+   assert.equal(await reading(),current)
+   assert.match(held,/\+\$90\.00/)
+   await screen('partial-now')
+   await touch('touchEnd')
+   assert.equal(await p.innerText('#reading'),held)
+   assert.equal(await p.innerText('#chartTitle'),'總資產')
+   await click('showHistory')
+   assert.doesNotMatch(await p.innerText('#observations'),/1,900/)
+   assert.equal(await p.locator('.observation b').first().innerText(),'$900.00')
+   await click('close')
+   await click('eye')
+   await inspect('touchStart',.35)
+   assert.match(await p.innerText('.chartStamp'),/部分持倉 ••••/)
+   assert.doesNotMatch(await p.getAttribute('#chart','aria-valuetext'),/\$/)
+   await touch('touchEnd')
+   await click('eye')
+   await click('chartZoom','in')
+   await inspect('touchStart',.98)
+   assert.equal(await p.innerText('#chartTitle'),'部分持倉')
+   assert.equal(await reading(),'$810.00')
+   await touch('touchEnd')
+   assert.equal(await reading(),'$810.00')
+   assert.deepEqual(errors,[])
+   console.log('PASS: overview tracks swaps, leaves gaps blank and keeps the current total separate from partial history during inspection')
+ }
+ {
+   const oldMint='1'.repeat(31)+'2',pool='1'.repeat(31)+'3'
+   const h=3600000,start=Math.floor(Date.now()/h)*h-10*h
+   const rows=[{signature:sig,owner,time:start,deltas:{[oldMint]:10}},
+     {signature:'sold',owner,time:start+6*h,deltas:{[oldMint]:-10}}]
+   const raw=`fiat: [USD]\ninclude_spl: true\nsolana:\n  addresses: [${owner}]\n  tokens: {}\n`
+   store.profile=JSON.stringify({...eqProfile,raw,rows,online:true,holdings:{solana:{'@native':0}}})
+   store.prices='{}'
+   const initial=count('closedPrice')
+   marketReply=url=>{
+     if(url.includes('/contract/'+oldMint+'/market_chart/range?'))return {prices:[]}
+     if(url.endsWith('/tokens/'+oldMint+'/pools?page=1'))return {data:[{id:'solana_'+pool,attributes:{address:pool},
+       relationships:{quote_token:{data:{id:'solana_'+oldMint}}}}]}
+     if(url.includes('/pools/'+pool+'/ohlcv/hour?')&&url.endsWith('&token=quote'))
+       return {data:{attributes:{ohlcv_list:[[start/1000,120,125,119,123,100]]}}}
+     return {}
+   }
+   await load()
+   await p.waitForTimeout(700)
+   assert.equal(count('closedPrice'),initial)
+   await click('wallet');await click('prices');await click('closedQuotes')
+   assert.match(await p.innerText('#modal'),/GeckoTerminal/)
+   assert.equal(count('closedPrice'),initial)
+   await click('ok')
+   await waitForRequests('closedPrice',initial+3)
+   await p.locator('[data-action="showHistory"]:visible').waitFor()
+   assert.equal(await p.innerText('#reading .big'),'$0.00')
+   await click('showHistory')
+   assert((await p.locator('.observation b').allTextContents()).includes('$1,200.00'))
+   await click('close')
+   assert.equal(JSON.parse(store.profile).closedQuotes,true)
+   assert.deepEqual(JSON.parse(store.prices).closedPrices['USD:'+oldMint+':'].series,[[start,120],[start+h,123]])
+   await load()
+   await p.waitForTimeout(700)
+   assert.equal(count('closedPrice'),initial+3)
+   await click('wallet');await click('prices');await click('closedQuotes')
+   assert.equal(JSON.parse(store.profile).closedQuotes,false)
+   assert.equal(records.findLast(([op])=>op==='allow')[1],'yes')
+   await click('home');await click('showHistory')
+   assert((await p.locator('.observation b').allTextContents()).includes('$1,200.00'))
+   await click('close')
+   marketReply=null
+   assert.deepEqual(errors,[])
+   console.log('PASS: Home backfills a removed mint after consent, persists history and revokes access without losing local prices')
+
+   const pegged=raw.replace('tokens: {}','tokens:\n    '+oldMint+': {symbol: double, peg: {base: SOL, ratio: 2}}')
+   store.profile=JSON.stringify({...eqProfile,raw:pegged,rows,holdings:{solana:{'@native':0}}})
+   store.prices=JSON.stringify({entries:{'USD:solana':{series:[[start,100],[start+h,110]]}}})
+   await load()
+   await click('showHistory')
+   const before=await p.locator('.observation b').allTextContents()
+   assert(before.includes('$2,000.00'))
+   await click('close')
+   await click('wallet');await click('raw')
+   await p.fill('#yaml',raw)
+   await click('ok')
+   assert.deepEqual(JSON.parse(store.profile).removedPrices,[[oldMint,{coingecko:'solana',pegged:true,multiplier:2}]])
+   await load()
+   await click('showHistory')
+   assert.deepEqual(await p.locator('.observation b').allTextContents(),before)
+   await click('close')
+   console.log('PASS: removing a 2 SOL peg preserves the exact historical valuation after reload')
+ }
  const marketTime=Math.floor(Date.now()/1000)-5
  const issuers={'nvidia-xstock':100,'nvidia-ondo-tokenized-stock':110}
  const points=Array.from({length:241},(_,i)=>marketTime-(240-i)*10800)
@@ -2496,6 +2888,7 @@ solana:
    const previousPrice=store.prices
    await pull()
    await click('quoteShow');await click('quoteCancel')
+   await p.waitForSelector('#quoteProgress',{state:'hidden'})
    assert(!quoteRun)
    releaseQuote()
    await p.waitForTimeout(100)
@@ -3441,7 +3834,7 @@ solana:
  await click('indexSettings');await click('stopIndices')
  assert.equal(consent.indexAccess,'no')
  await click('chains')
- assert.equal(await p.locator('[data-action="chain"]').count(),7)
+ assert.equal(await p.locator('[data-action="chain"]').count(),6)
  await click('chain','tia')
  assert.match(await p.innerText('.nativeCard'),/質押中\n100/)
  assert.equal(count('bulletin'),0)
@@ -3476,7 +3869,9 @@ solana:
  await click('newsSettings');await click('stopNews')
  assert.equal(consent.bulletinAccess,'no')
  const sent=count('bulletin')
- await click('back');await click('chain','ux')
+ await click('back')
+ assert.equal(await p.locator('[data-action="chain"][data-id="ux"]').count(),0)
+ await click('chain','sei')
  assert.equal(await p.locator('#bulletins .portals button').count(),2)
  assert.equal(count('bulletin'),sent)
  assert.equal(count('query'),baseRequests)
@@ -3548,6 +3943,715 @@ solana:
    consent.bulletinAccess='no'
    await p.setViewportSize({width:400,height:860})
    console.log('PASS: independent stock news, issuer and watchlist cache, ticker isolation and refresh')
+ }
+ // Detect Ethereum tokens in a previously synced ETH-only account without editing YML.
+ // A remembered sync can start while the modal is still hidden. Wait for
+ // its actual acknowledgement before reloading or replacing the profile.
+ p.setDefaultTimeout(16000)
+ const syncRemembered=async()=>{
+   const previous=last?.id
+   await click('syncAll')
+   for(let i=0;i<300&&(last?.id===previous||session||quoteRun);i++)await p.waitForTimeout(50)
+   assert.notEqual(last?.id,previous)
+   assert(last?.finished&&!last.failed&&!session&&!quoteRun)
+   await p.waitForSelector('#modal',{state:'hidden'})
+ }
+ {
+   const address='0x'+'ab'.repeat(20)
+   const tokens=[
+     ['EURCV','0x5f7827fdeb7c20b443265fc2f40845b715385ff2','societe-generale-forge-eurcv',1.25],
+     ['ZCHF','0xb58e61c3098d85632df34eecfb899a1ed80921cb','frankencoin',3.5]
+   ]
+   const raw=`fiat: [USD]\nethereum:\n  addresses: [${address}]\n  endpoint: https://eth.test/\n`
+   store.profile=JSON.stringify({raw,rows:[],dates:{},holdings:{ethereum:{'@native':0}},costs:{},receipts:{},sync:{},
+     approvals:{ethereum:{scope:JSON.stringify(['ethereum','https://eth.test/',[address],[],false,false])}},online:false})
+   store.prices='{}'
+   const calls=[]
+   let empty=false,disputed=false
+   const pages=[]
+   balancesReply=({contracts})=>batchReply(contracts)
+   evmReply=page=>{
+     pages.push(page)
+     const [symbol,address_hash,,qty]=tokens[page.cursor?1:0]
+     return {items:empty?[]:[{value:String(qty*1e18),token:{type:'ERC-20',symbol,address_hash}}],
+       next_page_params:empty||page.cursor?null:{id:149,fiat_value:null,value:'1000000000000000000'}}
+   }
+   batch=(url,body)=>{
+     assert.equal(url,'https://eth.test/')
+     const {method,params:[arg]}=JSON.parse(body)
+     if(method==='eth_chainId')return JSON.stringify({result:'0x1'})
+     if(method==='eth_getBalance')return JSON.stringify({result:'0x0'})
+     assert.equal(method,'eth_call')
+     if(arg.data==='0x313ce567')return JSON.stringify({result:'0x'+'12'.padStart(64,'0')})
+     assert.equal(arg.data,'0x70a08231'+address.slice(2).padStart(64,'0'))
+     calls.push(arg.to.toLowerCase())
+     const qty=empty||disputed?0:tokens.find(([,id])=>id===arg.to.toLowerCase())[3]
+     return JSON.stringify({result:'0x'+BigInt(qty*1e18).toString(16).padStart(64,'0')})
+   }
+   await p.setViewportSize({width:320,height:740})
+   await load()
+   const before=count('query')
+   await click('syncAll')
+   assert.match(await p.innerText('#modal'),/eth\.blockscout\.com/)
+   assert.doesNotMatch(await p.innerText('#modal'),/EURCV|ZCHF/)
+   assert(await p.isChecked('#discover-ethereum'))
+   assert(!await p.isChecked('#blockscout-ethereum'))
+   await screen('erc20-rpc-consent')
+   await p.check('#blockscout-ethereum')
+   assert.deepEqual(pages,[])
+   assert.equal(count('query'),before)
+   await p.check('#remember');await click('ok')
+   await p.waitForSelector('#modal',{state:'hidden'})
+   assert.deepEqual(pages,[{chain:'ethereum',owner:address},
+     {chain:'ethereum',owner:address,cursor:{id:'149',fiat_value:'null',value:'1000000000000000000'}}])
+   assert.deepEqual(calls,tokens.map(([,id])=>id))
+   assert.equal(JSON.parse(store.profile).raw,raw)
+   assert(JSON.parse(store.profile).approvals.ethereum)
+   for(const [symbol,,,qty] of tokens)assert((await p.locator('#topHoldings .asset').filter({hasText:symbol}).innerText()).includes(String(qty)))
+   await click('holdings')
+   assert.equal(await p.locator('#results .asset').count(),2)
+   for(const [symbol,,,qty] of tokens)assert((await p.locator('#results .asset').filter({hasText:symbol}).innerText()).includes(String(qty)))
+   if(photo)await p.waitForSelector('#status',{state:'hidden'})
+   await screen('ethereum-holdings')
+   await click('eye')
+   assert.doesNotMatch(await p.innerText('#results'),/1\.25|3\.5/)
+   await click('eye')
+   await click('back')
+   await click('wallet');await click('editToken')
+   assert.equal(await p.inputValue('#tokenChain'),'ethereum')
+   assert.equal(await p.locator('.quickTokens button').count(),0)
+   await p.fill('#tokenId',tokens[0][1])
+   assert.equal((await p.inputValue('#tokenId')).toLowerCase(),tokens[0][1])
+   assert.equal(await p.inputValue('#tokenGecko'),tokens[0][2])
+   assert.equal(await p.inputValue('#decimals'),'18')
+   await p.fill('#tokenId',tokens[1][1])
+   assert.equal(await p.inputValue('#tokenSymbol'),'ZCHF')
+   await p.selectOption('#tokenChain','arbitrum')
+   assert.equal(await p.locator('.quickTokens button').count(),0)
+   await p.fill('#tokenId',tokens[0][1])
+   assert.equal(await p.inputValue('#tokenSymbol'),'')
+   await click('close');await click('chains');await click('chain','ethereum')
+   assert.equal(await p.innerText('h1'),'Ethereum')
+   assert.equal(await p.getByRole('button',{name:/新增代幣 (EURCV|ZCHF)/}).count(),0)
+   for(const [symbol,,,qty] of tokens)assert((await p.innerText('#main')).includes(qty+' '+symbol))
+   const full=p.locator('#main [data-action=evmFullScan][data-id=ethereum]')
+   assert.match(await full.innerText(),/立即完整掃描.*上次完整掃描.*24 小時/s)
+   assert(await full.locator('small').evaluate(el=>el.scrollHeight<=el.clientHeight&&el.scrollWidth<=el.clientWidth))
+   await screen('ethereum-tokens')
+   await click('eye')
+   assert.doesNotMatch(await p.innerText('#main'),/1\.25|3\.5/)
+   await click('eye')
+   await p.locator('#main .asset').filter({hasText:'EURCV'}).click()
+   assert.match(await p.innerText('h1'),/EURCV/)
+   await click('back');await click('asset','ethereum:@native')
+   assert.match(await p.innerText('#main'),/3\.5 ZCHF/)
+   await load();await click('holdings')
+   assert.equal(await p.locator('#results .asset').count(),2)
+   const batches=count('evmBalances')
+   const scanned=JSON.parse(store.profile).nativeDetails.ethereum.lastFullScan.at
+   assert(batches>0&&scanned>0)
+   empty=true
+   await click('back');await syncRemembered()
+   assert.equal(JSON.parse(store.profile).nativeDetails.ethereum.lastFullScan.at,scanned)
+   assert.equal(count('evmBalances'),batches)
+   assert.equal(pages.length,2)
+   assert.equal(JSON.parse(last.plan).jobs[0].scanMode,'held')
+   await p.waitForSelector('#topHoldings .asset',{state:'detached'})
+   await p.waitForSelector('#modal',{state:'hidden'})
+   assert.equal(calls.length,4)
+   assert.doesNotMatch(await p.innerText('#topHoldings'),/EURCV|ZCHF/)
+   assert.deepEqual(JSON.parse(store.profile).holdings.ethereum,{'@native':0})
+   empty=false
+   disputed=true
+   await syncRemembered()
+   assert.equal(calls.length,4)
+   assert.equal(count('evmBalances'),batches)
+   assert.equal(pages.length,2)
+   await click('wallet');await click('chains');await click('chain','ethereum')
+   await click('evmFullScan','ethereum')
+   await p.waitForSelector('#modal .syncLine.done')
+   assert.match(await p.innerText('#modal'),/完整掃描/)
+   assert.equal(pages.length,4)
+   assert(count('evmBalances')>batches)
+   assert(JSON.parse(store.profile).nativeDetails.ethereum.lastFullScan.at>scanned)
+   assert(!JSON.parse(store.profile).approvals.ethereum.forceFullScan)
+   assert.match(await p.innerText('#modal'),/索引有餘額/)
+   await click('close')
+   await load();await click('holdings');await click('held')
+   const reads=count('evmTokens')
+   await p.fill('#search','unlisted-missing')
+   assert.equal(await p.locator('#results [data-action=evmFullScan]').count(),1)
+   assert.equal(count('evmTokens'),reads)
+   await p.fill('#search','ＥＵＲＣＶ\u200B')
+   assert.match(await p.innerText('#results'),/待核對 · Blockscout 1\.25 · 節點 0/)
+   assert(await p.locator('#results .pendingBalance').evaluate(el=>el.scrollWidth<=el.clientWidth))
+   await screen('pending-results')
+   await click('eye')
+   assert.doesNotMatch(await p.innerText('#results'),/1\.25/)
+   await click('eye')
+   await p.fill('#search',tokens[0][1])
+   assert.equal(await p.locator('#results .asset').count(),1)
+   await p.locator('#results .asset').click()
+   assert((await p.innerText('#main')).includes(tokens[0][1]))
+   assert.match(await p.innerText('#main'),/Blockscout\s+1\.25\s+節點\s+0/)
+   assert.doesNotMatch(await p.innerText('#main'),/CoinGecko ID/)
+   await screen('erc20-dispute')
+   disputed=false
+   await click('approve','ethereum')
+   await p.waitForSelector('#main .singleReview .addresses',{state:'detached'})
+   await p.getByText('1.25',{exact:true}).first().waitFor()
+   assert.equal(pages.length,4)
+   await load();await click('holdings')
+   await p.fill('#search','EUR CoinVertible')
+   assert.match(await p.innerText('#results'),/1\.25 EURCV/)
+   await load();await click('wallet');await click('chains');await click('chain','ethereum')
+   await click('evmScan','ethereum')
+   assert(await p.isChecked('#blockscout-ethereum'))
+   await p.uncheck('#discover-ethereum')
+   assert(!await p.isChecked('#blockscout-ethereum'))
+   assert(await p.isDisabled('#blockscout-ethereum'))
+   await p.check('#remember')
+   const beforeOff=pages.length
+   await click('ok')
+   await p.waitForSelector('#modal',{state:'hidden'})
+   await load();await syncRemembered()
+   assert.equal(pages.length,beforeOff)
+   assert.equal(JSON.parse(store.profile).approvals.ethereum.discoverTokens,false)
+   assert.equal(JSON.parse(store.profile).raw,raw)
+   await click('holdings');await p.fill('#search','EURCV')
+   const paused=count('evmBalances')
+   await click('evmFullScan','ethereum')
+   assert(await p.isChecked('#discover-ethereum')&&await p.isDisabled('#discover-ethereum'))
+   assert(!await p.isChecked('#remember')&&!await p.isChecked('#blockscout-ethereum'))
+   assert.equal(count('evmBalances'),paused)
+   await click('ok')
+   await p.getByText('Ethereum 同步結果').waitFor()
+   assert(count('evmBalances')>paused)
+   assert.equal(pages.length,beforeOff)
+   assert.equal(JSON.parse(store.profile).approvals.ethereum.discoverTokens,false)
+   await click('close')
+   evmReply=null
+   await p.setViewportSize({width:400,height:860})
+   console.log('PASS: Ethereum ERC-20 discovery, held-only and normalized search, balance disputes, approval, opt-out, offline reload and privacy')
+ }
+ // Arbitrum One balances use on-chain units. Only the recognized contract goes to prices.
+ {
+   const address='0x'+'bc'.repeat(20),arb='0x912ce59144191c1204e64559fe8253a0e49e6548'
+   const unknown='0x'+'cd'.repeat(20),spam='0x'+'de'.repeat(20)
+   const raw=`fiat: [USD]\narbitrum:\n  addresses: [${address}]\n  endpoint: https://arb.test/\n`
+   store.profile=JSON.stringify({raw,rows:[],dates:{},holdings:{},costs:{},receipts:{},sync:{},approvals:{},online:true})
+   store.prices='{}'
+   evmReply=page=>{
+     assert.deepEqual(page,{chain:'arbitrum',owner:address})
+     return {items:[arb,unknown,spam].map((address_hash,i)=>({value:'900000000',token:{address_hash,
+       type:'ERC-20',symbol:['Fake','UNLISTED','TRAP'][i],is_spam:i===2,exchange_rate:'9999',decimals:'18'}})),next_page_params:null}
+   }
+   batch=(url,body)=>{
+     assert.equal(url,'https://arb.test/')
+     const {method,params:[arg]}=JSON.parse(body)
+     if(method==='eth_chainId')return JSON.stringify({result:'0xa4b1'})
+     if(method==='eth_getBalance')return JSON.stringify({result:'0x0'})
+     assert.equal(method,'eth_call')
+     const value=arg.data==='0x313ce567'?6:arg.to===arb?3500000:250000
+     return JSON.stringify({result:'0x'+value.toString(16).padStart(64,'0')})
+   }
+   const urls=[]
+   marketReply=url=>{
+     urls.push(url)
+     return url.includes('/simple/price')?{arbitrum:{usd:2}}:{prices:[]}
+   }
+   await load()
+   await click('syncAll')
+   assert(await p.isChecked('#discover-arbitrum'))
+   assert(!await p.isChecked('#blockscout-arbitrum'))
+   await p.check('#blockscout-arbitrum')
+   assert.match(await p.innerText('#modal'),/arbitrum\.blockscout\.com/)
+   await p.check('#remember');await click('ok')
+   await p.waitForSelector('#modal',{state:'hidden'})
+   await p.locator('#topHoldings .asset').filter({hasText:'ARB'}).filter({hasText:'7.00'}).waitFor({timeout:12000})
+   assert.match(await p.innerText('#topHoldings'),/0\.25/)
+   assert.doesNotMatch(await p.innerText('#topHoldings'),/TRAP|9999/)
+   assert(urls.some(url=>url.includes('/simple/price')&&url.includes('arbitrum')))
+   assert(!urls.some(url=>[address,unknown,spam,'UNLISTED','TRAP'].some(k=>url.includes(k))))
+   await click('asset','arbitrum:'+unknown)
+   assert.match(await p.innerText('#main'),/尚未配對行情/)
+   assert.doesNotMatch(await p.innerText('#main'),/CoinGecko ID/)
+   await click('back')
+   await click('wallet');await click('chains');await click('chain','arbitrum')
+   const filtered=p.locator('details').filter({hasText:'疑似垃圾代幣'})
+   await filtered.locator('summary').click()
+   await click('toggleEvmToken','arbitrum:'+spam)
+   await p.locator('#main .asset').filter({hasText:'TRAP'}).waitFor()
+   const before=[count('evmBalances'),count('evmTokens')]
+   await click('home');await syncRemembered()
+   assert.deepEqual([count('evmBalances'),count('evmTokens')],before)
+   await load()
+   assert.match(await p.innerText('#topHoldings'),/TRAP/)
+   assert.equal(JSON.parse(store.profile).raw,raw)
+   evmReply=marketReply=null
+   console.log('PASS: Arbitrum discovery, automatic market price, unlisted balance, filtered tokens and persistent visibility')
+ }
+ // New installations scan both chains over their own RPCs. No index requests.
+ {
+   const address='0x'+'ad'.repeat(20)
+   const positive={ethereum:'0x5f7827fdeb7c20b443265fc2f40845b715385ff2',arbitrum:'0x912ce59144191c1204e64559fe8253a0e49e6548'}
+   // Simulate four failed subcalls on Ethereum. The direct reads recover
+   // one holding and two zeros. Only the last contract remains unknown.
+   const lost='0x0000000000085d4780b73119b644ae5ecd22b376'
+   const missing=new Set([positive.ethereum,lost,'0x000000000000012def132e61759048be5b5c6033','0x00000000000050806673b532d7486ac114c1de3f'])
+   const retries=[]
+   const raw='fiat: [USD]\n'+Object.keys(positive).map(chain=>
+     chain+':\n  addresses: ['+address+']\n  endpoint: https://'+chain+'.test/\n').join('')
+   store.profile=JSON.stringify({raw,rows:[],dates:{},holdings:{},costs:{},receipts:{},sync:{},approvals:{},online:false})
+   store.prices='{}'
+   const probes=[],seen={ethereum:new Set(),arbitrum:new Set()}
+   evmReply=page=>{
+     probes.push(page)
+     return {status:page.chain==='ethereum'?403:429}
+   }
+   balancesReply=({chain,owner,contracts})=>{
+     assert.equal(owner,address)
+     assert(contracts.length<=128)
+     const word=n=>n.toString(16).padStart(64,'0')
+     for(const id of contracts)seen[chain].add(id)
+     const offsets=contracts.map((_,i)=>word(32*contracts.length+128*i))
+     const records=contracts.map(id=>word(chain==='ethereum'&&missing.has(id)?0:1)+word(64)+word(32)+word(id===positive[chain]?123:0))
+     return {id:1,result:'0x'+word(32)+word(contracts.length)+offsets.join('')+records.join('')}
+   }
+   batch=(url,body)=>{
+     const chain=new URL(url).hostname.split('.')[0]
+     const {method,params:[arg]}=JSON.parse(body)
+     if(method==='eth_chainId')return JSON.stringify({result:chain==='ethereum'?'0x1':'0xa4b1'})
+     if(method==='eth_getBalance')return JSON.stringify({result:'0x0'})
+     assert.equal(method,'eth_call')
+     if(chain==='ethereum'&&arg.data.startsWith('0x70a08231')){
+       retries.push(arg.to)
+       if(arg.to===lost)return JSON.stringify({result:'0x'})
+       if(arg.to!==positive.ethereum)return JSON.stringify({result:'0x'+'0'.repeat(64)})
+     }
+     assert.equal(arg.to,positive[chain])
+     const units=arg.data==='0x313ce567'?18n:chain==='ethereum'?1250000000000000000n:3500000000000000000n
+     return JSON.stringify({result:'0x'+units.toString(16).padStart(64,'0')})
+   }
+   await load()
+   await click('syncAll')
+   assert.match(await p.innerText('#modal'),/增加 RPC 用量/)
+   for(const chain of Object.keys(positive)){
+     assert(await p.isChecked('#discover-'+chain))
+     assert(!await p.isChecked('#blockscout-'+chain))
+   }
+   await p.locator('#blockscout-arbitrum').scrollIntoViewIfNeeded()
+   await screen('erc20-rpc-both')
+   await p.check('#remember')
+   await click('ok')
+   await p.getByText('全部鏈同步結果').waitFor({timeout:22000})
+   for(const chain of Object.keys(positive)){
+     assert(seen[chain].size>3000&&seen[chain].has(positive[chain]))
+     const line=await p.innerText('#modal [data-chain='+chain+']')
+     assert.doesNotMatch(line,/Blockscout|HTTP 403|HTTP 429/)
+     assert(line.includes('節點已核對 '+(seen[chain].size-(chain==='ethereum'?1:0))+' / '+seen[chain].size))
+     if(chain==='ethereum')assert.match(line,/單獨補查成功 3 筆.*仍有 1 筆/)
+   }
+   assert.deepEqual(retries.sort(),[...missing].sort())
+   assert(!JSON.stringify(last.plan).includes(lost))
+   assert.deepEqual(probes,[])
+   assert(!JSON.parse(store.profile).approvals.ethereum.blockscout)
+   assert(!JSON.parse(store.profile).approvals.arbitrum.blockscout)
+   assert(!JSON.stringify(last.plan).includes(address))
+   await screen('erc20-fallback')
+   await click('close')
+   const batches=count('evmBalances')
+   await syncRemembered()
+   assert.equal(count('evmBalances'),batches)
+   assert.equal(retries.length,missing.size+1)
+   assert.equal(retries.at(-1),positive.ethereum)
+   for(const job of JSON.parse(last.plan).jobs){
+     assert.equal(job.scanMode,'held')
+     assert(!job.catalogSummary&&!job.warnings.length)
+   }
+   await click('holdings')
+   assert.match(await p.innerText('#results'),/1\.25 EURCV/)
+   assert.match(await p.innerText('#results'),/3\.5 ARB/)
+   assert.doesNotMatch(await p.innerText('#results'),/TUSD/)
+   await p.fill('#search','EURCV')
+   assert.match(await p.innerText('#results'),/1\.25 EURCV/)
+   await load();await click('wallet');await click('chains');await click('chain','ethereum')
+   await p.getByText('單獨補查未完成 · 1').click()
+   assert.match(await p.innerText('#main .nodeReview[open]'),/TUSD/)
+   assert((await p.innerText('#main .nodeReview[open]')).includes(lost))
+   await screen('erc20-unresolved')
+   assert.equal(JSON.parse(store.profile).raw,raw)
+   await click('evmScan','ethereum')
+   assert(!await p.isChecked('#blockscout-ethereum'))
+   await p.check('#blockscout-ethereum')
+   await p.check('#remember')
+   await click('ok')
+   await p.getByText('Ethereum 同步結果').waitFor()
+   assert.match(await p.innerText('#modal'),/Blockscout.*HTTP 403/)
+   assert.deepEqual(probes,[{chain:'ethereum',owner:address}])
+   assert(JSON.parse(store.profile).approvals.ethereum.blockscout)
+   assert(!JSON.parse(store.profile).approvals.arbitrum.blockscout)
+   await click('close')
+   await click('evmScan','ethereum')
+   await p.uncheck('#blockscout-ethereum')
+   await p.check('#remember')
+   await click('ok')
+   await p.getByText('Ethereum 同步結果').waitFor()
+   assert.doesNotMatch(await p.innerText('#modal'),/Blockscout|HTTP 403/)
+   assert.equal(probes.length,1)
+   assert(!JSON.parse(store.profile).approvals.ethereum.blockscout)
+   assert.equal(JSON.parse(store.profile).holdings.ethereum[positive.ethereum],1.25)
+   evmReply=balancesReply=null
+   p.setDefaultTimeout(3800)
+   console.log('PASS: RPC-first scans, per-chain opt-in, access denial and revocation with no further index requests')
+ }
+ // Solana empty-account cadence and per-chain RPC counters across restarts.
+ {
+   const account='Y'.repeat(44),evm='0x'+'ab'.repeat(20)
+   const raw='fiat: [USD]\ninclude_spl: true\nsolana:\n  addresses: ['+owner+']\n  endpoint: https://sol.test/?key=private\n  tokens:\n    '+mint+': {symbol: TEST, coingecko: test-coin}\n'+
+     ['ethereum','arbitrum'].map(k=>k+':\n  addresses: ['+evm+']\n  endpoint: https://'+k+'.test/\n').join('')
+   store.profile=JSON.stringify({raw,rows:[],dates:{},holdings:{},costs:{},receipts:{},sync:{},approvals:{},online:false})
+   store.prices='{}'
+   let limited=true,amount='0'
+   let arbMode='reject'
+   const heads=[]
+   batch=(url,body)=>{
+     const {id,method,params}=JSON.parse(body)
+     let transport={via:method.startsWith('eth_')?'WSS':'HTTPS'}
+     if(url.includes('arbitrum')){
+       if(arbMode==='reject')transport={via:'HTTPS',issue:'HTTP_403'}
+       if(arbMode==='fallback')transport={via:'HTTPS',issue:'CLOSED'}
+       if(arbMode==='drop'&&method==='eth_getBalance'){
+         arbMode='fallback'
+         return {status:-2,transport:{via:'WSS',issue:'CLOSED'}}
+       }
+     }
+     const reply=result=>({reply:JSON.stringify({id,result}),transport})
+     if(method==='eth_chainId')return reply(url.includes('arbitrum')?'0xa4b1':'0x1')
+     if(method==='eth_getBalance')return reply('0x0')
+     if(method==='getBalance'){
+       if(limited){limited=false;return {status:429,transport}}
+       return reply({value:1000000000})
+     }
+     if(method==='getTokenAccountsByOwner'){
+       const info={owner,mint,tokenAmount:{amount,decimals:6}}
+       return reply({value:params[1].programId?.startsWith('Tokenkeg')?[{pubkey:account,account:{data:{parsed:{info}}}}]:[]})
+     }
+     assert.equal(method,'getSignaturesForAddress')
+     heads.push(params[0])
+     return reply([])
+   }
+   await load()
+   await click('syncAll')
+   await p.uncheck('#discover-ethereum');await p.uncheck('#discover-arbitrum')
+   await p.check('#remember');await click('ok')
+   await p.locator('#syncLines .waiting .rpcCounts').waitFor()
+   assert.match(await p.innerText('#syncLines .waiting .rpcCounts'),/本次請求 1 · 重試 0/)
+   assert.equal(await p.innerText('#syncLines .waiting .rpcTransport'),'HTTPS')
+   await p.waitForSelector('#modal',{state:'hidden',timeout:12000})
+   assert.deepEqual(heads,[owner,account])
+   const usage=JSON.parse(store.profile).rpcUsage
+   assert.equal(usage.solana.requests,8)
+   assert.equal(usage.solana.retries,1)
+   assert.equal(usage.solana.HTTPS,8)
+   assert.equal(usage.ethereum.WSS,2)
+   assert.equal(usage.arbitrum.fallback,'HTTP_403')
+   for(const secret of [account,owner,mint,evm,'private']){
+     assert(!JSON.stringify(usage).includes(secret))
+     assert(!last.plan.includes(secret))
+   }
+   await load();await click('wallet');await click('report')
+   assert.match(await p.innerText('.syncLine[data-chain=solana] .rpcCounts'),/本次請求 8 · 重試 1 · 今日累計 8/)
+   assert.match(await p.innerText('.syncLine[data-chain=arbitrum] .rpcTransport'),/已退回 HTTPS.*HTTP 403/)
+   assert.equal(await p.innerText('.syncLine[data-chain=ethereum] .rpcTransport'),'WebSocket')
+   arbMode='drop'
+   await click('close');await click('home');await syncRemembered()
+   assert.deepEqual(heads,[owner,account,owner])
+   await load();await click('wallet');await click('rpcUsage')
+   const counts=chain=>p.locator('#rpcTotals [data-chain='+chain+'] td').allTextContents()
+   const route=chain=>p.innerText('#rpcTotals [data-transport='+chain+']')
+   assert.deepEqual(await counts('solana'),['4','0','12'])
+   assert.deepEqual(await counts('ethereum'),['2','0','4'])
+   assert.deepEqual(await counts('arbitrum'),['4','1','6'])
+   assert.match(await route('ethereum'),/WebSocket/)
+   assert.doesNotMatch(await route('ethereum'),/HTTPS/)
+   assert.match(await route('solana'),/HTTPS/)
+   assert.doesNotMatch(await route('solana'),/WebSocket|退回/)
+   assert.match(await route('arbitrum'),/WebSocket × 2\s+HTTPS × 2[\s\S]*已退回 HTTPS.*連線中斷/)
+   assert.doesNotMatch(await route('arbitrum'),/403/)
+   await screen('rpc-usage')
+   await p.setViewportSize({width:320,height:710})
+   assert(await p.locator('.rpcTable').evaluate(el=>el.scrollWidth<=el.parentElement.clientWidth))
+   await screen('rpc-usage-small')
+   await p.setViewportSize({width:400,height:860})
+   await click('close');await click('home')
+   amount='1200000'
+   arbMode='recovered'
+   await syncRemembered()
+   assert.deepEqual(heads.slice(-2),[owner,account])
+   assert.equal(JSON.parse(store.profile).holdings.solana[mint],1.2)
+   const stale=JSON.parse(store.profile)
+   stale.rpcUsage.solana.day=20000101
+   delete stale.rpcUsage.solana.HTTPS
+   assert.equal(stale.rpcUsage.arbitrum.fallback,undefined)
+   store.profile=JSON.stringify(stale)
+   await load();await click('wallet');await click('rpcUsage')
+   assert.deepEqual(await counts('solana'),['5','0','0'])
+   assert.match(await route('solana'),/未記錄連線方式/)
+   assert.doesNotMatch(await route('arbitrum'),/退回/)
+   await click('close')
+   console.log('PASS: per-chain RPC usage, quota retry, local day reset, empty Solana account, restart and renewed balance')
+ }
+ // Solana foreground subscriptions share startup sync and wake a balance-only worker.
+ {
+   const raw='fiat: [USD]\ninclude_spl: true\nsolana:\n  addresses: ['+owner+']\n  endpoint: https://sol.test/\n'
+   store.profile=JSON.stringify({raw,rows:[],dates:{},holdings:{},costs:{},receipts:{},sync:{},approvals:{},online:false})
+   store.prices='{}'
+   const requests=[],listens=()=>records.filter(([op,v])=>op==='solanaListen'&&v)
+   const current=()=>JSON.parse(listens().at(-1)[1]).token
+   const event=(kind,slot=0,issue='',token=current())=>p.evaluate(args=>window.onBalanceEvent('solana',...args),[token,kind,slot,3,issue])
+   const settle=async n=>{
+     for(let i=0;i<170&&(requests.length<n||session);i++)await p.waitForTimeout(60)
+     assert.equal(requests.length,n)
+     assert(!session)
+     await p.waitForTimeout(150)
+   }
+   batch=(url,body)=>{
+     const {id,method,params}=JSON.parse(body)
+     assert(['getBalance','getTokenAccountsByOwner'].includes(method))
+     requests.push({method,params})
+     return {reply:JSON.stringify({id,result:{context:{slot:99},value:method==='getBalance'?2e9:[]}}),transport:{via:'HTTPS'}}
+   }
+   await load();await click('wallet')
+   assert.equal(await p.getAttribute('.solanaWatch','aria-checked'),'false')
+   assert.equal(listens().length,0)
+   await click('solanaWatch')
+   assert(await p.isChecked('#remember'))
+   assert.equal(listens().length,0)
+   await p.uncheck('#tx');await click('ok')
+   await waitForRequests('solanaListen',1)
+   assert.equal(requests.length,0)
+   await event('ready');await settle(3)
+   await p.waitForSelector('#modal',{state:'hidden'})
+   assert.equal(JSON.parse(store.profile).solanaWatch,true)
+   assert.match(await p.innerText('.solanaWatch'),/WebSocket 監聽中/)
+   await screen('solana-watch')
+   await click('rpcUsage')
+   assert.match(await p.innerText('[data-transport=solana]'),/WebSocket × 3\s+HTTPS × 3/)
+   await screen('solana-watch-usage')
+   await event('sol',90);await event('sol',91)
+   await settle(4)
+   assert.equal(requests[3].params[1].minContextSlot,91)
+   const first=current()
+   await p.evaluate(()=>window.onBalanceVisibility(false))
+   await event('spl',94,'',first)
+   assert.equal(records.findLast(([name])=>name==='solanaListen')[1],'')
+   await p.evaluate(()=>{window.onBalanceVisibility(true);window.onBalanceVisibility(true)})
+   await waitForRequests('solanaListen',3)
+   assert.equal(listens().length,2)
+   await event('ready');await settle(7)
+   assert.equal(requests[4].params[1].minContextSlot,undefined)
+   await event('error',0,'CLOSED')
+   await waitForRequests('solanaListen',5)
+   await event('ready');await settle(10)
+   assert.equal(JSON.parse(store.profile).rpcUsage.solana.retries,3)
+   await click('close')
+   await p.evaluate(()=>{sessionStorage.fresh='yes';localStorage.launchSync='on'})
+   await load()
+   await event('ready');await settle(13)
+   await click('wallet');await click('refresh')
+   await event('error',0,'METHOD')
+   await settle(16)
+   assert.match(await p.innerText('#modal .solanaWatch'),/已退回 HTTPS/)
+   assert.equal(JSON.parse(store.profile).rpcUsage.solana.fallback,'METHOD')
+   await p.locator('#modal .solanaWatch').click()
+   await p.waitForTimeout(180)
+   assert.equal(JSON.parse(store.profile).solanaWatch,false)
+   await p.evaluate(()=>{window.onBalanceVisibility(false);window.onBalanceVisibility(true)})
+   await p.waitForTimeout(180)
+   assert.equal(listens().length,4)
+   await click('close')
+   console.log('PASS: foreground Solana consent, usage, coalescing, background, return, reconnect, launch, fallback and disable')
+ }
+ // EVM sockets are independent. Foreground catch-ups share one encrypted worker.
+ {
+   const address='0x'+'a'.repeat(40),eur='0x5f7827fdeb7c20b443265fc2f40845b715385ff2'
+   const chains=['ethereum','arbitrum']
+   const raw='fiat: [USD]\n'+chains.map(chain=>chain+':\n  addresses: ['+address+']\n  endpoint: https://'+chain+'.test/\n').join('')
+   store.profile=JSON.stringify({raw,rows:[],dates:{},holdings:{},costs:{},receipts:{},sync:{},approvals:{},online:false})
+   const profile=()=>JSON.parse(store.profile)
+   const current=chain=>JSON.parse(records.findLast(([name,v])=>name===chain+'Listen'&&v)[1]).token
+   const event=(chain,kind,reason='',token=current(chain))=>p.evaluate(args=>window.onBalanceEvent(...args),
+     [chain,token,kind,kind==='erc20'?100:0,3,reason,0,eur])
+   const requests=[]
+   let head=99
+   balancesReply=({contracts})=>batchReply(contracts)
+   batch=(url,body)=>{
+     const chain=new URL(url).hostname.split('.')[0]
+     const {method,id,params}=JSON.parse(body)
+     requests.push([chain,method])
+     let result
+     if(method==='eth_chainId')result=chain==='ethereum'?'0x1':'0xa4b1'
+     else if(method==='eth_blockNumber')result='0x'+head.toString(16)
+     else if(method==='eth_getBalance')result='0x0'
+     else{
+       assert.equal(method,'eth_call')
+       assert.equal(chain,'ethereum')
+       assert.equal(params[0].to,eur)
+       result='0x'+(params[0].data==='0x313ce567'?6:1230000).toString(16).padStart(64,'0')
+     }
+     return {reply:JSON.stringify({id,result}),transport:{via:'WSS'}}
+   }
+   const settle=async n=>{
+     for(let i=0;i<300&&(session||requests.length<n);i++)await p.waitForTimeout(65)
+     assert.equal(requests.length,n)
+     assert(!session)
+     await p.waitForTimeout(160)
+   }
+   await load();await click('wallet')
+   for(const chain of chains){
+     assert.equal(await p.getAttribute('.'+chain+'Watch','aria-checked'),'false')
+     await click(chain+'Watch')
+     assert(await p.isChecked('#remember'))
+     assert(await p.isChecked('#discover-'+chain))
+     assert.equal(count(chain+'Listen'),0)
+     await click('ok');await waitForRequests(chain+'Listen',1)
+     await event(chain,'ready')
+     await settle(chain==='ethereum'?3:6)
+     assert.equal(profile()[chain+'Watch'],true)
+     assert.match(await p.innerText('.'+chain+'Watch'),/WebSocket 監聽中\s+每 5 分鐘查 ETH/)
+   }
+   const scans=count('evmBalances')
+   await p.locator('.ethereumWatch').scrollIntoViewIfNeeded()
+   if(photo)await p.waitForSelector('#status',{state:'hidden'})
+   await screen('evm-watch')
+   await p.setViewportSize({width:320,height:676})
+   await screen('evm-watch-small')
+   await p.setViewportSize({width:400,height:860})
+   head=100
+   await event('ethereum','erc20');await event('ethereum','erc20')
+   await settle(11)
+   assert.equal(profile().holdings.ethereum[eur],1.23)
+   assert.equal(profile().holdings.arbitrum[eur],undefined)
+   assert.equal(profile().nativeDetails.ethereum.discovered[eur].symbol,'EURCV')
+   const old=current('ethereum')
+   await p.evaluate(()=>window.onBalanceVisibility(false))
+   for(const chain of chains)assert.equal(records.findLast(([name])=>name===chain+'Listen')[1],'')
+   await event('ethereum','erc20','',old)
+   head=102
+   await p.evaluate(()=>window.onBalanceVisibility(true))
+   for(const chain of chains)await waitForRequests(chain+'Listen',3)
+   await event('ethereum','ready');await event('arbitrum','ready')
+   await settle(19)
+   assert.equal(count('evmTransfers'),4)
+   assert.equal(count('evmBalances'),scans)
+   await click('rpcUsage')
+   for(const chain of chains)assert.match(await p.innerText('[data-transport='+chain+']'),/WebSocket 監聽中/)
+   await screen('evm-watch-usage')
+   await click('close');await click('ethereumWatch')
+   assert.equal(profile().ethereumWatch,false)
+   assert.equal(profile().arbitrumWatch,true)
+   await event('arbitrum','error','CLOSED')
+   await waitForRequests('arbitrumListen',5)
+   await event('arbitrum','ready');await settle(22)
+   assert.equal(profile().rpcUsage.arbitrum.retries,3)
+   await event('arbitrum','error','METHOD');await settle(25)
+   assert.match(await p.innerText('.arbitrumWatch'),/不支援.*即時監聽暫停/)
+   assert.equal(profile().rpcUsage.arbitrum.fallback,undefined)
+   await click('arbitrumWatch')
+   balancesReply=batch=null
+   console.log('PASS: independent EVM subscriptions, targeted EURCV, foreground, reconnect, usage and unsupported subscription')
+ }
+ // Three independent CometBFT grants, including a custom node separate from the LCD.
+ {
+   const prefixes={tia:'celestia',sei:'sei',osmosis:'osmo'},chains=Object.keys(prefixes)
+   const raw='fiat: [USD]\n'+chains.map(chain=>chain+':\n  addresses: ['+prefixes[chain]+'1'+'q'.repeat(38)+']\n  endpoint: https://'+chain+'.test/?key=lcdkey\n').join('')
+   store.profile=JSON.stringify({raw,rows:[],dates:{},holdings:{},costs:{},receipts:{},sync:{},approvals:{},online:false})
+   const profile=()=>JSON.parse(store.profile)
+   const requests=[],current=chain=>JSON.parse(records.findLast(([name,v])=>name===chain+'Listen'&&v)[1])
+   const event=(chain,kind,reason='',token=current(chain).token)=>p.evaluate(args=>window.onBalanceEvent(...args),
+     [chain,token,kind,0,chain==='sei'?6:4,reason])
+   batch=url=>{
+     const target=new URL(url)
+     assert.equal(target.searchParams.get('key'),'lcdkey')
+     requests.push(target.pathname)
+     return {reply:JSON.stringify({balances:[{denom:'u'+({tia:'tia',sei:'sei',osmosis:'osmo'})[target.hostname.split('.')[0]],amount:'2100000'}],
+       delegation_responses:[],unbonding_responses:[],total:[]}),transport:{via:'HTTPS'}}
+   }
+   const settle=async n=>{
+     for(let i=0;i<350&&(session||requests.length<n);i++)await p.waitForTimeout(65)
+     assert.equal(requests.length,n)
+     assert(!session)
+     await p.waitForTimeout(150)
+   }
+   const orderCount=count('orders')
+   await load();await click('wallet')
+   await click('edit','tia')
+   await p.fill('#watchEndpoint','https://invalid.test/')
+   await click('ok')
+   assert.match(await p.innerText('#error'),/WSS/)
+   await p.fill('#watchEndpoint','wss://events.test/websocket?api=wskey')
+   await click('ok')
+   for(const chain of chains){
+     assert.equal(await p.getAttribute('.'+chain+'Watch','aria-checked'),'false')
+     await click(chain+'Watch')
+     assert(await p.isChecked('#remember'))
+     const host={tia:'events.test',sei:'rpc.sei-apis.com',osmosis:'rpc.osmosis.zone'}[chain]
+     assert((await p.innerText('#modal')).includes('WebSocket · '+host))
+     assert.doesNotMatch(await p.innerText('#modal'),/lcdkey|wskey/)
+     assert.equal(count(chain+'Listen'),0)
+     if(chain==='osmosis')await p.uncheck('#syncOrders')
+     if(chain==='tia')await screen('cosmos-watch-consent')
+     await click('ok');await waitForRequests(chain+'Listen',1)
+     assert.equal(new URL(current(chain).endpoint).host,host)
+     assert(!current(chain).endpoint.includes('lcdkey'))
+     await event(chain,'ready')
+     await settle(4*(chains.indexOf(chain)+1))
+     assert.equal(profile()[chain+'Watch'],true)
+     assert.match(await p.innerText('.'+chain+'Watch'),/WebSocket 監聽中\s+獎勵每 30 分鐘/)
+   }
+   assert.equal(profile().approvals.osmosis.orders,false)
+   assert.match(await p.innerText('.osmosisWatch'),/未授權掛單查詢/)
+   await p.locator('.seiWatch').evaluate(el=>el.scrollIntoView({block:'center'}))
+   if(photo)await p.waitForSelector('#status',{state:'hidden'})
+   await screen('cosmos-watch')
+   await p.setViewportSize({width:320,height:676})
+   await screen('cosmos-watch-small')
+   await p.setViewportSize({width:400,height:860})
+   await click('rpcUsage')
+   assert.match(await p.innerText('[data-transport=sei]'),/WebSocket × 6\s+HTTPS × 4/)
+   await screen('cosmos-watch-usage')
+   await event('tia','bank');await event('tia','bank')
+   await settle(13)
+   assert.match(requests.at(-1),/bank.+celestia1/)
+   const old=current('sei').token
+   await p.evaluate(()=>window.onBalanceVisibility(false))
+   for(const chain of chains)assert.equal(records.findLast(([name])=>name===chain+'Listen')[1],'')
+   await p.evaluate(()=>window.onBalanceVisibility(true))
+   for(const chain of chains)await waitForRequests(chain+'Listen',3)
+   await event('sei','bank','',old)
+   for(const chain of chains)await event(chain,'ready')
+   await settle(25)
+   await event('osmosis','error','CLOSED')
+   await waitForRequests('osmosisListen',5)
+   await event('osmosis','ready');await settle(29)
+   assert.equal(profile().rpcUsage.osmosis.retries,4)
+   await event('sei','error','HTTP_403');await settle(33)
+   assert.match(await p.innerText('[data-transport=sei]'),/HTTP 403/)
+   assert.equal(count('orders'),orderCount)
+   await click('close')
+   await click('edit','tia')
+   await p.fill('#watchEndpoint','wss://events.test/websocket?api=changed')
+   await click('ok')
+   assert.equal(profile().tiaWatch,false)
+   assert.equal(profile().approvals.tia.watchEndpoint,undefined)
+   assert.equal(profile().seiWatch,true)
+   await click('tiaWatch')
+   assert(await p.isChecked('#remember'))
+   await click('close')
+   await click('seiWatch');await click('osmosisWatch')
+   batch=null
+   console.log('PASS: Cosmos WSS consent, partial bank read, background, reconnect, fallback, independent revocation and SQS opt-out')
  }
  // Independent Osmosis order consent, gated worker, list, drilldown and offline snapshots.
  const orderOwner='osmo1'+'q'.repeat(38),book='osmo1'+'p'.repeat(58)

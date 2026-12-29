@@ -40,6 +40,12 @@ final class Markets {
             u.getRawFragment()==null && chartPeriod(u) &&
             u.getRawPath().matches("/v8/finance/chart/%5E"+INDEX_CODES);
     }
+    private static boolean range(String start,String end) {
+        if (!start.matches("[1-9][0-9]{9}") || !end.matches("[1-9][0-9]{9}")) return false;
+        long from=Long.parseLong(start), to=Long.parseLong(end);
+        long now=System.currentTimeMillis()/1000;
+        return from%3600==0 && to%60==0 && from<to && to<=now && from>=now-365L*86400;
+    }
     private static boolean allowed(URI u) {
         if (!"https".equals(u.getScheme()) || u.getRawFragment()!=null || u.getRawQuery()==null) return false;
         String p = u.getRawPath();
@@ -64,11 +70,7 @@ final class Markets {
                 return "true".equals(args.get("include_24hr_change")) && "true".equals(args.get("include_last_updated_at")) && "full".equals(args.get("precision"));
             }
             if (p.matches("/api/v3/coins/"+ID+"/market_chart/range")) {
-                if (args.size()!=3 || !args.getOrDefault("from","").matches("[1-9][0-9]{9}") ||
-                    !args.getOrDefault("to","").matches("[1-9][0-9]{9}")) return false;
-                long from=Long.parseLong(args.get("from")), to=Long.parseLong(args.get("to"));
-                long now=System.currentTimeMillis()/1000;
-                return from%3600==0 && to%60==0 && from<to && to<=now && from>=now-365L*86400;
+                return args.size()==3 && range(args.getOrDefault("from",""),args.getOrDefault("to",""));
             }
             return p.matches("/api/v3/coins/"+ID+"/market_chart") && args.size()==2 &&
                 args.getOrDefault("days","").matches("[1-9][0-9]{0,2}");
@@ -111,7 +113,6 @@ final class Markets {
                     case "tia": return "ibc/D79E7D83AB399BFFF93433E54FAA480C191248FC556924A2A8351AE2638B3877";
                     case "cosmoshub": return "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2";
                     case "sei": return "ibc/71F11BC0AF8E526B80E44172EBA9D3F0A8E03950BB882325435691EBC9450B1D";
-                    case "ux": return "ibc/67795E528DF67C5606FC20F824EA39A6EF55BA133F4DC79C90A8C47A0901E17C";
                     default: break;
                 }
             }
@@ -165,11 +166,86 @@ final class Markets {
         }
     }
 
+    // Foreground-only history grant. Mint discovery cannot expand the
+    // Jupiter grant or give the price worker access to transaction mints.
+    static final class History {
+        static final History NONE=new History();
+        private final Set<String> mints=new HashSet<>();
+        private final Set<String> pools=Collections.synchronizedSet(new HashSet<>());
+        private static final String NETWORK="/api/v2/networks/solana/";
+        private static final String CONTRACT="/api/v3/coins/solana/contract/";
+        private static final java.util.regex.Pattern WINDOW=java.util.regex.Pattern.compile(
+            "vs_currency=[a-z]{3,5}&from=([0-9]{10})&to=([0-9]{10})");
+        private static final java.util.regex.Pattern CANDLES=java.util.regex.Pattern.compile(
+            "aggregate=1&before_timestamp=([1-9][0-9]{9})&limit=(?:[1-9][0-9]{0,2}|1000)&currency=usd&token=(base|quote)");
+        static History from(JSONArray list) throws JSONException {
+            if(list==null||list.length()>4096)throw new JSONException("history");
+            History grant=new History();
+            for(int i=0;i<list.length();i++){
+                String id=list.getString(i);
+                if(!Grant.mint(id))throw new JSONException("mint");
+                grant.mints.add(id);
+            }
+            return grant;
+        }
+        boolean permits(URI u) {
+            if(!"https".equals(u.getScheme())||u.getRawFragment()!=null||u.getRawQuery()==null)return false;
+            String path=u.getRawPath(), query=u.getRawQuery();
+            if("api.coingecko.com".equals(u.getRawAuthority())){
+                if(!path.startsWith(CONTRACT))return false;
+                String[] parts=path.substring(CONTRACT.length()).split("/",-1);
+                if(parts.length!=3||!mints.contains(parts[0])||!"market_chart".equals(parts[1])||!"range".equals(parts[2]))return false;
+                java.util.regex.Matcher match=WINDOW.matcher(query);
+                return match.matches() && range(match.group(1),match.group(2));
+            }
+            if(!"api.geckoterminal.com".equals(u.getRawAuthority())||!path.startsWith(NETWORK))return false;
+            String[] parts=path.substring(NETWORK.length()).split("/",-1);
+            if(parts.length==3)return "tokens".equals(parts[0])&&mints.contains(parts[1])&&
+                "pools".equals(parts[2])&&"page=1".equals(query);
+            java.util.regex.Matcher match=CANDLES.matcher(query);
+            if(parts.length!=4||!"pools".equals(parts[0])||!"ohlcv".equals(parts[2])||
+                !parts[3].matches("minute|hour|day")||!match.matches())return false;
+            long before=Long.parseLong(match.group(1)),now=System.currentTimeMillis()/1000;
+            return before%60==0&&before>=now-732L*86400&&before<=now+60&&
+                pools.contains(parts[1]+":"+match.group(2));
+        }
+        // Accept pool addresses only from the authorized token's HTTPS
+        // response. Pin the base/quote side too, irrespective of the label.
+        void register(String mint,String result) throws JSONException {
+            if(!mints.contains(mint))return;
+            JSONArray rows=new JSONObject(result).getJSONArray("data");
+            for(int i=0;i<Math.min(20,rows.length());i++){
+                JSONObject pool=rows.optJSONObject(i);
+                if(pool==null)continue;
+                JSONObject attributes=pool.optJSONObject("attributes"),links=pool.optJSONObject("relationships");
+                if(attributes==null||links==null)continue;
+                String address=attributes.optString("address");
+                if(!Grant.mint(address)||!pool.optString("id").equals("solana_"+address))continue;
+                for(String side:new String[]{"base","quote"}){
+                    JSONObject token=links.optJSONObject(side+"_token");
+                    JSONObject data=token==null?null:token.optJSONObject("data");
+                    if(data!=null&&data.optString("id").equals("solana_"+mint))pools.add(address+":"+side);
+                }
+            }
+        }
+        String download(String url,BooleanSupplier valid) throws Exception {
+            URI u=new URI(url);
+            if(!permits(u)||!valid.getAsBoolean())throw new IOException();
+            pace(u.getRawAuthority(),valid);
+            if(!valid.getAsBoolean())throw new IOException();
+            String result=fetch(u,"");
+            if(!valid.getAsBoolean())throw new IOException();
+            if(u.getRawPath().startsWith(NETWORK+"tokens/"))register(u.getRawPath().split("/")[6],result);
+            return result;
+        }
+    }
+
     // Share the keyless quota across both WebViews, even during a manual
     // refresh that takes over from a pending screen update.
     private static final Map<String,Long> nextRequest=new HashMap<>();
     private static void pace(String host,BooleanSupplier valid) throws IOException {
-        long interval="api.jup.ag".equals(host)?2050:"api.dexscreener.com".equals(host)?250:1000;
+        long interval=("api.jup.ag".equals(host)||"api.geckoterminal.com".equals(host))?2050:
+            "api.dexscreener.com".equals(host)?250:1000;
         while (valid.getAsBoolean()) {
             long left;
             synchronized (nextRequest) {

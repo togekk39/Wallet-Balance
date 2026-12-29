@@ -2,6 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {chartWindow, periodStart, plot, scrub, zoomRange, resetRange, panRange, restoreRange, historyPeriod} from '../app/src/main/assets/chart.js'
 import {chartHoldings, buildPortfolio} from '../app/src/main/assets/portfolio.js'
+import {getQuote, historicalPriceIds} from '../app/src/main/assets/quotes.js'
+import {priceTargets} from '../app/src/main/assets/price-router.js'
+import {stable} from '../app/src/main/assets/chain.js'
 
 const now=Date.UTC(2026,1,10,12), day=86400000
 const lengths={1:1,7:7,30:31,90:92,365:365}
@@ -46,6 +49,191 @@ test('a single current quote cannot destroy the history of a priced basket or en
   assert.equal(model.total.value,370)
   assert.match(plot.subset,/1 \/ 2/)
   assert.deepEqual(plot.series,[[now-day,200],[now,220]])
+})
+
+const at=d=>now+d*day
+const bars=(start,end=0,price=100)=>Array.from({length:(end-start)*4+1},(_,i)=>[at(start+i/4),price])
+function twoAssets(balances,quotes,rows=[]){
+  const tokens={A:{symbol:'NVDAx',coingecko:'nvidia-xstock'},B:{symbol:'AAPLx',coingecko:'apple-xstock'}}
+  const solana={portfolios:[{name:'pair',tokens}]}
+  const market=a=>({series:quotes[a.mint]})
+  const stock={requested:true,get:symbol=>{
+    const series=quotes[symbol==='NVDA'?'A':'B']
+    const [time,price]=series.at(-1)
+    return {time,price,series}
+  }}
+  return buildPortfolio({solana},{solana:balances},rows,market,'USD',now,{},stock)
+}
+const swap={time:at(-2),signature:'swap',owner:'owner',deltas:{A:-10,B:10}}
+
+test('a sold mint absent from both balance and configuration still funds the other side of a swap',()=>{
+  const sold='Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh'
+  const config={solana:{portfolios:[{name:'current',tokens:{B:{symbol:'B',coingecko:'bravo'}}}]}}
+  const cache={entries:{'USD:nvidia-xstock':{series:bars(-30,-2.25)},'USD:bravo':{series:bars(-2)}}}
+  const row={...swap,deltas:{[sold]:-10,B:10}}
+  const book=buildPortfolio(config,{solana:{B:10}},[row,row],(a,c)=>getQuote(a,c,cache),'USD',now,{}, {requested:false})
+  for(const view of [book,book.stockView]){
+    assert.equal(view.total.value,1000)
+    assert.equal(view.total.partial,false)
+    assert.equal(view.total.historyMode,'trades')
+    assert.deepEqual(view.total.valueSeries,bars(-30,0,1000))
+    assert.deepEqual(chartHoldings(view.total,at(-30),now).series,bars(-30,0,1000))
+    assert.equal(chartHoldings(view.total,at(-1),now).subset,'')
+    assert(!view.assets.some(a=>a.mint===sold))
+    assert(!view.total.positions.some(a=>a.mint===sold))
+    assert(!view.portfolios[0].valueSeries.some(([t,v])=>t<at(-2)&&v>0))
+  }
+})
+
+test('closed positions use historical mint prices only while held, including a sale and repurchase',()=>{
+  const events=[[-5,2],[-4,-2],[-3,1],[-2,-1]].map(([d,n])=>({...swap,time:at(d),signature:String(d),deltas:{A:n}}))
+  const quote=a=>({series:a.mint==='A'?bars(-6,0,30):a.mint==='@native'?bars(-6,0,10):[]})
+  const {total}=buildPortfolio({solana:{}},{solana:{'@native':1}},events,quote,'USD',now)
+  assert.equal(total.value,10)
+  assert.equal(total.historyMode,'mixed')
+  assert.deepEqual(total.valueSeries.filter(([t])=>t%day===now%day).map(([,v])=>v),[10,70,10,40,10,10,10])
+  assert.deepEqual(total.assets.map(a=>a.mint),['@native'])
+})
+
+test('an old stablecoin payment uses cached prices in the selected currency, not a fixed dollar peg',()=>{
+  const cache={entries:{'TWD:usd-coin':{series:[[at(-3),31],[at(-2.5),32]]},'USD:usd-coin':{series:bars(-3,0,1)}}}
+  const row={...swap,deltas:{[stable.USDC]:-5}}
+  const {total}=buildPortfolio({solana:{}},{solana:{}},[row],(a,c)=>getQuote(a,c,cache),'TWD',now)
+  assert.deepEqual(total.valueSeries,[[at(-3),155],[at(-2.5),160],[at(-2),0]])
+  assert.equal(total.value,0)
+})
+
+test('an earlier window keeps the closed mint when its only in-range quote is still valid',()=>{
+  const quote=a=>({series:a.mint==='A'?[[at(-5),5],[at(-4),10]]:bars(-6,0,100)})
+  const {total}=buildPortfolio({solana:{}},{solana:{'@native':1}},[{...swap,deltas:{A:-10}}],quote,'USD',now)
+  const earlier=chartHoldings(total,at(-4),at(-3))
+  assert.equal(earlier.subset,'')
+  assert.deepEqual(earlier.series.find(([t])=>t===at(-3)),[at(-3),200])
+  assert(!earlier.series.some(([t])=>t===at(-2.25))) // the carry expires after 36 hours
+  assert.deepEqual(earlier.series.find(([t])=>t===at(-2)),[at(-2),100])
+})
+
+test('cached mint bindings are local, respect exclusions and never add a current price target',()=>{
+  const mint='T'.repeat(44)
+  const cache={entries:{'USD:custom':{series:bars(-3,0,4)}},
+    spots:{['TWD:solana:'+mint]:{chain:'solana',assetId:mint,currency:'TWD',coingecko:'custom'}}}
+  const row={...swap,deltas:{[mint]:-5}}
+  const run=ids=>buildPortfolio({solana:{}},{solana:{}},[row],(a,c)=>getQuote(a,c,cache),'USD',now,{},null,{},new Map(),ids)
+  const held=run(historicalPriceIds(cache))
+  assert.equal(held.total.valueSeries[0][1],20)
+  assert.equal(held.total.valueSeries.at(-1)[1],0)
+  assert.deepEqual(priceTargets(held.assets,true),priceTargets(run().assets,true))
+  assert.deepEqual(run(historicalPriceIds(cache,[[mint,null]])).total.valueSeries,[])
+  cache.spots['EUR:solana:'+mint]={chain:'solana',assetId:mint,currency:'EUR',coingecko:'other'}
+  assert.deepEqual(run(historicalPriceIds(cache)).total.valueSeries,[])
+  assert.equal(run(historicalPriceIds(cache,[[mint,'custom']])).total.valueSeries[0][1],20)
+})
+
+test('missing balances, incomplete SPL scans, internal moves and post-sale quotes cannot invent a closed position',()=>{
+  const row={...swap,deltas:{A:-10}}
+  const quote=a=>({series:a.mint==='A'?bars(-3,0,40):[]})
+  const run=(holdings,rows=[row],cfg={solana:{}},q=quote)=>buildPortfolio(cfg,holdings,rows,q,'USD',now).total
+  assert.deepEqual(run({}).valueSeries,[])
+  assert.deepEqual(run({solana:{}},[row],{solana:{},include_spl:false}).valueSeries,[])
+  assert.deepEqual(run({solana:{A:null}}).valueSeries,[])
+  assert.deepEqual(run({solana:{A:7}}).valueSeries,[])
+  assert.deepEqual(run({solana:{}},[row,{...row,owner:'second',deltas:{A:10}}]).valueSeries,[])
+  assert.deepEqual(run({solana:{}},[row],{solana:{}},a=>({series:a.mint==='A'?bars(-1):[]})).valueSeries,[])
+  const token={symbol:'A',coingecko:'alpha'}
+  const configured=rule=>run({solana:{}},[row],{solana:{tokens:{A:rule}}})
+  assert.deepEqual(configured({...token,exclude_from_subtotal_and_total:true}).valueSeries,[])
+  assert.equal(configured(token).valueSeries[0][1],400)
+  assert.equal(run({solana:{A:0}}).valueSeries[0][1],400)
+})
+
+test('a slightly later start keeps the large holding and uses the first common quote',()=>{
+  const {total}=twoAssets({A:1,B:10},{A:bars(-30),B:bars(-29.5)})
+  const view=chartHoldings(total,at(-30),now)
+  assert.equal(view.subset,'')
+  assert.deepEqual(view.series[0],[at(-29.5),1100])
+  assert.deepEqual(view.series.at(-1),[now,total.value])
+})
+
+test('a delayed token quote still covers the end while it remains valid',()=>{
+  const {total}=twoAssets({A:1,B:10},{A:bars(-1),B:bars(-1,-.25)})
+  const view=chartHoldings(total,at(-1),now)
+  assert.equal(view.subset,'')
+  assert.deepEqual(view.series.at(-1),[now,1100])
+})
+
+test('a swap needs prices only while each side is held, including before its first quote and after its sale',()=>{
+  const book=twoAssets({A:0,B:10},{A:bars(-30,-2),B:bars(-2.25)},[swap])
+  for(const model of [book,book.stockView])for(const item of [model.total,model.portfolios[0]]){
+    const view=chartHoldings(item,at(-30),now)
+    assert.equal(view.subset,'')
+    assert.equal(item.value,1000)
+    assert.deepEqual(view.series,bars(-30,0,1000))
+  }
+})
+
+test('buying into a quote outage invalidates the old zero until a new price arrives',()=>{
+  const book=twoAssets({A:0,B:10},{A:bars(-30),B:[...bars(-30,-7),...bars(-1)]},[swap])
+  for(const model of [book,book.stockView]){
+    const expected=[...bars(-30,-2.25,1000),...bars(-1,0,1000)]
+    assert.deepEqual(model.total.valueSeries,expected)
+    const view=chartHoldings(model.total,at(-30),now)
+    assert.equal(view.subset,'')
+    assert.deepEqual(view.series,expected)
+    const range=chartWindow(view.series,7,now,0,false,(from,to)=>chartHoldings(model.total,from,to))
+    const line=plot(range).match(/<path d="([^"]+)" stroke="#1570ff"/)[1]
+    assert.equal(line.split('M').length-1,2)
+    assert(range.partial)
+  }
+})
+
+test('a long history for a position sold before the window cannot replace a live holding with a zero line',()=>{
+  const {total}=twoAssets({A:0,B:10},{A:bars(-40),B:bars(-10)},
+    [{...swap,time:at(-35),deltas:{A:-10}}])
+  const view=chartHoldings(total,at(-30),now)
+  assert.equal(view.subset,'')
+  assert.deepEqual(view.series,bars(-10,0,1000))
+})
+
+test('missing all quotes for either side of a tracked swap does not make the other side a deposit or withdrawal',()=>{
+  const solana={tokens:{A:{symbol:'A',coingecko:'alpha'},B:{symbol:'B',coingecko:'bravo'}}}
+  for(const quoted of ['A','B']){
+    const {total}=buildPortfolio({solana},{solana:{A:0,B:10}},[swap],
+      a=>({series:a.mint===quoted?bars(-30):[]}),'USD',now)
+    const view=chartHoldings(total,at(-30),now)
+    assert.deepEqual(view.series,quoted==='A'?bars(-30,-2.25,1000):bars(-2,0,1000))
+  }
+})
+
+test('a nonzero opening quantity or an unreconciled journal never gets a free zero before its first quote',()=>{
+  const series={A:bars(-30),B:bars(-2.25)}
+  for(const qty of [11,9]){
+    const {total}=twoAssets({A:0,B:qty},series,[swap])
+    assert.deepEqual(chartHoldings(total,at(-30),now).series,total.valueSeries)
+    assert(total.valueSeries.every(([t])=>t>=at(qty===11?-2.25:-2)))
+    assert.deepEqual(total.valueSeries.at(-1),[now,qty*100])
+  }
+})
+
+test('a real transfer and a sharp price move remain visible, with the latest total in sync',()=>{
+  const {total}=twoAssets({A:1,B:10},{A:bars(-3),B:[[at(-2.5),100],[at(-1),500],[now,100]]},
+    [{...swap,deltas:{B:10}}])
+  const {series,subset}=chartHoldings(total,at(-3),now)
+  assert.equal(subset,'')
+  assert.deepEqual(series.filter(([t])=>t%day===now%day),[
+    [at(-3),100],[at(-2),1100],[at(-1),5100],[now,total.value]
+  ])
+})
+
+test('panning past a purchase updates coverage even when the priced subset stays the same',()=>{
+  const tokens={A:{symbol:'A',coingecko:'alpha'},B:{symbol:'B',coingecko:'bravo'},C:{symbol:'C',coingecko:'charlie'}}
+  const quotes={A:bars(-20),B:bars(-2),C:[[now,100]]}
+  const {total}=buildPortfolio({solana:{tokens}},{solana:{A:1,B:1,C:1}},
+    [{...swap,time:at(-8),deltas:{C:1}}],a=>({series:quotes[a.mint]}),'USD',now)
+  const earlier=chartHoldings(total,at(-18),at(-10))
+  const later=chartHoldings(total,at(-7),now)
+  assert.equal(earlier.count,'1 / 2')
+  assert.equal(later.count,'1 / 3')
+  assert.equal(earlier.series,later.series)
 })
 
 test('mixed stock and crypto charts keep the last trade over a market holiday, but not an expired price',()=>{
@@ -98,6 +286,44 @@ test('scrubbing picks the last true observation over the endpoint halo, keeps ga
   chart.onpointerup(pointer(410))
   assert.equal(marker.hidden,true)
   assert.equal(samples.at(-1),null)
+})
+
+test('a portfolio preset separates the current total from stale history without filling the gap or moving the last quote',t=>{
+  const {chart,marker,points,pointer,attrs}=fixture(t)
+  const series=points.slice(0,2)
+  const preset=chartWindow(series,1,now,0,false,()=>({series}))
+  const samples=[]
+  function show(point,missing){
+    samples.push(missing?'missing':point)
+    if(point)return {caption:'部分持倉 ••••'}
+  }
+  scrub(preset,show,false)
+  assert.match(plot(preset),/data-points="2".*aria-valuemax="2"/s)
+  chart.onpointerdown(pointer(180))
+  assert.deepEqual(samples.at(-1),series[1])
+  assert.match(attrs['aria-valuetext'],/部分持倉 ••••$/)
+  chart.onpointermove(pointer(300))
+  assert.equal(samples.at(-1),'missing')
+  chart.onpointermove(pointer(360))
+  assert.equal(samples.at(-1),null)
+  assert.equal(marker.hidden,false)
+  assert.equal(attrs['aria-valuenow'],'2')
+  assert.match(attrs['aria-valuetext'],/ · ••••$/)
+  chart.onpointerup(pointer(374))
+  assert.equal(marker.hidden,true)
+  const key=key=>chart.onkeydown({key,preventDefault(){}})
+  key('ArrowLeft')
+  assert.deepEqual(samples.at(-1),series[1])
+  key('End')
+  assert.equal(samples.at(-1),null)
+  assert.deepEqual(preset.points,series)
+  assert.equal(preset.high,20)
+
+  const past=restoreRange(preset,now-day,now-day/2)
+  scrub(past,show,false)
+  assert.match(plot(past),/aria-valuemax="1"/)
+  chart.onpointerdown(pointer(374))
+  assert.deepEqual(samples.at(-1),series[1])
 })
 
 test('vertical drags stop scrubbing, horizontal drags ignore later vertical drift and unrelated pointers',t=>{
