@@ -38,9 +38,9 @@ function clearError(){
 }
 function nodeField(value,evm){
   return `<label>${evm?'HTTPS / WSS':'HTTPS'} RPC<input id="endpoint" type="url" ${off} value="${esc(value)}" placeholder="${evm?uiText('查詢前請指定 RPC'):uiText('留空使用預設節點')}"></label>`+
-    (evm?hint(t('HTTPS 節點會優先嘗試同網址的 WebSocket。填入 wss:// 則只使用加密 WebSocket。',
-      'HTTPS 节点会优先尝试同网址的 WebSocket。填入 wss:// 则只使用加密 WebSocket。',
-      'HTTPS endpoints try WebSocket at the same URL first. Use wss:// for secure WebSocket only.')):'')
+    (evm?hint(t('填入 HTTPS 網址會先嘗試同址的加密 WebSocket。填入 WSS 網址則只用 WebSocket。',
+      '填入 HTTPS 网址会先尝试同址的加密 WebSocket。填入 WSS 网址则只用 WebSocket。',
+      'HTTPS endpoints try secure WebSocket at the same URL first. WSS endpoints use WebSocket only.')):'')
 }
 function nodeChange(chain,item){
   const field=$('#endpoint'),endpoint=field.value.trim()
