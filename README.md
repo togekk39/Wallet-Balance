@@ -153,6 +153,8 @@ Ethereum 和 Arbitrum 可沿用原本的 HTTPS 網址。Luma 會先在同一個�
 
 到「錢包 → 公開行情」選「分鏈報價（推薦）」並確認授權。舊版使用者預設沿用「僅 CoinGecko」，可以隨時切回。手機會直接查詢公開行情，無需申請金鑰或架設伺服器。
 
+若已清倉的 Solana 代幣缺少歷史價格，可另行開啟[自動補抓清倉代幣](PRICES.md#清倉代幣的歷史報價)。首頁會按交易紀錄中的 mint 和持有期間先查 CoinGecko，缺價時再查 GeckoTerminal。服務可看到公開 mint 或代幣 ID、交易池、幣別、取整後的查詢時段和 IP。錢包地址、數量與交易紀錄留在本機。
+
 | 持倉 | 優先來源 |
 | --- | --- |
 | SOL、SPL、Token-2022、xStocks、Ondo | Jupiter Price V3 |

@@ -303,8 +303,9 @@ function tokenChanges(chain,entry,cfg,names){
       invalid($('#tokenId'),t('已有這個代幣，請從「管理代幣」編輯。','已有此代币，请从「管理代币」编辑。','This token already exists. Edit it in Manage tokens.'))
   }
   if(!symbol&&(sol||evm))invalid($('#tokenSymbol'),uiText('請填寫代幣代號'))
-  const mintOnly=sol&&!gecko&&isXStock(mint)
-  if(!mintOnly&&(gecko||sol||evm)&&!canonicalId(gecko)&&gecko!==rule.coingecko)invalid($('#tokenGecko'),uiText('請填入有效的 CoinGecko ID'))
+  const pegged=sol&&!gecko&&rule.peg&&rule.coingecko==null
+  const mintOnly=sol&&!pegged&&!gecko&&isXStock(mint)
+  if(!pegged&&!mintOnly&&(gecko||sol||evm)&&!canonicalId(gecko)&&gecko!==rule.coingecko)invalid($('#tokenGecko'),uiText('請填入有效的 CoinGecko ID'))
   change('symbol',symbol||null)
   change('coingecko',mintOnly?'':gecko||null)
   if(sol){

@@ -62,6 +62,39 @@ final class PriceGrantTest {
         batch(dex+"ethereum/","ethereum",30);
         batch(dex+"arbitrum/","arbitrum",30);
         batch(sqs,"osmosis",18);
+        // Discovery is authorized separately from spots and the worker.
+        Markets.History history=Markets.History.from(new JSONArray().put(usdc));
+        rejected(()->Markets.History.from(new JSONArray().put("@native")));
+        rejected(()->Markets.History.from(new JSONArray().put("1".repeat(32))));
+        long hour=System.currentTimeMillis()/3600000*3600;
+        String range="https://api.coingecko.com/api/v3/coins/solana/contract/"+usdc+
+            "/market_chart/range?vs_currency=usd&from="+(hour-86400)+"&to="+hour;
+        String gt="https://api.geckoterminal.com/api/v2/networks/solana/";
+        String pools=gt+"tokens/"+usdc+"/pools?page=1";
+        String candles=gt+"pools/"+sol+"/ohlcv/hour?aggregate=1&before_timestamp="+hour+"&limit=25&currency=usd&token=quote";
+        for(String url:new String[]{range,pools}){
+            assert history.permits(new URI(url));
+            assert !history.permits(new URI(url.replace(usdc,sol)));
+            assert !history.permits(new URI(url+"&other=x"));
+            assert !history.permits(new URI(url.replace("https:","http:")));
+            assert !history.permits(new URI(url.replace(".com/",".com.example/")));
+            assert !grant.permits(new URI(url));
+            assert !Markets.History.NONE.permits(new URI(url));
+            rejected(()->Markets.download(url,false));
+            rejected(()->history.download(url,()->false));
+        }
+        String response=new JSONObject().put("data",new JSONArray().put(new JSONObject().put("id","solana_"+sol)
+            .put("attributes",new JSONObject().put("address",sol)).put("relationships",new JSONObject()
+                .put("quote_token",new JSONObject().put("data",new JSONObject().put("id","solana_"+usdc)))))).toString();
+        history.register(usdc,response.replace(usdc,sol));
+        assert !history.permits(new URI(candles));
+        history.register(usdc,response);
+        assert history.permits(new URI(candles));
+        assert !Markets.History.from(new JSONArray().put(usdc)).permits(new URI(candles));
+        for(String bad:new String[]{jup+usdc,candles.replace("quote","base"),candles.replace(sol,usdc),
+            candles.replace("25&","1001&"),candles+"#private",candles.replace("hour?","week?"),
+            range.replace(""+hour,""+(hour+1)),range.replace("/contract/","/contract/../")})
+            assert !history.permits(new URI(bad)):bad;
         for(JSONObject item:new JSONObject[]{asset("solana",usdc).put("quantity",1),asset("solana",sol).put("apiKey","x"),
             asset("solana","1".repeat(32)),asset("solana","Z".repeat(44)),asset("ethereum",contract+"/x"),
             asset("osmosis","utia"),asset("osmosis","ibc/../"+factory),asset("solana",sol).put("coingecko",contract)})

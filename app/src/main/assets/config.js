@@ -120,7 +120,9 @@ function validateRules(chain, tokens) {
       // An empty string keeps the CLI string field without inventing a
       // CoinGecko ID for an xStock priced only by its verified Solana mint.
       const mintOnly=chain==='solana'&&rule.coingecko===''&&isXStock(mint)
-      check(isText(rule.symbol) && (isText(rule.coingecko)||mintOnly), `${chain} ${uiText('的代幣需填寫 symbol 和')} coingecko。`)
+      const pegged=chain==='solana'&&rule.coingecko==null&&isText(rule.peg?.base)&&
+        Number.isFinite(rule.peg.ratio)&&rule.peg.ratio>0
+      check(isText(rule.symbol) && (isText(rule.coingecko)||mintOnly||pegged), `${chain} ${uiText('的代幣需填寫 symbol 和')} coingecko。`)
     } else {
       check((rule.symbol == null || isText(rule.symbol)) && (rule.coingecko == null || isText(rule.coingecko)),
         `${chain} ${uiText('的 symbol 和 coingecko 應為文字。')}`)

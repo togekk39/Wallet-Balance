@@ -21,13 +21,14 @@ import {stockTokenFeed} from './stock-tokens.js'
 import {stockRouteSync} from './stock-route-sync.js'
 import {nextStockBoundary} from './stock-session.js'
 import {priceTargets,refreshTokens} from './price-router.js'
+import {closedWindows,fillClosedHistory} from './closed-history.js'
 import {indexHosts} from './evm-discovery.js'
 import {contractMarket} from './contract-market.js'
-import {buildPortfolio, unheldChange, chartHoldings, tokenMovements, receiptExclusions} from './portfolio.js'
+import {buildPortfolio, unheldChange, chartHoldings, tokenMovements, receiptExclusions, archivedPrice} from './portfolio.js'
 import {stockQuote,stockIssues,refreshStocks,spreadLimit,tradeGapPercent,parseTradeGap,quoteAgeDays} from './equities.js'
 import {parseConfig, upsertPortfolio, portableConfig, setHoldingCost} from './config.js'
 import {addAddress,editAddresses,editWalletToken,tokenList,editPortfolio,editCurrencies,walletText} from './wallet-forms.js'
-import {quoteTokens, getQuote, refreshHistory, backfillHistory, historyDepth, mergePriceFile, canonicalId, compareEnabled, setCompareEnabled} from './quotes.js'
+import {quoteTokens, getQuote, historicalPriceIds, refreshHistory, backfillHistory, historyDepth, mergePriceFile, canonicalId, compareEnabled, setCompareEnabled} from './quotes.js'
 import {cliBalances, cliCosts, editedEvmBalances, mergeTransactions, transactionPayment} from './chain.js'
 import {solKey,watchedMints} from './spl.js'
 import {endpoints, isCosmos, watchEndpoint, solanaBackups, applyReview, solSignature, solscanSignatures} from './rpc.js'
@@ -44,13 +45,13 @@ const ticker={...companies,SOL:'Solana',ETH:'Ethereum',BTC:'Bitcoin'}
 const $=s=>document.querySelector(s)
 const day=86400000, spans={1:'1日',7:'1週',30:'1月',90:'3月',365:'1年',999:'全部'}
 const blank='fiat: [USD, TWD, EUR]\ninclude_sol_stake: false\ninclude_spl: true\nsolana:\n  addresses: []\n  tokens: {}\n'
-const empty=raw=>({raw,solanaNodes:[],solanaAuto:null,solanaDirectory:[],approvals:{},cooldowns:{},rows:[],costExclusions:[],review:null,splChecked:0,holdings:{},nativeDetails:{},supplement:{},costs:{},sync:{},dates:{},receipts:{},folder:'',watchlist:null,online:false,chainQuotes:false,orderBooks:false,osmosisBooks:false,stockView:false,equityLive:false,equityApproved:false})
+const empty=raw=>({raw,solanaNodes:[],solanaAuto:null,solanaDirectory:[],approvals:{},cooldowns:{},rows:[],costExclusions:[],review:null,splChecked:0,holdings:{},nativeDetails:{},supplement:{},costs:{},sync:{},dates:{},receipts:{},folder:'',watchlist:null,online:false,chainQuotes:false,closedQuotes:false,orderBooks:false,osmosisBooks:false,stockView:false,equityLive:false,equityApproved:false})
 const known=Number.isFinite
 let state, cache, cfg, model, watch, example, cur, stack=[{page:'home'}], span=30, metric='price', sort='value', query='', concealed=false
 let sheetAction, busy=false, activeSync, syncResult, timer, scrubbing, refreshEpoch=0, pendingPrice=null
 const route=()=>stack[stack.length-1]
 const personal=()=>!!state.raw
-const asset=id=>model.assets.find(a=>a.id===id)
+const asset=id=>model.assets.find(a=>a.id===id)||model.journalStocks.find(a=>a.id===id)
 const view=()=>model.stockView||model
 const group=id=>view().portfolios.find(p=>p.id===id)
 const equity=id=>{
@@ -63,6 +64,8 @@ const watchStock=(page=route().page)=>page==='market'?watch.mode==='stock':page=
 const stockAccess=()=>state.online&&state.equityApproved&&personal()
 const liveStocks=(page=route().page)=>stockAccess()&&state.equityLive&&(watchScreen(page)?watchStock(page):state.stockView)
 const chainMode=()=>personal()&&state.online&&state.chainQuotes===true
+const closedMode=()=>personal()&&state.online&&state.closedQuotes===true
+let closedJobs=[],closedRun,closedTimer
 const mintPriced=a=>a.chain==='solana'&&a.quoteApproved&&!a.coingecko&&isXStock(a.mint)
 const stockPermission=()=>!!(stockAccess()&&state.equityLive&&(state.stockView||watch.mode==='stock'||watchStock()||route().page==='trade'))
 const booksOn=()=>personal()&&state.online&&state.orderBooks===true
@@ -78,9 +81,10 @@ const allowPrices=liquidity=>priceGrant=setPriceGrant(liquidity)
 function setPriceGrant(liquidity=[]){
   if(!state.online)return call('allow','no')
   const stocks=stockPermission()
-  if(!chainMode()&&!booksOn())return call('allow',stocks?'stocks':'yes')
+  if(!chainMode()&&!booksOn()&&!closedMode())return call('allow',stocks?'stocks':'yes')
   const assets=chainMode()?(priceTargets(model.assets.concat(watchMints()),true).assets||[]).concat(liquidity):undefined
-  return call('allow',JSON.stringify({stocks,assets,orderBooks:booksOn(),osmosisBooks:booksOn()&&state.osmosisBooks===true}))
+  const historyMints=closedMode()?model.closedHistory.filter(a=>!a.pegged).map(a=>a.mint).slice(0,4096):undefined
+  return call('allow',JSON.stringify({stocks,assets,historyMints,orderBooks:booksOn(),osmosisBooks:booksOn()&&state.osmosisBooks===true}))
 }
 const fmt=(v,min=2,max=min)=>known(v)?v.toLocaleString('en-US',{minimumFractionDigits:min,maximumFractionDigits:max}):'—'
 const amount=v=>known(v)&&v!==0&&Math.abs(v)<1e-8?v.toLocaleString('en-US',{maximumSignificantDigits:6}):fmt(v,0,9)
@@ -166,8 +170,11 @@ function derive(){
     cfg=withNodes(parseConfig(state.raw),state)
     cur=state.currency||cfg.fiat[0]?.toUpperCase()||'USD'
     if(!/^[A-Z]{3,5}$/.test(cur)) cur='USD'
-    model=buildPortfolio(cfg,state.holdings,state.rows,(a,c)=>getQuote(a,c,cache,state.online?chainMode():'offline'),cur,now,state.costs,choice,state.nativeDetails?.solana?.rawBalances,excludedReceipts,state.nativeDetails)
+    const historyIds=state.rows.length?historicalPriceIds(cache,state.removedPrices):undefined
+    model=buildPortfolio(cfg,state.holdings,state.rows,(a,c)=>getQuote(a,c,cache,state.online?chainMode():'offline'),
+      cur,now,state.costs,choice,state.nativeDetails?.solana?.rawBalances,excludedReceipts,historyIds,state.nativeDetails)
   }
+  closedJobs=personal()?closedWindows(model.closedHistory,now):[]
   watch=watchlist(model.assets,state.watchlist,!personal())
 }
 async function save(patch,repaint=true){
@@ -177,11 +184,11 @@ async function save(patch,repaint=true){
     if(state[key]&&!patch[key]&&(grant?.scope!==previous?.scope||grant?.watchEndpoint!==previous?.watchEndpoint))
       patch={...patch,[key]:false}
   }
-  if(['raw','currency','stockView','equityLive','equityApproved','online','chainQuotes'].some(k=>k in patch)){
+  if(['raw','currency','stockView','equityLive','equityApproved','online','chainQuotes','closedQuotes'].some(k=>k in patch)){
     stopStockStream()
     await stopQuotes()
   }
-  const preferencesOnly=Object.keys(patch).every(k=>['currency','online','stockView','equityLive','equityApproved','tradeGapBps','chainQuotes','orderBooks','osmosisBooks','costExclusions','watchlist'].includes(k)||watchChains.some(chain=>k===chain+'Watch'))
+  const preferencesOnly=Object.keys(patch).every(k=>['currency','online','stockView','equityLive','equityApproved','tradeGapBps','chainQuotes','closedQuotes','orderBooks','osmosisBooks','costExclusions','watchlist'].includes(k)||watchChains.some(chain=>k===chain+'Watch'))
   if(activeSync&&preferencesOnly){
     // Patch the latest encrypted snapshot without writing stale wallet data.
     await call('display',JSON.stringify(patch))
@@ -194,7 +201,11 @@ async function save(patch,repaint=true){
     if(!preferencesOnly)clearDock()
   }
   if(patch.approvals||watchChains.some(chain=>chain+'Watch' in patch))configureWatches()
-  if(repaint){derive();render()}
+  if(repaint){
+    derive()
+    if(closedMode()&&('rows' in patch||'holdings' in patch))await allowPrices()
+    render()
+  }
 }
 function notify(msg,ms=2600){
   const node=$('#status')
@@ -325,12 +336,13 @@ function header(name='',sub=false,extra=''){
   ${sub&&personal()&&route().page!=='index'?btn('currency',cur+icon('down',14),'','currency'):''}${extra||badge}</header>`
 }
 const headline=text=>`<div class="big" data-length="${text.length>15?'long':text.length>11?'medium':'short'}">${text}</div>`
-function summary(current,initial,t,kind,shortRange=false,end=current,zoomed=false){
+function summary(current,initial,t,kind,{shortRange=false,end=current,zoomed=false,count}={}){
   const index=kind==='index',price=index||kind==='price', quantity=kind==='qty'
   const format=v=>index?fmt(v):quantity?amount(v):money(v,price)
   const change=known(end)&&known(initial)?end-initial:null
   const ratio=known(change)&&initial>0?100*change/initial:null
-  const label=t?uiText('選取時間'):zoomed?uiText('區間變化'):end!==current?uiText('部分持倉'):shortRange?uiText('可用期間'):({1:uiText('近 24 小時'),7:uiText('近 1 週'),30:uiText('近 1 個月'),90:uiText('近 3 個月'),365:uiText('近 1 年'),999:uiText('全部期間')})[span]
+  const label=count?(t||zoomed?count+' '+uiText('項資產'):uiText('部分持倉')):
+    t?uiText('選取時間'):zoomed?uiText('區間變化'):shortRange?uiText('可用期間'):({1:uiText('近 24 小時'),7:uiText('近 1 週'),30:uiText('近 1 個月'),90:uiText('近 3 個月'),365:uiText('近 1 年'),999:uiText('全部期間')})[span]
   const diff=known(change)?`<b class="${dir(change)}">${change===0?'':icon(change<0?'fall':'up',16)}${change<0?'−':change>0?'+':''}${format(Math.abs(change))}${known(ratio)?'<em>'+pc(ratio,false)+'</em>':''}</b>`:''
   const text=price?format(current):privateText(format(current))
   return `${headline(text)}
@@ -402,7 +414,7 @@ function graph(item,kind='value',home=false){
     (!item.publicQuote||!item.equity||liveStocks()||item.members.length>0)
   const online=canLoad&&(index||state.online)
   const exchange=index||item.source==='stock'
-  const deep=exchange||(item.assets||item.members||[item]).some(a=>a.source==='stock'||historyDepth(a)>365)
+  const deep=exchange||(item.historyAssets||item.assets||item.members||[item]).some(a=>a.source==='stock'||historyDepth(a)>365)
   const horizon=online?(deep?730:365):0
   function makeWindow(source){
     if(!source.assets||price||qty){
@@ -411,7 +423,7 @@ function graph(item,kind='value',home=false){
     }
     const holdings=(from,to)=>chartHoldings(source,from,to)
     const {series}=holdings(presetStart,now)
-    const oldest=source.assets.reduce((t,a)=>a.excluded||a.valueSeries.length<2?t:
+    const oldest=source.historyAssets.reduce((t,a)=>a.valueSeries.length<2?t:
       Math.min(t,a.valueSeries[0][0]),now)
     return chartWindow(series,span,now,Math.max(horizon,(now-oldest)/day),exchange,holdings)
   }
@@ -420,10 +432,15 @@ function graph(item,kind='value',home=false){
   let range=saved?.key===key?restoreRange(full,saved.from,saved.to):full
   let subset=range.timeline.subset
   const interactive=timeline.points.length>1||
-    !!timeline.holdings&&item.assets.some(a=>!a.excluded&&a.valueSeries.length>1)
+    !!timeline.holdings&&item.historyAssets.some(a=>a.valueSeries.length>1)
   const switchable=home||route().page==='group'
   const chartTitle=index?uiText('指數點位'):home?uiText('總資產'):price?(item.equity?sourceLabel(item):uiText('代幣價格')):qty?(item.equity?uiText('等值股數'):uiText('持有數量')):uiText('持倉市值')
-  const prev=`<div class="label"><span id="chartTitle">${chartTitle}</span>
+  function readingTitle(inspecting=false){
+    if(item.assets&&(inspecting||range.base)&&(range.timeline.subset||item.partial))return uiText('部分持倉')
+    if(inspecting&&item.assets)return uiText('歷史市值')
+    return range.base&&!inspecting?uiText('區間末值'):chartTitle
+  }
+  const prev=`<div class="label"><span id="chartTitle">${readingTitle()}</span>
     ${home?(personal()?btn('currency',cur+icon('down',14),'','currency'):'<span class="unit">'+cur+'</span>'):''}
     ${home&&personal()?`<button type="button" ${attr('quoteStatus')} class="quoteBadge" aria-haspopup="dialog" hidden>${icon('info',15)}<span></span></button>`:''}
     ${!price&&!(home&&personal())?privacyButton():''}
@@ -444,15 +461,17 @@ function graph(item,kind='value',home=false){
     noId&&personal()&&item.mint&&item.mint!=='@native'?link('assetToken',tokenLabel(),item.id):noId?link('wallet',uiText('管理錢包')):retry
   const chart=interactive?plot(range,qty):emptyView(icon('trend',26)+`<span>${help}</span>`,setup)
   const daily=Object.keys(spans).map(n=>toggle('span',n,uiText(spans[n]),!range.base&&span===+n)).join('')
-  const reading=(point=null)=>{
+  const reading=(point=null,subtotal=false)=>{
     if(home&&!interactive)return !noBalance&&known(item.value)?headline(privateText(money(item.value))):''
     const visible=range.points
     const initial=visible.length>1?visible[0][1]:null
     const end=visible[visible.length-1]?.[1]
-    if(point)return summary(point[1],initial,point[0],kind)
-    if(index&&!range.base)return summary(item.price,initial,0,kind,partial)
-    return range.base?summary(end,initial,0,kind,false,end,true):
-      summary(item[kind],initial,0,kind,partial,subset?end:undefined)
+    const {count}=range.timeline
+    if(point)return summary(subtotal?item.value:point[1],initial,point[0],kind,{count,end:point[1]})
+    if(range.base)return summary(end,initial,0,kind,{zoomed:true,count})
+    // Keep the headline live, but compute portfolio changes between two
+    // observations from the same curve, even when its last price is stale.
+    return summary(index?item.price:item[kind],initial,0,kind,{shortRange:partial,count,end:item.assets?end:undefined})
   }
   const mode=({current:uiText('依目前數量回推'),mixed:uiText('依交易及目前數量推估'),trades:uiText('依交易回推持倉')})[item.historyMode]
   const stamp=price?item.sourceTime||item.time:latest(data)
@@ -532,15 +551,18 @@ function graph(item,kind='value',home=false){
     if(!badge)return
     const missing=item.partial&&known(item.value)
     const stale=stamp&&now-stamp>15*60000
+    const sold=state.online&&closedJobs.length>0
+    const filling=sold&&!!closedRun
+    const limited=sold&&closedMode()&&closedRetry()>Date.now()
     let label=''
     if(missing||subset)label=uiText('缺價')
-    else if(status?.loading)label=uiText('補價中')
-    else if(status?.rateLimited)label=uiText('限流')
-    else if(status)label=uiText('缺價')
+    else if(status?.loading||filling)label=uiText('補價中')
+    else if(status?.rateLimited||limited)label=uiText('限流')
+    else if(status||sold)label=uiText('缺價')
     else if(syncing||stale)label=uiText('提醒')
     badge.hidden=!label
     badge.querySelector('span').textContent=label
-    badge.classList.toggle('loading',!!status?.loading)
+    badge.classList.toggle('loading',!!status?.loading||filling)
     badge.setAttribute('aria-label',`${uiText('報價狀態')}，${label}，${uiText('查看詳情')}`)
     const line=(name,content)=>content?`<div class="quoteIssue"><small>${name}</small>${content}</div>`:''
     chartDetail.report=line(uiText('持倉估值'),missing?uiText('部分持倉未計價，合計只包含有報價的持倉。'):'')+
@@ -548,6 +570,9 @@ function graph(item,kind='value',home=false){
       line(uiText('行情更新'),message?`<div id="chartStatus">${message}</div>`:'')+
       line(uiText('交易紀錄'),syncing?uiText('交易同步未完成'):'')+
       line(uiText('最近報價'),stale?dt(stamp):'')
+    if(sold)chartDetail.report+=line(closedLabel(),filling?uiText('補價中'):limited?uiText('限流'):
+      walletText('部分清倉代幣缺少歷史報價，當時的總額可能不完整。','部分清仓代币缺少历史报价，当时的总额可能不完整。',
+        'Some sold tokens have missing prices. Historical totals may be incomplete.'))+(closedMode()?'':closedSetting())
     if(chartDetail.report&&(state.online||cache.spots))chartDetail.report+=actionRow('sourceReport','info',marketCopy().sources)
     const report=$('#quoteReport')
     if(report)report.innerHTML=chartDetail.report||note(uiText('報價已更新，目前沒有其他提醒。'))
@@ -571,7 +596,7 @@ function graph(item,kind='value',home=false){
       $('[data-action="chartZoom"][data-id="in"]').disabled=points.length<2||
         points.length===2&&points[1][0]-points[0][0]>=range.to-range.from
       $('[data-action="showHistory"]').disabled=!points.length
-      $('#chartTitle').textContent=zoomed?uiText('區間末值'):chartTitle
+      $('#chartTitle').textContent=readingTitle()
       if(zoomed){
         $('#zoomPeriod').textContent=zoomPeriod(range.from,range.to)
         context.querySelector('[data-id="left"]').disabled=range.from<=timeline.earliest
@@ -579,21 +604,25 @@ function graph(item,kind='value',home=false){
       }
     }
     updateTools()
-    const apply=scrub(range,p=>{
-      $('#chartTitle').textContent=range.base&&!p?uiText('區間末值'):chartTitle
-      $('#reading').innerHTML=reading(p)
+    const apply=scrub(range,(p,missing)=>{
+      // A historical subtotal is not comparable to the current total. Keep
+      // the latter in place and label the former beside its timestamp.
+      const subtotal=!!p&&!range.base&&!!range.timeline.subset
+      $('#chartTitle').textContent=readingTitle(!!p&&!subtotal||missing)
+      $('#reading').innerHTML=missing?headline('—')+`<div class="gain">${uiText('此區間無資料')}</div>`:reading(p,subtotal)
+      if(subtotal)return {caption:uiText('部分持倉')+' '+value(p[1])}
     },qty,(next,refreshed)=>{
       range=next
       if(next.base)route().zoom={key,from:next.from,to:next.to,days:historyPeriod(next)}
       else delete route().zoom
       repaintChart(next,qty)
+      subset=chartDetail.subset=next.timeline.subset
       $('#reading').innerHTML=reading()
       if(!home){
         $('#low').textContent=value(next.low)
         $('#high').textContent=value(next.high)
         $('#chartStart').innerHTML=baseline()
       }
-      subset=chartDetail.subset=next.timeline.subset
       if(!home)$('#chartCoverage').textContent=subset||''
       chartDetail.carry=next.carry
       chartDetail.data=next.points
@@ -1175,7 +1204,8 @@ function holdingsRows(full){
   const term=full?query.normalize('NFKC').replace(/\p{Cf}/gu,'').trim():''
   const searching=term&&!route().held
   const lookup=searching?holdingLookup(term):''
-  const rows=view().assets.filter(a=>{
+  const candidates=searching?view().assets.concat(model.journalStocks):view().assets
+  const rows=candidates.filter(a=>{
     if(a.qty===0&&!a.hasMovements&&!searching)return false
     if(!full)return true
     if(!matches(a,term))return false
@@ -2444,6 +2474,7 @@ function render(enter=false){
   }
   if(scrubbing)scrubbing()
   chartDetail?.status()
+  scheduleClosedHistory()
   const field=$('#search')
   if(field){
     field.oninput=()=>{
@@ -2457,6 +2488,19 @@ function render(enter=false){
   }
 }
 
+// Keep the removed mint's pricing basis (or its exclusion) inside this profile.
+// Never carry a token rule, a cost or a price permission into a new wallet.
+function removedPrices(next){
+  const removed=new Map(state.removedPrices)
+  const previous=watchedMints(cfg),active=watchedMints(next)
+  for(const mint of active)removed.delete(mint)
+  for(const a of model.assets){
+    if(a.chain!=='solana'||!previous.has(a.mint)||active.has(a.mint))continue
+    const rule=archivedPrice(a)
+    if(rule!==undefined)removed.set(a.mint,rule)
+  }
+  return [...removed]
+}
 async function setRaw(raw,replacing=false,{backups=state.solanaNodes,solanaAuto=state.solanaAuto??null,currency,toPie=false}={}){
   if(activeSync)throw Error(uiText('正在同步，請先暫停再修改錢包資料'))
   const next=parseConfig(raw)
@@ -2465,6 +2509,7 @@ async function setRaw(raw,replacing=false,{backups=state.solanaNodes,solanaAuto=
     JSON.stringify(patch.solanaNodes)===JSON.stringify(state.solanaNodes||[]))return close()
   if(!replacing)patch.approvals=validApprovals(withNodes(next,{...state,...patch}),state.approvals)
   const changed=Object.keys(names).filter(k=>JSON.stringify(owners(cfg,k))!==JSON.stringify(owners(next,k)))
+  patch.removedPrices=replacing||changed.includes('solana')?[]:removedPrices(next)
   const affected=changed.filter(k=>state.holdings[k]||state.supplement?.[k]||(k==='solana'&&(state.rows.length||Object.keys(state.sync).length)))
   if(!replacing&&affected.length){
     patch.holdings={...state.holdings}
@@ -3456,7 +3501,7 @@ async function followSync(snapshot,expand=true,startup){
       state=JSON.parse(await call('read','profile'))
       derive()
       configureWatches()
-      if(chainMode())await allowPrices()
+      if(chainMode()||closedMode())await allowPrices()
     }catch{
       snapshot.failed=true
       snapshot.reason='read'
@@ -3662,13 +3707,13 @@ function sourceReport(){
 }
 async function selectProvider(chainQuotes){
   if(!personal())return
-  if(chainQuotes===chainMode())return prices()
+  if(chainQuotes===chainMode()&&(chainQuotes||!closedMode()))return prices()
   const apply=async()=>{
     ++refreshEpoch
     await stopQuotes()
     await routeSync.stop()
     await call('allow','no')
-    await save({online:true,chainQuotes})
+    await save({online:true,chainQuotes,...(!chainQuotes&&{closedQuotes:false})})
     await allowPrices()
     if(chainQuotes){await stockTokens.load().catch(fail);routeSync.resume()}
     close()
@@ -3714,6 +3759,26 @@ async function providerKey(op){
     prices()
   })
 }
+const closedLabel=()=>walletText('自動補抓清倉代幣','自动补抓清仓代币','Backfill sold tokens')
+function closedSetting(){
+  return actionRow('closedQuotes','market',closedLabel(),uiText(closedMode()?'已開啟':'已關閉')+' · CoinGecko / GeckoTerminal')
+}
+async function toggleClosed(){
+  if(!personal()||!state.online)return prices()
+  const enable=!closedMode()
+  const apply=async()=>{
+    await save({closedQuotes:enable})
+    await allowPrices()
+    close()
+    if(enable&&route().page!=='home')navigate('home','',true)
+  }
+  if(!enable)return apply()
+  return confirmBox(closedLabel(),walletText(
+    '開啟後，首頁會依交易紀錄補查已清倉的 Solana 代幣，包含已從清單移除的代幣。先查 CoinGecko，缺價時再查 GeckoTerminal。服務可看到 IP、公開代幣 ID 或 mint、交易池、幣別和取整後的查詢時段，可能推知持有期間。錢包地址、數量和交易紀錄留在本機。',
+    '开启后，首页会根据交易记录补查已清仓的 Solana 代币，包括已从列表移除的代币。先查 CoinGecko，缺价时再查 GeckoTerminal。服务可看到 IP、公开代币 ID 或 mint、交易池、币种和取整后的查询时段，可能推知持有期间。钱包地址、数量和交易记录留在本机。',
+    'Home will look up historical prices for sold Solana tokens, including removed tokens, on CoinGecko and fill gaps with GeckoTerminal. Providers see your IP, public token ID or mint, pool, currency and rounded time ranges that may suggest when you held a token. Wallet addresses, amounts and transactions stay on this device.'
+  ),marketCopy().enable,apply)
+}
 function prices(){
   const copy=marketCopy()
   if(!state.online)return confirmBox(uiText('開啟公開行情？'),copy.publicConsent||uiText('將透過 HTTPS 向 CoinGecko 查詢代幣識別碼和法幣，必要時以 CryptoCompare 補充幣價。服務會看到 IP 和查詢的幣種，無法取得你的地址、交易檔或數量。開啟後，檢視圖表時也會更新行情。'),uiText('開啟並更新'),async()=>{
@@ -3727,7 +3792,8 @@ function prices(){
   const keyStatus=!compareEnabled?copy.noKey:rejected?'HTTP '+cache.compareStatus+' · '+copy.denied:copy.saved
   sheet(uiText('公開行情'),actionRow('fetch','refresh',uiText('更新價格與圖表'),(routed?copy.routed:'CoinGecko')+(compareEnabled?' · CryptoCompare':'')+(liveStocks()?' · Yahoo Finance':''))+
     actionRow('routePrices','layers',copy.routed,'Jupiter · DEX Screener · Osmosis SQS','',routed?icon('check'):'')+
-    actionRow('legacyPrices','market',copy.legacy,copy.only,'',!routed?icon('check'):'')+
+    actionRow('legacyPrices','market',copy.legacy,copy.only,'',!routed&&!closedMode()?icon('check'):'')+
+    closedSetting()+
     (routed?actionRow('jupiterKey','sliders',copy.key):'')+
     actionRow('compareKey','sliders',copy.compareKey,keyStatus)+
     actionRow('bookSettings','list',bookText().title,uiText(booksOn()?'已開啟':'已關閉')+' · Cboe BZX / Nasdaq / Kraken / Osmosis')+
@@ -3937,7 +4003,7 @@ function updateMarkets(scope='wallet',{automatic=false,checkLiquidity=false}={})
   if(automatic&&liveStocks()&&!watchScreen())for(const a of model.assets){
     if(a.instrument?.ticker&&(a.qty!==0||a.hasMovements))targets.tickers.add(a.instrument.ticker)
   }
-  const assets=watchScreen()&&targets?targets.candidates:model.assets
+  const assets=targets&&(watchScreen()||closedMode()&&route().page==='home')?targets.candidates:model.assets
   const days=route().page==='market'?0:requestedDays()
   const plan=quotePlan(assets,cur,targets,days,indices,customWindow()?chartDetail.viewport:null,chainMode())
   if(checkLiquidity&&chainMode()){
@@ -3965,7 +4031,7 @@ function startQuotePlan(plan,watch=plan.tickers){
 function overviewPlan(){
   const targets=quoteTargets(false,true,{page:'home'})
   if(!liveStocks('home'))targets.tickers.clear()
-  return quotePlan(model.assets,cur,targets,span,[],null,chainMode())
+  return quotePlan(closedMode()?targets.candidates:model.assets,cur,targets,span,[],null,chainMode())
 }
 function startupSnapshot(manual=false){
   if((!manual&&!launchSettings.launchQuotes)||!personal()||!state.online)return null
@@ -4086,6 +4152,50 @@ function renderMarket(){
   if(chartDetail?.defer?.(render))chartDetail.rebase?.()
   else render()
 }
+// The encrypted price worker owns the cache during a refresh. Only run
+// journal lookups on the foreground overview, between worker sessions.
+const closedRetry=()=>Math.max(cache.geckoRetry||0,cache.terminalRetry||0)
+const canFillClosed=()=>closedMode()&&route().page==='home'&&!document.hidden&&
+  navigator.onLine!==false&&!activeQuotes&&!activeSync
+function scheduleClosedHistory(){
+  clearTimeout(closedTimer)
+  if(closedRun||!closedJobs.length||!canFillClosed())return
+  const delay=Math.max(500,Math.min(3600000,closedRetry()-Date.now()))
+  closedTimer=setTimeout(()=>loadClosedHistory().catch(fail),delay)
+}
+async function loadClosedHistory(){
+  if(!canFillClosed()||!closedJobs.length)return
+  if(closedRetry()>Date.now())return scheduleClosedHistory()
+  const storage=cache,unit=cur,screen=route(),{rows,holdings,raw}=state
+  const valid=()=>canFillClosed()&&storage===cache&&unit===cur&&screen===route()&&
+    rows===state.rows&&holdings===state.holdings&&raw===state.raw
+  const get=async url=>{
+    if(!valid())throw Error('cancel')
+    const byMint=url.startsWith('https://api.geckoterminal.com/')||url.includes('/coins/solana/contract/')
+    const data=await call(byMint?'closedPrice':'price',url)
+    if(!valid())throw Error('cancel')
+    return JSON.parse(data)
+  }
+  closedRun=true
+  chartDetail?.status()
+  try{
+    const changed=await fillClosedHistory(closedJobs,unit,storage,get,valid,()=>{
+      scheduleQuoteSave()
+      derive()
+      renderMarket()
+    })
+    if(valid()&&(changed||closedRetry()>Date.now())){
+      scheduleQuoteSave()
+      flushQuoteCache()
+    }
+  }finally{
+    closedRun=false
+    chartDetail?.status()
+    if(!valid()||closedRetry()>Date.now())scheduleClosedHistory()
+  }
+}
+document.addEventListener('visibilitychange',scheduleClosedHistory)
+window.addEventListener('online',scheduleClosedHistory)
 // Advancing the time axis needs no network request. Leave a custom window
 // fixed, even when the app is resumed hours later.
 function rollChartClock(){
@@ -4284,8 +4394,12 @@ function quoteTargets(spotOnly,manualUpdate=false,{page,id}=route()){
   if(page==='watch')return watchTargets([watchEntry(id)],!spotOnly,liveStocks(page))
   const focus=page==='equity'?equity(id):null
   const stocks=stockScreen(page)||manualUpdate&&liveStocks(page)
-  const basis=page==='group'?model.portfolios.find(g=>g.id===id)?.assets||[]:
+  let basis=page==='group'?model.portfolios.find(g=>g.id===id)?.assets||[]:
     page==='asset'?[asset(id)]:focus?focus.members:model.assets
+  if(closedMode()&&page==='home'&&!stocks){
+    const sold=new Set(model.closedHistory.map(a=>a.mint))
+    basis=basis.filter(a=>a.chain!=='solana'||!sold.has(a.mint))
+  }
   // Enabling public prices from the wallet loads the same holdings as home.
   const basket=page!=='asset'&&page!=='equity'
   const tracked=a=>!basket||!a.excluded&&(a.qty!==0||a.historyMode==='trades')
@@ -4602,6 +4716,7 @@ async function action(key,id){
     case 'syncAll':return approve()
     case 'syncOne':return chooseChain()
     case 'prices':return prices()
+    case 'closedQuotes':return toggleClosed()
     case 'bookSettings':return bookSettings(id)
     case 'bookVenue':route().bookVenue=id;render();break
     case 'refreshBook':books.refresh();break
@@ -4611,7 +4726,7 @@ async function action(key,id){
     case 'sourceReport':return sheet(marketCopy().sources,sourceReport())
     case 'fetch':close();updateMarkets();break
     case 'disableStocks':return changeView({equityLive:false,equityApproved:false})
-    case 'disable':await routeSync.stop();stockTokens.stop();await stopQuotes();++refreshEpoch;await call('allow','no');await save({online:false,equityLive:false,equityApproved:false,chainQuotes:false,orderBooks:false,osmosisBooks:false});close();notify(uiText('公開行情已關閉'));break
+    case 'disable':await routeSync.stop();stockTokens.stop();await stopQuotes();++refreshEpoch;await call('allow','no');await save({online:false,equityLive:false,equityApproved:false,chainQuotes:false,closedQuotes:false,orderBooks:false,osmosisBooks:false});close();notify(uiText('公開行情已關閉'));break
     case 'clear':return confirmBox(uiText('清除本機資料？'),uiText('將永久刪除設定、持倉、交易紀錄和價格快取。已匯出的檔案不受影響。'),uiText('永久清除'),async()=>{
       await routeSync.stop();stockTokens.stop();stopIndexStream();stopStockStream();await stopQuotes();++refreshEpoch;await call('syncForget')
       feed=null;notices.chain=notices.stock=null;await call('clear');setCompareEnabled(false);clearDock()

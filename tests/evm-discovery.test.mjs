@@ -64,12 +64,29 @@ test('page through two owners, verify distinct ERC-20s on Arbitrum and do not pr
   assert.equal(calls.length,9)
   assert.deepEqual(balances,{'@native':0,[arb]:2.75,[other]:2.75,[spam]:2.75})
   assert(!JSON.stringify(breakdown).includes('https:'))
-  const assets=buildPortfolio(cfg,{arbitrum:balances},[],()=>({price:2}),'USD',Date.now(),{},null,{},new Map(),
+  const assets=buildPortfolio(cfg,{arbitrum:balances},[],()=>({price:2}),'USD',Date.now(),{},null,{},new Map(),new Map(),
     {arbitrum:breakdown}).assets.filter(a=>a.mint!=='@native')
   assert.deepEqual(assets.map(a=>[a.symbol,a.coingecko,a.value]),[['ARB','arbitrum',5.5],['ARB',null,null]])
   assert.equal(logoKey(assets[1]),'')
   assert.deepEqual(priceTargets(assets,true),{assets:[{chain:'arbitrum',assetId:arb,coingecko:'arbitrum'}],ids:[]})
   assert.deepEqual(priceTargets(assets,false),{ids:['arbitrum']})
+})
+
+test('a removed Solana stock and discovered Ethereum balances use separate price and account metadata',()=>{
+  const now=Date.now(),sold='XsfsBjSZoXXKJsxoSt8TyLYsjhBAKFaDPZTCQbFRirP'
+  const cfg={...config('ethereum'),solana:{addresses:['owner']},include_spl:true}
+  const holdings={solana:{},ethereum:{[eur]:2,[spam]:100}}
+  const rows=[{time:now-3600000,owner:'owner',signature:'sold',deltas:{[sold]:-1}}]
+  const historyIds=new Map([[sold,'custom-stock']])
+  const nativeDetails={ethereum:{discovered:{[spam]:{spam:true}}}}
+  const quote=a=>a.coingecko==='custom-stock'?{series:[[now-7200000,300]]}:{price:1.1}
+  const book=buildPortfolio(cfg,holdings,rows,quote,'USD',now,{},null,{},new Map(),historyIds,nativeDetails)
+  assert.equal(book.total.value,2.2)
+  assert.equal(book.assets.find(a=>a.mint===eur).symbol,'EURCV')
+  assert(!book.assets.some(a=>a.mint===spam||a.mint===sold))
+  assert.deepEqual(book.journalStocks.map(a=>[a.symbol,a.qty,a.quoteApproved]),[['GEx',0,false]])
+  assert.deepEqual(book.closedHistory.map(a=>[a.mint,a.coingecko]),[[sold,'custom-stock']])
+  assert.deepEqual(book.total.historyAssets.find(a=>a.mint===sold).valueSeries,[[now-7200000,300],[now-3600000,0]])
 })
 
 test('a positive index and a zero node result never create a confirmed value or disappear as zero',async()=>{
@@ -82,7 +99,7 @@ test('a positive index and a zero node result never create a confirmed value or 
     assert.deepEqual(balances,{'@native':0,[id]:null})
     assert.equal(breakdown.discovered[eur].indexed,2.469134)
     assert.equal(warnings.length,1)
-    const asset=buildPortfolio(cfg,{ethereum:balances},[],()=>({price:5}),'USD',Date.now(),{},null,{},new Map(),
+    const asset=buildPortfolio(cfg,{ethereum:balances},[],()=>({price:5}),'USD',Date.now(),{},null,{},new Map(),new Map(),
       {ethereum:breakdown}).assets.find(a=>a.mint===id)
     assert.equal(asset.symbol,configured?'Personal':'EURCV')
     assert.equal(asset.qty,null)
