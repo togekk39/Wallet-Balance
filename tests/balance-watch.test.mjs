@@ -166,3 +166,23 @@ test('without an ERC-20 grant or after subscription refusal keep ETH on schedule
     assert.equal(updates[2].watchResume,undefined)
   }
 })
+
+test('the daily EVM check follows scan completion, including a slow initial scan and a manual reset',()=>{
+  const {feed,updates,tick}=harness('arbitrum')
+  const day=86400000
+  feed.configure('wallet',true)
+  feed.event(1,'ready',0,3)
+  tick(6000)
+  feed.configure('wallet',true,true,1006000)
+  tick(day-1)
+  const checks=()=>updates.filter(j=>j.watchResume).length
+  assert.equal(checks(),1)
+  tick(1)
+  assert.equal(checks(),2)
+  tick(30000)
+  feed.configure('wallet',true,true,1006000+day+30000)
+  tick(day-1)
+  assert.equal(checks(),2)
+  tick(1)
+  assert.equal(checks(),3)
+})

@@ -2662,7 +2662,8 @@ function configureWatches(){
   for(const chain of watchChains){
     const grant=state[chain+'Watch']===true&&grants?.[chain]
     const subscribe=!evmChain(chain)||grant?.discoverTokens||Object.keys(cfg[chain]?.tokens||{}).length>0
-    balanceFeeds[chain].configure(grant?.scope||'',balancesVisible&&!document.hidden,subscribe)
+    const lastScan=grant?.discoverTokens?state.nativeDetails?.[chain]?.lastFullScan?.at:undefined
+    balanceFeeds[chain].configure(grant?.scope||'',balancesVisible&&!document.hidden,subscribe,lastScan)
   }
 }
 function watchHint(chain){

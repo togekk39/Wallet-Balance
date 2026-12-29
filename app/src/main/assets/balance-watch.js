@@ -1,4 +1,4 @@
-import {localDay} from './sync-time.js'
+import {localDay,scanDue} from './sync-time.js'
 import {evmId} from './price-assets.js'
 
 const day=86400000
@@ -11,7 +11,7 @@ export function balanceWatch({chain='solana',listen,refresh,paint,blockedUntil=(
   const contracts=new Set()
   let scope='',visible=false,serial=0,token=0,attempt=0,connected=0
   let phase='off',issue='',sent=0,usage
-  let timeout,reconnect,check,daily,native,resolve,opening
+  let timeout,reconnect,check,daily,native,resolve,opening,scanAt
   let pending='',floor=0,due=0,last=0,initial=true,cooldown=0
 
   function status(next,reason=''){
@@ -46,11 +46,17 @@ export function balanceWatch({chain='solana',listen,refresh,paint,blockedUntil=(
   function scheduleEth(){
     native=later(()=>{queue('native');scheduleEth()},300000)
   }
+  function scheduleDaily(){
+    cancel(daily)
+    const time=now()
+    // The first scan may take minutes. Waking 24 h after connecting
+    // would be too early and could defer discovery by a whole day.
+    daily=later(full,evm&&!scanDue(scanAt,time)?scanAt+day-time:day)
+  }
   function full(){
     initial=false
     queue('all')
-    cancel(daily)
-    daily=later(full,day)
+    scheduleDaily()
   }
   function fail(reason,retryAfter=0){
     if(connected&&now()-connected>=60000)attempt=0
@@ -115,8 +121,13 @@ export function balanceWatch({chain='solana',listen,refresh,paint,blockedUntil=(
       if(result!=='ok')event(id,'error',0,0,result||'CLOSED')
     },()=>event(id,'error',0,0,'CONNECT'))
   }
-  function configure(next,foreground,subscribe=true){
-    if(scope===next&&visible===foreground)return
+  function configure(next,foreground,subscribe=true,lastScan){
+    const changed=scanAt!==lastScan
+    scanAt=lastScan
+    if(scope===next&&visible===foreground){
+      if(changed&&evm&&scope&&visible&&!initial)scheduleDaily()
+      return
+    }
     if(scope!==next){usage=null;cooldown=0}
     scope=next
     visible=foreground
