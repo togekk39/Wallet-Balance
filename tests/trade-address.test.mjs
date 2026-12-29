@@ -52,13 +52,12 @@ test('direct batch signing stops at a pending, failed or unverified receipt, inc
   }
 })
 
-test('a pause, tab change, stale leg, expiry or changed session in the last check invalidates a direct request',async()=>{
+test('a pause, tab change, stale leg or changed session in the last check invalidates a direct request',async()=>{
   for(const interrupt of [
     ()=>{window.onStrategyVisibility(false);window.onStrategyVisibility(true)},
     ({desk})=>desk.leave(),
     ({batch})=>batch.legs[0].skipped=true,
     ({batch})=>batch.stopped=true,
-    ({batch})=>batch.created-=900000,
     ({wallet})=>wallet.account='other',
     ({desk,wallet})=>desk.sessions.set(SOL,{...wallet}),
     ({desk,batch})=>desk.batch={...batch}
@@ -93,31 +92,70 @@ test('early and late fixed-price warnings never inherit direct signing consent',
   }
 })
 
-test('expired retry reviews refresh only the current unsigned leg when visible, never a risk exception',async()=>{
-  let visible=false,previews=0
-  const desk=new TradingDesk({active:()=>visible,getAssets:()=>[],repaint(){}})
-  const wallet={...sol,valid(){}}
-  desk.sessions.set(SOL,wallet)
-  const leg={},batch=desk.batch={wallet,autoReview:true,legs:[leg]}
-  desk.screen='review'
-  desk.plan={wallet,leg,till:Date.now()-1,send(){assert.fail('an expired review must never be signed')}}
-  desk.prepareLeg=async()=>{previews++}
-  desk.run=(_,work)=>work()
-  await assert.rejects(desk.sign())
+test('old previews renew just the unsigned leg in the foreground, with no inherited risk consent',async()=>{
+  const {desk,batch,wallet,requests}=marketBatch()
+  batch.created-=86400000
+  batch.legs[0].receipt={id:'done'}
+  const leg=batch.legs[1]
+  Object.assign(leg,{side:'sell',amount:1n})
+  leg.asset.d=0
+  const renewal={fixed:true}
+  const plan={leg,till:Date.now()-1,tradeAccount:wallet.account,renewal,rfqReceiver:'manual',rfqAccepted:true,
+    walletRequested:()=>false,send(){assert.fail('an expired review must never be signed')}}
+  desk.review(plan,wallet,'Sell')
+  let visible=false,previews=0,finish
+  desk.active=()=>visible
+  desk.prepareOrder=async f=>{
+    previews++
+    assert.equal(f.base.id,leg.asset.id)
+    assert.equal(f.renewal,renewal)
+    await assert.rejects(f.renewRead('jup','/swap/v2/execute',{}))
+    await new Promise(done=>{finish=done})
+    return [{...plan,rfqAccepted:false,till:Date.now()+20000,lines:[]},wallet,'Sell']
+  }
+  await desk.sign()
   await desk.refreshRetry()
   visible=true
-  desk.plan.rfqReceiver='manual'
-  await desk.refreshRetry()
-  delete desk.plan.rfqReceiver
   batch.stopped=true
   await desk.refreshRetry()
   batch.stopped=false
   assert.equal(previews,0)
+  const active=desk.refreshRetry()
+  await new Promise(done=>setImmediate(done))
   await desk.refreshRetry()
+  assert.equal(desk.plan.rfqAccepted,false)
+  finish()
+  await active
   await desk.refreshRetry()
   assert.equal(previews,1)
-  assert.equal(desk.plan,null)
-  assert.equal(desk.screen,'batch')
+  assert.equal(desk.plan.leg,leg)
+  assert.equal(desk.plan.renewed,true)
+  assert.equal(desk.plan.rfqAccepted,false)
+  assert.equal(desk.screen,'review')
+  assert.equal(requests.length,0)
+  assert.equal(batch.legs[0].receipt.id,'done')
+})
+
+test('a stale renewal cannot replace a changed wallet, leg, screen or pending signature',async()=>{
+  for(const change of [
+    ({wallet})=>wallet.account='other',
+    ({batch})=>batch.legs[0].receipt={pending:true},
+    ({desk})=>desk.back(),
+    ({desk})=>desk.plan.walletRequested=()=>true,
+    ()=>window.onStrategyVisibility(false)
+  ]){
+    const env=marketBatch(),{desk,batch,wallet}=env,leg=batch.legs[0]
+    Object.assign(leg,{side:'sell',amount:1n})
+    leg.asset.d=0
+    desk.review({leg,till:Date.now()-1,tradeAccount:wallet.account,renewal:{},walletRequested:()=>false},wallet,'Sell')
+    desk.prepareOrder=async()=>{
+      change(env)
+      return [{lines:[],tradeAccount:wallet.account,till:Date.now()+20000},wallet,'Sell']
+    }
+    await desk.refreshRetry()
+    assert.equal(desk.plan?.renewed,undefined)
+    assert.equal(env.requests.length,0)
+  }
 })
 
 test('automatic progression requires a confirmed receipt in this same retry batch',async()=>{

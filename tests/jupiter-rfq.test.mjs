@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {base58,base64,ed25519,getTransactionDecoder} from '../app/src/main/assets/vendor/protocol.js'
 import {SOL,ticket} from '../app/src/main/assets/trade-core.js'
 import {Jupiter,probeMarket} from '../app/src/main/assets/jupiter.js'
-import {verifyMakerShortfall} from '../app/src/main/assets/jupiter-rfq.js'
+import {orderEngine,verifyMakerShortfall} from '../app/src/main/assets/jupiter-rfq.js'
 import {rfqFixture} from './rfq-fixture.mjs'
 
 globalThis.isSecureContext=true
@@ -24,7 +24,7 @@ async function setup(opts){
   const api=async(service,path,body)=>{
     if(service==='solana'){
       let value
-      if(body.method==='getFeeForMessage')value=hooks.fee??f.fee
+      if(body.method==='getFeeForMessage')value=Object.hasOwn(hooks,'fee')?hooks.fee:f.fee
       else if(body.method==='simulateTransaction'){
         assert.equal(body.params[0],order.transaction)
         assert.equal(body.params[1].innerInstructions,true)
@@ -280,4 +280,65 @@ test('proof rejects spoofed programs, modified fill, route, wrong accounts, inco
     edit(input)
     await assert.rejects(verifyMakerShortfall(input),String(edit))
   }
+})
+
+test('renewal requires a new fixed order for the original intent and new consent',async()=>{
+  const {j,x,review,f,api,calls,hooks}=await setup()
+  const prior=await review()
+  const options={renewal:prior.renewal,renewRead:api}
+  for(const change of [{amount:x.amount+1n},{output:x.input},{bps:x.bps+1}]){
+    await assert.rejects(j.prepare({...x,...change},options))
+  }
+  assert.equal(calls.orders.length,1)
+  for(const patch of [{router:'metis'},{guaranteedPrice:false},{quoteId:'quote-1'},{requestId:'order-1'},
+    {transaction:f.quote(1).transaction},{expireAt:'1000000000'}]){
+    hooks.quote=r=>Object.assign(r,patch)
+    await assert.rejects(j.prepare(x,options),e=>e.quoteExpired===true)
+  }
+  hooks.quote=null
+  const next=await j.prepare(x,options)
+  assert.equal(next.rfqReceiver,f.receiver)
+  assert.notEqual(next.rfqRefresh,prior.rfqRefresh)
+  assert.notEqual(next.renewal.requestId,prior.renewal.requestId)
+  assert(calls.orders.slice(1).every(exclude=>exclude==='metis,dflow,okx'))
+  await assert.rejects(next.send(undefined,()=>false))
+  assert.equal(calls.wallet,0)
+  assert.equal(calls.executes,0)
+})
+
+test('a null Solana fee, expired RFQ and invalid blockhash signal a fresh preview, never a wallet request',async()=>{
+  for(const kind of ['fee','block','quote']){
+    const {hooks,review,calls}=await setup()
+    const plan=await review()
+    if(kind==='fee')hooks.fee=null
+    else hooks.sim=sim=>{
+      if(kind==='block')sim.err='BlockhashNotFound'
+      else{
+        sim.err={InstructionError:[2,{Custom:2506}]}
+        sim.logs=['Program '+orderEngine+' failed: custom program error: 0x9ca']
+      }
+    }
+    await assert.rejects(plan.send(undefined,()=>true),e=>e.quoteExpired===true)
+    assert.equal(calls.wallet,0)
+    assert.equal(calls.executes,0)
+  }
+})
+
+test('a signature returned too late is discarded before locking or executing, and cannot authorize its replacement',async t=>{
+  const {review,wallet,j,x,calls,api}=await setup()
+  const prior=await review()
+  const sign=wallet.signTransaction
+  wallet.signTransaction=async data=>{
+    const signature=await sign(data)
+    t.mock.method(Date,'now',()=>prior.till)
+    return signature
+  }
+  let locked=false
+  await assert.rejects(prior.send(()=>{locked=true},()=>true),e=>e.quoteExpired&&e.signedNotSent)
+  assert.equal(locked,false)
+  const fresh=await j.prepare(x,{renewal:prior.renewal,renewRead:api})
+  assert.equal(fresh.walletRequested(),false)
+  await assert.rejects(fresh.send())
+  assert.equal(calls.wallet,1)
+  assert.equal(calls.executes,0)
 })

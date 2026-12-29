@@ -62,7 +62,7 @@ osmosis:
     const balances=new Map([[usdc.id,500000000n],[wbtc.id,100000000n],[jup.id,20000000n]])
     const fills=[],deposits=[],signatures=[]
     let retryingSaved=false,skippedStore='',strategyStore='',strategyOrders=0,testingStrategy=false
-    let swap,extraApproval=false,simulationError,rfq,rfqSerial=0,reviewMinimum
+    let swap,extraApproval=false,simulationError,rfq,rfqSerial=0,reviewMinimum,swapSerial=0,staleBlock=false
     const missingRoutes=new Set()
     const notices=[]
     let retry,pauseRead,holdSignatures=false,missingWalletOrders=0,failSkippedWrite=false
@@ -90,6 +90,7 @@ osmosis:
           assert.equal(b.params[1].innerInstructions,true)
           const balance=(mint,amount)=>({owner,mint,uiTokenAmount:{amount}})
           assert.equal(b.params[0],swap.transaction)
+          if(staleBlock){staleBlock=false;return {id:1,result:{value:{err:'BlockhashNotFound'}}}}
           if(simulationError)return {id:1,result:{value:simulationError}}
           if(rfq)return {id:1,result:{value:rfq.simulation()}}
           const instructions=[{type:'transfer',info:{source,destination:deposit,authority:owner,amount:swap.inAmount}}]
@@ -144,7 +145,7 @@ osmosis:
           swap=rfq.quote(++rfqSerial)
           return swap
         }
-        swap={...quote,taker:owner,transaction:swapTx(broadcasts),requestId:'local-'+broadcasts}
+        swap={...quote,taker:owner,transaction:swapTx(++swapSerial),requestId:'local-'+swapSerial}
         return swap
       }
       if(route==='/swap/v2/execute'){
@@ -327,8 +328,7 @@ osmosis:
       if(op==='tradeConfig'){if(value)assert(!('project' in JSON.parse(value)));return JSON.stringify({hasKey:true})}
       if(op==='tradeRetryStart'){
         retry=JSON.parse(value)
-        assert.deepEqual(Object.keys(retry),['id','duration'])
-        assert(retry.duration>0&&retry.duration<=900000)
+        assert.deepEqual(Object.keys(retry),['id'])
         return 'ok'
       }
       if(op==='tradeRetrySuccess'){
@@ -551,7 +551,56 @@ osmosis:
     assert.equal(broadcasts,0)
     assert.match(await p.innerText('.desk'),/預估收到（鏈上）\s*1\.25 NVDAx/)
     await shot('trade-review')
-    await click('return');assert.equal(broadcasts,0)
+    // The blockhash can go stale before the local timer runs out. The same
+    // tap may refresh the preview but must never sign the replacement.
+    const firstOrder=swap
+    staleBlock=true
+    await click('sign')
+    const renewed=p.locator('.desk .note').filter({hasText:'已更新本筆報價'})
+    await renewed.waitFor()
+    assert.notEqual(swap.requestId,firstOrder.requestId)
+    assert.notEqual(swap.transaction,firstOrder.transaction)
+    assert.deepEqual(signatures,[])
+    assert.equal(await desk('sign').isEnabled(),true)
+    // A renewal already waiting on Jupiter must not reopen a cancelled preview.
+    pauseRead=a=>a.path.startsWith('/swap/v2/order?')
+    const renewing=once(worker,'waiting',{signal:AbortSignal.timeout(14000)})
+    await p.evaluate(()=>{window.realNow=Date.now;Date.now=()=>window.realNow()+21000})
+    const [releaseRenewal]=await renewing
+    await click('return')
+    releaseRenewal()
+    await p.evaluate(()=>{Date.now=window.realNow;delete window.realNow})
+    assert.equal(broadcasts,0)
+    // Single swaps share the clock. A public retry must stay owner-free and
+    // a successful signed-in retry must stop before invoking a wallet.
+    missingRoutes.add(nvda.id)
+    await click('quote')
+    await click('ticketRetryStart')
+    const pulseSingle=()=>p.evaluate(id=>window.onTradeRetry(id,'tick'),retry.id)
+    await pulseSingle()
+    assert.equal(await desk('basketRetryStop').count(),1)
+    await p.locator('nav [data-action=home]').click()
+    missingRoutes.clear()
+    await pulseSingle()
+    assert.equal(retry.ready,true)
+    assert(!calls.filter(r=>r.startsWith('/swap/v2/order?')).at(-1).includes('taker'))
+    await p.evaluate(()=>window.showTradeRetry())
+    await p.locator('#deskOutput').filter({hasText:'1.25 NVDAx'}).waitFor()
+    missingWalletOrders=1
+    await click('preview')
+    await click('ticketRetryStart')
+    simulationError={err:'AccountInUse'}
+    await pulseSingle()
+    await desk('basketRetryStop').waitFor()
+    simulationError=null
+    await pulseSingle()
+    await desk('sign').waitFor()
+    assert.equal(retry.ready,true)
+    assert.deepEqual(notices.splice(0),['quote','review'])
+    assert.deepEqual(signatures,[])
+    assert.equal(broadcasts,0)
+    await click('return')
+    console.log('PASS: auto-renew on stale block, cancel mid-refresh and retry single quotes and checks without signing')
     // Quote comparison is independent of the selected slippage setting.
     await slippage.selectOption('30')
     reviewMinimum='122500000'
@@ -593,6 +642,16 @@ osmosis:
         await p.locator('.desk:not([inert]) [data-desk=rfqAccept]').waitFor()
         assert.notEqual(swap.requestId,previous)
         assert.equal(await desk('sign').isDisabled(),true)
+        const prior=swap.requestId
+        await click('rfqAccept')
+        await p.evaluate(()=>{window.realNow=Date.now;Date.now=()=>window.realNow()+21000})
+        await renewed.waitFor()
+        assert.notEqual(swap.requestId,prior)
+        assert.match(calls.filter(r=>r.startsWith('/swap/v2/order?')).at(-1),/excludeRouters=metis%2Cdflow%2Cokx/i)
+        assert.equal(await desk('rfqAccept').getAttribute('aria-pressed'),'false')
+        assert.equal(await desk('sign').isDisabled(),true)
+        assert.deepEqual(signatures,[])
+        await p.evaluate(()=>{Date.now=window.realNow;delete window.realNow})
         await click('return')
       }
     }
@@ -881,6 +940,30 @@ osmosis:
     assert.match(await p.innerText('.deskReview'),/2\/2.*JUP/)
     assert.equal(await desk('sign').count(),1)
     await shot('retry-review')
+    // A day away from a partly filled batch cannot re-issue the first leg.
+    // On return, keep the stale preview through a failed refresh and retry it.
+    const staleOrder=swap
+    await p.evaluate(()=>{
+      window.onStrategyVisibility(false)
+      window.realNow=Date.now
+      Date.now=()=>window.realNow()+86400000
+    })
+    await p.waitForTimeout(700)
+    assert.equal(staleOrder,swap)
+    assert.equal(await desk('sign').isDisabled(),true)
+    missingWalletOrders=1
+    await p.evaluate(()=>window.onStrategyVisibility(true))
+    await desk('refreshRetry').waitFor()
+    assert.equal(await desk('sign').isDisabled(),true)
+    await p.evaluate(()=>{Date.now=()=>window.realNow()+86431000})
+    await renewed.waitFor()
+    assert.equal(notices.length,beforeRecovery+2)
+    assert.equal(swap.outputMint,jup.id)
+    assert.notEqual(staleOrder.requestId,swap.requestId)
+    assert.match(await p.innerText('.deskReview'),/2\/2.*JUP/)
+    assert.equal(fills.length,1)
+    assert.equal(signatures.length,1)
+    await p.evaluate(()=>{Date.now=window.realNow;delete window.realNow})
     await approveSwap(usdc,jup,'50000000',true)
     assert.equal(await desk('basketNext').count(),0)
     await click('return')
@@ -1303,7 +1386,8 @@ osmosis:
     const expiredAt=calls.length
     await p.evaluate(()=>{window.realNow=Date.now;Date.now=()=>window.realNow()+21000})
     await click('basketOpenDeferred:1')
-    await desk('sign').waitFor()
+    await renewed.waitFor()
+    assert.equal(await desk('sign').isEnabled(),true)
     assert.equal(quoteReads(expiredAt).length,1)
     assert.match(await p.innerText('.deskReview'),/JUP/)
     assert.equal(signatures.length,noSign+2)

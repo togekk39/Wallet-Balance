@@ -45,7 +45,7 @@ test('public rechecks honor rate limits, rebuild the batch and stop at the unsig
   }
   await retry.start()
   const {id}=retry.job
-  assert.deepEqual(native,[['tradeRetryStart',{id,duration:900000}]])
+  assert.deepEqual(native,[['tradeRetryStart',{id}]])
   await retry.event(id,'tick')
   advance(30000)
   await retry.event(id,'tick')
@@ -187,14 +187,13 @@ test('in-flight checks do not overlap or revive a cancelled session',async()=>{
   assert.equal(native.length,2)
 })
 
-test('expiry and wallet changes end checks before any new request',async()=>{
-  for(const end of ['expired','wallet','account','unauthorized']){
-    const {retry,desk,native,advance}=fixture()
+test('authorization and wallet changes end checks before any new request',async()=>{
+  for(const end of ['wallet','account','unauthorized']){
+    const {retry,desk,native}=fixture()
     let calls=0
     desk.api=async()=>{calls++;throw Object.assign(Error('denied'),{status:403})}
     await retry.start()
     const {id}=retry.job
-    if(end==='expired')advance(900000)
     if(end==='wallet')desk.wallet={...desk.wallet}
     if(end==='account')desk.wallet.account='changed'
     await retry.event(id,'tick')
@@ -204,12 +203,12 @@ test('expiry and wallet changes end checks before any new request',async()=>{
   }
 })
 
-test('only an unsigned, unavailable market leg may retry, within its remaining batch lifetime',async()=>{
+test('only an unsigned, unavailable market leg may retry, regardless of batch age',async()=>{
   const {retry,desk,native}=fixture()
   desk.baskets.routes=null
   desk.screen='batch'
   const leg={unavailable:true}
-  const batch=desk.batch={wallet:desk.wallet,legs:[leg],created:Date.now()-840000,mode:'dca'}
+  const batch=desk.batch={wallet:desk.wallet,legs:[leg],created:Date.now()-86400000,mode:'dca'}
   await assert.rejects(retry.start())
   batch.mode='invest'
   leg.receipt={pending:true}
@@ -223,7 +222,7 @@ test('only an unsigned, unavailable market leg may retry, within its remaining b
   batch.stopped=false
   await retry.start()
   assert.equal(native.length,1)
-  assert(Math.abs(native[0][1].duration-60000)<1000)
+  assert.deepEqual(native[0],['tradeRetryStart',{id:retry.job.id}])
 })
 
 async function deferred(count=1,bridge){
@@ -270,6 +269,7 @@ test('a rejected Android start keeps saved swaps skipped and clearly reports tha
 test('independent recoveries share a timer, respect backoff and never replace a foreground review',async()=>{
   const {desk,retry,advance,tick,native,legs}=await deferred(2)
   assert.equal(native.length,1)
+  const {id}=retry.watch
   const current=desk.plan={leg:{}}
   desk.screen='review'
   const prepare=desk.prepareOrder
@@ -291,7 +291,10 @@ test('independent recoveries share a timer, respect backoff and never replace a 
   await tick()
   assert.equal(calls,3)
   assert.equal(desk.messages.length,2)
-  assert.deepEqual(native.slice(1),Array(2).fill(['tradeRetrySuccess',{id:retry.watch.id,stage:'review'}]))
+  assert.deepEqual(native.slice(1),[...Array(2).fill(['tradeRetrySuccess',{id,stage:'review'}]),['tradeRetryStop',{id,ready:true}]])
+  await retry.event(id,'ready')
+  assert.equal(retry.watch.items.length,2)
+  assert.equal(retry.clock,undefined)
   await assert.rejects(retry.take(0))
   assert(legs.every(l=>l.skipped))
 })
@@ -322,9 +325,9 @@ test('only a live, matching, unlocked order may be restored and the original bud
   assert.equal(retry.watch,null)
 })
 
-test('late deferred results are discarded on cancellation, expiry, account, order or session change',async()=>{
-  for(const end of ['cancel','expired','wallet','amount','session','stopped']){
-    const {retry,tick,desk,batch,legs,advance}=await deferred()
+test('late deferred results are discarded on cancellation, account, order or session change',async()=>{
+  for(const end of ['cancel','wallet','amount','session','stopped']){
+    const {retry,tick,desk,batch,legs}=await deferred()
     let release,calls=0
     const prepare=desk.prepareOrder
     desk.prepareOrder=async(...args)=>{
@@ -338,7 +341,6 @@ test('late deferred results are discarded on cancellation, expiry, account, orde
     await tick()
     assert.equal(calls,1)
     if(end==='cancel')retry.stopDeferred()
-    if(end==='expired')advance(900000)
     if(end==='wallet')desk.wallet.account='different'
     if(end==='amount')legs[0].amount++
     if(end==='session')desk.batch={...batch}
@@ -372,4 +374,62 @@ test('no readiness alert for failed simulations, expired quotes, RFQ warnings or
   await tick()
   assert.equal(desk.messages.length,1)
   assert.equal(desk.plan,undefined)
+})
+
+test('quote and simulation recovery outlive the old timer and Android pauses without an attempt limit',async()=>{
+  const {retry,desk,native,advance}=fixture()
+  let calls=0
+  desk.api=async()=>{
+    if(++calls===1)throw Object.assign(Error('backoff'),{retryAfterMs:3600000,status:429})
+    return calls<105?{errorCode:'NO_ROUTES_FOUND'}:quote
+  }
+  const prepare=desk.prepareLeg
+  let simulations=0
+  desk.prepareLeg=async(...args)=>{
+    if(++simulations===1)throw Object.assign(Error('expired'),{quoteExpired:true})
+    if(simulations===2)throw Object.assign(Error('slow'),{status:408})
+    if(simulations<110)throw Object.assign(Error('failed'),{simulationFailed:true})
+    return prepare(...args)
+  }
+  await retry.start()
+  const {id}=retry.job
+  await retry.event(id,'tick')
+  advance(1800000)
+  await retry.event(id,'tick')
+  assert.equal(calls,1)
+  await retry.event(id,'paused')
+  assert.equal(retry.paused,true)
+  advance(86400000)
+  for(let i=0;i<213;i++){
+    await retry.event(id,'tick')
+    advance(30000)
+  }
+  assert.equal(calls,105)
+  assert.equal(simulations,110)
+  assert.equal(retry.paused,false)
+  assert.equal(retry.job,null)
+  assert.equal(desk.screen,'review')
+  assert.deepEqual(native.at(-1),['tradeRetryStop',{id,ready:true}])
+})
+
+test('a deferred recovery sleeps until a new failure and ignores the previous clock',async()=>{
+  const {retry,desk,legs,batch,entries,advance,tick}=await deferred()
+  const {id}=retry.watch
+  const prepare=desk.prepareOrder
+  desk.prepareOrder=async()=>{throw Object.assign(Error('no route'),{missingQuote:true})}
+  for(let i=0;i<70;i++){advance(30000);await tick()}
+  desk.prepareOrder=prepare
+  await tick()
+  assert.equal(retry.clock,undefined)
+  const leg={...legs[0],asset:mints[4]}
+  batch.legs.push(leg)
+  await retry.defer(batch,[leg],entries[0])
+  assert.ok(retry.clock&&retry.clock!==id)
+  await retry.event(id,'cancel')
+  await tick()
+  assert.equal(desk.messages.length,1)
+  await retry.event(retry.clock,'tick')
+  assert.equal(desk.messages.length,2)
+  advance(86400000)
+  assert.equal((await retry.take(0)).leg,legs[0])
 })

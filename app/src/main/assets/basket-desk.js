@@ -105,10 +105,10 @@ export class BasketDesk {
     check(s.screen==='batch'&&!s.plan&&s.active()&&s.foreground.visible&&!nextLeg(batch))
     const {leg,review}=await s.retry.take(index)
     check(batch===s.batch&&wallet===s.wallet)
-    if(review&&review[0].till>Date.now()){
-      s.review(...review)
-      s.attachLeg(batch,leg)
-    }else await s.prepareLeg({refresh:true})
+    // The same review controller renews expired orders, retaining the prior
+    // amount, fixed-price route and identity checks while the user waits.
+    s.review(...review)
+    s.attachLeg(batch,leg)
   }
   // A skip request is only valid during unsigned checks. Let the current
   // read finish, then discard its result before changing the selection.

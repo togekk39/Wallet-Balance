@@ -9,7 +9,10 @@ const v2='/trigger/v2',v1='/trigger/v1',swap='/swap/v2'
 const maxSol=(1n<<64n)-1n
 const same=(a,b)=>a.length===b.length&&a.every((b1,i)=>b1===b[i])
 const uuid=s=>typeof s==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(s)
-const expired=till=>check(Date.now()<till,t('委託已過期，請重新預覽。','Order expired. Preview again.'))
+const stale=message=>Object.assign(Error(message),{quoteExpired:true})
+function expired(till){
+  if(Date.now()>=till)throw stale(t('委託已過期，請重新預覽。','Order expired. Preview again.'))
+}
 const safeId=value=>typeof value==='string'&&value.length>0&&value.length<128
 async function rpcResult(api,method,params){
   const res=await api('solana','/',{jsonrpc:'2.0',id:1,method,params})
@@ -108,7 +111,8 @@ export function swapDeadline(expireAt,now=Date.now()){
   const cap=now+20000
   if(expireAt==null)return cap
   const end=/^\d+$/.test(expireAt)?Number(expireAt)*(Number(expireAt)<1e12?1000:1):Date.parse(expireAt)
-  check(Number.isFinite(end)&&end>now,t('報價已過期，請重新預覽。','Quote expired. Preview again.'))
+  check(Number.isFinite(end),t('無效的報價期限。','Invalid quote deadline.'))
+  if(end<=now)throw stale(t('報價已過期，請重新預覽。','Quote expired. Preview again.'))
   return Math.min(cap,end)
 }
 
@@ -261,7 +265,7 @@ function simulationFailure(sim,x,stage){
   const detail=Array.isArray(ix)&&Number.isInteger(ix[0])&&ix[0]>=0&&ix[0]<=255?ix[1]:null
   if(detail)parts.push(t('指令 #','Instruction #')+(ix[0]+1))
   const code=detail?.Custom
-  let reason,outputShortage=false
+  let reason,outputShortage=false,quoteExpired=err==='BlockhashNotFound'
   if(err==='BlockhashNotFound')reason=t('交易區塊已過期。','Blockhash expired.')
   else if(err==='InsufficientFundsForFee'||err.InsufficientFundsForRent!=null)
     reason=t('SOL 不足以支付網路費或帳戶租金。','Insufficient SOL for fees or rent.')
@@ -296,12 +300,13 @@ function simulationFailure(sim,x,stage){
       reason=t('Jupiter 報價已超出滑價上限。','Jupiter slippage limit exceeded.')
     }else if(program===orderEngine&&code===2506){
       // JupiterZ order-engine fill checks expire_at with Anchor require_gte!.
+      quoteExpired=true
       reason=t('JupiterZ 報價已過期。','JupiterZ quote expired.')
     }
   }
   if(reason)parts.push(reason)
   parts.push(t('本筆未簽署，請重新預覽。','Not signed. Preview this swap again.'))
-  return Object.assign(Error(parts.join(' · ')),{simulationFailed:true,outputShortage})
+  return Object.assign(Error(parts.join(' · ')),{simulationFailed:true,outputShortage,quoteExpired})
 }
 
 // Validate the current simulated balance changes, including routed instructions
@@ -486,16 +491,24 @@ export async function probeMarket(api,x,owner,form={}){
 // Offers are single use, local to one wallet session and carry no transaction.
 // Neither a form field nor a persisted skipped order can opt into this review.
 const offers=new WeakMap()
-async function repriceRfq(api,wallet,x,offer,review){
-  const prior=offers.get(offer)
-  offers.delete(offer)
-  check(prior&&prior.wallet===wallet&&prior.owner===wallet.account&&x.chain===SOL&&x.buy&&
+function checkIntent(prior,wallet,x){
+  check(prior&&prior.wallet===wallet&&prior.owner===wallet.account&&x.chain===SOL&&
     prior.input===x.input.id&&prior.output===x.output.id&&prior.amount===x.amount&&prior.bps===x.bps)
+}
+function checkFresh(prior,r){
+  if(!r.transaction||r.requestId===prior.requestId||prior.quoteId&&r.quoteId===prior.quoteId||
+      same(sha256(base64.decode(r.transaction)),prior.digest))
+    throw stale(prior.fixed?t('尚未取得新的 JupiterZ 固定價。','No fresh fixed JupiterZ price yet.'):
+      t('尚未取得新的交易。','A fresh transaction is not available yet.'))
+}
+async function repriceRfq(api,wallet,x,prior,review){
+  checkIntent(prior,wallet,x)
+  check(x.buy)
   const fresh=await quoteSwap(api,x,prior.owner,'metis,dflow,okx')
   const {r}=fresh
-  check(fixedStockQuote(r,x)&&r.requestId!==prior.requestId&&r.quoteId!==prior.quoteId&&
-    typeof r.transaction==='string'&&!same(sha256(base64.decode(r.transaction)),prior.digest),
-    t('無法取得新的 JupiterZ 固定價，請重新預覽。','No fresh fixed JupiterZ price. Preview again.'))
+  if(!fixedStockQuote(r,x)||!r.quoteId)
+    throw stale(t('尚未取得新的 JupiterZ 固定價。','No fresh fixed JupiterZ price yet.'))
+  checkFresh(prior,r)
   return review(fresh,false,prior.minimum)
 }
 
@@ -504,7 +517,11 @@ async function inspectOrder(api,owner,r,terms,lines,probe=false){
   const {transaction}=r
   const tx=getTransactionDecoder().decode(base64.decode(transaction))
   const slot=await inspectSolana(tx,owner,{...terms,lines})
-  const readFee=(read=api)=>rpc(read,'getFeeForMessage',[base64.encode(tx.messageBytes),{commitment:'processed'}])
+  const readFee=async(read=api)=>{
+    const fee=await rpc(read,'getFeeForMessage',[base64.encode(tx.messageBytes),{commitment:'processed'}])
+    if(fee===null)throw stale(t('交易區塊已過期。','Blockhash expired.'))
+    return fee
+  }
   const simulate=(read=api)=>rpc(read,'simulateTransaction',[transaction,{encoding:'base64',sigVerify:false,
     replaceRecentBlockhash:false,commitment:'processed',innerInstructions:true}])
   const market=terms.x?.mode==='market'
@@ -516,7 +533,8 @@ async function inspectOrder(api,owner,r,terms,lines,probe=false){
   // signature must recheck this exact transaction through the normal API.
   const retry=terms.retryRead
   const candidate=market&&!probe&&!retry&&!terms.guard&&terms.wallet&&fixedStockQuote(r,terms.x)
-  const [fee,preview]=await Promise.all([readFee(retry),(probe||retry||rentAccount||terms.alternate||terms.recheck||candidate)&&simulate(retry)])
+  const read=retry||terms.renewRead
+  const [fee,preview]=await Promise.all([readFee(read),(probe||read||rentAccount||terms.alternate||terms.recheck||candidate)&&simulate(read)])
   check(Number.isSafeInteger(fee)&&fee>=0,t('區塊已過期或無法核對費用。','Expired blockhash or fee unavailable.'))
   const effects=(sim,stage)=>checkSwapEffects(sim,owner,slot,terms.x,terms.minimum,fee,quotedRent,rentAccount,stage)
   if(probe){
@@ -527,12 +545,12 @@ async function inspectOrder(api,owner,r,terms,lines,probe=false){
   const {x,wallet,minimum}=terms
   // An isolated fill can fail before the maker supplies the stock at settlement.
   // Only an independently verified failure qualifies for a manual review.
-  const verify=candidate?async(sim,failure)=>{
+  const verify=candidate?async(sim,failure,reader=api)=>{
     if(!failure.outputShortage)throw failure
     let proof
     try{
       proof=await verifyMakerShortfall({tx,r,x,owner,minimum,fee,sim,
-        readMint:()=>rpc(api,'getAccountInfo',[x.output.id,{encoding:'jsonParsed',commitment:'processed'}])})
+        readMint:()=>rpc(reader,'getAccountInfo',[x.output.id,{encoding:'jsonParsed',commitment:'processed'}])})
     }catch{throw failure}
     wallet.valid()
     check(wallet.account===owner)
@@ -540,13 +558,13 @@ async function inspectOrder(api,owner,r,terms,lines,probe=false){
     return proof
   }:null
   const inspected={slot,readFee,simulate,market,fee,effects,verify}
-  if(!retry&&!terms.alternate&&!rentAccount&&!terms.recheck&&!candidate)return {...inspected,rent:quotedRent}
+  if(!read&&!terms.alternate&&!rentAccount&&!terms.recheck&&!candidate)return {...inspected,rent:quotedRent}
   const stage=retry?t('背景模擬','Background simulation'):terms.alternate?t('替代路由','Alternate route'):
     rentAccount?t('預覽租金','Rent preview'):t('重新模擬','Recheck')
   try{return {...inspected,rent:effects(preview,stage)}}
   catch(e){
     if(!verify)throw e
-    const rfq=await verify(preview,e)
+    const rfq=await verify(preview,e,read)
     return {...inspected,rent:rfq.rent,rfq}
   }
 }
@@ -613,6 +631,11 @@ export class Jupiter {
     let r,execute,terms={x}
     if(x.mode==='market'){
       const direct=form.direct
+      const {renewal,renewRead}=form
+      if(renewal){
+        check(!offer&&!direct&&!guard&&!retryRead&&typeof renewRead==='function')
+        checkIntent(renewal,this.wallet,x)
+      }
       if(direct)check(!offer&&!retryRead&&!guard)
       // The limiter calls this again after any wait, before sending the
       // wallet address. A skip or a paused foreground invalidates the GET.
@@ -620,15 +643,22 @@ export class Jupiter {
       const read=(service,path,body)=>{valid();return api(service,path,body,undefined,false,valid)}
       const review=({r,min,lines},alternate,reference)=>{
         valid()
+        if(renewal&&!renewal.fixed)checkFresh(renewal,r)
         const change=minimumChange(x,reference,min)
         const {requestId,lastValidBlockHeight}=r
-        return this.signingPlan(r,{x,minimum:min,guard,alternate,retryRead,recheck:!!form.recheck,
+        return this.signingPlan(r,{x,minimum:min,guard,alternate,retryRead,renewRead,recheck:!!form.recheck,
           change,wallet:this.wallet},lines,
           signedTransaction=>api('jup',swap+'/execute',{signedTransaction,requestId,
             ...(lastValidBlockHeight?{lastValidBlockHeight:String(lastValidBlockHeight)}:{})}))
       }
-      if(offer)return repriceRfq(read,this.wallet,x,offer,review)
-      return marketReview(retryRead||read,x,owner,form,review)
+      if(offer){
+        const prior=offers.get(offer)
+        offers.delete(offer)
+        return repriceRfq(read,this.wallet,x,prior,review)
+      }
+      if(renewal?.fixed)return repriceRfq(renewRead,this.wallet,x,renewal,review)
+      return marketReview(retryRead||renewRead||read,x,owner,renewal?
+        {previewMinimum:renewal.minimum,previewRouter:renewal.router}:form,review)
     }else if(x.mode==='limit'){
       const limit=exactTerms(x,form.price,form.days)
       terms.limit=limit
@@ -674,10 +704,12 @@ export class Jupiter {
   async signingPlan(r,terms,lines,execute){
     const wallet=this.wallet
     const {transaction,requestId}=r,owner=wallet.account,api=this.api
+    const deadline=terms.x?.mode==='market'?swapDeadline(r.expireAt):null
     const {slot,readFee,simulate,market,fee,effects,rent,verify,rfq:initialProof}=await inspectOrder(api,owner,r,terms,lines)
     if(rent)lines.push([t('帳戶租金上限','Maximum account rent'),units(rent,9)+' SOL'])
     lines.push([t('本帳戶網路費（另計租金）','Your network fee, excl. rent'),units(slot===0?fee:0,9)+' SOL'])
-    const till=market?swapDeadline(r.expireAt):Math.min(Date.now()+60000,terms.guard?.deadline??Infinity)
+    const till=deadline??Math.min(Date.now()+60000,terms.guard?.deadline??Infinity)
+    if(market)expired(till)
     const snapshot=()=>JSON.stringify([r.inputMint,r.outputMint,r.inAmount,r.outAmount,r.otherAmountThreshold,
       r.slippageBps,r.rentFeeLamports,r.rentFeePayer,r.lastValidBlockHeight,r.expireAt,terms.x?.bps,
       r.router,r.swapType,r.guaranteedPrice,r.maker,r.quoteId])
@@ -686,19 +718,23 @@ export class Jupiter {
     const checkOrder=()=>check(wallet.account===owner&&(!wallet.chain||wallet.chain===SOL)&&
       r.transaction===transaction&&requestId===r.requestId&&expected===snapshot())
     let requested=false
+    // A renewal carries the exact intent and a fingerprint, never a signed
+    // transaction or consent. Even a repeated price needs a new order.
+    const x=terms.x
+    const renewal=market?Object.freeze({wallet,owner,input:x.input.id,output:x.output.id,amount:x.amount,bps:x.bps,
+      minimum:terms.minimum,router:r.router,fixed:fixedStockQuote(r,x),requestId,quoteId:r.quoteId,
+      digest:sha256(base64.decode(transaction))}):undefined
     // A refresh consumes the same one-use handle as signing. The old order
     // can never be submitted after the user has asked for a different price.
     const makePlan=rfq=>{
       let used=false,rfqRefresh
       if(rfq){
-        const {x,minimum}=terms
         lines.push([t('JupiterZ 固定收款（鏈上）','JupiterZ fixed amount on-chain'),
           units(terms.minimum,x.output.d)+' '+x.output.symbol])
         rfqRefresh=Object.freeze({})
-        offers.set(rfqRefresh,{wallet,owner,input:x.input.id,output:x.output.id,amount:x.amount,bps:x.bps,
-          minimum,requestId,quoteId:r.quoteId,digest:sha256(base64.decode(transaction))})
+        offers.set(rfqRefresh,renewal)
       }
-      return {lines,till,minimum:terms.minimum,minimumChange:terms.change,
+      return {lines,till,renewal,minimum:terms.minimum,minimumChange:terms.change,
         rfqReceiver:rfq?.receiver,rfqRefresh,walletRequested:()=>requested,async send(beforeExecute,consent,beforeRequest){
           check(!used&&(!rfqRefresh||offers.delete(rfqRefresh)))
           used=true
@@ -721,6 +757,7 @@ export class Jupiter {
       const costs=readFee()
       if(market){
         const [current,sim]=await Promise.all([costs,simulate()])
+        expired(till)
         check(current===fee,t('網路費已變更，請重新預覽。','Network fee changed. Preview again.'))
         check(expected===snapshot()&&verifyQuote(r,terms.x,owner).min===terms.minimum)
         const stage=t('簽署前核對','Pre-sign check')
@@ -757,6 +794,10 @@ export class Jupiter {
         if(first)await terms.guard.recordSigned(base58.encode(first))
       }
       wallet.valid()
+      // Only this point proves the wallet returned a signature but neither
+      // the saved-order lock nor /execute has been touched. Discard the wire.
+      if(market&&Date.now()>=till)throw Object.assign(stale(t('簽署時報價已過期，交易未送出。',
+        'Quote expired while signing. Nothing submitted.')),{signedNotSent:true})
       expired(till)
       terms.guard?.()
       if(beforeExecute){

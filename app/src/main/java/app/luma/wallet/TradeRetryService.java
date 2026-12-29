@@ -21,24 +21,32 @@ public final class TradeRetryService extends Service {
     // cancel a later check, even if it is for the same asset.
     private static final class Session {
         final String id;
-        final long end;
         final Consumer<String> event;
         TradeRetryService service;
-        Session(String id,long duration,Consumer<String> event) {
+        boolean paused;
+        Session(String id,Consumer<String> event) {
             this.id=id;
-            this.end=SystemClock.elapsedRealtime()+duration;
             this.event=event;
         }
     }
 
-    static void start(Context context,String id,long duration,Consumer<String> event) {
-        if (current!=null || !id.matches("[0-9-]{1,48}") || duration<=0 || duration>900_000)
+    static void start(Context context,String id,Consumer<String> event) {
+        if (current!=null || !id.matches("[0-9-]{1,48}"))
             throw new IllegalArgumentException();
-        current=new Session(id,duration,event);
+        current=new Session(id,event);
         try {
             clearResult(context);
             context.startForegroundService(new Intent(context,TradeRetryService.class).putExtra("id",id));
         } catch (RuntimeException e) { current=null; throw e; }
+    }
+
+    static void resume(Context context,String id) {
+        Session task=current;
+        if (task==null || !task.id.equals(id) || !task.paused) return;
+        try {
+            context.startForegroundService(new Intent(context,TradeRetryService.class).putExtra("id",id));
+            task.paused=false;
+        } catch (RuntimeException e) { stop(id,"startup"); }
     }
 
     static void stop(String id,String reason) {
@@ -75,9 +83,7 @@ public final class TradeRetryService extends Service {
 
     private void pulse() {
         if (run==null || current!=run) return;
-        long remaining=run.end-SystemClock.elapsedRealtime();
-        if (remaining<=0) { stop(run.id,"timeout"); return; }
-        timer.postDelayed(this::pulse,Math.min(INTERVAL,remaining));
+        timer.postDelayed(this::pulse,INTERVAL);
         run.event.accept("tick");
     }
 
@@ -98,24 +104,24 @@ public final class TradeRetryService extends Service {
         NotificationManager manager=context.getSystemService(NotificationManager.class);
         String title=review?(zh?"交易模擬已通過":"Simulation passed"):(zh?"交易報價已恢復":"Quote available");
         String text=review?(zh?"點按核對並簽署，尚未送出交易。":"Tap to review and sign. No trade submitted."):
-            (zh?"點按查看組合核對進度。":"Tap to see portfolio progress.");
+            (zh?"點按查看交易報價。":"Tap to see the quote.");
         try {
             manager.createNotificationChannel(new NotificationChannel(RESULTS,
                 zh?"交易重試結果":"Trade retry results",NotificationManager.IMPORTANCE_HIGH));
             manager.notify(READY,new Notification.Builder(context,RESULTS)
                 .setSmallIcon(R.drawable.ic_sync).setContentTitle(title).setContentText(text)
                 .setContentIntent(open(context)).setVisibility(Notification.VISIBILITY_SECRET)
-                .setAutoCancel(true).setOnlyAlertOnce(false).setTimeoutAfter(900_000).build());
+                .setAutoCancel(true).setOnlyAlertOnce(false).build());
         } catch (RuntimeException ignored) { /* In-app status remains available. */ }
     }
-    private String title() { return packs.traditionalChinese()?"組合交易重試":"Portfolio retry"; }
+    private String title() { return packs.traditionalChinese()?"交易重試":"Trade retry"; }
     private Notification notification() {
         String text=packs.traditionalChinese()?"正在背景檢查待重試項目，不會自動簽署。":"Checking pending swaps. No automatic signing.";
         Notification.Builder b=new Notification.Builder(this,CHANNEL)
             .setSmallIcon(R.drawable.ic_sync).setContentTitle(title()).setContentText(text)
             .setContentIntent(open(this))
             .setVisibility(Notification.VISIBILITY_SECRET).setOngoing(true)
-            .setOnlyAlertOnce(true).setTimeoutAfter(Math.max(1000,run.end-SystemClock.elapsedRealtime()));
+            .setOnlyAlertOnce(true);
         Intent cancel=new Intent(this,TradeRetryService.class).setAction(CANCEL).putExtra("id",run.id);
         b.addAction(new Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(
             this,android.R.drawable.ic_delete),getString(android.R.string.cancel),
@@ -129,7 +135,16 @@ public final class TradeRetryService extends Service {
         run=null;
         stopSelf();
     }
-    @Override public void onTimeout(int startId,int type) { if (run!=null) stop(run.id,"timeout"); }
+    // Android can exhaust the app's shared background dataSync budget.
+    // Release the service immediately and resume only on a foreground return.
+    @Override public void onTimeout(int startId,int type) {
+        Session task=run;
+        finish();
+        if (task==null || task!=current) return;
+        task.service=null;
+        task.paused=true;
+        task.event.accept("paused");
+    }
     @Override public void onDestroy() {
         if (run!=null) stop(run.id,"cancel");
         super.onDestroy();

@@ -102,12 +102,22 @@ test('a market top-up reserves every remaining buy and checks the session again 
   await assert.rejects(nextOrder(disconnect,batch,wallet),/Disconnected/)
 })
 
-test('expired, stopped, pending and failed plans cannot advance or move to another wallet session',async()=>{
+test('an old batch keeps its filled legs and checks the remaining balance on the next leg',async()=>{
+  const {api,wallet,balances}=fixture()
+  const batch=await buildBatch(api,wallet,draft)
+  batch.created=Date.now()-86400000
+  batch.legs[0].receipt={id:'done'}
+  balances.set(usdc.id,0n)
+  await assert.rejects(nextOrder(api,batch,wallet),/USDC/)
+  balances.set(usdc.id,30000000n)
+  assert.equal((await nextOrder(api,batch,wallet)).base.id,batch.legs[1].asset.id)
+})
+
+test('stopped, pending and failed plans cannot advance or move to another wallet session',async()=>{
   const {api,wallet,calls}=fixture()
   const batch=await buildBatch(api,wallet,draft)
   const before=calls.length
   await assert.rejects(nextOrder(api,batch,{...wallet}))
-  await assert.rejects(nextOrder(api,{...batch,created:Date.now()-15*60000},wallet))
   await assert.rejects(nextOrder(api,{...batch,stopped:true},wallet))
   for(const receipt of [{pending:true},{failed:true}]){
     batch.legs[0].receipt=receipt
@@ -320,7 +330,8 @@ test('late skip preserves receipts and frees only the unavailable buy amount',as
   done.receipt={id:'confirmed'}
   assert.throws(()=>skipUnavailable(batch,wallet,miss.asset.id))
   miss.unavailable=true
-  for(const bad of [{stopped:true},{created:0}])assert.throws(()=>skipUnavailable({...batch,...bad},wallet,miss.asset.id))
+  assert.throws(()=>skipUnavailable({...batch,stopped:true},wallet,miss.asset.id))
+  batch.created=0
   assert.throws(()=>skipUnavailable(batch,{...wallet},miss.asset.id))
   assert.throws(()=>skipUnavailable(batch,wallet,next.asset.id))
   for(const status of ['pending','failed','unverified']){

@@ -107,7 +107,8 @@ const navs=[['home','總覽'],['market','行情'],['trade','交易'],['pie','組
 const tradeLabel=()=>walletText('交易','交易','Trade')
 let desk
 window.showTradeRetry=()=>{
-  if(!desk||!(desk.screen==='basketRoutes'||desk.screen==='batch'||desk.screen==='review'&&desk.plan?.leg))return
+  if(!desk||!(desk.retry.job||desk.retry.results.length||desk.screen==='basketRoutes'||desk.screen==='batch'||
+    desk.screen==='review'&&desk.plan?.renewal))return
   if(!desk.active())trading()
   else desk.refreshRetry()
 }

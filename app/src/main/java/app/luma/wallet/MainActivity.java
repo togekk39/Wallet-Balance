@@ -185,6 +185,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed=true;
+        TradeRetryService.resume(this,retryId);
         if (web!=null) web.evaluateJavascript("window.onStrategyVisibility?.(true)",null);
         checkQuoteReturn(hasWindowFocus());
     }
@@ -658,9 +659,9 @@ public final class MainActivity extends Activity {
                         } else if ("tradeRetryStart".equals(op)) {
                             if (!resumed || isDestroyed() || web==null || retryId!=null) throw new IOException();
                             pendingTradeNotice=null;
-                            TradeRetryService.start(MainActivity.this,token,args.getLong("duration"),event->{
+                            TradeRetryService.start(MainActivity.this,token,event->{
                                 if (!token.equals(retryId)) return;
-                                if (!"tick".equals(event)) retryId=null;
+                                if (!"tick".equals(event) && !"paused".equals(event)) retryId=null;
                                 if (web!=null && !isDestroyed()) web.evaluateJavascript(
                                     "window.onTradeRetry?.("+JSONObject.quote(token)+","+JSONObject.quote(event)+")",null);
                             });

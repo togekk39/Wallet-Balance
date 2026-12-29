@@ -1,7 +1,7 @@
 import {stockMatches} from './stock-identity.js'
 import {hasMint} from './basket-assets.js'
 import {BasketDesk} from './basket-desk.js'
-import {BasketRetry} from './basket-retry.js'
+import {BasketRetry,readOnly,retryable} from './basket-retry.js'
 import {StrategyDesk} from './strategy-desk.js'
 import {ForegroundCoordinator} from './strategy-store.js'
 import {nextOrder,nextLeg,currentLeg,strategies,capPurchases,fundDeferredBuys} from './basket-orders.js'
@@ -48,18 +48,21 @@ export class TradingDesk {
     // Android can pause the activity before the WebView reports it hidden.
     this.foreground=new ForegroundCoordinator()
     let resumed=true
-    const visibility=()=>this.foreground.setVisible(resumed&&!document.hidden)
+    const visibility=()=>{
+      this.foreground.setVisible(resumed&&!document.hidden)
+      if(this.foreground.visible)queueMicrotask(()=>this.refreshRetry())
+      else if(this.plan){
+        this.plan.renewing=null
+        this.plan.rfqAccepted=false
+      }
+    }
     window.onStrategyVisibility=visible=>{resumed=visible;visibility()}
     visibility()
     this.strategies=new StrategyDesk(this,call)
     this.reset(SOL)
     document.addEventListener('visibilitychange',()=>{
       visibility()
-      if(!document.hidden)this.refreshRetry()
-      if(document.hidden&&this.plan?.rfqAccepted){
-        this.plan.rfqAccepted=false
-        this.paint()
-      }
+      if(this.plan?.renewal)this.paint()
       if(!document.hidden&&active()&&['connect','walletInfo'].includes(this.screen)&&!this.task)
         this.action('refreshWallets')
     })
@@ -77,6 +80,8 @@ export class TradingDesk {
         query('#tokenResults').innerHTML=pickerRows(this)
       }else if(this.screen==='edit'&&Object.hasOwn(this.edit,k))this.edit[k]=node.value.trim()
       else if(Object.hasOwn(this.f,k)){
+        this.ticketRetry=null
+        query('[data-desk="ticketRetryStart"]')?.remove()
         this.f[k]=node.value.trim()
         if(k==='interval')query('.deskFractions')?.querySelectorAll('button').forEach(b=>{
           b.classList.toggle('on',b.dataset.desk==='interval:'+this.f.interval)
@@ -97,6 +102,7 @@ export class TradingDesk {
       if(k&&active()&&!this.task){
         if(k.startsWith('strategy.'))return this.strategies.input(k.slice(9),event.target.value,true)
         if(k==='basketBps')return this.baskets.input(k,event.target.value)
+        this.ticketRetry=null
         this.f[k]=event.target.value
         this.history=this.quote=null
         this.paint()
@@ -114,6 +120,7 @@ export class TradingDesk {
   }
   clear(){
     this.endBatch()
+    this.ticketRetry=null
     this.probeAccount=null
     this.balance=this.history=this.quote=this.plan=null
     this.notice=''
@@ -167,16 +174,53 @@ export class TradingDesk {
       else this.error=t('找不到此資產，請重新選擇。','Asset not found. Select again.')
     }else queueMicrotask(()=>this.refreshRetry())
   }
-  refreshRetry(){
+  canRenew(plan){
+    if(!plan?.renewal||plan!==this.plan||this.screen!=='review'||this.task||this.retry.job||
+      !this.active()||!this.foreground.visible||document.hidden||plan.walletRequested()&&!plan.signedNotSent||
+      this.wallet!==plan.wallet||plan.tradeAccount!==this.wallet.account)return false
+    if(!plan.leg)return this.section==='ticket'&&!this.batch
+    const batch=this.batch
+    return this.section==='basket'&&batch?.wallet===this.wallet&&batch.account===plan.tradeAccount&&
+      !batch.stopped&&nextLeg(batch)===plan.leg&&!plan.leg.receipt
+  }
+  renewalReader(token){
+    return readOnly(this,()=>{
+      check(this.plan?.renewing===token&&this.canRenew(this.plan))
+      this.wallet.valid()
+    })
+  }
+  async refreshRetry(manual=false){
     const {batch,plan}=this
-    if(!this.active()||document.hidden||this.task||this.retry.job||this.screen!=='review'||
-      !batch?.autoReview||!plan?.leg||plan.rfqReceiver||plan.till>Date.now()||
-      batch.wallet!==this.wallet||nextLeg(batch)!==plan.leg||batch.stopped||plan.leg.receipt)return
-    this.plan=null
-    this.screen='batch'
-    this.notice=''
+    if(!this.canRenew(plan)||plan.renewing||plan.till>Date.now()||
+      !manual&&(plan.renewBlocked||plan.renewAfter>Date.now()))return
+    const token=plan.renewing={}
+    const read=this.renewalReader(token)
+    plan.rfqAccepted=false
+    this.notice=this.error=''
     this.retry.dismiss()
-    return this.run(t('報價已過期，正在重新核對…','Quote expired. Checking again…'),()=>this.prepareLeg({refresh:true}))
+    this.paint()
+    try{
+      // Recheck the remaining budget and request a new unsigned transaction.
+      // The old preview stays visible and can be cancelled during every read.
+      const f=plan.leg?await nextOrder(read,batch,this.wallet):this.f
+      const review=await this.prepareOrder({...f,base:{...f.base},quote:{...f.quote},renewal:plan.renewal,renewRead:read})
+      if(!this.canRenew(plan)||plan.renewing!==token)return
+      this.review(...review)
+      if(plan.leg)this.attachLeg(batch,plan.leg)
+      this.plan.renewed=true
+      this.plan.previousSignatureExpired=plan.signedNotSent||plan.previousSignatureExpired
+      if(plan.renewAfter&&!this.plan.rfqReceiver)this.retry.success('review',f.base)
+    }catch(e){
+      if(!this.canRenew(plan)||plan.renewing!==token)return
+      plan.renewBlocked=!retryable(e)
+      plan.renewAfter=Date.now()+Math.max(30000,e.retryAfterMs||0)
+      this.error=errorText(e)
+    }finally{
+      if(plan.renewing===token){
+        plan.renewing=null
+        this.paint()
+      }
+    }
   }
   paint(top=false){
     if(!this.active())return
@@ -193,20 +237,22 @@ export class TradingDesk {
     const remaining=query('#deskExpiry')
     if(!remaining||this.screen!=='review'||!this.plan)return
     const seconds=Math.ceil((this.plan.till-Date.now())/1000)
-    if(seconds<=0){
-      remaining.textContent=this.plan.rfqRefresh?t('固定價已過期，請重新取價。','Fixed price expired. Request a new quote.'):
-        t('已過期，請返回重新預覽。','Expired. Go back to review again.')
+    if(seconds<=0||this.plan.renewing){
       query('[data-desk="sign"]').disabled=true
-      const refresh=query('[data-desk="refreshRetry"]')
-      if(refresh){
-        refresh.hidden=false
-        remaining.textContent=t('報價已過期，請重新取價。','Quote expired. Refresh the price.')
-        const message=query('.deskNotice')
-        if(message)message.hidden=true
+      if(!this.plan.renewal){
+        remaining.textContent=t('已過期，請返回重新預覽。','Expired. Go back to review again.')
+        return
       }
-      return
+      const {renewAfter,renewBlocked,renewing}=this.plan
+      const wait=Math.ceil((renewAfter-Date.now())/1000)
+      remaining.textContent=renewBlocked?t('已保留預覽，請核對後重試。','Preview saved. Check the details and retry.'):
+        wait>0&&!renewing?t('已保留預覽，'+wait+' 秒後重試。','Preview saved. Retrying in '+wait+'s.'):
+        t('正在更新本筆報價並重新模擬…','Refreshing and simulating this swap…')
+      if(!renewing&&!renewBlocked&&!(wait>0)&&this.canRenew(this.plan))return this.refreshRetry()
+    }else{
+      remaining.textContent=this.plan.renewal?t(seconds+' 秒後自動更新報價','Quote refreshes in '+seconds+'s'):
+        t('簽署剩餘時間 ','Time to sign ')+seconds+t(' 秒','s')
     }
-    remaining.textContent=t('簽署剩餘時間 ','Time to sign ')+seconds+t(' 秒','s')
     this.countdown=setTimeout(()=>this.tick(),500)
   }
   back(){
@@ -235,8 +281,9 @@ export class TradingDesk {
   }
   leave(){
     if(this.task&&this.batch?.skipReview)this.batch.skipReview=false
-    if(this.retry.job||this.retry.watch||this.batch?.autoReview&&this.screen==='review'){
-      if(this.plan)this.plan.rfqAccepted=false
+    if(this.retry.job||this.retry.watch||this.plan?.renewal||this.batch?.form.mode==='market'||this.baskets.routes){
+      if(this.plan){this.plan.rfqAccepted=false;this.plan.renewing=null}
+      clearTimeout(this.countdown)
       return
     }
     if(!this.task&&this.screen){this.back();this.screen='';this.endBatch()}
@@ -365,14 +412,18 @@ export class TradingDesk {
       this.paint(true)
     })
   }
-  async run(title,fn){
+  async run(title,fn,stage){
     if(this.task)return
     this.task=title
     this.error=''
     this.paint()
     query('.deskWait')?.scrollIntoView({block:'nearest'})
     try{await fn()}
-    catch(e){this.error=errorText(e)}
+    catch(e){
+      if(stage&&retryable(e)&&this.sol&&this.section==='ticket'&&!this.screen&&this.f.mode==='market')
+        this.ticketRetry=stage
+      this.error=errorText(e)
+    }
     finally{this.task='';this.baskets.finishCheck();this.paint(true)}
   }
   auth(continuation){
@@ -388,7 +439,7 @@ export class TradingDesk {
     this.plan={...plan,wallet,label,ids,side,till:plan.till||Date.now()+60000}
     this.screen='review'
   }
-  async prepareLeg({offer,directGuard,refresh}={},retry){
+  async prepareLeg({offer,directGuard}={},retry){
     const batch=this.batch
     const leg=nextLeg(batch)
     const step=this.baskets.checking({batch,leg})
@@ -412,7 +463,7 @@ export class TradingDesk {
     }
     catch(e){
       if(retry)retry.guard()
-      if(f.mode==='market'&&(e.orderUnavailable||e.missingQuote||e.simulationFailed)){
+      if(f.mode==='market'&&retryable(e)){
         leg.unavailable=true
         leg.noQuote=!!e.orderUnavailable
         if(leg.noQuote&&!retry&&!offer&&step){
@@ -432,7 +483,7 @@ export class TradingDesk {
     if(directGuard&&resuming&&!this.plan.rfqReceiver){
       this.plan.requoted=true
       this.retry.success('quote',leg.asset)
-    }else if(!retry&&resuming&&!refresh&&!this.plan.rfqReceiver){
+    }else if(!retry&&resuming&&!this.plan.rfqReceiver){
       batch.autoReview=true
       this.retry.success('review',leg.asset)
     }
@@ -453,9 +504,10 @@ export class TradingDesk {
     check(wallet)
     if(retry)check(this.sol&&f.mode==='market'&&!guard&&!offer)
     // Strategy review has just checked both mints and the full remaining budget.
+    const read=f.renewRead||retry?.read
     if(!guard){
-      await this.resolve(f.base,retry?.read)
-      await this.resolve(f.quote,retry?.read)
+      await this.resolve(f.base,read)
+      await this.resolve(f.quote,read)
     }
     const x=ticket(f)
     if(this.sol&&['trigger','dca'].includes(f.mode)&&!this.jup.auth){
@@ -472,10 +524,10 @@ export class TradingDesk {
       plan=await this.jup.prepare(x,f,guard)
       guard()
     }else if(this.sol){
-      const balance=await solBalance(retry?.read||this.api,wallet.account,x.input)
+      const balance=await solBalance(read||this.api,wallet.account,x.input)
       wallet.valid()
       const reserve=this.batch?.mode==='rebalance'&&x.buy?this.batch.initial:0n
-      if(!this.batch)this.balance=balance
+      if(!this.batch&&!read)this.balance=balance
       check(balance>=x.amount+reserve,t('已連結錢包的可用餘額不足。','Insufficient connected wallet balance.'))
       const quoted=this.quote?.r
       if(!this.batch&&x.mode==='market'&&quoted?.inputMint===x.input.id&&
@@ -495,7 +547,7 @@ export class TradingDesk {
     if(['trigger','dca'].includes(f.mode))plan.lines.unshift([t('執行方式','Execution'),t('全額託管，成交價不保證','Custodial deposit, fill price may vary')])
     // Only orders carry a trading account. A cancellation also uses the sell button style.
     const review=[{...plan,tradeAccount:wallet.account},wallet,label,[[x.input.symbol,x.input.id],[x.output.symbol,x.output.id]],f.side]
-    if(guard||retry)return review
+    if(guard||retry||f.renewal)return review
     this.review(...review)
   }
   async prepareFunds(){
@@ -570,9 +622,10 @@ export class TradingDesk {
   async sign(beforeRequest){
     const plan=this.plan
     check(plan&&this.screen==='review')
+    if(plan.renewal&&(plan.renewing||Date.now()>=plan.till))return
     const batch=this.batch
     if(plan.leg)check(this.active()&&!document.hidden&&this.wallet===plan.wallet&&this.wallet.account===plan.tradeAccount)
-    if(plan.leg)this.retry.dismiss()
+    if(plan.leg||plan.renewal)this.retry.dismiss()
     const consent=()=>plan.rfqAccepted===true&&this.active()&&!document.hidden&&this.wallet===plan.wallet&&
       (!plan.leg||this.batch===batch&&!batch.stopped&&nextLeg(batch)===plan.leg&&!plan.leg.receipt)
     if(plan.rfqReceiver)check(consent())
@@ -595,7 +648,6 @@ export class TradingDesk {
       this.paint()
     }:beforeRequest
     this.history=this.quote=this.balance=null
-    check(Date.now()<plan.till,t('報價已過期，請重新預覽。','Quote expired. Preview again.'))
     plan.wallet.valid()
     if(plan.leg)check(batch&&nextLeg(batch)===plan.leg&&!plan.leg.receipt)
     let r
@@ -604,12 +656,23 @@ export class TradingDesk {
       check(this.batch===batch&&this.wallet===plan.wallet&&saved.account===plan.wallet.account)
       await this.baskets.queue.change(saved,'lock')
     }:undefined
-    try{r=await plan.send(beforeExecute,plan.rfqReceiver?consent:undefined,request)}
+    try{
+      if(Date.now()>=plan.till)throw Object.assign(Error(t('報價已過期，請重新預覽。','Quote expired. Preview again.')),{quoteExpired:true})
+      r=await plan.send(beforeExecute,plan.rfqReceiver?consent:undefined,request)
+    }
     catch(e){
       if(plan.leg&&e.unknown)batch.stopped=true
+      if(plan.renewal&&e.quoteExpired&&(!plan.walletRequested()||e.signedNotSent)&&
+        this.wallet===plan.wallet&&this.batch===batch&&
+        (!plan.leg||nextLeg(batch)===plan.leg&&!batch.stopped&&!plan.leg.receipt)){
+        this.plan={...plan,till:0,rfqAccepted:false,signedNotSent:e.signedNotSent}
+        this.screen='review'
+        return
+      }
       if(plan.leg&&e.simulationFailed&&!plan.walletRequested()){
         plan.leg.unavailable=true
       }
+      if(!plan.leg&&plan.renewal&&e.simulationFailed&&!plan.walletRequested()&&!e.rfqReview)this.ticketRetry='review'
       if(e.rfqReview&&!plan.walletRequested()&&this.wallet===plan.wallet&&this.batch===batch&&
         (!plan.leg||nextLeg(batch)===plan.leg&&!batch.stopped&&!plan.leg.receipt)){
         if(plan.leg)batch.skipReview=false
@@ -705,12 +768,13 @@ export class TradingDesk {
       this.plan.rfqAccepted=!this.plan.rfqAccepted
       return this.paint()
     }
-    if(id==='basketRetryStart'){
+    if(id==='basketRetryStart'||id==='ticketRetryStart'){
       if(this.screen==='review'&&this.plan?.rfqReceiver&&this.plan.leg)this.back()
       try{await this.retry.start()}
       catch(e){this.error=errorText(e);this.paint(true)}
       return
     }
+    this.ticketRetry=null
     const approving=t('等待錢包簽署，完成後請返回 Luma。','Waiting for signature. Return to Luma after signing.')
     if(k.startsWith('strategy'))return this.strategies.action(k,v)
     if(k.startsWith('basket')){
@@ -838,7 +902,7 @@ export class TradingDesk {
         const x=ticket(f)
         const quote=await (this.sol?quoteSwap(this.api,x):marketRoute(this.api,x))
         if(this.generation===epoch)this.quote=quote
-      })
+      },'quote')
       case 'authenticate':return this.run(approving,async()=>{
         const resume=this.resume
         await this.jup.authenticate()
@@ -883,8 +947,8 @@ export class TradingDesk {
       case 'initCancel':return this.run(working,()=>this.manage(this.cancelRow))
       case 'preview':
         if(this.section==='strategy')return
-        return this.run(working,()=>this.section==='funds'?this.prepareFunds():this.prepareOrder())
-      case 'refreshRetry':return this.refreshRetry()
+        return this.run(working,()=>this.section==='funds'?this.prepareFunds():this.prepareOrder(),'review')
+      case 'refreshRetry':return this.refreshRetry(true)
       case 'sign':return this.run(this.plan?.update?working:approving,()=>
         this.plan?.leg&&this.batch?.skipReview?this.signBatch():this.sign())
     }

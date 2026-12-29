@@ -133,7 +133,6 @@ export function currentLeg(batch,wallet){
   const leg=nextLeg(batch)
   check(wallet===batch.wallet&&wallet.account===batch.account&&leg&&!leg.receipt&&!batch.stopped)
   wallet.valid()
-  check(Date.now()-batch.created<15*60000,t('批次預覽已過期，請核對已完成的交易後重新計算。','Batch preview expired. Check completed orders before recalculating.'))
   return leg
 }
 // Group only outstanding market legs. A previously submitted issuer stays

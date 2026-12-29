@@ -137,13 +137,13 @@ function skippedOrders(s){
         button('basketRetrySaved:'+row.id,row.mode==='rebalance'?t('重新計算整組','Recalculate portfolio'):t('重新預覽這筆','Review this order'),'soft'))+
       '</section>').join('')
 }
-function retryControls(s,simulation){
+const pauseMessage=()=>t('Android 已暫停背景重試，回到前景後會繼續。','Android paused background checks. They resume on return.')
+export function retryControls(s,simulation){
   const job=s.retry?.job
   if(!job)return note(simulation?
-    t('每 30 秒用目前錢包地址重新取價並模擬，最久至本批到期。通過時通知你，逐筆由你簽署。','Requote and simulate with this wallet every 30 seconds until batch expiry. You’ll be notified when ready. Sign each swap yourself.'):
-    t('每 30 秒重查缺價項目，最多 15 分鐘。每檔恢復時通知你，報價齊全後自動用目前錢包地址重新預覽並模擬。逐筆由你簽署。','Check missing quotes every 30 seconds for up to 15 minutes. Get notified for each recovery. Once all are available, refresh and simulate with this wallet. You sign each swap.'))+
+    t('約每 30 秒用目前錢包地址重新取價並模擬，直到通過或你取消。通過時通知你簽署。','Requote and simulate with this wallet about every 30 seconds until ready or cancelled. You’ll be notified when ready. Sign each swap yourself.'):
+    t('約每 30 秒重查缺價項目，直到取得報價或你取消。每檔恢復時通知你，報價齊全後自動用目前錢包地址重新預覽並模擬。逐筆由你簽署。','Check missing quotes about every 30 seconds until available or cancelled. Get notified for each recovery. Once all are available, refresh and simulate with this wallet. You sign each swap.'))+
     button('basketRetryStart',t('在背景繼續重試','Keep retrying in background'),'soft')
-  const until=new Date(job.end).toLocaleTimeString()
   const missing=job.routes?job.routes.missing.length-job.quoted.size:0
   const rows=job.routes?.missing.map(({asset})=>{
     const ok=job.quoted.has(asset.id)
@@ -153,10 +153,10 @@ function retryControls(s,simulation){
   return '<div role="status">'+e(t('背景重試中 · 已檢查 ','Checking in background · Attempts ')+job.attempts)+
     (missing?e(t(' · 仍有 '+missing+' 檔缺價',' · Missing '+missing+' quotes')):'')+'</div>'+
     (rows||'')+
-    note(t('每 30 秒檢查一次，最晚於 '+until+' 停止。通過後自動進入簽署前核對，不會自動送單。',
-      'Checks every 30 seconds until '+until+'. Continues to review automatically. No automatic orders.'))+
+    note(s.retry.paused?pauseMessage():t('約每 30 秒檢查一次，直到成功或你取消。不會自動簽署或送單。',
+      'Checks about every 30 seconds until ready or cancelled. No automatic signatures or submissions.'))+
     (job.detail?note(job.detail):'')+
-    button('basketRetrySkip',t('停止重試並選擇要略過的項目','Stop and choose items to skip'),'soft')+
+    (job.single?'':button('basketRetrySkip',t('停止重試並選擇要略過的項目','Stop and choose items to skip'),'soft'))+
     button('basketRetryStop',t('停止背景重試','Stop background checks'),'soft')
 }
 function routeChoices(b){
@@ -223,7 +223,7 @@ export function reviewSwitch(s){
 export function deferredPanel(s){
   const watch=s.retry?.watch
   if(!watch)return s.batch?.retryNote?note(s.batch.retryNote):''
-  const {batch,items,end}=watch
+  const {batch,items}=watch
   const open=s.screen==='batch'&&!nextLeg(batch)&&!s.retry.job&&!batch.stopped
   const ready=items.filter(item=>item.review)
   const waiting=items.filter(item=>!item.review)
@@ -232,7 +232,6 @@ export function deferredPanel(s){
   if(s.screen!=='batch')return '<p class="deferredSummary">'+heading+
     (waiting.length?t(' · 背景重試中 ',' · Retrying ')+names(waiting):'')+
     (ready.length?t(' · 已通過模擬 ',' · Simulation passed ')+names(ready):'')+'</p>'
-  const until=new Date(end).toLocaleTimeString()
   const buttons=ready.map(({leg,slot})=>{
     const order=direction(leg.side)+' '+e(leg.asset.symbol)
     return open?main('basketOpenDeferred:'+slot,t('查看簽署明細 · ','Review and sign · ')+order,leg.side):
@@ -241,8 +240,8 @@ export function deferredPanel(s){
   return '<section class="deferredPanel" aria-live="polite">'+
     '<div class="deskInline"><b>'+heading+'</b>'+
     button('basketStopDeferred',t('停止重試','Stop retrying'),'textbtn')+'</div>'+
-    (waiting.length?'<b>'+names(waiting)+'</b>'+note(t('約每 30 秒重試一次，直到 '+until+'。通過模擬後會通知你簽署。',
-      'Checking about every 30 seconds until '+until+'. You’ll be notified when simulation passes.')):'')+
+    (waiting.length?'<b>'+names(waiting)+'</b>'+note(s.retry.paused?pauseMessage():t('約每 30 秒重試一次，直到成功或你取消。通過模擬後會通知你簽署。',
+      'Checking about every 30 seconds until ready or cancelled. You’ll be notified when simulation passes.')):'')+
     (ready.length?note(open?t('已通過模擬，尚未送單。報價過期會重新取單。','Simulation passed. Nothing sent. Expired quotes will be refreshed.'):
       t('請先處理目前的交易，再查看下列明細。','Finish the current swaps before reviewing these.')):'')+
     buttons+note(t('可切到其他分頁。停止重試後仍保留在「待重試」。','You can switch tabs. Stopping keeps these orders saved.'))+'</section>'

@@ -2,7 +2,7 @@ import {eventLines,orderEvents,providerState} from './order-history.js'
 import {stockByMint} from './stock-identity.js'
 import {esc as e,icon,mark} from './icons.js'
 import {button,note,section,bar,field,select,facts,idCard,main,tokenMark} from './trade-controls.js'
-import {basketForm,basketPanel,basketTitles,reviewSwitch,deferredPanel} from './basket-view.js'
+import {basketForm,basketPanel,basketTitles,reviewSwitch,deferredPanel,retryControls} from './basket-view.js'
 import {strategyView,strategyTitles} from './strategy-view.js'
 import {hotWallets,salmonPackages,salmonEditions,walletRoute} from './wallet-session.js'
 import {SOL,OSMO,t,qr,short,units,coins,mints,osmoAssets} from './trade-core.js'
@@ -58,6 +58,7 @@ function orderForm(s){
     (market?`<div class="deskQuote"><div><small>${s.quote?.scaledOut?t('預估收到（鏈上）','Est. on-chain'):t('預估收到','Est. proceeds')}</small><b id="deskOutput">${s.quote?e(units(s.quote.out,out.d)):'—'} ${e(out.symbol)}</b></div>
       ${button('quote',icon('refresh',16)+t('試算','Quote'),'pill')}</div>`:'')+
     (s.quote?`<div id="quoteDetails">${facts(s.quote.lines.slice(1))}${note(t('試算報價，確認前會重新取得。','Indicative only. Refreshed before review.'))}</div>`:'')+
+    (s.ticketRetry?button('ticketRetryStart',t('在背景繼續重試','Keep retrying in background'),'soft'):'')+
     (f.mode==='limit'?`<div class="deskQuote"><div><small>${t('依限價估計收到（未扣費）','At limit, before fees')}</small><b id="deskLimit">${e(s.limitOutput())}</b></div></div>`:'')+
     (custody?note(t('Jupiter V2 將全額存入 Privy 託管金庫。美元條件只決定何時執行，成交價不保證。','Jupiter V2 deposits the full budget into a Privy custodial vault. USD triggers do not guarantee the fill price.')+
        (f.mode==='dca'?t(' 每期至少 10 美元。',' Minimum $10 per round.'):t(' 最低 10 美元。',' Minimum $10.'))):'')+
@@ -210,6 +211,8 @@ function connect(s){
 }
 function panel(s){
   const {screen,plan,options:o}=s
+  if(screen==='ticketRetry')return facts([[t('支付','You pay'),s.f.amount+' '+s.input.symbol],
+    [t('收取資產','Receive'),s.output.symbol]])+retryControls(s,s.ticketRetry==='review')
   if(screen==='batch'||screen.startsWith('basket'))return basketPanel(s)
   if(screen.startsWith('strategy'))return strategyView(s)
   if(screen==='settings')return facts([
@@ -269,14 +272,18 @@ function panel(s){
     main('initCancel',t('開始撤單','Start cancellation'),'sell')
   if(screen==='review'){
     const direct=s.canSkipReview&&s.batch.skipReview
+    const stale=plan.renewal&&(plan.renewing||plan.till<=Date.now())
+    const sign=(label,disabled=false)=>button('sign',label,'primary '+plan.side,'',disabled||stale?'disabled':'')
     const details=facts(plan.lines)+idCard(t('簽署帳戶','Signing account')+' · '+name(plan.wallet.chain),plan.wallet.account)+
       plan.ids.map(([label,id])=>idCard(label,id)).join('')
     const skip=plan.leg&&s.batch?.mode!=='dca'?button('basketPickSkip',t('略過這檔或選擇多檔','Skip this or select several'),'soft'):''
     const label=direct?(s.batch.legs.indexOf(plan.leg)+1)+' / '+s.batch.legs.length+' · '+
       directions()[plan.side]+' '+plan.leg.asset.symbol:plan.label
     const heading=deferredPanel(s)+`<div class="deskReview">${e(label)}</div><div id="deskExpiry"></div>`+
-      (plan.leg&&s.batch?.autoReview&&!plan.rfqReceiver?
-        button('refreshRetry',t('重新取價並核對','Refresh and review'),'soft','','hidden'):'')+
+      (plan.signedNotSent||plan.previousSignatureExpired?note(t('上次簽署時報價已過期，舊交易未送出。新交易需要重新簽署。',
+        'The quote expired while signing. Nothing was sent. The replacement needs a new signature.')):'')+
+      (plan.renewed&&!stale?note(t('已更新本筆報價和交易，請核對最新金額與費用。','Swap refreshed. Check the latest amounts and fees.')):'')+
+      (plan.renewAfter&&!plan.renewing?button('refreshRetry',t('立即重新取價並核對','Refresh and review now'),'soft'):'')+
       (plan.minimumChange?'<p class="minimumChange" role="status">'+e(plan.minimumChange)+'</p>':'')+reviewSwitch(s)
     if(direct){
       const {leg:{amount,asset,side},minimum}=plan
@@ -284,7 +291,7 @@ function panel(s){
       return heading+facts([[t('支付','You pay'),units(amount,input.d)+' '+input.symbol],
         [t('最低收到（鏈上）','Minimum on-chain'),units(minimum,output.d)+' '+output.symbol]])+
         note(t('請在錢包核對金額、收款人、費用及權限。','Verify amounts, recipients, fees and permissions in your wallet.'))+
-        main('sign',icon('wallet',18)+t('前往錢包簽署','Sign in wallet'),plan.side)+skip+
+        sign(icon('wallet',18)+t('前往錢包簽署','Sign in wallet'))+skip+
         '<details class="deskCard"><summary>'+t('查看本筆明細','View order details')+'</summary>'+details+'</details>'
     }
     return heading+
@@ -299,11 +306,11 @@ function panel(s){
     note(t('請在錢包再次核對金額、收款人、費用及權限。若與上方不符或無法辨識，請拒絕簽署。','Verify amounts, recipients, fees and approvals in your wallet. Reject any mismatch or unknown operation.'))+
     (plan.rfqReceiver?
       button('rfqAccept',(plan.rfqAccepted?'✓ ':'')+t('我了解本筆模擬失敗，仍願承擔風險','I accept the risk of this failed simulation'),
-        'soft','','aria-pressed="'+!!plan.rfqAccepted+'"')+
-      button('sign',icon('lock',17)+t('以本筆固定價請求錢包簽署','Request signature at this fixed price'),'primary '+plan.side,'',plan.rfqAccepted?'':'disabled')+
-      button('rfqRefresh',t('放棄本筆，重新取得 JupiterZ 固定價','Discard and refresh JupiterZ price'),'soft')+
+        'soft','','aria-pressed="'+!!plan.rfqAccepted+'"'+(stale?' disabled':''))+
+      sign(icon('lock',17)+t('以本筆固定價請求錢包簽署','Request signature at this fixed price'),!plan.rfqAccepted)+
+      (stale?'':button('rfqRefresh',t('放棄本筆，重新取得 JupiterZ 固定價','Discard and refresh JupiterZ price'),'soft'))+
       (plan.leg?button('basketRetryStart',t('在背景繼續重試','Keep retrying in background'),'soft'):''):
-      main('sign',icon('lock',17)+t('確認並請求簽署','Confirm and request signature'),plan.side)))+
+      sign(icon('lock',17)+t('確認並請求簽署','Confirm and request signature'))))+
     skip
   }
   if(screen==='result'){
@@ -328,6 +335,7 @@ export function tradeView(s){
     auth:t('驗證帳戶','Verify wallet'),review:t('核對委託','Review'),result:t('交易回報','Receipt'),cancel:t('確認撤單','Cancel order')}
   const pages=[['ticket',s.sol?t('單筆','Single'):t('下單','Trade')],['orders',t('委託','Orders')]]
   Object.assign(titles,strategyTitles())
+  titles.ticketRetry=s.ticketRetry==='quote'?t('重試試算','Retry quote'):t('重試核對','Retry review')
   if(screen==='basketRoutes'&&!s.baskets.routes?.missing.length)titles.basketRoutes=basketTitles().basketSkipReview
   if(screen==='review'&&s.canSkipReview&&s.batch.skipReview)titles.review=t('準備簽署','Ready to sign')
   if(s.sol){
