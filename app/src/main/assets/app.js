@@ -10,7 +10,8 @@ import {benchmarks,indexFeed} from './indices.js'
 import {companies,customQuote,mintQuote,editListMembers,newList,searchWatch,updateMemberships,watchlist,watchQuote,watchSettings,watchTargets,liquidityTargets} from './watchlist.js'
 import {marketName} from './market-directory.js'
 import {liquidityInbox,mergeLiquidityReads} from './liquidity.js'
-import {bell,notificationPage,liquidityDetail} from './liquidity-view.js'
+import {bell,notificationPage,liquidityDetail,poolTitle,poolConsent,poolView,poolQuote} from './liquidity-view.js'
+import {poolKey,unconfirmedPool,poolFeed} from './pool-depth.js'
 import {bindWatchTabs} from './watch-tabs.js'
 import {bindWatchRows} from './watch-rows.js'
 import {call} from './bridge.js'
@@ -68,6 +69,9 @@ const closedMode=()=>personal()&&state.online&&state.closedQuotes===true
 let closedJobs=[],closedRun,closedTimer
 const mintPriced=a=>a.chain==='solana'&&a.quoteApproved&&!a.coingecko&&isXStock(a.mint)
 const stockPermission=()=>!!(stockAccess()&&state.equityLive&&(state.stockView||watch.mode==='stock'||watchStock()||route().page==='trade'))
+// Pool details follow public prices unless explicitly disabled in settings.
+const autoPools=()=>state.poolDepth!==false
+const poolsOn=()=>personal()&&state.online&&autoPools()
 const booksOn=()=>personal()&&state.online&&state.orderBooks===true
 // Only grant a public mint while its detail or saved list is on screen.
 // Typing a search must never grant the entire directory.
@@ -81,10 +85,10 @@ const allowPrices=liquidity=>priceGrant=setPriceGrant(liquidity)
 function setPriceGrant(liquidity=[]){
   if(!state.online)return call('allow','no')
   const stocks=stockPermission()
-  if(!chainMode()&&!booksOn()&&!closedMode())return call('allow',stocks?'stocks':'yes')
+  if(!chainMode()&&!booksOn()&&!closedMode()&&!poolsOn())return call('allow',stocks?'stocks':'yes')
   const assets=chainMode()?(priceTargets(model.assets.concat(watchMints()),true).assets||[]).concat(liquidity):undefined
   const historyMints=closedMode()?model.closedHistory.filter(a=>!a.pegged).map(a=>a.mint).slice(0,4096):undefined
-  return call('allow',JSON.stringify({stocks,assets,historyMints,orderBooks:booksOn(),osmosisBooks:booksOn()&&state.osmosisBooks===true}))
+  return call('allow',JSON.stringify({stocks,assets,historyMints,poolDepth:poolsOn(),orderBooks:booksOn(),osmosisBooks:booksOn()&&state.osmosisBooks===true}))
 }
 const fmt=(v,min=2,max=min)=>known(v)?v.toLocaleString('en-US',{minimumFractionDigits:min,maximumFractionDigits:max}):'—'
 const amount=v=>known(v)&&v!==0&&Math.abs(v)<1e-8?v.toLocaleString('en-US',{maximumSignificantDigits:6}):fmt(v,0,9)
@@ -193,7 +197,7 @@ async function save(patch,repaint=true){
     stopStockStream()
     await stopQuotes()
   }
-  const preferencesOnly=Object.keys(patch).every(k=>['currency','online','stockView','equityLive','equityApproved','tradeGapBps','chainQuotes','closedQuotes','orderBooks','osmosisBooks','costExclusions','watchlist'].includes(k)||watchChains.some(chain=>k===chain+'Watch'))
+  const preferencesOnly=Object.keys(patch).every(k=>['currency','online','stockView','equityLive','equityApproved','tradeGapBps','chainQuotes','closedQuotes','orderBooks','osmosisBooks','poolDepth','costExclusions','watchlist'].includes(k)||watchChains.some(chain=>k===chain+'Watch'))
   if(activeSync&&preferencesOnly){
     // Patch the latest encrypted snapshot without writing stale wallet data.
     await call('display',JSON.stringify(patch))
@@ -231,6 +235,7 @@ function close(){
   if($('#modal').hidden)return
   clearTimeout(usageTimer)
   $('#modal').hidden=true
+  if($('#modal [data-pool]'))pools.watch(null)
   $('#modal').innerHTML=''
   if(visibleBadges.size)scheduleBadges()
   document.body.classList.remove('locked')
@@ -253,6 +258,7 @@ function sheet(name,content,ok='',action=null,style=''){
     <div class="body">${content}</div><p id="error" role="alert" hidden></p>
     ${ok?btn('ok',esc(ok),'','primary') : ''}</section>`
   $('#modal').hidden=false
+  syncPools()
   if(visibleBadges.size)scheduleBadges()
   $('#modal .sheet').focus({preventScroll:true})
 }
@@ -264,6 +270,7 @@ document.addEventListener('keydown',e=>{
 function confirmBox(name,text,ok,action,style=''){
   sheet(name,note(text),ok,action,style)
 }
+const startsOnDay=({page,id})=>page==='index'||page==='asset'||(page==='watch'&&!id.startsWith('stock:'))
 function navigate(page,id='',root=false,options){
   showLaunchHint=false
   const current=route(),stocks=stockPermission(),mints=watchMints()
@@ -272,11 +279,11 @@ function navigate(page,id='',root=false,options){
   Object.assign(current,{scroll:scrollY,query,metric,rail:$('.rail')?.scrollLeft||0})
   $('#status').hidden=true
   if(root) stack=[]
-  if(current.page==='index')span=current.previousSpan
+  if(startsOnDay(current))span=current.previousSpan
   stack.push({page,id,previousSpan:span,...options})
   // An approved stock can be previewed directly from a token search.
   if(stocks!==stockPermission()||mints.length||watchMints().length)allowPrices().catch(fail)
-  if(page==='index')span=1
+  if(startsOnDay(route()))span=1
   if(page==='asset'||page==='equity'||page==='watch')metric='price'
   query=page==='browse'?current.query:''
   close()
@@ -291,7 +298,7 @@ window.goBack=()=>{
   if(stack.length>1){
     const stocks=stockPermission(),mints=watchMints()
     if(watchScreen()||route().page==='trade')stopStockStream()
-    if(route().page==='index')span=route().previousSpan
+    if(startsOnDay(route()))span=route().previousSpan
     stack.pop()
     if(stocks!==stockPermission()||mints.length||watchMints().length)allowPrices().catch(fail)
     query=route().query||''
@@ -1102,7 +1109,8 @@ function stockTokenInfo(mint){
     (market.cached?note(tokenCacheHint()):'')+note(tokenText(
       '依 Jupiter 買入及全數賣回的兩次報價試算，未扣除 Solana 網路費。交易金額和行情變動都可能影響成交結果。',
       '根据 Jupiter 买入及全部卖回的两次报价试算，未扣除 Solana 网络费。交易金额和行情变化都可能影响成交结果。',
-      'Based on Jupiter quotes to buy and sell back all tokens, excluding Solana network fees. Results can vary with trade size and market conditions.')))
+      'Based on Jupiter quotes to buy and sell back all tokens, excluding Solana network fees. Results can vary with trade size and market conditions.'))+
+    poolPanel({chain:'solana',mint,quoteApproved:true}))
 }
 function equityHint(a){
   const hint=a.source==='fallback'?uiText('未取得近期股價或匯率，暫用代幣均價。'):
@@ -1110,6 +1118,68 @@ function equityHint(a){
     !a.issuers.length&&!state.equityLive?missingTokenAverage():
     a.source==='average'?uiText('採各發行商可用報價的算術平均。'):uiText('目前沒有可用報價。')
   return (a.warning?`<div class="priceAlert" role="status"><b>!</b><span>${warningText(a)}</span></div>`:'')+note(hint)
+}
+const pools=poolFeed(async key=>JSON.parse(await call('poolDepth',key)),paintPools)
+function poolPanel(a){
+  if(a.equity)return ''
+  const heading=poolTitle()
+  if(!personal())return '<section class="poolDepth">'+title(heading)+poolView({demo:true,rows:example.pools(a)},names)+'</section>'
+  let key=poolKey(a,cfg)
+  const candidate=!key&&unconfirmedPool(a,cfg)
+  if(candidate&&route().confirmedPool===candidate)key=candidate
+  const refresh=key&&poolsOn()?ib('refreshPools','refresh',uiText('重新下載')+' · '+heading):''
+  const content=!state.online?`<small>${uiText('公開行情已關閉')}</small>`:
+    !autoPools()?`<small>${tokenText('已在公開行情設定中關閉自動查詢。','已在公开行情设置中关闭自动查询。','Automatic lookups are off in public price settings.')}</small>`:
+    key?`<div data-pool="${esc(key)}"></div>`:
+    candidate?btn('confirmPool',icon('shield',17)+tokenText('核對合約並查詢流動池','核对合约并查询流动池','Review contract and check pools'),a.id,'watchAccess'):
+    `<small>${tokenText('尚無可核對的代幣合約或交易池。','暂无可核对的代币合约或交易池。','No confirmed contract or pool available.')}</small>`
+  return '<section class="poolDepth">'+title(heading,refresh)+poolQuote(a.quoteInfo)+content+'</section>'
+}
+const activePool=()=>$('#modal [data-pool]')||$('#main [data-pool]')
+function paintPools(){
+  const node=activePool()
+  if(!node)return
+  const view=pools.snapshot
+  if(view&&node.dataset.pool!==view.key)return
+  const quoted=node.parentNode.querySelector('.quotedPool')
+  if(quoted)quoted.hidden=!!view?.rows?.length
+  node.parentNode.querySelector('[data-action=refreshPools]').disabled=!view||!!view.loading
+  node.innerHTML=poolView(view||{offline:true},names)
+}
+function syncPools(){
+  const key=activePool()?.dataset.pool
+  if(!state||!poolsOn())return pools.clear()
+  const visible=!document.hidden&&navigator.onLine!==false&&!window.Luma?.quoteReturnPending?.()
+  pools.watch(visible?key:null)
+  if(key)paintPools()
+}
+window.addEventListener('online',syncPools)
+window.addEventListener('offline',syncPools)
+document.addEventListener('visibilitychange',syncPools)
+function poolSettings(){
+  if(!personal()||!state.online)return
+  const enabled=autoPools()
+  const label=enabled?tokenText('關閉自動查詢','关闭自动查询','Disable automatic lookups'):
+    tokenText('開啟自動查詢','开启自动查询','Enable automatic lookups')
+  return confirmBox(poolTitle(),poolConsent(),label,async()=>{
+    await save({poolDepth:!enabled},false)
+    await allowPrices()
+    close()
+    render()
+  })
+}
+function confirmPool(id){
+  const screen=route()
+  if(!poolsOn()||screen.page!=='asset'||screen.id!==id)return
+  const candidate=unconfirmedPool(asset(id),cfg)
+  if(!candidate)return
+  const check=note(tokenText('此合約尚未設定分鏈報價。請核對地址，只在本次檢視查詢此合約。','此合约尚未设置分链报价。请核对地址，仅在本次查看时查询此合约。','Check the address. This contract will only be queried for this visit.'))+
+    '<div class="tokenMint"><code dir="ltr">'+esc(candidate)+'</code></div>'
+  return sheet(poolTitle(),check+note(poolConsent()),tokenText('僅本次查詢','仅本次查询','Check this time'),()=>{
+    screen.confirmedPool=candidate
+    close()
+    render()
+  })
 }
 // Only the active price screen owns the book. Its updates never rebuild
 // the chart, affect portfolio valuation or enter the persistent price cache.
@@ -1159,7 +1229,7 @@ function bookSettings(venue){
     render()
     if(opening)lazyHistory()
   }
-  const notice=copy.consent+' '+(!state.online?marketCopy().also:'')+uiText('不會傳送錢包地址、持有數量或交易紀錄。')
+  const notice=copy.consent+' '+uiText('不會傳送錢包地址、持有數量或交易紀錄。')+publicPriceNotice()
   const disable=walletText('關閉委託簿','关闭订单簿','Disable order book')
   return confirmBox(copy.title,notice,enabled?disable:uiText('開啟並更新'),apply)
 }
@@ -1502,7 +1572,7 @@ function watchDetail(a){
   return instrumentHeader(a)+(a.equity?priceSwitch():'')+watchAccess([a])+graph(a,'price')+
     (a.equity?equityHint(a):a.mint?note('Solana Mint · <bdi>'+esc(a.mint)+'</bdi>')+tokenSource(a):
       note(personal()?'CoinGecko · '+esc(a.coingecko):uiText('示範帳戶使用模擬行情')))+
-    bookPanel(a)+(a.equity?tradableTokens(a)+issuerPrices(a):'')+
+    poolPanel(a)+bookPanel(a)+(a.equity?tradableTokens(a)+issuerPrices(a):'')+
     (a.members?.length?title(tokenText('估值用代幣','估值用代币','Tokens used for valuation'))+a.members.map(m=>row(m,'market')).join(''):'')+
     stockNews(a)
 }
@@ -2265,7 +2335,7 @@ function detail(a){
   const trades=a.chain==='solana'?tokenMovements(personal()?state.rows:example.rows,a.mint):[]
   const modes=[['price',uiText('價格')],['value',uiText('持倉市值')],['qty',uiText('數量')]]
   return instrumentHeader(a)+
-    metricSwitch(modes)+graph(a,metric)+bookPanel(a)+
+    metricSwitch(modes)+graph(a,metric)+poolPanel(a)+bookPanel(a)+
     (personal()&&['solana','osmosis'].includes(a.chain)?btn('tradeToken',icon('trade',18)+tradeLabel()+' '+esc(a.symbol),a.id,'soft'):'')+
     title(uiText('我的持倉'),personal()?link('quantity',uiText('編輯'),a.id):'')+
     `<div class="stats double">${stat(uiText('持倉市值'),money(a.value))}${stat(uiText('持有數量'),amount(a.qty))}
@@ -2466,6 +2536,7 @@ function render(enter=false){
   renderWithLogos($('#main'),`<div class="${enter?'enter':''}">${html}</div>`)
   if(page==='trade')desk.stocks.mount()
   syncBook()
+  syncPools()
   if(enter&&currentBulletin())queueMicrotask(()=>refreshBulletins())
   if(enter){routeSync.resume();refreshStockTokens()}
   if(rail&&$('.rail'))$('.rail').scrollLeft=rail
@@ -3563,6 +3634,14 @@ async function followSync(snapshot,expand=true,startup){
   syncResult={show:showResult,label}
   showDock(true)
 }
+// A detail can start a pool request on its first render. Give the native
+// bridge the new permissions before rendering that detail.
+async function savePriceSettings(settings){
+  await save(settings,false)
+  derive()
+  await allowPrices()
+  render()
+}
 async function changeView(settings){
   ++refreshEpoch
   clearTimeout(pendingPrice)
@@ -3570,11 +3649,7 @@ async function changeView(settings){
   historyState=null
   close()
   if(personal()){
-    const trade=route().page==='trade'
-    await save(settings,!trade)
-    if(trade)derive()
-    await allowPrices()
-    if(trade)render()
+    await savePriceSettings(settings)
     lazyHistory()
   }else{
     Object.assign(state,settings)
@@ -3641,10 +3716,11 @@ function approveStocks(){
   return confirmBox(uiText('開啟股票報價？'),
     uiText('Yahoo Finance 會收到你的 IP、美股或 ETF 代號，以及換算所需的幣別。')+
     stockText(quoteAgeDays).consent+
-    (!state.online?marketCopy().also:'')+
-    uiText('不會傳送錢包地址、持有數量或交易紀錄。'),uiText('開啟股票報價'),
+    uiText('不會傳送錢包地址、持有數量或交易紀錄。')+publicPriceNotice(),uiText('開啟股票報價'),
     ()=>changeView({online:true,equityApproved:true,equityLive:true}))
 }
+const poolNotice=()=>autoPools()?' '+poolConsent():''
+const publicPriceNotice=()=>state.online?'':' '+marketCopy().also+poolNotice()
 // New provider consent must also be readable with an older offline pack.
 const marketCopy=()=>{
   const zh=locale==='zh-TW',cn=locale==='zh-CN'
@@ -3718,8 +3794,7 @@ async function selectProvider(chainQuotes){
     await stopQuotes()
     await routeSync.stop()
     await call('allow','no')
-    await save({online:true,chainQuotes,...(!chainQuotes&&{closedQuotes:false})})
-    await allowPrices()
+    await savePriceSettings({online:true,chainQuotes,...(!chainQuotes&&{closedQuotes:false})})
     if(chainQuotes){await stockTokens.load().catch(fail);routeSync.resume()}
     close()
     refreshStockTokens()
@@ -3727,10 +3802,10 @@ async function selectProvider(chainQuotes){
     updateMarkets('wallet',{checkLiquidity:chainQuotes})
   }
   const copy=marketCopy()
-  if(chainQuotes)return confirmBox(copy.ask,(state.online?'':copy.also+' ')+copy.consent+' '+tokenBasis()+
+  if(chainQuotes)return confirmBox(copy.ask,copy.consent+' '+tokenBasis()+
     walletText('啟動時會依報價和流動性檢查所有自選清單的股票代幣，僅在原本沒有流動性的代幣首次可交易時通知一次。',
       '启动时会根据报价和流动性检查所有自选清单的股票代币，仅在原本没有流动性的代币首次可交易时通知一次。',
-      ' Startup checks use price and liquidity across all watchlists. Only stock tokens initially without liquidity can trigger an alert, once, when trading becomes available.'),copy.enable,apply)
+      ' Startup checks use price and liquidity across all watchlists. Only stock tokens initially without liquidity can trigger an alert, once, when trading becomes available.')+publicPriceNotice(),copy.enable,apply)
   return apply()
 }
 async function providerKey(op){
@@ -3786,9 +3861,8 @@ async function toggleClosed(){
 }
 function prices(){
   const copy=marketCopy()
-  if(!state.online)return confirmBox(uiText('開啟公開行情？'),copy.publicConsent||uiText('將透過 HTTPS 向 CoinGecko 查詢代幣識別碼和法幣，必要時以 CryptoCompare 補充幣價。服務會看到 IP 和查詢的幣種，無法取得你的地址、交易檔或數量。開啟後，檢視圖表時也會更新行情。'),uiText('開啟並更新'),async()=>{
-    await save({online:true})
-    await allowPrices()
+  if(!state.online)return confirmBox(uiText('開啟公開行情？'),(copy.publicConsent||uiText('將透過 HTTPS 向 CoinGecko 查詢代幣識別碼和法幣，必要時以 CryptoCompare 補充幣價。服務會看到 IP 和查詢的幣種，無法取得你的地址、交易檔或數量。開啟後，檢視圖表時也會更新行情。'))+poolNotice(),uiText('開啟並更新'),async()=>{
+    await savePriceSettings({online:true})
     close()
     updateMarkets()
   })
@@ -3797,10 +3871,11 @@ function prices(){
   const keyStatus=!compareEnabled?copy.noKey:rejected?'HTTP '+cache.compareStatus+' · '+copy.denied:copy.saved
   sheet(uiText('公開行情'),actionRow('fetch','refresh',uiText('更新價格與圖表'),(routed?copy.routed:'CoinGecko')+(compareEnabled?' · CryptoCompare':'')+(liveStocks()?' · Yahoo Finance':''))+
     actionRow('routePrices','layers',copy.routed,'Jupiter · DEX Screener · Osmosis SQS','',routed?icon('check'):'')+
-    actionRow('legacyPrices','market',copy.legacy,copy.only,'',!routed&&!closedMode()?icon('check'):'')+
+    actionRow('legacyPrices','market',copy.legacy,poolsOn()?tokenText('代幣詳情另查流動池','代币详情另查流动池','Token details also query liquidity pools'):copy.only,'',!routed&&!closedMode()?icon('check'):'')+
     closedSetting()+
     (routed?actionRow('jupiterKey','sliders',copy.key):'')+
     actionRow('compareKey','sliders',copy.compareKey,keyStatus)+
+    actionRow('poolSettings','layers',poolTitle(),uiText(poolsOn()?'已開啟':'已關閉')+' · DEX Screener / Osmosis SQS')+
     actionRow('bookSettings','list',bookText().title,uiText(booksOn()?'已開啟':'已關閉')+' · Cboe BZX / Nasdaq / Kraken / Osmosis')+
     (personal()?actionRow('tradeGap','sliders',tradeGapTitle(),'Yahoo Finance · '+tradeGapPercent(state.tradeGapBps)+'%'):'')+
     actionRow('sourceReport','info',copy.sources)+
@@ -4075,6 +4150,7 @@ function onQuoteReturn(){
   // Consume a disabled return too, so it cannot run when the switch is enabled later.
   if(window.Luma?.takeQuoteReturn?.()){
     syncBook()
+    syncPools()
     if(launchSettings.returnQuotes){
       automaticQuotes()
       if(indexScreen())lazyHistory()
@@ -4105,6 +4181,7 @@ pullToRefresh($('#main'),$('#pull'),
     if(feed&&route().page==='market')return updateMarkets(personal()&&state.online?'both':'indices')
     if(!personal())return notify(uiText('示範帳戶使用模擬行情'))
     books.refresh()
+    pools.refresh()
     if(watchStock()&&state.equityLive&&!stockAccess())return approveStocks()
     if(!state.online)return prices()
     return updateMarkets()
@@ -4544,7 +4621,8 @@ async function action(key,id){
     case 'liquidityRefresh':return checkLiquidity()
     case 'liquidityDetail':{
       const row=liquidityInbox(liquidityTargets(watch),cache).rows.find(r=>r.key===id)
-      if(row)return sheet(row.token.symbol,liquidityDetail(row,{names,stampFull,note}))
+      if(row)return sheet(row.token.symbol,liquidityDetail(row,{names,stampFull,note})+
+        poolPanel({...row.token,quoteApproved:true}))
       break
     }
     case 'watchAdd':{
@@ -4721,6 +4799,9 @@ async function action(key,id){
     case 'syncAll':return approve()
     case 'syncOne':return chooseChain()
     case 'prices':return prices()
+    case 'poolSettings':return poolSettings()
+    case 'confirmPool':return confirmPool(id)
+    case 'refreshPools':pools.refresh();break
     case 'closedQuotes':return toggleClosed()
     case 'bookSettings':return bookSettings(id)
     case 'bookVenue':route().bookVenue=id;render();break

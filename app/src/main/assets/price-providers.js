@@ -1,5 +1,5 @@
 import {canonicalId,refreshPrices} from './quotes.js'
-import {evmId,usdcDenoms,wrapped} from './price-assets.js'
+import {evmId,usdcDenoms,validMint,wrapped} from './price-assets.js'
 
 const positive=v=>Number.isFinite(v)&&v>0
 const usd=v=>positive(v)&&v<1e12
@@ -63,6 +63,30 @@ function reliablePool(rows){
   if(close.length===1&&(best.liquidity<25000||Math.abs(best.change24h)>300))return null
   return best
 }
+
+// DEX Screener reports token units in base/quote and the whole pool's
+// value in USD. The requested token can be on either side of the pair.
+export function dexPool(chain,id,pair){
+  if(pair?.chainId!==chain)return null
+  const sol=chain==='solana'
+  const address=value=>sol?validMint(value)&&value:evmId(value)&&value.toLowerCase()
+  const base=address(pair.baseToken?.address),quote=address(pair.quoteToken?.address)
+  if(!base||!quote||base===quote||base!==id&&quote!==id)return null
+  // Uniswap v4 identifies a pool by a bytes32 ID.
+  const key=address(pair.pairAddress)||(!sol&&typeof pair.pairAddress==='string'&&
+    /^0x[0-9a-f]{64}$/i.test(pair.pairAddress)&&pair.pairAddress.toLowerCase())
+  const liquidity=pair.liquidity
+  if(!key||!liquidity)return null
+  const label=s=>typeof s==='string'?s.replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g,'').trim().slice(0,32):''
+  const reserve=(token,amount)=>({
+    symbol:label(token.symbol)||token.address.slice(0,6)+'…'+token.address.slice(-4),
+    amount:Number.isFinite(amount)&&amount>=0?amount:null
+  })
+  const sides=[reserve(pair.baseToken,liquidity.base),reserve(pair.quoteToken,liquidity.quote)]
+  const usd=positive(liquidity.usd)?liquidity.usd:null
+  if(usd===null&&!sides.some(s=>positive(s.amount)))return null
+  return {key,venue:label(pair.dexId),usd,sides:base===id?sides:sides.reverse()}
+}
 export class DexScreenerPriceProvider {
   bucket='dex'
   limit=30
@@ -93,7 +117,10 @@ export class DexScreenerPriceProvider {
         const ratio=price/decimal(pair.priceNative)
         if(!positive(ratio)||ratio<0.8||ratio>1.2)continue
       }
-      pools.get(id).set(pair.pairAddress.toLowerCase(),common(price,change(pair.priceChange?.h24),liquidity))
+      const q=common(price,change(pair.priceChange?.h24),liquidity)
+      const pool=dexPool(chain,id,pair)
+      if(pool?.sides.some(s=>s.amount!=null))q.pool=pool
+      pools.get(id).set(pair.pairAddress.toLowerCase(),q)
     }
     const result=new Map()
     for(const [id,group] of pools){

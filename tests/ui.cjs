@@ -6,7 +6,7 @@ const root=path.join(__dirname,'..')
 const text=p=>fs.readFileSync(path.join(root,p),'utf-8')
 const store={},records=[]
 const consent={}
-let evmReply,balancesReply,indexReply,bulletinReply,ordersReply,bookReply,stockTokenReply
+let evmReply,balancesReply,indexReply,bulletinReply,ordersReply,bookReply,poolReply,stockTokenReply
 const owner='A'.repeat(44), mint='M'.repeat(44),sig='B'.repeat(88)
 let batch=null,directoryData="",marketReply=null
 let picker='',saved='',now=Date.now(),calls=0,photo=process.env.SCREENS
@@ -66,6 +66,13 @@ async function run(){
    if(op==='evmTransfers')return {reply:JSON.stringify({id:1,result:[]}),transport:{via:'WSS'}}
    if(op==='evmBalances')return JSON.stringify(balancesReply(JSON.parse(v)))
    if(op==='orders')return JSON.stringify(ordersReply(v))
+   if(op==='poolDepth'){
+     const grant=records.findLast(([name])=>name==='allow')[1]
+     assert.equal(JSON.parse(grant).poolDepth,true)
+     assert(!v.includes(owner))
+     const reply=poolReply?await poolReply(v):v.startsWith('coin:')?{id:v.slice(5),platforms:{}}:[]
+     return reply.status?reply:JSON.stringify(reply)
+   }
    if(op==='orderBook'){
      const grant=records.findLast(([name])=>name==='allow')[1]
      assert.equal(JSON.parse(grant).orderBooks,true)
@@ -269,7 +276,7 @@ async function run(){
    if(op==='display'){
      assert(session)
      display={...display,...JSON.parse(value)}
-     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','tradeGapBps','chainQuotes','closedQuotes','orderBooks','osmosisBooks','costExclusions','watchlist','solanaWatch','ethereumWatch','arbitrumWatch','tiaWatch','seiWatch','osmosisWatch'].includes(k)))
+     assert(Object.keys(display).every(k=>['currency','online','stockView','equityLive','equityApproved','tradeGapBps','chainQuotes','closedQuotes','orderBooks','osmosisBooks','poolDepth','costExclusions','watchlist','solanaWatch','ethereumWatch','arbitrumWatch','tiaWatch','seiWatch','osmosisWatch'].includes(k)))
      store.profile=JSON.stringify({...JSON.parse(store.profile),...display})
      return ''
    }
@@ -543,7 +550,15 @@ async function run(){
  await click('chartZoom','out')
  assert((await chartRange())[0]<groupWindow[0])
  await click('asset','solana:demo0')
+ assert.equal(await p.innerText('.periods .on'),'1日')
+ await click('span','30')
+ assert.equal(await p.innerText('.periods .on'),'1月')
+ await click('back')
+ await click('asset','solana:demo0')
+ assert.equal(await p.innerText('.periods .on'),'1日')
  await screen('stock')
+ assert.match(await p.innerText('.poolDepth'),/流動性與池子深度.*示範.*NVDAx 儲備.*USDC 儲備/s)
+ assert.equal(count('poolDepth'),0)
  assert.equal(await p.locator('.orderBook tbody tr').count(),5)
  assert.match(await p.innerText('.orderBook'),/示範/)
  assert.equal(count('orderBook'),0)
@@ -2467,7 +2482,8 @@ solana:
    assert.equal(count('closedPrice'),initial+3)
    await click('wallet');await click('prices');await click('closedQuotes')
    assert.equal(JSON.parse(store.profile).closedQuotes,false)
-   assert.equal(records.findLast(([op])=>op==='allow')[1],'yes')
+   assert.deepEqual(JSON.parse(records.findLast(([op])=>op==='allow')[1]),
+     {stocks:false,poolDepth:true,orderBooks:false,osmosisBooks:false})
    await click('home');await click('showHistory')
    assert((await p.locator('.observation b').allTextContents()).includes('$1,200.00'))
    await click('close')
@@ -2664,8 +2680,10 @@ solana:
    await click('back');await click('viewMode','stock');await click('equity','equity:NVDA')
    assert.deepEqual(await p.locator('.bookDepth td').allTextContents(),['300','140.00','140.05','150'])
    assert.match(await p.innerText('.bookSpread'),/0\.05 USD/)
+   assert.equal(await p.locator('.poolDepth').count(),0)
    await screen('equity-book')
    await click('market');await click('watch','coin:bitcoin')
+   assert.equal(await p.innerText('.periods .on'),'1日')
    assert.match(await p.innerText('.orderBook'),/BTC \/ USD/)
    await click('back');await click('viewMode','stock');await click('watch','stock:NVDA')
    assert.deepEqual(calls,['token:NVDAx','stock:NVDA','token:BTC','stock:NVDA'])
@@ -3483,6 +3501,8 @@ solana:
    await click('stockTokenInfo',NVDA.xstocks)
    assert.equal(await p.innerText('.tokenMint code'),NVDA.xstocks)
    assert.match(await p.innerText('#modal'),/xStocks[\s\S]*144.25/)
+   assert.equal(await p.getAttribute('#modal [data-pool]','data-pool'),'solana:'+NVDA.xstocks)
+   assert.equal(records.findLast(([op])=>op==='poolDepth')[1],'solana:'+NVDA.xstocks)
    await screen('verified-stock-mint')
    await click('close')
    assert(!store.profile.includes(NVDA.backpack)&&!store.prices.includes(NVDA.backpack))
@@ -5126,10 +5146,11 @@ solana:
    await p.waitForSelector('#results strong:text("$10.00")')
    await p.fill('#search','COST')
    await click('watch','stock:COST')
-   assert.equal(records.filter(([op])=>op==='allow').at(-1)[1],'stocks')
+   const grant=()=>JSON.parse(records.findLast(([op])=>op==='allow')[1])
+   assert.deepEqual(grant(),{stocks:true,poolDepth:true,orderBooks:false,osmosisBooks:false})
    await p.waitForFunction(()=>document.querySelector('#reading').innerText.includes('110.00'))
    await click('back')
-   assert.equal(records.filter(([op])=>op==='allow').at(-1)[1],'yes')
+   assert.deepEqual(grant(),{stocks:false,poolDepth:true,orderBooks:false,osmosisBooks:false})
    assert.equal(await p.inputValue('#search'),'COST')
    assert.deepEqual(profile().watchlist.lists[0].stock,['stock:BRK-B','stock:AAPL'])
    await click('clearQuery')
@@ -5211,7 +5232,7 @@ solana:
    await saved('stock:AAPL',false)
    assert.deepEqual(await items(),[])
    await click('viewMode','token')
-   assert.equal(records.filter(([op])=>op==='allow').at(-1)[1],'yes')
+   assert.deepEqual(grant(),{stocks:false,poolDepth:true,orderBooks:false,osmosisBooks:false})
    await p.evaluate(()=>{delete sessionStorage.mockSocket})
    await click('pie')
    await click('viewMode','stock')
@@ -5624,6 +5645,8 @@ solana:
    await click('liquidityDetail','USD:solana:'+nvda)
    assert((await p.innerText('#modal')).includes(nvda))
    assert.match(await p.innerText('#modal'),/NVDA[\s\S]*xStocks[\s\S]*2,670,602.27[\s\S]*136.45[\s\S]*Jupiter/)
+   assert.equal(await p.getAttribute('#modal [data-pool]','data-pool'),'solana:'+nvda)
+   assert.equal(records.findLast(([op])=>op==='poolDepth')[1],'solana:'+nvda)
    await screen('liquidity-detail')
    await click('close');await click('back')
    assert(!await p.isVisible('.bell b'))
@@ -5765,6 +5788,86 @@ solana:
  assert.match(await p.innerText('#reading .gain'),/\+.*89\.00/)
  assert.deepEqual(errors,[])
  console.log('PASS: Taipei rolling chart boundaries, start quote, actual returns and backfilling truncated data')
+ }
+ // Pool data loads on entry with public prices and remains isolated from chart updates.
+ {
+   const {wrapped,usdcDenoms}=await import('../app/src/main/assets/price-assets.js')
+   const {stable}=await import('../app/src/main/assets/chain.js')
+   const calls=[]
+   const row={chainId:'solana',dexId:'orca',pairAddress:stable.USDT,
+     baseToken:{address:stable.USDC,symbol:'USDC'},quoteToken:{address:wrapped.solana,symbol:'SOL'},
+     liquidity:{base:107000.25,quote:1200.5,usd:214000.5}}
+   poolReply=key=>{
+     calls.push(key)
+     if(key==='osmosis')return [{type:2,chain_model:{id:8},liquidity_cap:'25000',balances:[
+       {denom:'uosmo',amount:'300000000'},{denom:usdcDenoms[0],amount:'12340000000'}]}]
+     return calls.length===2?{status:503}:[row]
+   }
+   const unknown='B'.repeat(43)
+   store.profile=JSON.stringify({online:true,raw:`fiat: [USD]\nsolana:\n  addresses: [${owner}]\n`,holdings:{solana:{'@native':10,[stable.USDC]:20,[unknown]:7}},
+     watchlist:{token:['coin:osmosis','coin:solana'],stock:[]},rows:[],costs:{},sync:{},receipts:{},dates:{},approvals:{}})
+   store.prices='{}'
+   marketReply=url=>url.includes('market_chart')?{prices:[]}:{solana:{usd:89}}
+   await load()
+   assert.equal(calls.length,0)
+   await click('asset','solana:@native')
+   assert(await p.isHidden('#modal'))
+   assert.equal(await p.locator('.poolDepth [data-action=poolSettings]').count(),0)
+   await p.waitForSelector('.poolSides')
+   assert.deepEqual(calls,['solana:'+wrapped.solana])
+   assert.match(await p.innerText('.poolDepth'),/orca.*214,000\.50.*SOL 儲備.*1,200\.5.*USDC 儲備.*107,000\.25.*DEX Screener/s)
+   assert.equal(JSON.parse(store.profile).poolDepth,undefined)
+   assert(!JSON.parse(store.profile).orderBooks&&!JSON.parse(store.profile).chainQuotes)
+   await p.setViewportSize({width:360,height:740})
+   assert(await p.evaluate(()=>document.querySelector('.poolSides').getBoundingClientRect().bottom<=
+     document.querySelector('nav').getBoundingClientRect().top))
+   await click('span','7')
+   await click('metric','qty')
+   assert.equal(calls.length,1)
+   await p.setViewportSize({width:320,height:680})
+   await p.locator('.poolDepth').evaluate(el=>el.scrollIntoView({block:'center'}))
+   await screen('pool-narrow')
+   await click('refreshPools')
+   assert.match(await p.innerText('.poolDepth'),/HTTP 503.*214,000\.50/s)
+   await click('market');await click('watch','coin:osmosis')
+   assert.match(await p.innerText('.poolDepth'),/25,000\.00.*OSMO 儲備.*300.*allUSDC 儲備.*12,340.*Osmosis SQS/s)
+   await click('back');await click('watch','coin:solana')
+   assert.deepEqual(calls,['solana:'+wrapped.solana,'solana:'+wrapped.solana,'osmosis','solana:'+wrapped.solana])
+   assert(!store.prices.includes('214000.5'))
+   await click('home');await click('asset','solana:'+stable.USDC)
+   await p.waitForSelector('.poolSides')
+   assert.equal(calls[4],'solana:'+stable.USDC)
+   assert.match(await p.innerText('.poolDepth'),/USDC 儲備.*107,000\.25.*SOL 儲備/s)
+   await click('back');await click('asset','solana:'+unknown)
+   await click('confirmPool')
+   assert((await p.innerText('#modal')).includes(unknown))
+   assert.equal(calls.length,5)
+   await click('ok')
+   assert.equal(calls[5],'solana:'+unknown)
+   await click('back');await click('asset','solana:'+unknown)
+   assert(await p.isVisible('[data-action=confirmPool]'))
+   assert.equal(calls.length,6)
+   await click('wallet');await click('prices');await click('poolSettings');await click('ok')
+   assert.equal(JSON.parse(store.profile).poolDepth,false)
+   await load();await click('asset','solana:@native')
+   assert.equal(calls.length,6)
+   assert.match(await p.innerText('.poolDepth'),/關閉自動查詢/)
+   await click('wallet');await click('prices');await click('poolSettings');await click('ok')
+   await click('prices');await click('disable')
+   assert.equal(JSON.parse(store.profile).online,false)
+   await load();await click('market');await click('watch','coin:solana')
+   assert.equal(calls.length,6)
+   assert.match(await p.innerText('.poolDepth'),/公開行情已關閉/)
+   await click('prices')
+   assert.match(await p.innerText('#modal'),/自動查詢流動性和池子深度.*DEX Screener.*CoinGecko.*SQS.*IP/s)
+   await click('close')
+   assert.equal(calls.length,6)
+   await click('prices');await click('ok')
+   await p.waitForSelector('.poolSides')
+   assert.equal(calls[6],'solana:'+wrapped.solana)
+   assert(await p.isHidden('#modal'))
+   assert.deepEqual(errors,[])
+   console.log('PASS: automatic pool depth, public price consent, holdings, watchlists, refresh, narrow screens and opt-out')
  }
  console.log('PASS: index charts, privacy, independent consent, public bulletins, confirmed links, native breakdowns and manual notes')
  console.log('PASS: demo, chart zoom and pan, search and filters, wallet CRUD, file import, YAML roundtrip, cache persistence, themes, touch refresh, scoped consent, separate single and batch sync, worker continuity after screen destruction, 429 cycle, per-chain progress, pause and targeted retries, privacy, narrow viewport, automatic directory refresh, consent on changes, instant 429 switch, deferred detail repair, in-app multitasking during sync, concurrent display preferences, signature page failover and pause/resume, recovering omitted holdings, live balances, single-transaction review, internal transfers, top five holdings, all holdings, stock aggregation, issuer alerts, live quotes, price selection and expiry')

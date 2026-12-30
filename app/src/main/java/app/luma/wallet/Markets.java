@@ -287,6 +287,51 @@ final class Markets {
         if (!indexAllowed || !allowedIndex(u)) throw new IOException();
         return fetch(u,"");
     }
+    // Detail screens only. No URL, wallet, quantity, trading key or background
+    // price permission can be supplied in place of a public pool identifier.
+    static String downloadPools(String target,BooleanSupplier valid) throws Exception {
+        if (!valid.getAsBoolean() || target==null || target.length()>85) throw new IOException();
+        URI uri;
+        if ("osmosis".equals(target)) {
+            uri=new URI("https://sqs.osmosis.zone/pools?min_liquidity_cap=1");
+        } else if (target.matches("coin:"+ID)) {
+            uri=new URI("https://api.coingecko.com/api/v3/coins/"+target.substring(5)+
+                "?localization=false&tickers=false&market_data=false&community_data=false&developer_data=false&sparkline=false");
+        } else {
+            String[] parts=target.split(":",-1);
+            if (parts.length!=2 || !parts[0].matches("solana|ethereum|arbitrum") ||
+                    parts[1].equals("@native")) throw new IOException();
+            String id=Grant.token(parts[0],parts[1]);
+            uri=new URI("https://api.dexscreener.com/token-pairs/v1/"+parts[0]+"/"+id);
+        }
+        pace(uri.getRawAuthority(),valid);
+        if (!valid.getAsBoolean()) throw new IOException();
+        if ("osmosis".equals(target)) return poolDirectory(fetch(uri,"",8*1024*1024));
+        return fetch(uri,"");
+    }
+    // The public SQS directory includes full pool contracts and incentives.
+    // Keep that bulk off the main thread and out of WebView bridge messages.
+    static String poolDirectory(String body) throws JSONException {
+        Object packet=new JSONTokener(body).nextValue();
+        if (packet instanceof JSONObject) packet=((JSONObject)packet).getJSONArray("data");
+        if (!(packet instanceof JSONArray)) throw new JSONException("pools");
+        JSONArray rows=(JSONArray)packet, result=new JSONArray();
+        for (int i=0;i<rows.length();i++) {
+            JSONObject row=rows.optJSONObject(i);
+            if (row==null) continue;
+            int type=row.optInt("type",-1);
+            JSONObject model=row.optJSONObject("chain_model");
+            JSONArray balances=row.optJSONArray("balances");
+            if (type<0 || type>2 || model==null || balances==null || balances.length()!=2) continue;
+            JSONObject pool=new JSONObject().put("type",type).put("balances",balances)
+                .put("chain_model",new JSONObject().put("id",model.opt("id")));
+            // Some denoms have valid on-chain balances but no USD valuation.
+            if (row.optString("liquidity_cap_error","").isEmpty())
+                pool.put("liquidity_cap",row.opt("liquidity_cap"));
+            result.put(pool);
+        }
+        return result.toString();
+    }
     // Screen only. The WebView supplies a public instrument, never a URL,
     // wallet identifier, price, quantity or key. These endpoints are deliberately
     // absent from the general price and background-worker allowlists.
@@ -337,6 +382,9 @@ final class Markets {
         return key!=null && key.matches("[A-Za-z0-9._~-]{8,256}");
     }
     private static String fetch(URI u,String secret) throws Exception {
+        return fetch(u,secret,4*1024*1024);
+    }
+    private static String fetch(URI u,String secret,int maxBytes) throws Exception {
         HttpsURLConnection c = (HttpsURLConnection) u.toURL().openConnection();
         try {
             c.setRequestMethod("GET");
@@ -355,7 +403,7 @@ final class Markets {
             if (yahoo(u)) c.setRequestProperty("User-Agent", "Luma/1.8.0 (Android; public quotes)");
             int status=c.getResponseCode(); if (status!=200) throw new HttpError(status,
                 NodeReader.retryAfterMs(c.getHeaderField("Retry-After"),System.currentTimeMillis()));
-            return MainActivity.text(c.getInputStream(),4*1024*1024);
+            return MainActivity.text(c.getInputStream(),maxBytes);
         } finally { c.disconnect(); }
     }
 }

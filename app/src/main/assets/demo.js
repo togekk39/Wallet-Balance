@@ -53,6 +53,13 @@ export function demo(now) {
   return {
     cfg:{solana:{tokens:{},addresses:[],portfolios},ethereum:{addresses:[]},fiat:['USD']},
     holdings,rows,quote:a=>quotes[a.coingecko],
+    pools(a){
+      const price=this.quote(a)?.price
+      if(!price)return []
+      const amount=price>10000?12:price>1000?325:4200
+      const usd=amount*price
+      return [{venue:uiText('示範'),usd:2*usd,sides:[{symbol:a.symbol,amount},{symbol:'USDC',amount:usd}]}]
+    },
     book(a){
       const price=(a.equity?this.stock(a.symbol):this.quote(a))?.price
       if(!price)return null

@@ -84,6 +84,42 @@ class MarketsTest {
    try{Markets.downloadBook(bad,()->true);throw new AssertionError(bad);}
    catch(IOException expected){assert opened==null;}
   }
+  String mint="So11111111111111111111111111111111111111112";
+  String contract="0x"+"a".repeat(40);
+  String pools="https://api.dexscreener.com/token-pairs/v1/";
+  String pool="{type:2,balances:[{denom:'uosmo',amount:'123'},{denom:'uion',amount:'42'}],"+
+      "chain_model:{id:123,contract:'omit'},liquidity_cap:'51'}";
+  String raw="["+pool+","+pool.replace("type:2","type:3")+","+pool.replace("type:2","type:2,liquidity_cap_error:'invalid'")+"]";
+  String compact=Markets.poolDirectory(raw);
+  assert Markets.poolDirectory("{data:"+raw+"}").equals(compact);
+  org.json.JSONArray rows=new org.json.JSONArray(compact);
+  assert compact.contains("uosmo") && !compact.contains("omit") && rows.length()==2;
+  assert rows.getJSONObject(0).getInt("liquidity_cap")==51 && !rows.getJSONObject(1).has("liquidity_cap");
+  NodeSpec.reply=raw.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+  for(String[] target:new String[][]{
+      {"solana:"+mint,pools+"solana/"+mint},
+      {"ethereum:"+contract,pools+"ethereum/"+contract},
+      {"arbitrum:"+contract,pools+"arbitrum/"+contract},
+      {"osmosis","https://sqs.osmosis.zone/pools?min_liquidity_cap=1"},
+      {"coin:chainlink","https://api.coingecko.com/api/v3/coins/chainlink?localization=false&tickers=false&market_data=false&community_data=false&developer_data=false&sparkline=false"}}){
+   opened=null;
+   try{Markets.downloadPools(target[0],()->false);throw new AssertionError();}
+   catch(IOException expected){assert opened==null;}
+   try{Markets.download(target[1],true,Markets.Grant.NONE,()->true,never);throw new AssertionError();}
+   catch(IOException expected){assert opened==null;}
+   Markets.downloadPools(target[0],()->true);
+   assert opened.getURL().toString().equals(target[1]) && "GET".equals(opened.getRequestMethod());
+   assert !opened.getInstanceFollowRedirects() && opened.closed;
+   assert opened.getRequestProperty("Authorization")==null && opened.getRequestProperty("x-api-key")==null;
+  }
+  for(String bad:new String[]{pools+"solana/"+mint,"solana:"+mint+"?extra","arbitrum:"+mint,"solana:"+contract,
+       "ethereum:"+contract+"/../","ethereum:@native","stock:NVDA","coin:"+contract,"coin:abc?test",
+       "osmosis:uosmo","osmosis#","solana:"+"1".repeat(32),"coin:"+"x".repeat(81)}){
+   opened=null;
+   try{Markets.downloadPools(bad,()->true);throw new AssertionError(bad);}
+   catch(IOException|org.json.JSONException expected){assert opened==null;}
+  }
+  System.out.println("PASS pool data permission, fixed targets and key isolation");
   System.out.println("PASS order book permission, fixed targets, key isolation and worker exclusion");
   System.out.println("PASS native CryptoCompare authentication, key isolation and Yahoo mirror scopes");
  }
