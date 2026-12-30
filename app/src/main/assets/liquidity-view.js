@@ -118,3 +118,41 @@ export function liquidityDetail(row,{names,stampFull,note}){
     '<dl class="orderIds"><dt>'+(token.chain==='solana'?'Mint':t('合約地址','合约地址','Contract'))+
     '</dt><dd dir="ltr">'+esc(token.mint)+'</dd></dl>'+note(risk())
 }
+
+export const poolTitle=()=>t('流動性與池子深度','流动性与池子深度','Liquidity and pool depth')
+export const poolConsent=()=>t(
+  '代幣詳情會自動查詢流動性和池子深度。DEX Screener 會收到鏈別和公開合約或 mint，必要時會以代幣 ID 向 CoinGecko 查詢合約。Osmosis 交易池清單由 SQS 提供。服務可看到 IP，不會收到錢包地址、持有數量或交易紀錄。',
+  '代币详情会自动查询流动性和池子深度。DEX Screener 会收到链名和公开合约或 mint，必要时会以代币 ID 向 CoinGecko 查询合约。Osmosis 交易池列表由 SQS 提供。服务可看到 IP，不会收到钱包地址、持有数量或交易记录。',
+  'Token details automatically load liquidity and pool depth. DEX Screener receives the network and public contract or mint. CoinGecko can receive a coin ID to find its contract. SQS supplies Osmosis pools. These services see your IP. Wallet addresses, balances and trades stay on this device.')
+
+function poolRow({venue,usd,sides}){
+  const quantity=n=>Number.isFinite(n)&&n>=0?n.toLocaleString('en-US',{maximumSignificantDigits:8}):uiText('未提供')
+  return `<div class="poolRow">
+    <div class="poolValue"><span>${venue?'<bdi>'+esc(venue)+'</bdi> · ':''}${liquidity()} (USD)</span><strong dir="ltr">${Number.isFinite(usd)?dollars(usd):uiText('未提供')}</strong></div>
+    <div class="poolSides">${sides.map(s=>`<div><small><bdi>${esc(s.symbol)}</bdi> ${t('儲備','储备','reserve')}</small>
+      <bdi>${quantity(s.amount)}</bdi></div>`).join('')}</div></div>`
+}
+
+export function poolView(view,names){
+  const {rows,target,time,loading,error,status,retry,offline,demo}=view
+  const chain=target?.split(':')[0]
+  const provider=demo?uiText('示範'):chain==='osmosis'?'Osmosis SQS':chain==='coin'?'CoinGecko':
+    target?'DEX Screener · '+names[chain]:''
+  const clock=ms=>new Date(ms).toLocaleTimeString(locale,{hour12:false})
+  const info=[provider,time&&clock(time)].filter(Boolean).join(' · ')
+  const wait=retry>Date.now()
+  const message=offline?uiText('網路中斷或逾時'):loading?checking():wait?uiText('限流')+' · '+clock(retry)+' '+uiText('後可重試'):
+    error==='failed'?uiText('暫時無法取得行情')+(status?' · HTTP '+status:''):
+    !rows?.length?t('查無對應的流動池資料。','查无对应的流动池数据。','No matching pool data available.'):''
+  return (message?`<small role="status">${message}</small>`:'')+
+    (rows?.length?rows.map(poolRow).join('')+`<small>${t('雙邊儲備不代表可成交數量。','双边储备不代表可成交数量。','Reserves do not guarantee trade size.')}</small>`:'')+
+    (info?`<small>${esc(info)}</small>`:'')
+}
+
+export function poolQuote(q){
+  const available=!q?.fallback&&Number.isFinite(q?.liquidity)&&q.liquidity>=0
+  if(!available)return ''
+  const label=[q.source,q.stale?uiText('快取'):''].filter(Boolean).join(' · ')
+  return q.pool?`<div class="quotedPool">${poolRow(q.pool)}<small>${esc(label)}</small></div>`:
+    `<div class="poolValue"><span>${esc(label)} · ${liquidity()} (USD)</span><strong dir="ltr">${dollars(q.liquidity)}</strong></div>`
+}

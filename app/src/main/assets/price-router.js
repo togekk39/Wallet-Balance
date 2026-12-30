@@ -50,6 +50,7 @@ function record(cache,d,unit,q,now,source,fallback=false,fx=null){
   if(d.coingecko)row.coingecko=d.coingecko
   if(q.blockId!=null)row.blockId=q.blockId
   if(q.quoteDenom)row.quoteDenom=q.quoteDenom
+  if(q.pool)row.pool=q.pool
   if(fx)row.fx=fx
   if(fallback&&!cache.spots[key]){
     const latest=cache.entries?.[unit+':'+d.coingecko]?.series?.at(-1)

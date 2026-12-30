@@ -128,6 +128,30 @@ h1 .mark{width:36px;height:36px}
 .stats small{font-size:13px;color:var(--secondary)}
 .stats b{display:block;margin-top:5px;overflow-wrap:anywhere;font-size:15px}
 .stats.double b{font-size:17px;letter-spacing:-.25px}
+.poolDepth{margin:16px 0;overflow-wrap:anywhere}
+.poolDepth .heading{margin:0 0 4px}
+.poolDepth .iconbtn{color:var(--blue)}
+.poolDepth .iconbtn:disabled{color:var(--muted)}
+.poolRow{margin:6px 0;padding:12px 14px;border-radius:16px;background:var(--panel)}
+.poolValue{display:flex;align-items:center;justify-content:space-between;gap:6px 12px;flex-wrap:wrap;font-size:13px;color:var(--secondary)}
+.poolValue strong{font-size:17px;color:var(--ink)}
+.poolDepth>.poolValue{margin-bottom:10px}
+.poolSides{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding-top:9px;margin-top:9px;border-top:1px solid var(--line);font-weight:600}
+.poolSides small{margin-bottom:2px;color:var(--secondary)}
+.poolSides div:last-child{text-align:end}
+/* Make room for the first pool above the bottom navigation on short screens. */
+@media(max-height:850px){
+ .tabs.metric:has(~ .poolDepth){margin-bottom:2px}
+ .hero:has(~ .poolDepth) .label{min-height:28px}
+ .hero:has(~ .poolDepth) .rangeSummary{padding-block:5px;min-height:44px}
+ .hero:has(~ .poolDepth) .curve{height:clamp(96px,calc(60vh - 312px),176px)}
+ .hero:has(~ .poolDepth) #chart{margin-top:6px}
+ .hero:has(~ .poolDepth) .periods{margin-block:5px}
+ .hero:has(~ .poolDepth) :is(#chartStart:not(:empty),.asof){margin-top:4px}
+ main .poolDepth{margin-top:6px}
+ main .poolRow{margin:4px 0;padding:8px 12px}
+ main .poolSides{padding-top:5px;margin-top:5px}
+}
 .orderBook{margin:18px 0;overflow-wrap:anywhere}
 .orderBook .heading{gap:8px;flex-wrap:wrap;margin:0 0 6px}
 .orderBook .heading bdi{font-size:12px;font-weight:600;background:var(--panel);color:var(--secondary);border-radius:8px;padding:4px 7px}
