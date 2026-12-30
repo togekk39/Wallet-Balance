@@ -55,7 +55,12 @@ final class LocalWeb {
     }
 
     static String response(int id, boolean ok, String value, int status, long retryAfterMs) {
+        return response(id,ok,value,status,retryAfterMs,null);
+    }
+    static String response(int id,boolean ok,String value,int status,long retryAfterMs,RpcTrace trace) {
         String data = Base64.encodeToString(value.getBytes(UTF_8),Base64.NO_WRAP);
-        return "window.receive(" + id + "," + ok + ",'" + data + "'," + status + "," + retryAfterMs + ")";
+        String extra=trace==null || trace.via.isEmpty() && trace.issue.isEmpty() ? "" :
+            ",{via:"+org.json.JSONObject.quote(trace.via)+",issue:"+org.json.JSONObject.quote(trace.issue)+"}";
+        return "window.receive(" + id + "," + ok + ",'" + data + "'," + status + "," + retryAfterMs + extra + ")";
     }
 }

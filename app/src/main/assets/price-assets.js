@@ -7,36 +7,11 @@ export const wrapped={
   ethereum:'0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2',
   arbitrum:'0x82af49447d8a07e3bd95bd0d56f35241523fbab1'
 }
-// Contract, symbol, CoinGecko ID and decimals (detail_platforms[chain]).
-const ethereumDefaults=[
-  ['0x5F7827FDeb7c20b443265Fc2F40845B715385Ff2','EURCV','societe-generale-forge-eurcv',18],
-  ['0xB58E61C3098d85632Df34EecfB899A1Ed80921cB','ZCHF','frankencoin',18]
-]
-export const evmPresets={
-  ethereum:[
-    ['0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48','USDC','usd-coin',6],
-    ...ethereumDefaults
-  ],
-  arbitrum:[['0xaf88d065e77c8cC2239327C5EDb3A432268e5831','USDC','usd-coin',6]]
-}
-export const evmPreset=(chain,mint)=>evmPresets[chain]?.find(([id])=>id.toLowerCase()===mint.toLowerCase())
-// Consent, progress and balanceOf must cover the same contracts. Keep the
-// configured key and rule when the user's YML already includes a default.
-export function evmBalanceTokens(chain,tokens={}){
-  const entries=Object.entries(tokens)
-  if(chain!=='ethereum')return entries
-  const configured=new Set(entries.map(([id])=>id.toLowerCase()))
-  for(const [id,symbol,coingecko,decimals] of ethereumDefaults){
-    if(!configured.has(id.toLowerCase()))entries.push([id,{symbol,coingecko,decimals}])
-  }
-  return entries
-}
 export const cosmosDenoms={
   osmosis:'uosmo',
   tia:'ibc/D79E7D83AB399BFFF93433E54FAA480C191248FC556924A2A8351AE2638B3877',
   cosmoshub:'ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2',
-  sei:'ibc/71F11BC0AF8E526B80E44172EBA9D3F0A8E03950BB882325435691EBC9450B1D',
-  ux:'ibc/67795E528DF67C5606FC20F824EA39A6EF55BA133F4DC79C90A8C47A0901E17C'
+  sei:'ibc/71F11BC0AF8E526B80E44172EBA9D3F0A8E03950BB882325435691EBC9450B1D'
 }
 export const usdcDenoms=[
   'factory/osmo147h5x9pcj7lm0cttlaefx6sqq5vdfnmwfcqxkmjd7exqm9gc7grqhr75m0/alloyed/allUSDC',
@@ -46,7 +21,7 @@ export const usdcDenoms=[
 // where the wallet scan found the IBC asset before an ID was configured.
 const geckoByDenom=new Map([
   [cosmosDenoms.tia,'celestia'],[cosmosDenoms.cosmoshub,'cosmos'],
-  [cosmosDenoms.sei,'sei-network'],[cosmosDenoms.ux,'ux-chain'],
+  [cosmosDenoms.sei,'sei-network'],
   ...usdcDenoms.map(id=>[id,'usd-coin'])
 ])
 export const denomGecko=id=>registeredDenom(id)?geckoByDenom.get(id):undefined
@@ -96,7 +71,7 @@ export function usesDirectPrice({pegged,multiplier=1}){
 }
 
 // A token observed by a balance scan does not thereby become a public
-// price target. Only configured or built-in rules, natives and registered denoms do.
+// price target. Only configured rules, recognized contracts, natives and registered denoms do.
 export function confirmedAsset(asset){
   if(!asset||!usesDirectPrice(asset))return false
   if(asset.mint!=='@native'&&!asset.quoteApproved&&

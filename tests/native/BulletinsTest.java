@@ -6,7 +6,7 @@ import java.util.Arrays;
 class BulletinsTest {
  public static void main(String[] args) throws Exception {
   int count=0;
-  for(String k:new String[]{"solana","ethereum","arbitrum","tia","sei","osmosis","ux"}){
+  for(String k:new String[]{"solana","ethereum","arbitrum","tia","sei","osmosis"}){
     for(String section:new String[]{"news","releases","solana".equals(k)||"ethereum".equals(k)?"forum":"votes"}){
       String key=k+":"+section;
       URL u=new URL(Bulletins.source(key));
@@ -22,14 +22,14 @@ class BulletinsTest {
     assert query.startsWith("q=\""+ticker) && query.endsWith("&hl=zh-TW&gl=TW&ceid=TW:zh-Hant");
     count+=3;
   }
-  for(String key:new String[]{"bad:news","ethereum:votes","solana:news?token=a","sei:votes/1","arbitrum:news:abc","https://evil.test/",
+  for(String key:new String[]{"ux:votes","ux:news","bad:news","ethereum:votes","solana:news?token=a","sei:votes/1","arbitrum:news:abc","https://evil.test/",
       "stock::news","stock:NVDA","stock:NVDA:forum","stock:AAPL:releases","stock:AAPL:votes","stock:BRK.B:news",
       "stock:nvda:news","stock:ABCDEFG:news","stock:NVDA&key=x:news","stock:NVDA:news:x","stock:^DJI:news"}){
     try{Bulletins.source(key);throw new AssertionError(key);}catch(IOException expected){count++;}
   }
   try{Bulletins.read("sei:news",false,true);throw new AssertionError();}catch(IOException expected){count++;}
   try{Bulletins.read("stock:AAPL:news",true,false);throw new AssertionError();}catch(IOException expected){count++;}
-  for(String path:Arrays.asList("www.mintscan.io/osmosis/proposals/49","wallet.keplr.app/chains/umee?tab=governance",
+  for(String path:Arrays.asList("www.mintscan.io/osmosis/proposals/49","wallet.keplr.app/chains/osmosis?tab=governance",
     "vote.arbitrum.foundation/","snapshot.box/#/s:arbitrumfoundation.eth/proposal/0x"+"a".repeat(64),
     "governance.solana.com/proposals","docs.governance.solana.com/",
     "github.com/solana-foundation/solana-governance-proposals/blob/main/proposals/sgp-0001-constitution.md",

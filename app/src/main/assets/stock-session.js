@@ -35,7 +35,7 @@ function schedule(date){
   return {open:midnight+9.5*hour,close:midnight+(early?13:16)*hour}
 }
 
-function hours(time){
+export function hours(time){
   const date=Math.floor(time/day)*day
   if(!days.has(date)){
     if(days.size>=12)days.clear()

@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {setImmediate as settle} from 'node:timers/promises'
-import {wrapped,usdcDenoms,evmPresets} from '../app/src/main/assets/price-assets.js'
+import {buildPortfolio} from '../app/src/main/assets/portfolio.js'
+import {wrapped,usdcDenoms} from '../app/src/main/assets/price-assets.js'
 import {stable} from '../app/src/main/assets/chain.js'
 import {PriceRouter} from '../app/src/main/assets/price-router.js'
 import {poolKey,deepestPools,poolFeed,unconfirmedPool} from '../app/src/main/assets/pool-depth.js'
@@ -12,7 +13,7 @@ const sol='solana:'+wrapped.solana
 const coin=coingecko=>({publicQuote:true,coingecko})
 const token=(chain,mint)=>({chain,mint,quoteApproved:true})
 const addr=n=>'0x'+n.toString(16).padStart(40,'0')
-const usdc=evmPresets.ethereum[0][0].toLowerCase()
+const usdc='0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48'
 const eth='ethereum:'+wrapped.ethereum
 const evm=(n,usd)=>({chainId:'ethereum',dexId:'uniswap',pairAddress:addr(n),
   baseToken:{address:wrapped.ethereum,symbol:'WETH'},quoteToken:{address:usdc,symbol:'USDC'},
@@ -31,10 +32,9 @@ test('token details use exact chain identities, never an issuer, ticker, peg or 
   assert.equal(poolKey(scan,{solana:{addresses:[stable.USDC]}}),'')
   for(const [,mint,eth,arb] of stockTokens.NVDA){
     assert.equal(poolKey({chain:'solana',mint},{}),'solana:'+mint)
-    assert.equal(poolKey({chain:'ethereum',mint:eth},{}),'ethereum:'+eth)
-    assert.equal(poolKey({chain:'arbitrum',mint:eth},{}),arb?'arbitrum:'+eth:'')
+    assert.equal(poolKey(token('ethereum',eth)),'ethereum:'+eth)
+    assert.equal(poolKey({chain:'arbitrum',mint:eth,quoteApproved:arb},{}),arb?'arbitrum:'+eth:'')
   }
-  assert.equal(poolKey({chain:'ethereum',mint:usdc},{}),'ethereum:'+usdc)
   assert.equal(poolKey({chain:'ethereum',mint:addr(7),symbol:'USDC'},{}),'')
   assert.equal(poolKey(coin('solana')),sol)
   assert.equal(poolKey(coin('usd-coin')),'solana:'+stable.USDC)
@@ -49,6 +49,19 @@ test('token details use exact chain identities, never an issuer, ticker, peg or 
   for(const a of [{symbol:'BTC'},coin('coin?bad'),{equity:true,...coin('apple-xstock')},
     {...token('solana',stable.USDC),pegged:true},{chain:'solana',mint:stable.USDT,...coin('bitcoin')},
     token('solana','bad'),token('osmosis','ibc/'+'F'.repeat(64))])assert.equal(poolKey(a),'')
+})
+
+test('automatic pool queries respect EVM discovery verification and spam flags',()=>{
+  const cfg={ethereum:{addresses:[],tokens:{}}}
+  function key(info){
+    const details={ethereum:{discovered:{[usdc]:info}}}
+    const model=buildPortfolio(cfg,{ethereum:{[usdc]:12}},[],()=>null,'USD',Date.now(),
+      {},null,{},new Map(),new Map(),details)
+    return poolKey(model.assets.find(a=>a.mint===usdc),cfg)
+  }
+  assert.equal(key({}),'ethereum:'+usdc)
+  assert.equal(key({unverified:true}),'')
+  assert.equal(key({spam:true,visible:true}),'')
 })
 
 test('DEX matches either side, deduplicates pool IDs and ranks three pools by reported USD',()=>{

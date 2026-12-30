@@ -7,7 +7,7 @@ import decimals,{symbols} from './vendor/osmosis.js'
 // to specific chain-registry assets, never a ticker supplied by the wallet.
 const publicBases=new Map([
   ['osmosis',cosmosDenoms.osmosis],['cosmos',cosmosDenoms.cosmoshub],
-  ['celestia',cosmosDenoms.tia],['sei-network',cosmosDenoms.sei],['ux-chain',cosmosDenoms.ux],
+  ['celestia',cosmosDenoms.tia],['sei-network',cosmosDenoms.sei],
   ['bitcoin','factory/osmo1z6r6qdknhgsc0zeracktgpcxf43j6sekq07nw8sxduc9lg0qjjlqfu25e3/alloyed/allBTC'],
   ['ethereum','factory/osmo1k6c8jln7ejuqwtqmay3yvzrg3kueaczl96pk067ldg8u835w0yhsw27twm/alloyed/allETH'],
   ['solana','factory/osmo1n3n75av8awcnw4jl62n3l48e6e4sxqmaf97w5ua6ddu4s475q5qq9udvx4/alloyed/allSOL'],
@@ -18,7 +18,7 @@ const publicBases=new Map([
   ['sui','factory/osmo1nqu7rc5mj5p2cgyfp7gl3lw7kw99cltple3xtzl2cs5fyw0r2tasr7xv48/alloyed/allSUI']
 ])
 const nativeIds=new Map([['solana','solana'],['ethereum','ethereum'],['arbitrum','ethereum'],
-  ['tia','celestia'],['sei','sei-network'],['ux','ux-chain']])
+  ['tia','celestia'],['sei','sei-network']])
 
 export function osmosisKey(asset){
   if(asset.equity||asset.instrument||!usesDirectPrice(asset))return ''

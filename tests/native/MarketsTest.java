@@ -43,6 +43,19 @@ class MarketsTest {
    try{Markets.downloadIndex(bad,true);throw new AssertionError();}
    catch(IOException expected){assert opened==null;}
   }
+  for(String req:new String[]{"summary:NVDA","dividends:NVDA"}){
+   opened=null;
+   try{Markets.fundamental(req,()->false);throw new AssertionError();}
+   catch(IOException expected){assert opened==null;}
+   Markets.fundamental(req,()->true);
+   assert opened.getURL().toString().equals("https://api.nasdaq.com/api/quote/NVDA/"+req.split(":")[0]+"?assetclass=stocks");
+   assert !opened.getInstanceFollowRedirects() && opened.getRequestProperty("Authorization")==null;
+  }
+  for(String bad:new String[]{"summary:../NVDA","summary:NVDA?key","summary:NVDA:MSFT","quote:NVDA"}){
+   opened=null;
+   try{Markets.fundamental(bad,()->true);throw new AssertionError();}
+   catch(IOException expected){assert opened==null;}
+  }
   String depth="https://api.kraken.com/0/public/Depth?pair=";
   String book="https://www.cboe.com/json/bzx/book/";
   for(String[] target:new String[][]{

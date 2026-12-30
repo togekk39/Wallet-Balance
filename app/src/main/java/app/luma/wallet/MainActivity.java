@@ -39,14 +39,24 @@ public final class MainActivity extends Activity {
     private final java.util.concurrent.atomic.AtomicBoolean launcherStart =
         new java.util.concurrent.atomic.AtomicBoolean();
     private final QuoteReturn quoteReturn=new QuoteReturn();
+    private final SolanaConfirmations confirmations=new SolanaConfirmations();
     private final Consumer<String> sendQuote=script->
         runOnUiThread(()->{if (web!=null && !isDestroyed()) web.evaluateJavascript(script,null);});
     private final StockSocket.Channel stockChannel=StockSocket.INSTANCE.new Channel(false,sendQuote);
     private final StockSocket.Channel indexChannel=StockSocket.INSTANCE.new Channel(true,sendQuote);
-    private boolean resumed;
+    private volatile boolean resumed;
+    private volatile boolean balancesVisible;
+    private final Map<String,Object> balanceGenerations=new HashMap<>();
+    private final Map<String,BalanceSocket> balanceSockets=new HashMap<>();
+    private String retryId;
+    private boolean askingNotifications;
+    private String pendingTradeNotice;
     private final BroadcastReceiver screen=new BroadcastReceiver() {
         @Override public void onReceive(Context context,Intent intent) {
-            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) leaveQuotes();
+            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                leaveQuotes();
+                balanceVisibility(false);
+            }
             else checkQuoteReturn(hasWindowFocus());
         }
     };
@@ -59,6 +69,7 @@ public final class MainActivity extends Activity {
     private String exportText;
     private volatile boolean pricesAllowed;
     private volatile Markets.Grant marketGrant=Markets.Grant.NONE;
+    private volatile Markets.History historyGrant=Markets.History.NONE;
     private volatile boolean stocksAllowed;
     private volatile boolean booksAllowed;
     private volatile boolean osmosisBooksAllowed;
@@ -116,13 +127,67 @@ public final class MainActivity extends Activity {
     }
 
     private void checkQuoteReturn(boolean focused) {
-        boolean ready=quoteReturn.update(resumed,focused,getSystemService(PowerManager.class).isInteractive(),
-            getSystemService(KeyguardManager.class).isKeyguardLocked());
+        boolean interactive=getSystemService(PowerManager.class).isInteractive();
+        boolean locked=getSystemService(KeyguardManager.class).isKeyguardLocked();
+        balanceVisibility(resumed && interactive && !locked);
+        boolean ready=quoteReturn.update(resumed,focused,interactive,locked);
         if (ready && web!=null) web.evaluateJavascript("window.onQuoteReturn && window.onQuoteReturn()",null);
+    }
+    private void closeBalanceSocket(String chain) {
+        balanceGenerations.remove(chain);
+        BalanceSocket socket=balanceSockets.remove(chain);
+        if (socket!=null) socket.close();
+    }
+    private void balanceVisibility(boolean visible) {
+        if (visible==balancesVisible) return;
+        balancesVisible=visible;
+        if (!visible) {
+            for (String chain:new ArrayList<>(balanceGenerations.keySet())) closeBalanceSocket(chain);
+            SyncService.pauseMonitor();
+        }
+        if (web!=null) web.evaluateJavascript("window.onBalanceVisibility?.("+visible+")",null);
+    }
+
+    // Load the grant from disk off the UI thread. A pause or a newer request
+    // can invalidate the load before a socket has been created.
+    private void listenBalances(int id,String chain,String value) {
+        closeBalanceSocket(chain);
+        if (value.isEmpty() || !balancesVisible) { reply(id,true,""); return; }
+        Object generation=new Object();
+        balanceGenerations.put(chain,generation);
+        disk.execute(()->{
+            try {
+                JSONObject options=new JSONObject(value);
+                int token=options.getInt("token");
+                BalanceSocket.Events events=(kind,height,sent,issue,delay,contract)->runOnUiThread(()->{
+                        if (generation!=balanceGenerations.get(chain) || web==null || !balancesVisible) return;
+                        web.evaluateJavascript("window.onBalanceEvent?.("+JSONObject.quote(chain)+","+token+","+
+                            JSONObject.quote(kind)+","+height+","+sent+","+JSONObject.quote(issue)+","+delay+","+
+                            JSONObject.quote(contract)+")",null);
+                    });
+                JSONObject profile=new JSONObject(vault.read("profile"));
+                String scope=options.getString("scope");
+                BalanceSocket listener=chain.equals("solana")?new SolanaBalanceSocket(profile,scope,events):
+                    chain.equals("ethereum")||chain.equals("arbitrum")?new EvmBalanceSocket(profile,chain,scope,events):
+                    new CosmosBalanceSocket(profile,chain,scope,options.getString("endpoint"),events);
+                runOnUiThread(()->{
+                    if (generation!=balanceGenerations.get(chain) || web==null || !balancesVisible) { reply(id,true,""); return; }
+                    balanceSockets.put(chain,listener);
+                    try {
+                        listener.connect(RpcSocket.CLIENT);
+                        reply(id,true,"ok");
+                    } catch (RuntimeException failure) {
+                        closeBalanceSocket(chain);
+                        reply(id,true,"CONNECT");
+                    }
+                });
+            } catch (Exception invalid) { reply(id,true,"ENDPOINT"); }
+        });
     }
     @Override protected void onResume() {
         super.onResume();
         resumed=true;
+        TradeRetryService.resume(this,retryId);
         if (web!=null) web.evaluateJavascript("window.onStrategyVisibility?.(true)",null);
         checkQuoteReturn(hasWindowFocus());
     }
@@ -181,7 +246,9 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (SyncService.SHOW_SYNC.equals(intent.getAction()) && web != null) {
+        if (TradeRetryService.SHOW.equals(intent.getAction()) && web!=null) {
+            web.evaluateJavascript("window.showTradeRetry?.()",null);
+        } else if (SyncService.SHOW_SYNC.equals(intent.getAction()) && web != null) {
             web.evaluateJavascript("window.showWalletSync && window.showWalletSync()",null);
         } else if (QuoteService.SHOW_ROUTES.equals(intent.getAction()) && web != null) {
             web.evaluateJavascript("window.showRoutes && window.showRoutes()",null);
@@ -209,6 +276,15 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
     private void disposeWeb() {
+        balanceVisibility(false);
+        confirmations.cancel();
+        pendingTradeNotice=null;
+        TradeRetryService.clearResult(this);
+        if (retryId!=null) {
+            String token=retryId;
+            retryId=null;
+            TradeRetryService.stop(token,"cancel");
+        }
         if (signerDialog!=null) {
             signerDialog.dismiss();
             signerDialog=null;
@@ -250,11 +326,17 @@ public final class MainActivity extends Activity {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED ||
             getPreferences(MODE_PRIVATE).getBoolean("askedNotifications", false)) return;
         getPreferences(MODE_PRIVATE).edit().putBoolean("askedNotifications",true).apply();
+        askingNotifications=true;
         requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 23);
     }
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(code,permissions,grants);
         if (code==23) {
+            askingNotifications=false;
+            if (pendingTradeNotice!=null) {
+                TradeRetryService.success(this,packs.traditionalChinese(),"review".equals(pendingTradeNotice));
+                pendingTradeNotice=null;
+            }
             SyncService.refreshNotification();
             QuoteService.refreshNotification();
         }
@@ -294,9 +376,11 @@ public final class MainActivity extends Activity {
                 case "quoteCancel": QuoteService.quotes.cancel(value); reply(id,true,""); break;
                 case "quoteAck": QuoteService.quotes.acknowledge(value); reply(id,true,""); break;
                 case "syncStart":
+                    JSONObject plan=new JSONObject(value);
+                    if (!balancesVisible && plan.getJSONArray("jobs").getJSONObject(0).has("watchOnly")) throw new IOException();
                     String snapshot=SyncService.start(this,value);
                     reply(id,true,snapshot);
-                    if (!new JSONObject(value).optBoolean("automatic")) askForNotifications();
+                    if (!plan.optBoolean("automatic")) askForNotifications();
                     break;
                 case "syncLast":
                     SyncService.last(this,data -> reply(id,data!=null,data==null?"無法讀取本機同步紀錄":data));
@@ -458,6 +542,8 @@ public final class MainActivity extends Activity {
     }
 
     private final class Bridge implements LocalWeb.Bridge {
+        @JavascriptInterface public String cosmosEndpoint(String chain) { return CosmosBalanceSocket.defaultEndpoint(chain); }
+        @JavascriptInterface public boolean balancesVisible() { return balancesVisible; }
         @JavascriptInterface public boolean streamStocks(int token,String symbols) {
             return stockChannel.subscribe(token,symbols,()->pricesAllowed && stocksAllowed && !quoteReturn.pending());
         }
@@ -498,6 +584,12 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public String appVersion() { return BuildConfig.VERSION_NAME; }
 
         @JavascriptInterface public void post(int id, String op, String value) {
+            if ("solanaListen".equals(op) || "ethereumListen".equals(op) || "arbitrumListen".equals(op) ||
+                "tiaListen".equals(op) || "seiListen".equals(op) || "osmosisListen".equals(op)) {
+                String chain=op.substring(0,op.length()-"Listen".length());
+                runOnUiThread(()->listenBalances(id,chain,value));
+                return;
+            }
             if ("pick".equals(op) || "folder".equals(op) || "export".equals(op)) {
                 runOnUiThread(() -> picker(id,op,value));
                 return;
@@ -547,13 +639,53 @@ public final class MainActivity extends Activity {
                 });
                 return;
             }
+            if ("tradeRetryClear".equals(op)) {
+                runOnUiThread(()->{
+                    pendingTradeNotice=null;
+                    TradeRetryService.clearResult(MainActivity.this);
+                    reply(id,true,"ok");
+                });
+                return;
+            }
+            if ("tradeRetryStart".equals(op) || "tradeRetryStop".equals(op) || "tradeRetrySuccess".equals(op)) {
+                runOnUiThread(()->{
+                    try {
+                        JSONObject args=new JSONObject(value);
+                        String token=args.optString("id","");
+                        if ("tradeRetrySuccess".equals(op)) {
+                            String stage=args.getString("stage");
+                            if (!("quote".equals(stage)||"review".equals(stage)) || web==null || isDestroyed()
+                                || (args.has("id")?!token.equals(retryId):retryId!=null)) throw new IOException();
+                            if (resumed) askForNotifications();
+                            if (askingNotifications) pendingTradeNotice=stage;
+                            else TradeRetryService.success(MainActivity.this,packs.traditionalChinese(),"review".equals(stage));
+                        } else if ("tradeRetryStart".equals(op)) {
+                            if (!resumed || isDestroyed() || web==null || retryId!=null) throw new IOException();
+                            pendingTradeNotice=null;
+                            TradeRetryService.start(MainActivity.this,token,event->{
+                                if (!token.equals(retryId)) return;
+                                if (!"tick".equals(event) && !"paused".equals(event)) retryId=null;
+                                if (web!=null && !isDestroyed()) web.evaluateJavascript(
+                                    "window.onTradeRetry?.("+JSONObject.quote(token)+","+JSONObject.quote(event)+")",null);
+                            });
+                            retryId=token;
+                            askForNotifications();
+                        } else if (token.equals(retryId)) {
+                            TradeRetryService.stop(token,args.optBoolean("ready")?"ready":"cancel");
+                        }
+                        reply(id,true,"ok");
+                    } catch (Exception e) { reply(id,false,"retry-unavailable"); }
+                });
+                return;
+            }
             if ("tradeRequest".equals(op)) {
                 downloads.execute(() -> {
                     try {
                         String config=vault.read("trading");
                         String key=config.isEmpty()?"":new JSONObject(config).optString("key","");
-                        reply(id,true,Trading.request(value,key));
-                    } catch (Trading.Failure e) { reply(id,false,"HTTP "+e.status,e.status,e.retryAfterMs); }
+                        if (!resumed && new JSONObject(value).optBoolean("patch")) throw new IOException();
+                        reply(id,true,Trading.request(value,key,confirmations));
+                    } catch (Trading.Failure e) { reply(id,false,e.getMessage(),e.status,e.retryAfterMs); }
                     catch (Exception e) { reply(id,false,"trade-unavailable"); }
                 });
                 return;
@@ -575,8 +707,19 @@ public final class MainActivity extends Activity {
                 });
                 return;
             }
-            if ("price".equals(op) || "indexPrice".equals(op) || "orderBook".equals(op) || "poolDepth".equals(op)) {
+            if ("fundamental".equals(op)) {
+                downloads.execute(() -> {
+                    try {
+                        reply(id,true,Markets.fundamental(value,()->resumed && pricesAllowed && stocksAllowed));
+                    } catch (Markets.HttpError e) {
+                        reply(id,false,"HTTP "+e.status,e.status,e.retryAfterMs);
+                    } catch (Exception e) { reply(id,false,"fundamentals-unavailable"); }
+                });
+                return;
+            }
+            if ("price".equals(op) || "closedPrice".equals(op) || "indexPrice".equals(op) || "orderBook".equals(op) || "poolDepth".equals(op)) {
                 final Markets.Grant grant=marketGrant;
+                final Markets.History history=historyGrant;
                 downloads.execute(() -> {
                     try {
                         if ("indexPrice".equals(op)) {
@@ -595,6 +738,11 @@ public final class MainActivity extends Activity {
                             return;
                         }
                         if (!pricesAllowed) throw new IOException();
+                        if ("closedPrice".equals(op)) {
+                            reply(id,true,history.download(value,
+                                ()->pricesAllowed && history==historyGrant && !QuoteService.quotes.hasSession()));
+                            return;
+                        }
                         reply(id,true,Markets.download(value,stocksAllowed,grant,
                             ()->pricesAllowed && grant==marketGrant && !QuoteService.quotes.hasSession(),vault::read));
                     } catch (Markets.HttpError e) {
@@ -632,7 +780,9 @@ public final class MainActivity extends Activity {
                                 JSONObject options=value.startsWith("{")?new JSONObject(value):null;
                                 boolean books=options!=null && Boolean.TRUE.equals(options.opt("orderBooks"));
                                 boolean pools=options!=null && Boolean.TRUE.equals(options.opt("poolDepth"));
-                                marketGrant=options==null || ((books || pools) && !options.has("assets")) ?
+                                boolean closed=options!=null && options.has("historyMints");
+                                historyGrant=closed?Markets.History.from(options.getJSONArray("historyMints")):Markets.History.NONE;
+                                marketGrant=options==null || ((books || pools || closed) && !options.has("assets")) ?
                                     Markets.Grant.NONE:Markets.Grant.from(options.getJSONArray("assets"));
                                 stocksAllowed=options==null?"stocks".equals(value):options.getBoolean("stocks");
                                 booksAllowed=books;
@@ -646,6 +796,7 @@ public final class MainActivity extends Activity {
                                 poolsAllowed=false;
                                 osmosisBooksAllowed=false;
                                 marketGrant=Markets.Grant.NONE;
+                                historyGrant=Markets.History.NONE;
                                 throw invalid;
                             } finally {
                                 if (!stocksAllowed) stockChannel.close();
@@ -702,7 +853,7 @@ public final class MainActivity extends Activity {
                             if (!pricesAllowed || marketGrant==Markets.Grant.NONE || !value.isEmpty()) throw new IOException();
                             out=vault.read(op);
                             break;
-                        case "strategies": out=vault.strategies(value); break;
+                        case "strategies": case "skippedOrders": out=vault.versioned(op,value); break;
                         case "baskets":
                             if (value.length()>32768) throw new IOException();
                             vault.write(op,value);
@@ -719,6 +870,7 @@ public final class MainActivity extends Activity {
                             if (QuoteService.routes.hasSession()) throw new IOException();
                             poolsAllowed=false;
                             pricesAllowed=false; stocksAllowed=false; booksAllowed=false; osmosisBooksAllowed=false; indicesAllowed=false; marketGrant=Markets.Grant.NONE;
+                            historyGrant=Markets.History.NONE;
                             stockChannel.close();
                             indexChannel.close();
                             bulletinsAllowed=false; stockNewsAllowed=false;

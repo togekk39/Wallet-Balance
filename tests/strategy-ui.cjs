@@ -17,11 +17,24 @@ async function run(){
         return route.abort()
       })
       let storage='',profile,prices
-      const market=[]
+      const market=[],fundamentals=[]
+      let dividendEnabled=false
       await p.exposeFunction('native',async(op,value)=>{
         if(op==='read'&&profile)return JSON.stringify(value==='profile'?profile:prices)
+        if(op==='fundamental'){
+          fundamentals.push(value)
+          if(!dividendEnabled)return '{}'
+          const status={rCode:200}
+          if(value==='summary:NVDA')return JSON.stringify({status,data:{assetClass:'STOCKS',symbol:'NVDA',
+            summaryData:{Exchange:{value:'NASDAQ-GS'},ExDividendDate:{value:'Nov 4, 2026'},AnnualizedDividend:{value:'$4.00'}}}})
+          const rows=[11,8,5,2].map(n=>({type:'Cash',currency:'USD',amount:'$1.00',exOrEffDate:n+'/4/2026',
+            declarationDate:n+'/2/2026',paymentDate:n+'/10/2026'}))
+          return JSON.stringify({status,data:{dividends:{rows},annualizedDividend:'4',
+            exDividendDate:rows[0].exOrEffDate,dividendPaymentDate:rows[0].paymentDate}})
+        }
         if(op==='price'){
           market.push(value)
+          if(value.includes('solana/market_chart/range'))return JSON.stringify({prices:[[prices.entries['USD:solana'].time-7*86400000,110]]})
           const last_updated_at=prices.entries['USD:solana'].time/1000
           return JSON.stringify({'jupiter-exchange-solana':{usd:0.425,last_updated_at},
             'wrapped-btc-wormhole':{usd:92000,last_updated_at}})
@@ -154,7 +167,7 @@ async function run(){
         holdings:{},costs:{},dates:{},rows:[],sync:{},receipts:{},approvals:{},cooldowns:{},
         online:true,equityApproved:true,equityLive:true,watchlist:{mode:'stock',stock:['stock:NVDA']}}
       prices={entries:{'USD:solana':{time:asOf,spotChecked:asOf,observedAt:asOf,spotSource:'CoinGecko',series:[[asOf,125.5]]}},
-        stocks:{NVDA:{time:close,price:210.5,previous:199,closed:true,series:[[close,210.5]]}}}
+        stocks:{NVDA:{time:close,price:210.5,previous:199,closed:true,exchange:'XNAS',series:[[close,210.5]]}}}
       await p.reload()
       await p.locator('nav [data-action=trade]').click()
       await click('section:strategy')
@@ -208,6 +221,116 @@ async function run(){
       assert.deepEqual(requests,[])
       assert.deepEqual(errors,[])
       console.log('PASS',locale,width,'USD reference, manual override, saved source and timestamp, early close, no stock orders')
+      const choose=(key,value)=>p.locator('[data-choice="strategy.'+key+'"]').selectOption(value)
+      const result=p.locator('.monitorCard').first()
+      await select('valuation')
+      assert.equal(await pair.inputValue(),'stock:NVDA')
+      await fill('asOf','2026-11-25')
+      await fill('values.eps','5')
+      await fill('threshold','20')
+      await check('valuation-form')
+      await click('strategyPreview')
+      await result.getByText('100 USD',{exact:true}).waitFor()
+      assert.match(await result.innerText(),locale==='zh-TW'?/最近收盤[\s\S]*無法下單/:/Last close[\s\S]*No orders/)
+      await check('valuation-preview')
+      await click('strategySave')
+      await result.getByText('100 USD',{exact:true}).waitFor()
+      const fixed=JSON.parse(storage).entries[0],fixedId=fixed.strategy.id
+      assert.equal(fixed.strategy.action.type,'notify')
+      await p.reload()
+      await p.locator('nav [data-action=trade]').click()
+      await click('section:strategy')
+      await click('strategyRecalculate:'+fixedId)
+      await result.getByText('100 USD',{exact:true}).waitFor()
+      assert.deepEqual(JSON.parse(storage).entries[0].monitor.current,fixed.monitor.current)
+      await click('strategyCopy:'+fixedId)
+      await fill('values.eps','6')
+      await click('strategyPreview')
+      await result.getByText('120 USD',{exact:true}).waitFor()
+      await click('return')
+      await choose('metric','yield')
+      await choose('source','nasdaq')
+      await fill('threshold','2')
+      await click('strategyPreview')
+      await result.getByText('UNKNOWN',{exact:true}).waitFor()
+      await check('valuation-unknown')
+      await click('return')
+      await choose('mode','fixed')
+      await click('strategyPreview')
+      await result.getByText('UNKNOWN',{exact:true}).waitFor()
+      assert.equal(await result.locator('[data-desk=strategySave]').count(),0)
+      await click('return')
+      await choose('mode','dynamic')
+      await click('strategyPreview')
+      await click('strategySave')
+      await p.locator('.monitorCard').nth(1).waitFor()
+      const alertId=JSON.parse(storage).entries[0].strategy.id
+      dividendEnabled=true
+      await click('strategyRecalculate:'+alertId)
+      await result.getByText('200 USD',{exact:true}).waitFor()
+      assert.equal(await result.locator('[data-desk^="strategyReview"],[data-desk="connect"]').count(),0)
+      await result.locator('summary').click()
+      await check('valuation-evidence')
+      await click('strategyPause:'+alertId)
+      assert.equal(await result.locator('[data-desk^="strategyRecalculate"]').count(),0)
+      await click('strategyPause:'+alertId)
+      await click('strategyNew')
+      await select('rolling')
+      await pair.selectOption('stock:NVDA')
+      await choose('basis','sessions')
+      await fill('window','7')
+      await fill('threshold','5')
+      await check('rolling-7')
+      await click('strategyPreview')
+      await result.getByText('UNKNOWN',{exact:true}).waitFor()
+      await click('return')
+      await pair.selectOption({label:'SOL / USD'})
+      await fill('threshold','5')
+      await click('strategyPreview')
+      await result.getByText('104.5 USD',{exact:true}).waitFor()
+      await click('strategySave')
+      await p.locator('.monitorCard').nth(2).waitFor()
+      const rollingId=JSON.parse(storage).entries[0].strategy.id
+      await click('strategyCapture:'+rollingId)
+      await fill('amount','20')
+      await click('strategyAcceptFixed:'+rollingId)
+      await p.getByText('104.5 USD',{exact:true}).waitFor()
+      await check('fixed-capture')
+      await click('return')
+      assert.equal(await p.locator('[data-field="strategy.amount"]').inputValue(),'20')
+      await click('strategyAcceptFixed:'+rollingId)
+      await click('strategySave')
+      await p.locator('.strategyCard').nth(4).waitFor()
+      const capture=JSON.parse(storage).entries[0].strategy
+      assert.equal(capture.capture.monitorId,rollingId)
+      assert.ok(capture.expiresAt<=now+3600000)
+      // An ordinary open order and a public rolling observation can only show a diff.
+      const state=JSON.parse(storage),plain=structuredClone(state.entries[0])
+      delete plain.strategy.capture
+      plain.strategy.id='plain'
+      plain.strategy.conditions.price='100'
+      plain.strategy.walletId='So11111111111111111111111111111111111111112'
+      plain.legs=[{state:'open',orderId:'e058f302-8f27-4fdf-843b-be26edc94f16',approvedAt:now,tx:null}]
+      plain.syncedAt=now
+      state.entries.unshift(plain)
+      storage=JSON.stringify(state)
+      await click('strategyLoad')
+      await click('strategyBounds:plain:'+rollingId)
+      await p.getByText('100 → 104.5 USD',{exact:true}).waitFor()
+      await p.getByText(locale==='zh-TW'?/僅供預覽/:/Preview only/).waitFor()
+      assert.equal(await p.locator('[data-desk^="strategyPermit:"]').count(),0)
+      await check('price-edit-blocked')
+      await click('return')
+      state.entries.find(e=>e.strategy.id===rollingId).monitor.price.usd='104.5'
+      storage=JSON.stringify(state)
+      await click('strategyLoad')
+      await click('strategyBounds:plain:'+rollingId)
+      await p.getByText(locale==='zh-TW'?/可能立即觸發/:/may trigger immediately/).waitFor()
+      assert.equal(await p.locator('[data-desk^="strategyPermit:"]').count(),0)
+      assert.ok(fundamentals.includes('summary:NVDA')&&fundamentals.includes('dividends:NVDA'))
+      assert.deepEqual(requests,[])
+      assert.deepEqual(errors,[])
+      console.log('PASS',locale,width,'valuation save, reopen, reprice, unavailable dividend, refresh, pause, trading-day gap, zero writes and signatures')
       await p.close()
     }
   }finally{await browser.close()}

@@ -2,10 +2,10 @@ import {eventLines,orderEvents,providerState} from './order-history.js'
 import {stockByMint} from './stock-identity.js'
 import {esc as e,icon,mark} from './icons.js'
 import {button,note,section,bar,field,select,facts,idCard,main,tokenMark} from './trade-controls.js'
-import {basketForm,basketPanel,basketTitles} from './basket-view.js'
+import {basketForm,basketPanel,basketTitles,reviewSwitch,deferredPanel,retryControls} from './basket-view.js'
 import {strategyView,strategyTitles} from './strategy-view.js'
 import {hotWallets,salmonPackages,salmonEditions,walletRoute} from './wallet-session.js'
-import {SOL,OSMO,t,qr,short,units,coins,osmoAssets} from './trade-core.js'
+import {SOL,OSMO,t,qr,short,units,coins,mints,osmoAssets} from './trade-core.js'
 
 const name=chain=>chain===SOL?'Solana':chain===OSMO?'Osmosis':chain
 const connectLabel=()=>t('連結錢包','Connect wallet')
@@ -55,9 +55,10 @@ function orderForm(s){
       ${button('balance',icon('refresh',14)+t('查餘額','Balance'),'textbtn')}</div>`+
       (balance>0n?bar('pct',['25','50','75','100'].map(n=>[n,n+'%']),'','deskFractions'):''):'')+
     extras(f)+
-    (market?`<div class="deskQuote"><div><small>${t('預估收到','Est. proceeds')}</small><b id="deskOutput">${s.quote?e(units(s.quote.out,out.d)):'—'} ${e(out.symbol)}</b></div>
+    (market?`<div class="deskQuote"><div><small>${s.quote?.scaledOut?t('預估收到（鏈上）','Est. on-chain'):t('預估收到','Est. proceeds')}</small><b id="deskOutput">${s.quote?e(units(s.quote.out,out.d)):'—'} ${e(out.symbol)}</b></div>
       ${button('quote',icon('refresh',16)+t('試算','Quote'),'pill')}</div>`:'')+
-    (s.quote?`<div id="quoteDetails">${facts(s.quote.lines.slice(1))}${note(t('試算報價，確認前會重新取得。','Indicative only. Refreshed before review.'))}</div>`:'')+
+    (s.quote?`<div id="quoteDetails">${sol?'<div data-trade-stock="quote"></div>':''}${facts(s.quote.lines.slice(1))}${note(t('試算報價，確認前會重新取得。','Indicative only. Refreshed before review.'))}</div>`:'')+
+    (s.ticketRetry?button('ticketRetryStart',t('在背景繼續重試','Keep retrying in background'),'soft'):'')+
     (f.mode==='limit'?`<div class="deskQuote"><div><small>${t('依限價估計收到（未扣費）','At limit, before fees')}</small><b id="deskLimit">${e(s.limitOutput())}</b></div></div>`:'')+
     (custody?note(t('Jupiter V2 將全額存入 Privy 託管金庫。美元條件只決定何時執行，成交價不保證。','Jupiter V2 deposits the full budget into a Privy custodial vault. USD triggers do not guarantee the fill price.')+
        (f.mode==='dca'?t(' 每期至少 10 美元。',' Minimum $10 per round.'):t(' 最低 10 美元。',' Minimum $10.'))):'')+
@@ -210,6 +211,8 @@ function connect(s){
 }
 function panel(s){
   const {screen,plan,options:o}=s
+  if(screen==='ticketRetry')return facts([[t('支付','You pay'),s.f.amount+' '+s.input.symbol],
+    [t('收取資產','Receive'),s.output.symbol]])+retryControls(s,s.ticketRetry==='review')
   if(screen==='batch'||screen.startsWith('basket'))return basketPanel(s)
   if(screen.startsWith('strategy'))return strategyView(s)
   if(screen==='settings')return facts([
@@ -267,20 +270,56 @@ function panel(s){
   if(screen==='cancel')return idCard(t('訂單編號','Order ID'),s.cancelRow.id)+
     note(t('開始撤單後會停止執行，無法恢復。接著請簽署退款交易。若中途離開，請再查詢委託並完成退款。','Starting cancellation stops execution irreversibly. Sign the withdrawal next. If interrupted, reopen orders to finish the refund.'))+
     main('initCancel',t('開始撤單','Start cancellation'),'sell')
-  if(screen==='review')return `<div class="deskReview">${e(plan.label)}</div><div id="deskExpiry"></div>`+
-    facts(plan.lines)+idCard(t('簽署帳戶','Signing account')+' · '+name(plan.wallet.chain),plan.wallet.account)+
-    plan.ids.map(([label,id])=>idCard(label,id)).join('')+
+  if(screen==='review'){
+    const direct=s.canSkipReview&&s.batch.skipReview
+    const stale=plan.renewal&&(plan.renewing||plan.till<=Date.now())
+    const sign=(label,disabled=false)=>button('sign',label,'primary '+plan.side,'',disabled||stale?'disabled':'')
+    const details=facts(plan.lines)+idCard(t('簽署帳戶','Signing account')+' · '+name(plan.wallet.chain),plan.wallet.account)+
+      plan.ids.map(([label,id])=>idCard(label,id)).join('')
+    const skip=plan.leg&&s.batch?.mode!=='dca'?button('basketPickSkip',t('略過這檔或選擇多檔','Skip this or select several'),'soft'):''
+    const label=direct?(s.batch.legs.indexOf(plan.leg)+1)+' / '+s.batch.legs.length+' · '+
+      directions()[plan.side]+' '+plan.leg.asset.symbol:plan.label
+    const heading=deferredPanel(s)+`<div class="deskReview">${e(label)}</div><div id="deskExpiry"></div>`+
+      (plan.trade?'<div data-trade-stock="review"></div>':'')+
+      (plan.signedNotSent||plan.previousSignatureExpired?note(t('上次簽署時報價已過期，舊交易未送出。新交易需要重新簽署。',
+        'The quote expired while signing. Nothing was sent. The replacement needs a new signature.')):'')+
+      (plan.renewed&&!stale?note(t('已更新本筆報價和交易，請核對最新金額與費用。','Swap refreshed. Check the latest amounts and fees.')):'')+
+      (plan.renewAfter&&!plan.renewing?button('refreshRetry',t('立即重新取價並核對','Refresh and review now'),'soft'):'')+
+      (plan.minimumChange?'<p class="minimumChange" role="status">'+e(plan.minimumChange)+'</p>':'')+reviewSwitch(s)
+    if(direct){
+      const {leg:{amount,asset,side},minimum}=plan
+      const [input,output]=side==='buy'?[mints[1],asset]:[asset,mints[1]]
+      return heading+facts([[t('支付','You pay'),units(amount,input.d)+' '+input.symbol],
+        [t('最低收到（鏈上）','Minimum on-chain'),units(minimum,output.d)+' '+output.symbol]])+
+        note(t('請在錢包核對金額、收款人、費用及權限。','Verify amounts, recipients, fees and permissions in your wallet.'))+
+        sign(icon('wallet',18)+t('前往錢包簽署','Sign in wallet'))+skip+
+        '<details class="deskCard"><summary>'+t('查看本筆明細','View order details')+'</summary>'+details+'</details>'
+    }
+    return heading+
+    (plan.rfqReceiver?'<div class="deskError" role="alert">'+t(
+      '單筆模擬失敗。報價商的股票代幣不足，可能到結算時才補足。已保留本筆 JupiterZ 固定價，簽署後仍可能交易失敗。',
+      'Simulation failed. The maker lacks stock tokens and may supply them at settlement. The same JupiterZ price applies if filled. The trade can still fail after signing.')+'</div>'+
+      idCard(t('你的收款代幣帳戶','Your receiving token account'),plan.rfqReceiver):'')+
+    details+
     (s.section==='strategy'?note(t('本次只授權這一筆預存。Privy 託管全額，Jupiter 在關閉 Luma 後仍可執行。費用與最終成交價可能改變。','Approve only this deposit. Privy holds the funds. Jupiter can execute with Luma closed. Fees and fill price may change.')):'')+
     (plan.update?note(t('修改後可能立即成交。確認後直接透過 Jupiter 登入更新，不再要求錢包簽署。','Changes may trigger an immediate fill. Confirmation updates the order using your Jupiter login without a new signature.'))+
       main('sign',t('確認修改','Confirm changes')):
     note(t('請在錢包再次核對金額、收款人、費用及權限。若與上方不符或無法辨識，請拒絕簽署。','Verify amounts, recipients, fees and approvals in your wallet. Reject any mismatch or unknown operation.'))+
-    main('sign',icon('lock',17)+t('確認並請求簽署','Confirm and request signature'),plan.side))
+    (plan.rfqReceiver?
+      button('rfqAccept',(plan.rfqAccepted?'✓ ':'')+t('我了解本筆模擬失敗，仍願承擔風險','I accept the risk of this failed simulation'),
+        'soft','','aria-pressed="'+!!plan.rfqAccepted+'"'+(stale?' disabled':''))+
+      sign(icon('lock',17)+t('以本筆固定價請求錢包簽署','Request signature at this fixed price'),!plan.rfqAccepted)+
+      (stale?'':button('rfqRefresh',t('放棄本筆，重新取得 JupiterZ 固定價','Discard and refresh JupiterZ price'),'soft'))+
+      (plan.leg?button('basketRetryStart',t('在背景繼續重試','Keep retrying in background'),'soft'):''):
+      sign(icon('lock',17)+t('確認並請求簽署','Confirm and request signature'))))+
+    skip
+  }
   if(screen==='result'){
     const r=s.receipts[0]
     return section(r.status)+note(r.label)+idCard(r.updated?t('訂單編號','Order ID'):t('交易識別碼','Transaction ID'),r.id)+recheck(r,0)+
       (r.order?idCard(t('訂單編號','Order ID'),r.order):'')+
       note(t('請查驗鏈上紀錄及委託狀態。跨鏈到帳需另外核對，請勿重複送出。','Verify on-chain status and orders before retrying. Confirm IBC receipt separately.'))+
-      (r.tradeAccount&&!r.failed&&!r.pending?note(t('若已追蹤簽署帳戶並記住同步授權，交易確認後會自動同步該鏈。','Once confirmed, trades sync this chain automatically if you track the signing account and have saved sync approval.')):'')+
+      (r.syncHint?note(r.syncHint):r.tradeAccount&&!r.failed&&!r.pending?note(t('若已追蹤簽署帳戶並記住同步授權，交易確認後會自動同步該鏈。','Once confirmed, trades sync this chain automatically if you track the signing account and have saved sync approval.')):'')+
       main('return',t('返回交易','Back to trading'))
   }
 }
@@ -293,10 +332,13 @@ export function pickerRows(s){
 }
 export function tradeView(s){
   const {screen,task}=s
-  const titles={...basketTitles(),edit:t('修改委託','Edit order'),settings:t('進階設定','Advanced settings'),custom:customTitle(),salmonIdentity:hotWallets[s.identityKind],walletInfo:hotWallets[s.pairKind],probeResult:hotWallets.salmonTest,picker:t('選擇資產','Select asset'),connect:connectLabel(),accounts:t('已連結帳戶','Accounts'),pair:hotWallets[s.pairKind],
+  const titles={...basketTitles(s.retry?.job),edit:t('修改委託','Edit order'),settings:t('進階設定','Advanced settings'),custom:customTitle(),salmonIdentity:hotWallets[s.identityKind],walletInfo:hotWallets[s.pairKind],probeResult:hotWallets.salmonTest,picker:t('選擇資產','Select asset'),connect:connectLabel(),accounts:t('已連結帳戶','Accounts'),pair:hotWallets[s.pairKind],
     auth:t('驗證帳戶','Verify wallet'),review:t('核對委託','Review'),result:t('交易回報','Receipt'),cancel:t('確認撤單','Cancel order')}
   const pages=[['ticket',s.sol?t('單筆','Single'):t('下單','Trade')],['orders',t('委託','Orders')]]
   Object.assign(titles,strategyTitles())
+  titles.ticketRetry=s.ticketRetry==='quote'?t('重試試算','Retry quote'):t('重試核對','Retry review')
+  if(screen==='basketRoutes'&&!s.baskets.routes?.missing.length)titles.basketRoutes=basketTitles().basketSkipReview
+  if(screen==='review'&&s.canSkipReview&&s.batch.skipReview)titles.review=t('準備簽署','Ready to sign')
   if(s.sol){
     pages.unshift(['basket',t('組合','Portfolio')])
     pages.splice(2,0,['strategy',t('策略單','Strategies')])
@@ -313,12 +355,16 @@ export function tradeView(s){
         ${button('return',screen==='pair'?t('取消','Cancel'):t('返回','Back'),'textbtn')}</div>
         ${message}${content}</div></div></section>`
   }
-  return `<section class="desk" dir="ltr" ${task?'inert aria-busy="true"':''}><header>${screen?
+  const step=task&&s.baskets.step
+  const wait=step?'<div class="deskWait basketCheck"><span class="stretch" data-progress role="status">'+
+    e(step.skip?t('正在停止本次檢查…','Stopping this check…'):task)+'</span>'+
+    button('basketInterrupt',t('選擇略過','Skip items'),'textbtn','',step.skip?'disabled':'')+'</div>':''
+  return wait+`<section class="desk" dir="ltr" ${task?'inert aria-busy="true"':''}><header>${screen?
     button('return',icon('back'),'iconbtn',t('返回','Back'))+'<h1>'+titles[screen]+'</h1>':
     '<h1 class="stretch">'+(s.section==='basket'?t('組合交易','Portfolio'):t('交易','Trade'))+'</h1>'+
     button(s.wallet?'accounts':'connect',icon('wallet',17)+(s.wallet?e(short(s.wallet.account)):connectLabel()),'pill')+
     button('settings',icon('sliders',20),'iconbtn',titles.settings)}</header>
-    ${task?'<div class="deskWait" role="status">'+e(task)+'</div>':''}
+    ${task&&!step?'<div class="deskWait" role="status"><span data-progress>'+e(task)+'</span></div>':''}
     ${message}
     ${screen?panel(s):chainTabs(s)+bar('section',pages,s.section,'deskSections')+contentView()}
     ${!screen&&s.sessions.size&&!s.wallet?button('accounts',titles.accounts,'soft'):''}</section>`

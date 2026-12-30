@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addressChains, endpoints, readBalances, syncTransactions } from '../app/src/main/assets/rpc.js';
+import { addressChains, endpoints, readBalances, syncTransactions, solscanSignatures } from '../app/src/main/assets/rpc.js';
 
 // Fully synthetic keys and mocked calls. No live blockchain request in this suite.
 const owner = 'A'.repeat(44), bob = 'B'.repeat(44), mint = 'M'.repeat(44);
@@ -23,11 +23,12 @@ const config = {solana:{endpoint:node, addresses:[owner,owner],
 
 test('guided entry detects only supported public address formats and leaves the EVM choice open', () => {
   assert.deepEqual(addressChains(' '+owner+'\n'),['solana']);
-  for(const [prefix,chain] of Object.entries({celestia:'tia',sei:'sei',osmo:'osmosis',umee:'ux',ux:'ux'})){
+  for(const [prefix,chain] of Object.entries({celestia:'tia',sei:'sei',osmo:'osmosis'})){
     const address=prefix+'1'+'x'.repeat(32);
     assert.deepEqual(addressChains(address),[chain]);
     assert.deepEqual(Object.keys(endpoints({[chain]:{addresses:[address]}})),[chain]);
   }
+  for(const prefix of ['umee','ux'])assert.deepEqual(addressChains(prefix+'1'+'q'.repeat(38)),[])
   assert.deepEqual(addressChains('0x'+'aB'.repeat(20)),['ethereum','arbitrum']);
   for(const input of ['', 'invalid', owner+' '+bob, 'secret seed words', '0x'+'a'.repeat(64), 'X'.repeat(88)])
     assert.deepEqual(addressChains(input),[]);
@@ -133,6 +134,83 @@ test('next refresh uses until, reads only new details, includes incoming token-a
   const third = await syncTransactions(owner,node,clone(second),request,undefined,options);
   assert.equal(details.length,5);
   assert.deepEqual(third,second);
+});
+
+test('manual Solscan recovery parses only public mainnet transaction links locally',()=>{
+  const url='https://solscan.io/tx/'+sig(1);
+  assert.deepEqual(solscanSignatures('  '),[]);
+  assert.deepEqual(solscanSignatures(url+'\n'+url+'?cluster=mainnet-beta'),[sig(1)]);
+  for(const invalid of [sig(1),'https://solscan.io/account/'+sig(1),'https://solscan.io.evil.test/tx/'+sig(1),
+    'https://solscan.io/tx/0','https://user@solscan.io/tx/'+sig(1),url+'?cluster=devnet',url+'?key=secret',
+    url+'#fragment',url+'\nsecret',Array(11).fill(url).join('\n')])
+    assert.equal(solscanSignatures(invalid),null);
+});
+
+test('a token-account hit can repair a checked signature or an exact debit but cannot change a different payment',async()=>{
+  const ge='XsfsBjSZoXXKJsxoSt8TyLYsjhBAKFaDPZTCQbFRirP';
+  const index={[owner]:[5],[account]:[5,4,3,2,1]};
+  const old=n=>({owner,signature:sig(n),time:header(n).blockTime*1000,slot:n,deltas:{[usdc]:-120}});
+  const state={checked:[sig(5)],rows:[old(4),{...old(3),deltas:{[usdc]:-119}},old(2),old(1)]};
+  const {request,details}=fixture(index,n=>{
+    const fill=tx(n);
+    fill.meta.postTokenBalances[0].mint=ge;
+    if(n===2)fill.meta.postTokenBalances.push(token(owner,mint,1,4));
+    if(n===1)fill.meta.err={failure:true};
+    return fill;
+  });
+  const options={accounts:[account],recent:true,drain:true};
+  const result=await syncTransactions(owner,node,state,request,undefined,options);
+  assert.equal(result.rows.length,5);
+  assert.deepEqual(result.checked,[]);
+  assert.deepEqual(result.rows.map(r=>r.deltas[ge]),[5,4,undefined,undefined,undefined]);
+  assert.deepEqual(result.rows.map(r=>r.deltas[usdc]),[-120,-120,-119,-120,-120]);
+  await syncTransactions(owner,node,result,request,undefined,options);
+  assert.equal(result.rows.length,5);
+  assert.equal(details.filter(n=>n>=4).length,2);
+});
+
+test('only a recent repair with approved backup retries an empty history page on another provider',async()=>{
+  for(const [recent,hasBackup] of [[false,true],[true,false],[true,true]]){
+    let checks=0;
+    const request=async(url,{method},checkpoint,policy)=>{
+      if(method==='getTransaction')return {result:tx(1)};
+      checks++;
+      return {result:policy?.alternate?[header(1)]:[]};
+    };
+    const result=await syncTransactions(owner,node,{},request,undefined,{recent,hasBackup});
+    assert.equal(result.rows.length,Number(recent&&hasBackup));
+    assert.equal(checks,1+Number(recent&&hasBackup));
+  }
+});
+
+test('explicit recent repair overlaps the saved head without duplicating older ranges or previous fills',async()=>{
+  const index={[owner]:[7,5,4,3,2,1],[account]:[7,5]};
+  const {request,details}=fixture(index);
+  const options={pageSize:4,accounts:[account],limit:2};
+  const state=await syncTransactions(owner,node,{},request,undefined,options);
+  assert.deepEqual(state.cursors[owner].ranges,[{before:sig(3),until:null}]);
+  index[owner].splice(1,0,6);
+  index[account].splice(1,0,6);
+  const repaired=await syncTransactions(owner,node,state,request,undefined,{...options,recent:true,drain:true});
+  assert.equal(repaired.complete,true);
+  assert.deepEqual(repaired.rows.map(r=>r.slot),[7,6,5,4,3,2,1]);
+  assert.equal(details.length,7);
+  assert.deepEqual(repaired.cursors[owner],{head:sig(7),ranges:[]});
+  await syncTransactions(owner,node,repaired,request,undefined,{...options,recent:true,drain:true});
+  assert.equal(details.length,7);
+});
+
+test('a mismatched or unconfirmed receipt cannot create a journal entry',async()=>{
+  for(const change of [{slot:3},{transaction:{signatures:[sig(3)]}},{meta:{...tx(2).meta,err:undefined}},
+    {meta:{...tx(2).meta,err:{InstructionError:[4,{Custom:1}]}}}]){
+    const {request}=fixture({[owner]:[]},()=>({...tx(2),...change}));
+    const state={pending:[{signature:sig(2),slot:2,receipt:true}]};
+    const run=syncTransactions(owner,node,state,request);
+    if(change.slot||change.transaction)await assert.rejects(run,/交易簽章或區塊不符/);
+    else await run;
+    assert.deepEqual(state.rows,[]);
+    if(!change.meta?.err)assert.equal(state.pending.length,1);
+  }
 });
 
 test('bounded backfill resumes while new pages appear and leaves no holes', async () => {

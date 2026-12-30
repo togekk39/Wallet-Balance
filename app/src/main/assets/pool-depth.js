@@ -1,4 +1,4 @@
-import {confirmedAsset,evmPreset,identity,providerId,registeredDenom,usesDirectPrice,wrapped} from './price-assets.js'
+import {confirmedAsset,identity,providerId,registeredDenom,usesDirectPrice,wrapped} from './price-assets.js'
 import {stable} from './chain.js'
 import {stockByMint} from './stock-identity.js'
 import {canonicalId} from './quotes.js'
@@ -11,16 +11,10 @@ const publicPools=new Map([
   ['solana','solana:'+wrapped.solana],['ethereum','ethereum:'+wrapped.ethereum],
   ['usd-coin','solana:'+stable.USDC],['tether','solana:'+stable.USDT]
 ])
-const listedPools=new Set(publicPools.values())
 for(const rows of Object.values(stockTokens)){
-  for(const [,mint,eth,arbitrum,id] of rows){
-    const key='solana:'+mint
-    publicPools.set(id,key)
-    listedPools.add(key)
-    listedPools.add('ethereum:'+eth)
-    if(arbitrum)listedPools.add('arbitrum:'+eth)
-  }
+  for(const [,mint,,,id] of rows)publicPools.set(id,'solana:'+mint)
 }
+const listedPools=new Set(publicPools.values())
 
 // A holding must keep its own on-chain identity. Only public search entries
 // lacking a chain can resolve a representative pool from their CoinGecko ID.
@@ -29,13 +23,11 @@ export function poolKey(a,cfg){
   if(a.chain||a.mint){
     const id=providerId(identity(a))
     if(!confirmedAsset(a)){
-      // An exact match in the bundled registry is safe to resolve on the
-      // detail screen, even when the wallet has no price rule for it.
-      const key=cfg&&unconfirmedPool(a,cfg)
-      if(!key)return ''
-      const known=listedPools.has(key)||id===wrapped[a.chain]||
-        (a.chain==='solana'?stockByMint(id):evmPreset(a.chain,id))
-      return known?key:''
+      // Portfolio discovery already verifies EVM contracts. Never override
+      // its exclusions for spam, unknown tokens or unverified balances.
+      if(a.chain!=='solana'||!cfg)return ''
+      const key=unconfirmedPool(a,cfg)
+      return key&&(listedPools.has(key)||stockByMint(id))?key:''
     }
     if(Object.hasOwn(wrapped,a.chain))return a.chain+':'+id
     return registeredDenom(id)?'osmosis:'+id:''

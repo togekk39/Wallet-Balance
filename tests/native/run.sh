@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 work="$(mktemp -d)"
 code=../../app/src/main/java/app/luma/wallet
 javac -cp "$ANDROID_JSON_JAR" -d "$work" MainActivity.java "$code/QuoteReturn.java" QuoteReturnTest.java \
-  "$code/Trading.java" TradingTest.java \
+  "$code/Trading.java" TradingTest.java "$code/RpcTrace.java" \
   "$code/WalletChecks.java" WalletChecksTest.java \
   "$code/StockTokens.java" StockTokensTest.java \
   "$code/YahooTick.java" YahooTickTest.java "$code/QuoteSession.java" QuoteSessionTest.java "$code/Markets.java" "$code/NodeReader.java" "$code/Bulletins.java" "$code/SyncProgress.java" "$code/SyncRecord.java" SyncRecordTest.java MarketsTest.java PriceGrantTest.java NodeSpec.java SyncProgressTest.java BulletinsTest.java
@@ -24,6 +24,8 @@ java -ea -cp "$work:$ANDROID_JSON_JAR" app.luma.wallet.TradingTest
 java -ea -cp "$work:$ANDROID_JSON_JAR" app.luma.wallet.WalletChecksTest
 if [[ -n "${STOCK_SOCKET_CLASSPATH:-}" ]]; then
   cp="$work:$ANDROID_JSON_JAR:$STOCK_SOCKET_CLASSPATH"
-  javac -cp "$cp" -d "$work" "$code/StockSocket.java" StockSocketTest.java
+  javac -cp "$cp" -d "$work" "$code/StockSocket.java" StockSocketTest.java \
+    "$code/RpcSocket.java" "$code/EvmSockets.java" "$code/SolanaConfirmations.java" "$code/BalanceSocket.java" "$code/EvmBalanceSocket.java" "$code/CosmosBalanceSocket.java" "$code/SolanaBalanceSocket.java" RpcSocketTest.java
   java -ea -cp "$cp" app.luma.wallet.StockSocketTest
+  java -ea -cp "$cp" app.luma.wallet.RpcSocketTest
 fi

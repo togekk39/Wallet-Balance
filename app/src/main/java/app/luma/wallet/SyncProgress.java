@@ -13,7 +13,7 @@ final class SyncProgress {
     SyncProgress(String plan, boolean paused, long now) {
         try {
             JSONArray jobs = new JSONObject(plan).getJSONArray("jobs");
-            for (int i = 0; i < Math.min(jobs.length(), 7); i++) {
+            for (int i = 0; i < Math.min(jobs.length(), 6); i++) {
                 Row row = new Row(jobs.getJSONObject(i), paused, now);
                 rows.add(row);
                 if (active == null || row.priority > active.priority) active = row;
@@ -55,7 +55,6 @@ final class SyncProgress {
             case "sei": return "Sei";
             case "tia": return "Celestia";
             case "osmosis": return "Osmosis";
-            case "ux": return "UX / Umee";
             default: return "同步";
         }
     }

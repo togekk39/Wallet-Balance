@@ -4,7 +4,7 @@ import {isXStock} from './stock-identity.js'
 // Rust accepts repeated portfolios and multiple equivalent token representations.
 import { parseDocument, isMap, isSeq, isScalar, isAlias } from './vendor/yaml.js'
 
-const cosmos = ['tia', 'sei', 'osmosis', 'ux']
+const cosmos = ['tia', 'sei', 'osmosis']
 const evm = ['ethereum', 'arbitrum']
 const chains = ['solana', ...cosmos, ...evm]
 const known = [...chains, 'include_sol_stake', 'include_spl', 'fiat', 'price']
@@ -120,7 +120,9 @@ function validateRules(chain, tokens) {
       // An empty string keeps the CLI string field without inventing a
       // CoinGecko ID for an xStock priced only by its verified Solana mint.
       const mintOnly=chain==='solana'&&rule.coingecko===''&&isXStock(mint)
-      check(isText(rule.symbol) && (isText(rule.coingecko)||mintOnly), `${chain} ${uiText('的代幣需填寫 symbol 和')} coingecko。`)
+      const pegged=chain==='solana'&&rule.coingecko==null&&isText(rule.peg?.base)&&
+        Number.isFinite(rule.peg.ratio)&&rule.peg.ratio>0
+      check(isText(rule.symbol) && (isText(rule.coingecko)||mintOnly||pegged), `${chain} ${uiText('的代幣需填寫 symbol 和')} coingecko。`)
     } else {
       check((rule.symbol == null || isText(rule.symbol)) && (rule.coingecko == null || isText(rule.coingecko)),
         `${chain} ${uiText('的 symbol 和 coingecko 應為文字。')}`)
@@ -168,7 +170,9 @@ function normalizeSolana(sol) {
 }
 
 function normalize(cfg) {
-  check(!Object.keys(cfg).length || known.some(k => owns(cfg, k)), uiText('找不到錢包設定，請選擇原 CLI 的 YML 檔。'))
+  // Leave obsolete CLI sections intact in the source document only.
+  check(!Object.keys(cfg).length || owns(cfg, 'ux') || known.some(k => owns(cfg, k)), uiText('找不到錢包設定，請選擇原 CLI 的 YML 檔。'))
+  delete cfg.ux
   check(!cfg.sol?.tok_agg && !cfg.tia?.tok_agg, uiText('這是餘額快取，請改用 YML 設定檔。'))
   flags(cfg, ['include_sol_stake', 'include_spl'])
   cfg.include_sol_stake = cfg.include_sol_stake ?? false
@@ -180,6 +184,7 @@ function normalize(cfg) {
     const item = cfg[chain]
     check(isObject(item), `${chain} ${uiText('需填寫鏈的設定。')}`)
     check(item.endpoint == null || typeof item.endpoint === 'string', `${chain}.endpoint ${uiText('應為網址文字。')}`)
+    if (cosmos.includes(chain)) check(item.wss_endpoint == null || typeof item.wss_endpoint === 'string', `${chain}.wss_endpoint ${uiText('應為網址文字。')}`)
     check(!owns(item, 'addresses') || isList(item.addresses), `${chain}.addresses ${uiText('應為地址清單。')}`)
     if (chain !== 'solana' && owns(item, 'tokens')) validateRules(chain, item.tokens)
   }

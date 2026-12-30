@@ -94,11 +94,15 @@ export function apiBridge(call){
     try{
       reply=await call('tradeRequest',JSON.stringify({service,path,patch,body:body===undefined?undefined:JSON.stringify(body),token}))
     }catch(e){
-      const message=e.status===429?t('請求過多，請稍後再試。','Rate limited. Try again later.'):
+      const quote=service==='jup'&&e.status===400&&path.startsWith('/swap/v2/order?')
+      const missingQuote=quote&&e.message==='quote-unavailable'
+      const message=missingQuote?t('Jupiter 暫時無法提供這筆報價，請稍後重新試算。','Jupiter could not quote this swap. Try quoting again later.'):
+        quote?t('Jupiter 拒絕報價請求，請核對代幣與數量。','Jupiter rejected the quote request. Check the tokens and amount.'):
+        e.status===429?t('請求過多，請稍後再試。','Rate limited. Try again later.'):
         e.status===403?t('服務拒絕存取，請確認地區及端點權限。','Service denied access. Check region and endpoint permissions.'):
         e.status===401?t('請檢查 API 金鑰或重新驗證錢包。','Check the API key or authenticate again.'):
         t('請檢查網路、訂單條件與餘額。','Check connection, order terms and balance.')
-      throw Object.assign(Error(service+' · '+(e.status?'HTTP '+e.status+' · ':'')+message),{status:e.status,retryAfterMs:e.retryAfterMs})
+      throw Object.assign(Error(service+' · '+(e.status?'HTTP '+e.status+' · ':'')+message),{status:e.status,retryAfterMs:e.retryAfterMs,missingQuote})
     }
     try{return JSON.parse(reply)}catch{throw Error(t('無法讀取交易回應。','Invalid trading response.'))}
   }
@@ -124,14 +128,34 @@ export function jupiterLimits(api,now=Date.now,pause=ms=>new Promise(resolve=>se
       const retryAfterMs=queue.blocked-now()
       return Object.assign(Error('Jupiter · HTTP 429 · '+t('請稍候 ','Try again in ')+Math.ceil(retryAfterMs/1000)+t(' 秒再試。',' s.')),{status:429,retryAfterMs})
     }
-    const task=queue.tail.then(async()=>{
+    async function request(retried){
       if(queue.blocked>now())throw throttled()
-      const wait=queue.next-now()
+      const interval=queue===execute?55:keyed?1010:2010
+      const paired=patch&&guard?.beforeDispatch
+      // Reserve two quota slots for the final history read and the edit. Keep
+      // them together, with no further queue wait after observing the order.
+      const wait=queue.next+(paired?interval:0)-now()
       if(wait>0)await pause(wait)
-      check(epoch===generation,t('帳戶或服務已變更，請重新操作。','Account or service changed. Try again.'))
-      guard?.()
-      queue.next=now()+(queue===execute?55:keyed?1010:2010)
+      const valid=()=>{
+        check(epoch===generation,t('帳戶或服務已變更，請重新操作。','Account or service changed. Try again.'))
+        guard?.()
+      }
       try{
+        if(paired){
+          let read=false
+          valid()
+          await guard.beforeDispatch(async history=>{
+            check(!read&&token&&/^\/trigger\/v2\/orders\/history\?state=active&limit=20&offset=\d+$/.test(history))
+            valid()
+            read=true
+            queue.next=now()+interval
+            return api(service,history,undefined,token,false)
+          })
+          check(read)
+        }
+        valid()
+        queue.next=now()+interval*(paired?2:1)
+        if(paired)guard.onDispatch()
         const data=await api(service,path,body,token,patch)
         if(ttl&&epoch===generation&&!data.error&&!data.errorCode&&!data.transaction){
           if(cache.size>=32)cache.delete(cache.keys().next().value)
@@ -143,15 +167,21 @@ export function jupiterLimits(api,now=Date.now,pause=ms=>new Promise(resolve=>se
         if(e.status===429||e.retryAfterMs>0){
           queue.blocked=now()+(e.retryAfterMs||5000)
           if(e.status===429)throw throttled()
+        }else if(!retried&&ttl&&path.startsWith('/swap/v2/order?')&&e.status===400&&e.missingQuote&&epoch===generation){
+          // A market maker can miss one quote. Keep the same queue slot,
+          // request terms and rate limit, and recheck the session after waiting.
+          return request(true)
         }
         throw e
       }
-    }).finally(()=>{if(pending.get(path)===task)pending.delete(path)})
+    }
+    const task=queue.tail.then(()=>request(false)).finally(()=>{if(pending.get(path)===task)pending.delete(path)})
     queue.tail=task.catch(()=>{})
     if(ttl)pending.set(path,task)
     return task
   }
   limited.invalidate=()=>{generation++;cache.clear();pending.clear()}
   limited.configure=hasKey=>{keyed=!!hasKey}
+  limited.guardedPatch=true
   return limited
 }

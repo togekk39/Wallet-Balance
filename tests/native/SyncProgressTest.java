@@ -18,10 +18,10 @@ final class SyncProgressTest {
         JSONObject sol = job("solana","transactions")
             .put("backups",new JSONArray().put("https://private.invalid/PRIVATE_KEY"));
         JSONArray jobs = new JSONArray().put(job("ethereum","done")).put(job("sei","queued"))
-            .put(job("ux","failed")).put(sol).put(job("arbitrum","paused"))
-            .put(job("tia","partial")).put(job("osmosis","balances"));
+            .put(job("tia","failed")).put(sol).put(job("arbitrum","paused"))
+            .put(job("osmosis","balances"));
         SyncProgress view = read(jobs,false,0);
-        assert view.rows.size() == 7;
+        assert view.rows.size() == 6;
         assert view.rows.get(0).value == view.rows.get(0).max;
         assert view.rows.get(1).value == 0 && !view.rows.get(1).indeterminate;
         assert view.rows.get(2).label.equals("未完成");
